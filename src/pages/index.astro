@@ -1,15 +1,10 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { SignedIn, SignInButton, SignedOut, UserButton } from '@clerk/astro/components'
 ---
 
 <Layout title="Trackr">
-	<main>
-    <SignedOut>
-      <SignInButton mode="modal" />
-    </SignedOut>
-    <SignedIn>
-      <UserButton />
-    </SignedIn>
-	</main>
+  <div slot="signed-in">
+  </div>
+  <div slot="signed-out">
+  </div>
 </Layout>
