@@ -20,10 +20,12 @@ export default async function Home() {
       </div>
       <div>
         <SignedIn>
-          <div className="flex gap-2 p-2">
-            {containers.map(i => <Link key={i.id} href={`/${i.id}`} className={containerCss}>{i.name}</Link>)}
+          <div className='p-2'>
+            <div className="flex gap-2 py-2">
+              {containers.map(i => <Link key={i.id} href={`/${i.id}`} className={containerCss}>{i.name}</Link>)}
+            </div>
+            <NewContainerFormButton className={containerCss}>+ New Container</NewContainerFormButton>
           </div>
-          <NewContainerFormButton className={containerCss}>+ New Container</NewContainerFormButton>
         </SignedIn>
         <SignedOut>
           Please sign in to see your containers

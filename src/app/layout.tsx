@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
+import { ThemeProvider } from 'next-themes'
 
 export const metadata: Metadata = {
   title: "Hello From Trackr",
@@ -15,9 +16,11 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`antialiased`} >
-        <ClerkProvider>
-        {children}
-        </ClerkProvider>
+        <ThemeProvider attribute='class'>
+          <ClerkProvider>
+            {children}
+          </ClerkProvider>
+        </ThemeProvider>
       </body>
     </html>
   );
