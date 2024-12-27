@@ -15,6 +15,20 @@
       "when": 1734460724217,
       "tag": "0001_lonely_serpent_society",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1735175704561,
+      "tag": "0002_legal_silver_samurai",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1735264090276,
+      "tag": "0003_natural_spyke",
+      "breakpoints": true
     }
   ]
 }
