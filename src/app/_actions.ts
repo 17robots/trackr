@@ -1,6 +1,6 @@
 'use server'
 import { z } from 'zod'
-import { newContainerFormSchema, renameContainerFormSchema, trashContainerFormSchema } from './_schemas'
+import { newContainerFormSchema, newItemFormSchema, renameContainerFormSchema, trashContainerFormSchema } from './_schemas'
 import { auth } from '@clerk/nextjs/server'
 import { addContainer, renameContainer, trashContainer } from '@/server/queries'
 
@@ -20,4 +20,9 @@ export async function trashContainerFormSubmit(data: z.infer<typeof trashContain
   const userId = await auth()
   if (!userId.userId) { return }
   return await trashContainer(data.id)
+}
+
+export async function createItemFormSubmit(data: z.infer<typeof newItemFormSchema>) {
+  const userId = await auth()
+  if (!userId.userId) { return }
 }

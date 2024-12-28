@@ -16,7 +16,6 @@ export default async function Page({ params }: { params: Promise<{ containerId: 
         <TrashContainerButton redirectUrl={href} id={container.id}>Move To Trash</TrashContainerButton>
       </div>
       <ContainerGrid />
-      <div className='w-full fixed bottom-0 text-right p-4'>Bottom Button</div>
     </>
   )
 }
