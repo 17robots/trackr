@@ -12,26 +12,11 @@ function AddItemList({ isDialogOpen, setIsDialogOpen, id }: { isDialogOpen: bool
       <CommandList>
         <CommandEmpty>No Items Found</CommandEmpty>
         <CommandGroup heading='All Items'>
-          <CommandItem>
-            <List />
-            List
-          </CommandItem>
-          <CommandItem>
-            <Calendar />
-            Calendar
-          </CommandItem>
-          <CommandItem>
-            <SquareKanban />
-            Kanban
-          </CommandItem>
-          <CommandItem>
-            <FileText />
-            Document
-          </CommandItem>
-          <CommandItem>
-            <ChartArea />
-            Chart
-          </CommandItem>
+          <CommandItem><List />List</CommandItem>
+          <CommandItem><Calendar />Calendar</CommandItem>
+          <CommandItem><SquareKanban />Kanban</CommandItem>
+          <CommandItem><FileText />Document</CommandItem>
+          <CommandItem><ChartArea />Chart</CommandItem>
         </CommandGroup>
       </CommandList>
     </CommandDialog>
