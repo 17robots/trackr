@@ -1,3 +1,4 @@
+import AddItemButton from "@/components/app/add-item-form"
 import ContainerGrid from "@/components/app/container-grid"
 import { RenameContainerForm } from "@/components/app/rename-container-form"
 import TrashContainerButton from "@/components/app/trash-container"
@@ -16,6 +17,7 @@ export default async function Page({ params }: { params: Promise<{ containerId: 
         <TrashContainerButton redirectUrl={href} id={container.id}>Move To Trash</TrashContainerButton>
       </div>
       <ContainerGrid />
+      <AddItemButton id={container.id}/>
     </>
   )
 }

@@ -1,42 +1,49 @@
 'use client'
 
-import { z } from 'zod'
-import { useForm } from "react-hook-form"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog"
-import { newItemFormSchema } from '@/app/_schemas'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { Form, FormControl, FormField, FormItem, FormLabel } from '../ui/form'
-import { Input } from '../ui/input'
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '../ui/command'
+import { Button } from '../ui/button'
+import { Calendar, ChartArea, FileText, List, SquareKanban } from 'lucide-react'
+import { useState } from 'react'
 
-function AddListDialog({ isDialogOpen, setIsDialogOpen, id }: { isDialogOpen: boolean | undefined, setIsDialogOpen: (open: boolean) => void, id: string }) {
-  const form = useForm<z.infer<typeof newItemFormSchema>>({
-    resolver: zodResolver(newItemFormSchema),
-    defaultValues: {
-      owner: '',
-      name: '',
-      x: -1,
-      y: -1,
-      type: '',
-      model: '',
-    },
-  })
+function AddItemList({ isDialogOpen, setIsDialogOpen, id }: { isDialogOpen: boolean | undefined, setIsDialogOpen: (open: boolean) => void, id: string }) {
   return (
-    <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Add New List</DialogTitle>
-        </DialogHeader>
-        <Form {...form}>
-          <FormField control={form.control} name='name' render={({ field }) => (
-            <FormItem>
-              <FormLabel>Name</FormLabel>
-              <FormControl>
-                <Input placeholder='New Name' {...field} />
-              </FormControl>
-            </FormItem>
-          )} />
-        </Form>
-      </DialogContent>
-    </Dialog>
+    <CommandDialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+      <CommandInput placeholder='Search for what to add...' />
+      <CommandList>
+        <CommandEmpty>No Items Found</CommandEmpty>
+        <CommandGroup heading='All Items'>
+          <CommandItem>
+            <List />
+            List
+          </CommandItem>
+          <CommandItem>
+            <Calendar />
+            Calendar
+          </CommandItem>
+          <CommandItem>
+            <SquareKanban />
+            Kanban
+          </CommandItem>
+          <CommandItem>
+            <FileText />
+            Document
+          </CommandItem>
+          <CommandItem>
+            <ChartArea />
+            Chart
+          </CommandItem>
+        </CommandGroup>
+      </CommandList>
+    </CommandDialog>
+  )
+}
+
+export default function AddItemButton({ id }: { id: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button type='button' onClick={() => setOpen(true)}>Add</Button>
+      <AddItemList id={id} isDialogOpen={open} setIsDialogOpen={setOpen} />
+    </>
   )
 }
