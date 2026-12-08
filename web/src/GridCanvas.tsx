@@ -713,11 +713,15 @@ export function GridCanvas(props: GridCanvasProps) {
                           initialProps: extraProps,
                         })
                       }
-                      onQuickCreate={(title, initialProps) =>
+                      onQuickCreate={(title, initialProps, extra) =>
                         props.onQuickCreate({
                           title,
                           kind: "item",
                           model: autoBaseModel() || undefined,
+                          models: extra?.models?.length
+                            ? [...new Set([...(autoBaseModel() ? [autoBaseModel()] : []), ...extra.models])]
+                            : undefined,
+                          body_md: extra?.body_md,
                           props: initialProps,
                         })
                       }

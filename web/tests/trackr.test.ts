@@ -21,11 +21,18 @@ import {
   type SavedBaseView,
   type TrackrNode,
 } from "../src/api";
-import { compileFilterScript, evaluateFormula, evaluateRollup } from "../src/formulas";
+import { compileFilterScript, evaluateExpr, evaluateFormula, evaluateRollup, type ExprEnv } from "../src/formulas";
 import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
-import { docSpecFromLegacy, evalOutputExpr, renderStudioDocument } from "../src/outputStudio";
+import {
+  docSpecFromLegacy,
+  evalOutputExpr,
+  evaluateStudioSpec,
+  firstUnusedName,
+  renderStudioDocument,
+  type OutputDocSpec,
+} from "../src/outputStudio";
 import { renderOutputDocument } from "../src/outputRunner";
 import { encodeOutputConfig, parseOutputBlock, type ContainerOutputDef } from "../src/reports";
 import {
@@ -48,6 +55,8 @@ import {
   markdownToHtml,
   nodeToMarkdown,
   pageToHtml,
+  safeUrl,
+  sanitizeZipSegment,
 } from "../src/exporting";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRecurrence";
 import {
@@ -281,7 +290,7 @@ describe("CSV & Markdown vault transfer", () => {
     expect(parsed.rows[0].props.Billable).toBe(true);
     expect(parsed.rows[0].props.Notes).toBe('Said "ship it"');
     expect(parsed.rows[0].props.Date).toBe("2026-12-15");
-    expect(inferCsvPropValue("no")).toBe(false);
+    expect(inferCsvPropValue("no")).toBe("no");
   });
 
   test("collectionToCsv -> parseCsvForCollection round-trips cleanly", () => {
@@ -2342,5 +2351,245 @@ describe("[D] collection filters, view migration and quick-add props", () => {
       status: "Todo",
       points: 5,
     });
+  });
+});
+
+describe("[C] one expression language (formulas.ts) for formulas, filters and reports", () => {
+  const formField = (name: string, doc: string): FormField => ({
+    name,
+    widget: "text",
+    dcf_type: "string",
+    format: "",
+    doc,
+    required: false,
+    default: "",
+    min: "",
+    max: "",
+    choices: [],
+  });
+  const hub = makeNode({ id: 1, title: "Hub", kind: "container", parent_id: null });
+  const work = [
+    makeNode({ id: 11, title: "Design", models: ["Task"], props: { _collection: "work", Hours: 4, Rate: 100, Status: "Done", Client: "Acme" } }),
+    makeNode({ id: 12, title: "Build", models: ["Task"], props: { _collection: "work", Hours: 6.5, Rate: 120, Status: "Open", Client: "Acme" } }),
+    makeNode({ id: 13, title: "QA", models: ["Task"], props: { _collection: "work", Hours: "", Rate: 90, Status: "Done", Client: "Beta Co" } }),
+  ];
+  const notes = [makeNode({ id: 14, title: "Kickoff", props: { _collection: "notes", Kind: "call" } })];
+  const all = [hub, ...work, ...notes];
+  const forms = { Task: { model: "Task", version: 1, fields: [formField("Cost", "@formula(Hours * Rate)")] } };
+  const env = { vars: { subtotal: 250, tax_rate: 8, client: "Acme" }, sourcesByName: { work, notes }, currencySymbol: "$" };
+
+  // What the Studio's own evaluator returned for these before it moved into formulas.ts.
+  const oldReportResults: [string, unknown][] = [
+    ['sum("work", "Hours * Rate")', 1180],
+    ['avg("work", "Hours")', 5.25],
+    ['count("work")', 3],
+    [`count("work", "Status == 'Done'")`, 2],
+    ['min("work", "Rate")', 90],
+    ['max("work", "Hours")', 6.5],
+    ["max(0, subtotal - 300)", 0],
+    ["min(subtotal, 100)", 100],
+    ['first("work", "title")', "Design"],
+    ['last("work", "Client")', "Beta Co"],
+    ["round(subtotal * (1 + tax_rate / 100), 2)", 270],
+    ["currency(subtotal * 4.5)", "$1,125.00"],
+    ["fixed(3.14159, 3)", "3.142"],
+    ["percent(12.345)", "12.35%"],
+    ['if(subtotal > 100, "big", "small")', "big"],
+    ['concat("INV-", 42)', "INV-42"],
+    ["upper(client)", "ACME"],
+    ['len("hello")', 5],
+    ["subtotal - discount", 250],
+    ['num("$1,200.50") + 1', 1201.5],
+    ["empty(discount)", true],
+    ["2 ^ 10", 1024],
+    ["-subtotal", -250],
+    ['subtotal >= 250 && client == "acme"', true],
+    ['"10" + "5"', 15],
+  ];
+
+  test("saved report expressions give the same results as before", () => {
+    for (const [expr, want] of oldReportResults) {
+      const res = evalOutputExpr(expr, env);
+      expect({ expr, res }).toEqual({ expr, res: { ok: true, value: want } });
+    }
+  });
+
+  test("+ joins text, and a missing or unnamed source is an error instead of the first source", () => {
+    expect(evalOutputExpr('"Total: " + 5', env)).toEqual({ ok: true, value: "Total: 5" });
+    expect(evalOutputExpr('"Total: " + count("work")', env)).toEqual({ ok: true, value: "Total: 3" });
+    const bad = [`count("Status == 'Done'")`, 'sum("nope", "Hours")', 'first("nope", "title")', 'avg("Hours")'];
+    for (const expr of bad) expect(evalOutputExpr(expr, env).ok).toBe(false);
+    expect(evalOutputExpr('sum("nope", "Hours")', env)).toEqual({ ok: false, error: 'Unknown source "nope"' });
+    // With a single source, an aggregate may leave the name out.
+    expect(evalOutputExpr('sum("Hours")', { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 10.5 });
+    expect(evalOutputExpr("count()", { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 3 });
+  });
+
+  test("formula fields keep their results; + adds numeric text and keeps other text", () => {
+    const n = makeNode({ id: 9, title: "Widget", props: { hours: 3.5, rate: 120, qty: "3", label: "Big", pct: "50%", Spent: "" } });
+    const cases: [string, string][] = [
+      ["round(hours * rate, 2)", "420"],
+      ['if(qty == 3, "three", "other")', "three"],
+      ['"10" + "5"', "15"],
+      ["hours + qty", "6.5"],
+      ['label + " box"', "Big box"],
+      ["title + 1", "Widget1"],
+      ["upper(label)", "BIG"],
+      ["rate / 0", ""],
+      ["pct > 40", "true"],
+      ["hours > Spent", "false"],
+      ["Spent < 5", "false"],
+      ["not (hours > 5)", "true"],
+    ];
+    for (const [expr, want] of cases) expect({ expr, got: evaluateFormula(n, expr, [n]).display }).toEqual({ expr, got: want });
+  });
+
+  test("filter scripts skip blanks in comparisons, compare percentages as numbers, and reject report-only functions", () => {
+    const a = makeNode({ id: 1, title: "A", props: { Hours: "", Done: "50%" } });
+    const b = makeNode({ id: 2, title: "B", props: { Hours: 3, Done: "9%" } });
+    const lt = compileFilterScript("Hours < 5");
+    expect(lt.ok && [lt.test(a), lt.test(b)]).toEqual([false, true]);
+    const pct = compileFilterScript("Done > 10");
+    expect(pct.ok && [pct.test(a), pct.test(b)]).toEqual([true, false]);
+    expect(compileFilterScript('sum("Hours") > 1').ok).toBe(false);
+  });
+
+  test("evaluateExpr reads sources through the caller's environment", () => {
+    const sourceEnv: ExprEnv = {
+      resolveVar: () => null,
+      sources: { names: ["work"], rows: (n) => (n.toLowerCase() === "work" ? work : undefined), rowEnv: (r) => ({ node: r, resolveVar: (k) => (r.props[k] ?? null) as never }) },
+    };
+    expect(evaluateExpr('sum("work", "Rate") / count("work")', sourceEnv)).toEqual({ ok: true, value: 310 / 3 });
+  });
+
+  const spec = (over: Partial<OutputDocSpec>): OutputDocSpec => ({
+    version: 2,
+    params: [],
+    sources: [
+      { id: "s_work", name: "work", collectionTag: "work" },
+      { id: "s_notes", name: "notes", collectionTag: "notes" },
+    ],
+    style: { pageSize: "letter", orientation: "portrait", margins: "normal", theme: "clean", fontFamily: "sans", fontSize: 11, accentColor: "#000", currencySymbol: "$", showPageNumbers: false },
+    blocks: [],
+    ...over,
+  });
+  const out = (kind: ContainerOutputDef["kind"]): ContainerOutputDef => ({ id: 1, containerId: 1, name: "R", kind });
+
+  test("a table whose source was deleted, or whose filter is broken, shows an error and no rows", () => {
+    const table = (sourceId: string) => ({
+      id: "t",
+      kind: "table" as const,
+      heading: "Rows",
+      sourceId,
+      columns: [{ id: "c", label: "Item", mode: "field" as const, field: "title", format: "text" as const, align: "left" as const, summary: "none" as const }],
+    });
+    const gone = renderStudioDocument(out("markdown"), spec({ blocks: [table("s_deleted")] }), hub, all, []).content;
+    expect(gone).toContain("_Error: This block's data source was deleted");
+    expect(gone).not.toContain("Design");
+    expect(gone).not.toContain("Kickoff");
+
+    const broken = spec({ blocks: [table("s_work")] });
+    broken.sources[0].filterScript = "Hours >";
+    const ctx = evaluateStudioSpec(broken, "R", hub, all, []);
+    expect(ctx.sourcesById.s_work).toEqual([]);
+    expect(ctx.sourceErrors.s_work).toContain("Filter script");
+    expect(renderStudioDocument(out("markdown"), broken, hub, all, []).content).not.toContain("Design");
+  });
+
+  test("params only become numbers when typed number or plain decimals", () => {
+    const s = spec({
+      params: [
+        { id: "p1", key: "code", label: "Code", type: "text", defaultValue: "00042" },
+        { id: "p2", key: "hex", label: "Hex", type: "text", defaultValue: "0x1A" },
+        { id: "p3", key: "sci", label: "Sci", type: "text", defaultValue: "1e3" },
+        { id: "p4", key: "qty", label: "Qty", type: "number", defaultValue: "1e3" },
+        { id: "p5", key: "rate", label: "Rate", type: "text", defaultValue: "12.5" },
+      ],
+    });
+    const vars = evaluateStudioSpec(s, "R", hub, all, []).env.vars;
+    expect([vars.code, vars.hex, vars.sci, vars.qty, vars.rate]).toEqual(["00042", "0x1A", "1e3", 1000, 12.5]);
+  });
+
+  test("report tables read formula fields, and CSV cells are plain numbers", () => {
+    const s = spec({
+      blocks: [
+        {
+          id: "t",
+          kind: "table",
+          sourceId: "s_work",
+          columns: [
+            { id: "c1", label: "Item", mode: "field", field: "title", format: "text", align: "left", summary: "none" },
+            { id: "c2", label: "Cost", mode: "field", field: "Cost", format: "currency", align: "right", summary: "sum" },
+          ],
+        },
+      ],
+    });
+    const csv = renderStudioDocument(out("csv"), s, hub, all, [], undefined, forms).content.split("\n");
+    expect(csv).toEqual(["Item,Cost", "Design,400", "Build,780", "QA,0", ",1180"]);
+    const html = renderStudioDocument(out("html"), s, hub, all, [], undefined, forms).content;
+    expect(html).toContain("$1,180.00");
+  });
+
+  test("new names skip the ones in use", () => {
+    expect(firstUnusedName("table", ["table1", "table3"])).toBe("table2");
+    expect(firstUnusedName("param_", ["param_2"])).toBe("param_1");
+    expect(firstUnusedName("table", ["Table1", "table2"])).toBe("table3");
+  });
+});
+
+describe("[C] import and export", () => {
+  test("CSV import keeps column positions, leading zeros and yes/no text, and reads stray quotes as text", () => {
+    const blank = parseCsvForCollection("Title,,Status\nA,junk,Open\n");
+    expect(blank.rows[0].props).toEqual({ Status: "Open" });
+    const typed = parseCsvForCollection("Title,Zip,Ok,Done,Big\nA,02134,No,true,1e3\n");
+    expect(typed.rows[0].props).toEqual({ Zip: "02134", Ok: "No", Done: true, Big: "1e3" });
+    const quotes = parseCsvForCollection('Title,Size\nA,5" wide\nB,7\n');
+    expect(quotes.rows.map((r) => [r.title, r.props.Size])).toEqual([["A", '5" wide'], ["B", 7]]);
+  });
+
+  test("YAML frontmatter round-trips odd keys, clashing names, containers and block lists", () => {
+    const node = makeNode({
+      id: 5,
+      title: "Plan: Q1",
+      kind: "container",
+      models: ["Project"],
+      props: { "Est. hours": 4, "Cost ($)": "12", Café: "oui", Title: "Shadow", kind: "x", "# tag": "y", "a: b": "z", yes: "no" },
+      body_md: "Body text",
+    });
+    const md = nodeToMarkdown(node);
+    const back = parseMarkdownWithFrontmatter(md, "x.md")[0];
+    expect(back.title).toBe("Plan: Q1");
+    expect(back.kind).toBe("container");
+    expect(back.models).toEqual(["Project"]);
+    expect(back.props).toEqual({ "Est. hours": 4, "Cost ($)": "12", Café: "oui", Title: "Shadow", kind: "x", "# tag": "y", "a: b": "z", yes: "no" });
+    expect(back.body_md.trim()).toBe("Body text");
+
+    const obsidian = parseMarkdownWithFrontmatter("---\ntitle: Note\ntags:\n  - one\n  - two\nmodels:\n  - Task\n'Due date': 2026-12-01\n---\nHi\n", "n.md")[0];
+    expect(obsidian.props).toEqual({ tags: "one, two", "Due date": "2026-12-01" });
+    expect(obsidian.models).toEqual(["Task"]);
+  });
+
+  test("zip paths never climb out of the archive and exported HTML drops script links", () => {
+    expect(sanitizeZipSegment("..")).toBe("Untitled");
+    expect(sanitizeZipSegment(".")).toBe("Untitled");
+    expect(sanitizeZipSegment("Notes. ")).toBe("Notes");
+    const zip = buildWorkspaceZip([makeNode({ id: 1, title: "..", kind: "doc", parent_id: null })], "Vault");
+    expect(new TextDecoder().decode(zip.bytes)).not.toContain("../");
+    expect(safeUrl("javascript:alert(1)", false)).toBeNull();
+    expect(safeUrl(" JaVa\tscript:alert(1)", false)).toBeNull();
+    expect(safeUrl("data:text/html,<b>", true)).toBeNull();
+    expect(safeUrl("https://x.test/a", false)).toBe("https://x.test/a");
+    expect(safeUrl("mailto:a@b.c", false)).toBe("mailto:a@b.c");
+    expect(safeUrl("#top", false)).toBe("#top");
+    const html = markdownToHtml("[click](javascript:alert(1)) ![i](javascript:x) [ok](https://x.test)");
+    expect(html).not.toContain("javascript:");
+    expect(html).toContain('href="https://x.test"');
+  });
+
+  test("collection exports fill formula columns", () => {
+    const items = [makeNode({ id: 1, title: "A", props: { Hours: 2 } })];
+    const computed = (_n: TrackrNode, c: string) => (c === "Double" ? 4 : undefined);
+    expect(collectionToCsv(items, ["Hours", "Double"], computed)).toBe("Title,Hours,Double\nA,2,4");
+    expect(JSON.parse(collectionToJson("C", items, ["Double"], computed)).items[0].props).toEqual({ Hours: 2, Double: 4 });
   });
 });

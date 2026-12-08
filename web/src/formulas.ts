@@ -1,5 +1,18 @@
+/*
+ * The one expression language: formula fields, filter scripts and report
+ * (Studio) calculations all compile and run through here.
+ *
+ * Values are numbers, text, booleans or null (blank). Arithmetic treats a blank
+ * as 0 when the other side has a value and gives blank when both are blank;
+ * text that is not a number makes the result blank. `+` adds when both sides
+ * are numbers (numeric text such as "10" or "$1,200" counts) and joins them as
+ * text otherwise. Comparisons with a blank are false. Report aggregates
+ * (sum/avg/min/max/count/first/last over a named source) need the caller to
+ * supply sources through ExprEnv.
+ */
 import {
   formulaExprOf,
+  isComputedField,
   rollupSpecOf,
   type BaseFilter,
   type FormField,
@@ -19,15 +32,29 @@ export interface ComputedResult {
 
 export type FormulaVal = number | string | boolean | null;
 
-type TokenKind =
-  | "num"
-  | "str"
-  | "id"
-  | "op"
-  | "lparen"
-  | "rparen"
-  | "comma"
-  | "eof";
+/** Named row sets a report exposes to aggregates. */
+export interface ExprSources {
+  /** Source names in order; aggregates without a name use the only one. */
+  names: string[];
+  /** Rows of a source (name matched case-insensitively), or undefined if there is none. */
+  rows: (name: string) => TrackrNode[] | undefined;
+  /** The environment a per-row expression (e.g. sum("work", "Hours * Rate")) runs in. */
+  rowEnv: (row: TrackrNode) => ExprEnv;
+}
+
+export interface ExprEnv {
+  /** Value of a bare name or prop("Name"); null when unknown. */
+  resolveVar: (name: string) => FormulaVal;
+  /** The item the expression runs against, for has_tag() and has_model(). */
+  node?: TrackrNode;
+  sources?: ExprSources;
+  /** Symbol currency() prints; "$" by default. */
+  currencySymbol?: string;
+}
+
+/* ---------------- Tokens ---------------- */
+
+type TokenKind = "num" | "str" | "id" | "op" | "lparen" | "rparen" | "comma" | "eof";
 
 interface Token {
   kind: TokenKind;
@@ -90,13 +117,13 @@ function tokenize(src: string): Token[] {
       continue;
     }
     if (/[0-9]/.test(ch) || (ch === "." && i + 1 < src.length && /[0-9]/.test(src[i + 1]))) {
-      let start = i;
+      const start = i;
       while (i < src.length && /[0-9.]/.test(src[i])) i++;
       tokens.push({ kind: "num", value: src.slice(start, i) });
       continue;
     }
     if (/[A-Za-z_]/.test(ch)) {
-      let start = i;
+      const start = i;
       while (i < src.length && /[A-Za-z0-9_.]/.test(src[i])) i++;
       const word = src.slice(start, i);
       const low = word.toLowerCase();
@@ -108,7 +135,7 @@ function tokenize(src: string): Token[] {
         tokens.push({ kind: "op", value: "&&" });
       } else if (!isCall && low === "or") {
         tokens.push({ kind: "op", value: "||" });
-      } else if (!isCall && low === "not") {
+      } else if (low === "not") {
         tokens.push({ kind: "op", value: "!" });
       } else {
         tokens.push({ kind: "id", value: word });
@@ -122,19 +149,12 @@ function tokenize(src: string): Token[] {
       continue;
     }
     const two = src.slice(i, i + 2);
-    if (
-      two === "==" ||
-      two === "!=" ||
-      two === ">=" ||
-      two === "<=" ||
-      two === "&&" ||
-      two === "||"
-    ) {
+    if (two === "==" || two === "!=" || two === ">=" || two === "<=" || two === "&&" || two === "||") {
       tokens.push({ kind: "op", value: two });
       i += 2;
       continue;
     }
-    if ("+-*/%><!".includes(ch)) {
+    if ("+-*/%^><!".includes(ch)) {
       tokens.push({ kind: "op", value: ch });
       i++;
       continue;
@@ -145,16 +165,102 @@ function tokenize(src: string): Token[] {
   return tokens;
 }
 
-function toNumber(v: FormulaVal): number {
+/* ---------------- Values ---------------- */
+
+const DECIMAL_RE = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
+
+/**
+ * A value as a number, or NaN. Text counts when it is a plain decimal, optionally
+ * with a currency sign, thousands commas or a trailing % ("$1,200.50", "50%").
+ */
+export function toNumber(v: FormulaVal | undefined): number {
   if (typeof v === "number") return v;
   if (typeof v === "boolean") return v ? 1 : 0;
-  if (v === null || v === "") return NaN;
-  return Number(v);
+  if (v === null || v === undefined) return NaN;
+  const s = v
+    .trim()
+    .replace(/^([-+]?)\s*[$€£¥]\s*/, "$1")
+    .replace(/\s*%$/, "")
+    .replace(/(\d),(?=\d{3}(\D|$))/g, "$1");
+  return DECIMAL_RE.test(s) ? Number(s) : NaN;
+}
+
+function isBlank(v: FormulaVal | undefined): boolean {
+  return v === null || v === undefined || v === "";
 }
 
 function isTruthy(v: FormulaVal): boolean {
   if (v === null || v === false || v === 0 || v === "") return false;
   return true;
+}
+
+export function formatNumber(n: number): string {
+  if (!Number.isFinite(n)) return "";
+  if (Number.isInteger(n)) return String(n);
+  return String(Math.round(n * 100) / 100);
+}
+
+export function formatCurrency(n: number, sym = "$"): string {
+  if (!Number.isFinite(n)) return `${sym}0.00`;
+  const sign = n < 0 ? "-" : "";
+  return `${sign}${sym}${Math.abs(n).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function textOf(v: FormulaVal): string {
+  if (v === null) return "";
+  if (typeof v === "number") return formatNumber(v);
+  return String(v);
+}
+
+function addValues(l: FormulaVal, r: FormulaVal): FormulaVal {
+  const lb = isBlank(l);
+  const rb = isBlank(r);
+  if (lb && rb) return null;
+  const ln = lb ? 0 : toNumber(l);
+  const rn = rb ? 0 : toNumber(r);
+  if (Number.isFinite(ln) && Number.isFinite(rn)) return ln + rn;
+  return textOf(l) + textOf(r);
+}
+
+function arith(op: string, l: FormulaVal, r: FormulaVal): FormulaVal {
+  const lb = isBlank(l);
+  const rb = isBlank(r);
+  if (lb && rb) return null;
+  const ln = lb ? 0 : toNumber(l);
+  const rn = rb ? 0 : toNumber(r);
+  if (!Number.isFinite(ln) || !Number.isFinite(rn)) return null;
+  if (op === "-") return ln - rn;
+  if (op === "*") return ln * rn;
+  if (op === "/") return rn === 0 ? null : ln / rn;
+  if (op === "%") return rn === 0 ? null : ln % rn;
+  const p = Math.pow(ln, rn);
+  return Number.isFinite(p) ? p : null;
+}
+
+function valuesEqual(l: FormulaVal, r: FormulaVal): boolean {
+  return l === r || (l !== null && r !== null && String(l).toLowerCase() === String(r).toLowerCase());
+}
+
+function compareValues(op: string, l: FormulaVal, r: FormulaVal): boolean {
+  // A blank never matches a comparison, so "Hours < 5" skips items without hours.
+  if (isBlank(l) || isBlank(r)) return false;
+  const ln = toNumber(l);
+  const rn = toNumber(r);
+  let cmp: number;
+  if (Number.isFinite(ln) && Number.isFinite(rn)) {
+    cmp = ln - rn;
+  } else {
+    const ls = String(l);
+    const rs = String(r);
+    cmp = ls < rs ? -1 : ls > rs ? 1 : 0;
+  }
+  if (op === ">") return cmp > 0;
+  if (op === ">=") return cmp >= 0;
+  if (op === "<") return cmp < 0;
+  return cmp <= 0;
 }
 
 function parseIsoDayMs(raw: FormulaVal): number | null {
@@ -167,11 +273,6 @@ function parseIsoDayMs(raw: FormulaVal): number | null {
   return Number.isFinite(dt) ? dt : null;
 }
 
-interface BuiltinCtx {
-  resolveVar: (name: string) => FormulaVal;
-  node?: TrackrNode;
-}
-
 function daysUntilVal(raw: FormulaVal): number | null {
   const targetMs = parseIsoDayMs(raw);
   if (targetMs === null) return null;
@@ -180,149 +281,32 @@ function daysUntilVal(raw: FormulaVal): number | null {
   return Math.round((targetMs - todayMs) / 86400000);
 }
 
-function callBuiltin(name: string, args: FormulaVal[], ctx?: BuiltinCtx): FormulaVal {
-  const fn = name.toLowerCase();
-  if (fn === "prop" || fn === "field") {
-    const key = args[0] === null || args[0] === undefined ? "" : String(args[0]);
-    return ctx ? ctx.resolveVar(key) : null;
-  }
-  if (fn === "today") return todayIso();
-  if (fn === "days_until") {
-    return daysUntilVal(args[0] ?? null);
-  }
-  if (fn === "days_since") {
-    const d = daysUntilVal(args[0] ?? null);
-    return d === null ? null : -d;
-  }
-  if (fn === "is_today") {
-    return daysUntilVal(args[0] ?? null) === 0;
-  }
-  if (fn === "is_overdue") {
-    const d = daysUntilVal(args[0] ?? null);
-    return d !== null && d < 0;
-  }
-  if (fn === "this_week") {
-    const d = daysUntilVal(args[0] ?? null);
-    return d !== null && d >= 0 && d <= 7;
-  }
-  if (fn === "contains" || fn === "includes") {
-    const hay = String(args[0] ?? "").toLowerCase();
-    const needle = String(args[1] ?? "").toLowerCase();
-    return needle === "" ? true : hay.includes(needle);
-  }
-  if (fn === "starts_with" || fn === "startswith") {
-    return String(args[0] ?? "")
-      .toLowerCase()
-      .startsWith(String(args[1] ?? "").toLowerCase());
-  }
-  if (fn === "ends_with" || fn === "endswith") {
-    return String(args[0] ?? "")
-      .toLowerCase()
-      .endsWith(String(args[1] ?? "").toLowerCase());
-  }
-  if (fn === "matches" || fn === "regex") {
-    const hay = String(args[0] ?? "");
-    const pat = String(args[1] ?? "");
-    if (!pat) return true;
-    try {
-      return new RegExp(pat, "i").test(hay);
-    } catch {
-      return false;
-    }
-  }
-  if (fn === "in") {
-    if (args.length < 2) return false;
-    const target = String(args[0] ?? "").trim().toLowerCase();
-    for (let i = 1; i < args.length; i++) {
-      if (String(args[i] ?? "").trim().toLowerCase() === target) return true;
-    }
-    return false;
-  }
-  if (fn === "has_tag") {
-    const tag = String(args[0] ?? "").replace(/^#/, "").trim().toLowerCase();
-    if (!tag || !ctx?.node) return false;
-    const bodyLow = (ctx.node.body_md ?? "").toLowerCase();
-    if (new RegExp(`#${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_-])`, "i").test(bodyLow)) {
-      return true;
-    }
-    for (const [k, v] of Object.entries(ctx.node.props ?? {})) {
-      if (k.toLowerCase() === "tags" || k.toLowerCase() === "tag") {
-        const parts = String(v ?? "")
-          .toLowerCase()
-          .split(/[,\s]+/)
-          .map((s) => s.replace(/^#/, "").trim());
-        if (parts.includes(tag)) return true;
-      }
-    }
-    return false;
-  }
-  if (fn === "has_model") {
-    const m = String(args[0] ?? "").trim().toLowerCase();
-    if (!m || !ctx?.node) return false;
-    return ctx.node.models.some((x) => x.toLowerCase() === m);
-  }
-  if (fn === "if") {
-    return isTruthy(args[0] ?? null) ? (args[1] ?? null) : (args[2] ?? null);
-  }
-  if (fn === "round") {
-    const n = toNumber(args[0] ?? null);
-    if (!Number.isFinite(n)) return null;
-    const digits = args[1] !== undefined ? Math.max(0, Math.min(6, Math.trunc(toNumber(args[1])))) : 0;
-    const factor = 10 ** digits;
-    return Math.round(n * factor) / factor;
-  }
-  if (fn === "abs") {
-    const n = toNumber(args[0] ?? null);
-    return Number.isFinite(n) ? Math.abs(n) : null;
-  }
-  if (fn === "min") {
-    const nums = args.map(toNumber).filter((x) => Number.isFinite(x));
-    return nums.length > 0 ? Math.min(...nums) : null;
-  }
-  if (fn === "max") {
-    const nums = args.map(toNumber).filter((x) => Number.isFinite(x));
-    return nums.length > 0 ? Math.max(...nums) : null;
-  }
-  if (fn === "concat") {
-    return args.map((a) => (a === null ? "" : String(a))).join("");
-  }
-  if (fn === "upper") {
-    return args[0] === null || args[0] === undefined ? "" : String(args[0]).toUpperCase();
-  }
-  if (fn === "lower") {
-    return args[0] === null || args[0] === undefined ? "" : String(args[0]).toLowerCase();
-  }
-  if (fn === "trim") {
-    return args[0] === null || args[0] === undefined ? "" : String(args[0]).trim();
-  }
-  if (fn === "len") {
-    const a = args[0];
-    if (a === null || a === undefined) return 0;
-    return String(a).length;
-  }
-  if (fn === "empty") {
-    const a = args[0];
-    return a === null || a === undefined || a === "";
-  }
-  if (fn === "filled") {
-    const a = args[0];
-    return !(a === null || a === undefined || a === "");
-  }
-  if (fn === "num" || fn === "number") {
-    const n = toNumber(args[0] ?? null);
-    return Number.isFinite(n) ? n : 0;
-  }
-  throw new Error(`Unknown function "${name}"`);
+function clampDigits(v: FormulaVal | undefined, fallback: number): number {
+  return v === undefined ? fallback : Math.max(0, Math.min(6, Math.trunc(toNumber(v)) || 0));
 }
 
-class FormulaParser {
+/* ---------------- Syntax tree ---------------- */
+
+type ExprNode =
+  | { t: "lit"; v: FormulaVal }
+  | { t: "var"; name: string }
+  | { t: "call"; name: string; args: ExprNode[] }
+  | { t: "not"; e: ExprNode }
+  | { t: "neg"; e: ExprNode }
+  | { t: "bin"; op: string; l: ExprNode; r: ExprNode };
+
+const FUNCTIONS = new Set([
+  "prop", "field", "today", "days_until", "days_since", "is_today", "is_overdue", "this_week",
+  "contains", "includes", "starts_with", "startswith", "ends_with", "endswith", "matches", "regex",
+  "in", "has_tag", "has_model", "if", "round", "abs", "sqrt", "min", "max", "concat", "upper",
+  "lower", "trim", "len", "empty", "filled", "num", "number", "currency", "fixed", "percent",
+  "sum", "avg", "count", "first", "last",
+]);
+
+class ExprParser {
   private pos = 0;
 
-  constructor(
-    private tokens: Token[],
-    private resolveVar: (name: string) => FormulaVal,
-    private node?: TrackrNode,
-  ) {}
+  constructor(private tokens: Token[]) {}
 
   private peek(): Token {
     return this.tokens[this.pos] ?? { kind: "eof", value: "" };
@@ -334,156 +318,89 @@ class FormulaParser {
     return t;
   }
 
-  parse(): FormulaVal {
-    const val = this.parseOr();
+  private isOp(...ops: string[]): boolean {
+    const t = this.peek();
+    return t.kind === "op" && ops.includes(t.value);
+  }
+
+  parse(): ExprNode {
+    const e = this.parseOr();
     if (this.peek().kind !== "eof") {
       throw new Error(`Unexpected token "${this.peek().value}"`);
     }
-    return val;
+    return e;
   }
 
-  private parseOr(): FormulaVal {
-    let left = this.parseAnd();
-    while (this.peek().kind === "op" && this.peek().value === "||") {
-      this.next();
-      const right = this.parseAnd();
-      left = isTruthy(left) ? left : right;
-    }
-    return left;
-  }
-
-  private parseAnd(): FormulaVal {
-    let left = this.parseEquality();
-    while (this.peek().kind === "op" && this.peek().value === "&&") {
-      this.next();
-      const right = this.parseEquality();
-      left = isTruthy(left) ? right : left;
-    }
-    return left;
-  }
-
-  private parseEquality(): FormulaVal {
-    let left = this.parseCompare();
-    while (this.peek().kind === "op" && (this.peek().value === "==" || this.peek().value === "!=")) {
+  private binary(next: () => ExprNode, ops: string[]): ExprNode {
+    let left = next();
+    while (this.isOp(...ops)) {
       const op = this.next().value;
-      const right = this.parseCompare();
-      const eq =
-        left === right ||
-        (left !== null && right !== null && String(left).toLowerCase() === String(right).toLowerCase());
-      left = op === "==" ? eq : !eq;
+      left = { t: "bin", op, l: left, r: next() };
     }
     return left;
   }
 
-  private parseCompare(): FormulaVal {
-    let left = this.parseAdd();
-    while (
-      this.peek().kind === "op" &&
-      (this.peek().value === ">" ||
-        this.peek().value === ">=" ||
-        this.peek().value === "<" ||
-        this.peek().value === "<=")
-    ) {
-      const op = this.next().value;
-      const right = this.parseAdd();
-      const ln = toNumber(left);
-      const rn = toNumber(right);
-      if (Number.isFinite(ln) && Number.isFinite(rn)) {
-        if (op === ">") left = ln > rn;
-        else if (op === ">=") left = ln >= rn;
-        else if (op === "<") left = ln < rn;
-        else left = ln <= rn;
-      } else {
-        const ls = String(left ?? "");
-        const rs = String(right ?? "");
-        if (op === ">") left = ls > rs;
-        else if (op === ">=") left = ls >= rs;
-        else if (op === "<") left = ls < rs;
-        else left = ls <= rs;
-      }
-    }
-    return left;
+  private parseOr(): ExprNode {
+    return this.binary(() => this.parseAnd(), ["||"]);
   }
 
-  private parseAdd(): FormulaVal {
-    let left = this.parseMul();
-    while (this.peek().kind === "op" && (this.peek().value === "+" || this.peek().value === "-")) {
-      const op = this.next().value;
-      const right = this.parseMul();
-      if (op === "+") {
-        if (typeof left === "string" || typeof right === "string") {
-          left = `${left ?? ""}${right ?? ""}`;
-        } else {
-          const ln = toNumber(left);
-          const rn = toNumber(right);
-          left = Number.isFinite(ln) && Number.isFinite(rn) ? ln + rn : null;
-        }
-      } else {
-        const ln = toNumber(left);
-        const rn = toNumber(right);
-        left = Number.isFinite(ln) && Number.isFinite(rn) ? ln - rn : null;
-      }
-    }
-    return left;
+  private parseAnd(): ExprNode {
+    return this.binary(() => this.parseEquality(), ["&&"]);
   }
 
-  private parseMul(): FormulaVal {
-    let left = this.parseUnary();
-    while (
-      this.peek().kind === "op" &&
-      (this.peek().value === "*" || this.peek().value === "/" || this.peek().value === "%")
-    ) {
-      const op = this.next().value;
-      const right = this.parseUnary();
-      const ln = toNumber(left);
-      const rn = toNumber(right);
-      if (!Number.isFinite(ln) || !Number.isFinite(rn)) {
-        left = null;
-      } else if (op === "*") {
-        left = ln * rn;
-      } else if (op === "/") {
-        left = rn === 0 ? null : ln / rn;
-      } else {
-        left = rn === 0 ? null : ln % rn;
-      }
-    }
-    return left;
+  private parseEquality(): ExprNode {
+    return this.binary(() => this.parseCompare(), ["==", "!="]);
   }
 
-  private parseUnary(): FormulaVal {
-    if (this.peek().kind === "op" && this.peek().value === "-") {
+  private parseCompare(): ExprNode {
+    return this.binary(() => this.parseAdd(), [">", ">=", "<", "<="]);
+  }
+
+  private parseAdd(): ExprNode {
+    return this.binary(() => this.parseMul(), ["+", "-"]);
+  }
+
+  private parseMul(): ExprNode {
+    return this.binary(() => this.parsePow(), ["*", "/", "%"]);
+  }
+
+  private parsePow(): ExprNode {
+    return this.binary(() => this.parseUnary(), ["^"]);
+  }
+
+  private parseUnary(): ExprNode {
+    if (this.isOp("-")) {
       this.next();
-      const n = toNumber(this.parseUnary());
-      return Number.isFinite(n) ? -n : null;
+      return { t: "neg", e: this.parseUnary() };
     }
-    if (this.peek().kind === "op" && this.peek().value === "!") {
+    if (this.isOp("!")) {
       this.next();
-      return !isTruthy(this.parseUnary());
+      return { t: "not", e: this.parseUnary() };
     }
     return this.parsePrimary();
   }
 
-  private parsePrimary(): FormulaVal {
+  private parsePrimary(): ExprNode {
     const t = this.peek();
     if (t.kind === "num") {
       this.next();
-      return Number(t.value);
+      return { t: "lit", v: Number(t.value) };
     }
     if (t.kind === "str") {
       this.next();
-      return t.value;
+      return { t: "lit", v: t.value };
     }
     if (t.kind === "lparen") {
       this.next();
-      const val = this.parseOr();
+      const e = this.parseOr();
       if (this.peek().kind === "rparen") this.next();
-      return val;
+      return e;
     }
     if (t.kind === "id") {
       this.next();
       if (this.peek().kind === "lparen") {
         this.next();
-        const args: FormulaVal[] = [];
+        const args: ExprNode[] = [];
         if (this.peek().kind !== "rparen") {
           args.push(this.parseOr());
           while (this.peek().kind === "comma") {
@@ -492,21 +409,331 @@ class FormulaParser {
           }
         }
         if (this.peek().kind === "rparen") this.next();
-        return callBuiltin(t.value, args, { resolveVar: this.resolveVar, node: this.node });
+        if (!FUNCTIONS.has(t.value.toLowerCase())) throw new Error(`Unknown function "${t.value}"`);
+        return { t: "call", name: t.value.toLowerCase(), args };
       }
-      if (t.value === "true") return true;
-      if (t.value === "false") return false;
-      if (t.value === "null") return null;
-      return this.resolveVar(t.value);
+      if (t.value === "true") return { t: "lit", v: true };
+      if (t.value === "false") return { t: "lit", v: false };
+      if (t.value === "null") return { t: "lit", v: null };
+      return { t: "var", name: t.value };
     }
     throw new Error(`Unexpected token "${t.value || "end"}"`);
   }
 }
 
-function formatNumber(n: number): string {
-  if (!Number.isFinite(n)) return "";
-  if (Number.isInteger(n)) return String(n);
-  return String(Math.round(n * 100) / 100);
+/* ---------------- Evaluation ---------------- */
+
+function evalNode(e: ExprNode, env: ExprEnv): FormulaVal {
+  switch (e.t) {
+    case "lit":
+      return e.v;
+    case "var":
+      return env.resolveVar(e.name) ?? null;
+    case "not":
+      return !isTruthy(evalNode(e.e, env));
+    case "neg": {
+      const v = evalNode(e.e, env);
+      const n = toNumber(v);
+      return isBlank(v) || !Number.isFinite(n) ? null : -n;
+    }
+    case "bin": {
+      const l = evalNode(e.l, env);
+      if (e.op === "||") return isTruthy(l) ? l : evalNode(e.r, env);
+      if (e.op === "&&") return isTruthy(l) ? evalNode(e.r, env) : l;
+      const r = evalNode(e.r, env);
+      if (e.op === "==") return valuesEqual(l, r);
+      if (e.op === "!=") return !valuesEqual(l, r);
+      if (e.op === "+") return addValues(l, r);
+      if (e.op === "-" || e.op === "*" || e.op === "/" || e.op === "%" || e.op === "^") return arith(e.op, l, r);
+      return compareValues(e.op, l, r);
+    }
+    case "call":
+      if (e.name === "if") {
+        const cond = e.args[0] ? evalNode(e.args[0], env) : null;
+        const branch = isTruthy(cond) ? e.args[1] : e.args[2];
+        return branch ? evalNode(branch, env) : null;
+      }
+      return callFunction(
+        e.name,
+        e.args.map((a) => evalNode(a, env)),
+        env,
+      );
+  }
+}
+
+/** Rows an aggregate runs over: the named source, or the only one when no name is given. */
+function aggregateRows(fn: string, env: ExprEnv, name?: FormulaVal): TrackrNode[] {
+  const src = env.sources;
+  if (!src) throw new Error(`${fn}() over a source only works in reports`);
+  if (name === undefined) {
+    if (src.names.length === 1) return src.rows(src.names[0]) ?? [];
+    if (src.names.length === 0) throw new Error(`${fn}(): this report has no data source`);
+    throw new Error(`${fn}() needs a source name (${src.names.map((n) => JSON.stringify(n)).join(", ")})`);
+  }
+  const rows = src.rows(String(name ?? ""));
+  if (!rows) throw new Error(`Unknown source "${String(name ?? "")}"`);
+  return rows;
+}
+
+function rowValues(env: ExprEnv, rows: TrackrNode[], rowExpr: string): FormulaVal[] {
+  const compiled = compileExprOrThrow(rowExpr);
+  return rows.map((r) => evalNode(compiled, env.sources!.rowEnv(r)));
+}
+
+function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal {
+  const a0 = args[0] ?? null;
+  if (fn === "prop" || fn === "field") return env.resolveVar(isBlank(a0) ? "" : String(a0)) ?? null;
+  if (fn === "today") return todayIso();
+  if (fn === "days_until") return daysUntilVal(a0);
+  if (fn === "days_since") {
+    const d = daysUntilVal(a0);
+    return d === null ? null : -d;
+  }
+  if (fn === "is_today") return daysUntilVal(a0) === 0;
+  if (fn === "is_overdue") {
+    const d = daysUntilVal(a0);
+    return d !== null && d < 0;
+  }
+  if (fn === "this_week") {
+    const d = daysUntilVal(a0);
+    return d !== null && d >= 0 && d <= 7;
+  }
+  if (fn === "contains" || fn === "includes") {
+    const needle = String(args[1] ?? "").toLowerCase();
+    return needle === "" ? true : String(a0 ?? "").toLowerCase().includes(needle);
+  }
+  if (fn === "starts_with" || fn === "startswith") {
+    return String(a0 ?? "").toLowerCase().startsWith(String(args[1] ?? "").toLowerCase());
+  }
+  if (fn === "ends_with" || fn === "endswith") {
+    return String(a0 ?? "").toLowerCase().endsWith(String(args[1] ?? "").toLowerCase());
+  }
+  if (fn === "matches" || fn === "regex") {
+    const pat = String(args[1] ?? "");
+    if (!pat) return true;
+    try {
+      return new RegExp(pat, "i").test(String(a0 ?? ""));
+    } catch {
+      return false;
+    }
+  }
+  if (fn === "in") {
+    if (args.length < 2) return false;
+    const target = String(a0 ?? "").trim().toLowerCase();
+    return args.slice(1).some((x) => String(x ?? "").trim().toLowerCase() === target);
+  }
+  if (fn === "has_tag") {
+    const tag = String(a0 ?? "").replace(/^#/, "").trim().toLowerCase();
+    if (!tag || !env.node) return false;
+    const bodyLow = (env.node.body_md ?? "").toLowerCase();
+    if (new RegExp(`#${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_-])`, "i").test(bodyLow)) {
+      return true;
+    }
+    for (const [k, v] of Object.entries(env.node.props ?? {})) {
+      if (k.toLowerCase() === "tags" || k.toLowerCase() === "tag") {
+        const parts = String(v ?? "")
+          .toLowerCase()
+          .split(/[,\s]+/)
+          .map((s) => s.replace(/^#/, "").trim());
+        if (parts.includes(tag)) return true;
+      }
+    }
+    return false;
+  }
+  if (fn === "has_model") {
+    const m = String(a0 ?? "").trim().toLowerCase();
+    if (!m || !env.node) return false;
+    return env.node.models.some((x) => x.toLowerCase() === m);
+  }
+  if (fn === "round") {
+    const n = toNumber(a0);
+    if (!Number.isFinite(n)) return null;
+    const factor = 10 ** clampDigits(args[1], 0);
+    return Math.round(n * factor) / factor;
+  }
+  if (fn === "abs") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? Math.abs(n) : null;
+  }
+  if (fn === "sqrt") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) && n >= 0 ? Math.sqrt(n) : null;
+  }
+  if (fn === "concat") return args.map(textOf).join("");
+  if (fn === "upper") return textOf(a0).toUpperCase();
+  if (fn === "lower") return textOf(a0).toLowerCase();
+  if (fn === "trim") return textOf(a0).trim();
+  if (fn === "len") return isBlank(a0) ? 0 : String(a0).length;
+  if (fn === "empty") return isBlank(a0);
+  if (fn === "filled") return !isBlank(a0);
+  if (fn === "num" || fn === "number") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (fn === "currency") return formatCurrency(toNumber(a0), env.currencySymbol || "$");
+  if (fn === "fixed") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? n.toFixed(clampDigits(args[1], 2)) : "0";
+  }
+  if (fn === "percent") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? `${Math.round(n * 100) / 100}%` : "0%";
+  }
+
+  // min/max of values, or over a source when the first argument names one
+  // (min("work", "Hours") or min("Hours") with a single source).
+  if (fn === "min" || fn === "max") {
+    const overSource =
+      env.sources !== undefined && typeof a0 === "string" && a0.trim() !== "" && !Number.isFinite(toNumber(a0));
+    let nums: number[];
+    if (overSource) {
+      const hasName = args.length >= 2;
+      const rows = aggregateRows(fn, env, hasName ? a0 : undefined);
+      const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
+      nums = rowExpr ? rowValues(env, rows, rowExpr).filter((v) => !isBlank(v)).map(toNumber) : [];
+    } else {
+      nums = args.filter((v) => !isBlank(v)).map(toNumber);
+    }
+    nums = nums.filter((x) => Number.isFinite(x));
+    if (nums.length === 0) return overSource ? 0 : null;
+    return fn === "min" ? Math.min(...nums) : Math.max(...nums);
+  }
+  if (fn === "sum" || fn === "avg") {
+    const hasName = args.length >= 2;
+    const rows = aggregateRows(fn, env, hasName ? a0 : undefined);
+    const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
+    if (!rowExpr) return 0;
+    const nums = rowValues(env, rows, rowExpr)
+      .filter((v) => !isBlank(v))
+      .map(toNumber)
+      .filter((x) => Number.isFinite(x));
+    if (nums.length === 0) return 0;
+    const total = nums.reduce((s, x) => s + x, 0);
+    return fn === "sum" ? total : total / nums.length;
+  }
+  if (fn === "count") {
+    const rows = aggregateRows(fn, env, args.length >= 1 ? a0 : undefined);
+    const cond = String(args[1] ?? "").trim();
+    if (!cond) return rows.length;
+    return rowValues(env, rows, cond).filter(isTruthy).length;
+  }
+  if (fn === "first" || fn === "last") {
+    const hasName = args.length >= 2;
+    const rows = aggregateRows(fn, env, hasName ? a0 : undefined);
+    const fld = String((hasName ? args[1] : a0) ?? "").trim();
+    const target = fn === "first" ? rows[0] : rows[rows.length - 1];
+    if (!target) return "";
+    return env.sources!.rowEnv(target).resolveVar(fld) ?? "";
+  }
+  throw new Error(`Unknown function "${fn}"`);
+}
+
+/* ---------------- Public entry points ---------------- */
+
+export interface CompiledExpr {
+  run: (env: ExprEnv) => FormulaVal;
+}
+
+const compileCache = new Map<string, ExprNode>();
+
+function compileExprOrThrow(src: string): ExprNode {
+  const key = src.trim();
+  const hit = compileCache.get(key);
+  if (hit) return hit;
+  const tree = new ExprParser(tokenize(key)).parse();
+  if (compileCache.size > 500) compileCache.clear();
+  compileCache.set(key, tree);
+  return tree;
+}
+
+/** Parses an expression once; syntax errors and unknown functions are reported here. */
+export function compileExpr(src: string): { ok: true; expr: CompiledExpr } | { ok: false; error: string } {
+  try {
+    const tree = compileExprOrThrow(src);
+    return { ok: true, expr: { run: (env) => evalNode(tree, env) } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Evaluates an expression; a blank expression is "". */
+export function evaluateExpr(
+  src: string,
+  env: ExprEnv,
+): { ok: true; value: FormulaVal } | { ok: false; error: string } {
+  if (!src.trim()) return { ok: true, value: "" };
+  try {
+    return { ok: true, value: evalNode(compileExprOrThrow(src), env) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Replaces each {{expression}} in text with its value (numbers to 2 decimals). */
+export function interpolateExpressions(text: string, env: ExprEnv): string {
+  if (!text || !text.includes("{{")) return text;
+  return text.replace(/\{\{([^}]+)\}\}/g, (_, inner: string) => {
+    const res = evaluateExpr(inner.trim(), env);
+    if (!res.ok) return `[ERR: ${res.error}]`;
+    return textOf(res.value);
+  });
+}
+
+/**
+ * Reads a field of an item the way expressions see it: built-in fields, then a
+ * formula/rollup field of one of its models, then props (exact name, then
+ * case-insensitive with _ for spaces).
+ */
+export function readNodeField(
+  node: TrackrNode,
+  name: string,
+  ctx?: { allNodes?: TrackrNode[]; formsByModel?: Record<string, ModelForm> },
+): FormulaVal {
+  const low = name.toLowerCase();
+  if (low === "title") return node.title;
+  if (low === "body" || low === "body_md" || low === "notes") return node.body_md;
+  if (low === "kind") return node.kind;
+  if (low === "id") return node.id;
+  if (low === "updated_at") return node.updated_at;
+  if (low === "models") return node.models.join(", ");
+  if (low === "container") {
+    if (node.parent_id === null || !ctx?.allNodes) return "Root";
+    return ctx.allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
+  }
+  if (ctx?.formsByModel) {
+    const computed = computedFieldValue(node, name, ctx.allNodes ?? [], ctx.formsByModel);
+    if (computed !== undefined) return computed;
+  }
+  if (Object.prototype.hasOwnProperty.call(node.props, name)) {
+    const v = node.props[name];
+    return v === undefined ? null : v;
+  }
+  const normalized = low.replace(/_/g, " ");
+  for (const [k, v] of Object.entries(node.props)) {
+    const kl = k.toLowerCase();
+    if (kl === low || kl === normalized) return v === undefined ? null : v;
+  }
+  return null;
+}
+
+/** The value of a formula/rollup field named `name` on one of the item's models; undefined when none. */
+export function computedFieldValue(
+  node: TrackrNode,
+  name: string,
+  allNodes: TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+): FormulaVal | undefined {
+  for (const m of node.models) {
+    const field = formsByModel[m]?.fields.find((f) => f.name === name);
+    if (!field || !isComputedField(field)) continue;
+    const res = evaluateComputedField(node, field, allNodes, formsByModel);
+    if (!res || res.error || res.display === "") return null;
+    // Keep full precision for plain numbers; "50%" and "true" stay as shown.
+    return res.numeric !== undefined && res.percent === undefined && res.display === formatNumber(res.numeric)
+      ? res.numeric
+      : res.display;
+  }
+  return undefined;
 }
 
 export function evaluateFormula(
@@ -518,10 +745,9 @@ export function evaluateFormula(
   if (!trimmed) return { display: "", kind: "formula" };
 
   try {
-    const tokens = tokenize(trimmed);
-    const parser = new FormulaParser(
-      tokens,
-      (name) => {
+    const result = evalNode(compileExprOrThrow(trimmed), {
+      node,
+      resolveVar: (name) => {
         if (name === "title") return node.title;
         if (name === "kind") return node.kind;
         if (name === "id") return node.id;
@@ -533,9 +759,7 @@ export function evaluateFormula(
         if (raw === undefined) return null;
         return raw;
       },
-      node,
-    );
-    const result = parser.parse();
+    });
     if (result === null || result === undefined) {
       return { display: "", kind: "formula" };
     }
@@ -545,10 +769,10 @@ export function evaluateFormula(
     if (typeof result === "boolean") {
       return { display: result ? "true" : "false", numeric: result ? 1 : 0, kind: "formula" };
     }
-    const asNum = Number(result);
+    const asNum = toNumber(result);
     return {
       display: result,
-      numeric: result.trim() !== "" && Number.isFinite(asNum) ? asNum : undefined,
+      numeric: Number.isFinite(asNum) ? asNum : undefined,
       kind: "formula",
     };
   } catch (e) {
@@ -666,6 +890,8 @@ export function evaluateComputedField(
 
 interface FilterScriptContext {
   allNodes?: TrackrNode[];
+  /** Lets scripts read formula/rollup fields of the items' models. */
+  formsByModel?: Record<string, ModelForm>;
   resolveField?: (node: TrackrNode, name: string) => FormulaVal;
 }
 
@@ -703,39 +929,18 @@ function stripScriptComments(raw: string): string {
   return out;
 }
 
+const BUILTIN_FIELDS = new Set(["title", "body", "body_md", "notes", "kind", "id", "updated_at", "models", "container"]);
+
 function resolveFilterVar(
   node: TrackrNode,
   name: string,
   ctx?: FilterScriptContext,
 ): FormulaVal {
-  const low = name.toLowerCase();
-  if (low === "title") return node.title;
-  if (low === "body" || low === "body_md" || low === "notes") return node.body_md;
-  if (low === "kind") return node.kind;
-  if (low === "id") return node.id;
-  if (low === "updated_at") return node.updated_at;
-  if (low === "models") return node.models.join(", ");
-  if (low === "container") {
-    if (node.parent_id === null || !ctx?.allNodes) return "Root";
-    return ctx.allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
-  }
-  if (ctx?.resolveField) {
+  if (ctx?.resolveField && !BUILTIN_FIELDS.has(name.toLowerCase())) {
     const custom = ctx.resolveField(node, name);
     if (custom !== null && custom !== undefined) return custom;
   }
-  if (Object.prototype.hasOwnProperty.call(node.props, name)) {
-    const v = node.props[name];
-    return v === undefined ? null : v;
-  }
-  // Case-insensitive + underscore-to-space property lookup (e.g. due_date -> "Due Date")
-  const normalized = low.replace(/_/g, " ");
-  for (const [k, v] of Object.entries(node.props)) {
-    const kl = k.toLowerCase();
-    if (kl === low || kl === normalized) {
-      return v === undefined ? null : v;
-    }
-  }
-  return null;
+  return readNodeField(node, name, ctx);
 }
 
 export function compileFilterScript(rawScript: string): CompiledFilterScript {
@@ -743,32 +948,24 @@ export function compileFilterScript(rawScript: string): CompiledFilterScript {
   if (!cleaned) {
     return { ok: true, empty: true, test: () => true };
   }
+  const compiled = compileExpr(cleaned);
+  if (!compiled.ok) return { ok: false, error: compiled.error };
+  // Dry-run once with blank fields so errors such as a report-only sum() show up now.
   try {
-    const tokens = tokenize(cleaned);
-    // Dry-run parse once to surface syntax errors & unknown functions immediately
-    const dryParser = new FormulaParser(tokens, () => null);
-    dryParser.parse();
-    return {
-      ok: true,
-      test: (node, ctx) => {
-        try {
-          const parser = new FormulaParser(
-            tokens,
-            (name) => resolveFilterVar(node, name, ctx),
-            node,
-          );
-          return isTruthy(parser.parse());
-        } catch {
-          return false;
-        }
-      },
-    };
+    compiled.expr.run({ resolveVar: () => null });
   } catch (e) {
-    return {
-      ok: false,
-      error: e instanceof Error ? e.message : String(e),
-    };
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
+  return {
+    ok: true,
+    test: (node, ctx) => {
+      try {
+        return isTruthy(compiled.expr.run({ node, resolveVar: (name) => resolveFilterVar(node, name, ctx) }));
+      } catch {
+        return false;
+      }
+    },
+  };
 }
 
 function formatFilterFieldRef(field: string): string {

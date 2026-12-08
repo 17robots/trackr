@@ -2952,6 +2952,192 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("51. [C] Studio fields keep focus while typing; Escape blurs, closing asks before dropping edits", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "C51 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "C51 Item", kind: "item", parent_id: hub.id, props: { Hours: 3 } });
+      await openPage(hub.id);
+      const opened = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        await waitFor('.csettings-tab');
+        Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
+        await waitFor('.reports-starters');
+        Array.from(document.querySelectorAll('.reports-starters .preset-pill')).find(b => b.textContent.includes('Summary')).click();
+        const studio = await waitFor('.studio-modal');
+        if (!studio) return 'no studio';
+        const input = await waitFor('.studio-modal .studio-col-row input');
+        if (!input) return 'no column input';
+        input.focus();
+        input.select();
+        return 'ok';
+      })()`);
+      assert(opened === "ok", `Opening the Studio failed: ${opened}`);
+      for (const ch of "Hours spent") {
+        await cdp.send("Input.insertText", { text: ch });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const typed = await cdp.eval(`(async () => {
+        await new Promise(r => setTimeout(r, 300));
+        const a = document.activeElement;
+        return { focused: Boolean(a && a.matches('.studio-col-row input')), value: a ? a.value : null };
+      })()`);
+      assert(typed.focused && typed.value === "Hours spent", `Typing should keep focus and every character: ${JSON.stringify(typed)}`);
+
+      const escape = async () => {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await new Promise((r) => setTimeout(r, 250));
+        return cdp.eval(`({
+          open: Boolean(document.querySelector('.studio-modal')),
+          confirm: Boolean(document.querySelector('.studio-confirm-close')),
+          inField: Boolean(document.activeElement && document.activeElement.matches('.studio-modal input, .studio-modal textarea')),
+        })`);
+      };
+      const first = await escape();
+      assert(first.open && !first.confirm && !first.inField, `Escape in a field should only blur it: ${JSON.stringify(first)}`);
+      const second = await escape();
+      assert(second.open && second.confirm, `Escape with unsaved edits should ask first: ${JSON.stringify(second)}`);
+      const third = await escape();
+      assert(third.open && !third.confirm, `Escape on the question should keep editing: ${JSON.stringify(third)}`);
+
+      const rest = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const studio = document.querySelector('.studio-modal');
+        const backdrop = studio.parentElement;
+        // A text selection dragged out of the dialog ends on the backdrop: that must not close it.
+        studio.querySelector('input').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        backdrop.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await sleep(200);
+        const afterDrag = Boolean(document.querySelector('.studio-modal'));
+        // The preview is sandboxed and Escape inside it stays inside.
+        const frame = studio.querySelector('iframe.studio-iframe');
+        const sandbox = frame ? frame.getAttribute('sandbox') : null;
+        let bridged = false;
+        if (frame && frame.contentDocument) {
+          const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+          frame.contentDocument.body.dispatchEvent(ev);
+          bridged = ev.defaultPrevented;
+        }
+        await sleep(200);
+        const afterFrameEscape = Boolean(document.querySelector('.studio-modal')) && !document.querySelector('.studio-confirm-close');
+        // A broken script filter shows its error in the Data tab.
+        Array.from(studio.querySelectorAll('button')).find(b => b.textContent.trim().startsWith('Data (')).click();
+        await sleep(200);
+        const script = Array.from(studio.querySelectorAll('.studio-block-editor label')).find(l => l.textContent.includes('Script Filter'))?.querySelector('input');
+        if (!script) return { step: 'script input' };
+        script.focus();
+        return { step: 'ok', afterDrag, sandbox, bridged, afterFrameEscape };
+      })()`);
+      assert(rest.step === "ok", `Studio flow failed: ${JSON.stringify(rest)}`);
+      assert(rest.afterDrag, "A drag that ends on the backdrop should not close the Studio");
+      assert(rest.sandbox === "allow-same-origin", `Preview iframe should be sandboxed: ${rest.sandbox}`);
+      assert(rest.bridged && rest.afterFrameEscape, `Escape in the preview should stay in the Studio: ${JSON.stringify(rest)}`);
+      await cdp.send("Input.insertText", { text: "Hours >" });
+      const closed = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        await sleep(300);
+        const err = document.querySelector('.studio-source-error')?.textContent ?? '';
+        const rows = document.querySelector('.studio-modal .tool-badge')?.textContent ?? '';
+        Array.from(document.querySelectorAll('.studio-modal button')).find(b => b.title === 'Close').click();
+        await sleep(200);
+        const asked = Boolean(document.querySelector('.studio-confirm-close'));
+        Array.from(document.querySelectorAll('.studio-confirm-close button')).find(b => b.textContent.includes('Discard')).click();
+        for (let i = 0; i < 20 && document.querySelector('.studio-modal'); i++) await sleep(100);
+        return { err, rows, asked, gone: !document.querySelector('.studio-modal') };
+      })()`);
+      assert(closed.err.includes("Filter script") && closed.rows.startsWith("0 "), `A broken filter should show its error and match nothing: ${JSON.stringify(closed)}`);
+      assert(closed.asked && closed.gone, `Close should ask, then discard: ${JSON.stringify(closed)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("52. [C] Markdown import keeps note bodies; collection CSV export is named after the collection, with a BOM", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "C52 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "C52 Tasks"\nscope = "local"\ncollection_tag = "c52_tasks"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      });
+      await post(`${wsPath}/nodes`, { title: "C52 Existing", kind: "item", parent_id: hub.id, props: { _collection: "c52_tasks", Zip: "02134" } });
+      await openPage(hub.id);
+      const note = '---\ntitle: "C52 Imported"\n"Est. hours": 4\nstatus: Open\n---\n\nThe imported body.\n';
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const openMenu = async () => {
+          for (let i = 0; i < 40 && !document.querySelector('.base-view-trigger'); i++) await sleep(100);
+          document.querySelector('.base-view-trigger')?.click();
+          await sleep(150);
+        };
+        const realInputClick = HTMLInputElement.prototype.click;
+        HTMLInputElement.prototype.click = function () {
+          if (this.type !== 'file') return realInputClick.call(this);
+          const dt = new DataTransfer();
+          dt.items.add(new File([${JSON.stringify(note)}], 'c52.md', { type: 'text/markdown' }));
+          this.files = dt.files;
+          this.onchange?.(new Event('change'));
+        };
+        const files = [];
+        const names = [];
+        const realCreate = URL.createObjectURL;
+        URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
+        const realClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+        try {
+          await openMenu();
+          const imp = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === '↑ .md');
+          if (!imp) return { step: 'import button' };
+          imp.click();
+          for (let i = 0; i < 40 && !document.body.textContent.includes('C52 Imported'); i++) await sleep(100);
+          await openMenu();
+          const csv = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === '↓ CSV');
+          if (!csv) return { step: 'csv button' };
+          csv.click();
+          await sleep(200);
+          const bytes = files.length ? new Uint8Array(await files[0].arrayBuffer()) : new Uint8Array();
+          return { step: 'done', names, head: Array.from(bytes.slice(0, 3)), text: files.length ? await files[0].text() : '' };
+        } finally {
+          HTMLInputElement.prototype.click = realInputClick;
+          URL.createObjectURL = realCreate;
+          HTMLAnchorElement.prototype.click = realClick;
+        }
+      })()`);
+      assert(res.step === "done", `Import/export flow failed: ${JSON.stringify(res)}`);
+      const nodes = ((await api("GET", `${wsPath}/nodes`)) as any).nodes as any[];
+      const imported = nodes.find((n) => n.title === "C52 Imported");
+      assert(imported, "The imported note should be an item");
+      assert(String(imported.body_md).includes("The imported body."), `The import should keep the body: ${JSON.stringify(imported.body_md)}`);
+      assert(imported.props["Est. hours"] === 4 && imported.props.status === "Open", `The import should keep quoted keys: ${JSON.stringify(imported.props)}`);
+      assert(res.names[0] === "c52-tasks.csv", `CSV should be named after the collection: ${JSON.stringify(res.names)}`);
+      assert(JSON.stringify(res.head) === "[239,187,191]", `CSV should start with a UTF-8 BOM: ${JSON.stringify(res.head)}`);
+      assert(res.text.includes("02134"), `CSV should keep the zip code text: ${res.text}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Loads the app with one tab per page id (the first one active).
+    const openTabs = async (nodeIds: number[]) => {
+      await resetBrowserState();
+      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', JSON.stringify({
+        url: ${JSON.stringify(baseUrl)},
+        workspaceId: ${fixture.wsId},
+        tabs: ${JSON.stringify(nodeIds)}.map((id, i) => ({ id: 'e2e-tab-' + i, containerId: ${fixture.spaceId}, containerTab: 'layout', expandedBlockId: null, openNodeId: id, browseBaseModel: '', graphFocusNodeId: null })),
+        activeTabId: 'e2e-tab-0',
+        splitTabId: null,
+        splitRatio: 50,
+      }))`);
+      await cdp.navigate(`${baseUrl}/`);
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 60 && document.querySelectorAll('.ws-tab').length < ${nodeIds.length}; i++) await sleep(100);
+        for (let i = 0; i < 60 && !document.querySelector('.page-title-input'); i++) await sleep(100);
+        await sleep(400);
+      })()`);
+    };
+    const pageTitle = () => cdp.eval<string | null>(`document.querySelector('.page-title-input')?.value ?? null`);
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

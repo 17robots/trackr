@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type ModelForm, type TrackrNode } from "./api";
 import {
   OUTPUT_KIND_META,
@@ -11,6 +11,7 @@ import {
   discoverSourceFields,
   distinctValuesForSourceField,
   evaluateStudioSpec,
+  firstUnusedName,
   makeStudioId,
   REPORT_FORMATS,
   resolveDefaultRuntimeParams,
@@ -61,8 +62,13 @@ function attachPreviewIframeKeyBridge(iframe: HTMLIFrameElement) {
     const win = iframe.contentWindow;
     if (!win) return;
     win.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key === "Escape" || e.ctrlKey || e.metaKey || e.altKey) {
-        if (e.key === "Escape") iframe.blur();
+      // Escape only leaves the preview; it never closes the window around it.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        iframe.blur();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         const forwarded = new KeyboardEvent("keydown", {
           key: e.key,
           code: e.code,
@@ -80,6 +86,28 @@ function attachPreviewIframeKeyBridge(iframe: HTMLIFrameElement) {
   } catch {
     // ignore cross-origin restrictions if any
   }
+}
+
+/**
+ * Backdrop handlers that close only on a click that both starts and ends on the
+ * backdrop, so a text selection dragged out of the dialog does not close it.
+ */
+function backdropCloser(close: () => void) {
+  let downOnBackdrop = false;
+  return {
+    onMouseDown: (e: MouseEvent) => {
+      downOnBackdrop = e.target === e.currentTarget;
+    },
+    onClick: (e: MouseEvent) => {
+      const ok = downOnBackdrop && e.target === e.currentTarget;
+      downOnBackdrop = false;
+      if (ok) close();
+    },
+  };
+}
+
+function isEditableElement(el: Element | null): el is HTMLElement {
+  return el instanceof HTMLElement && (el.matches("input, textarea, select") || el.isContentEditable);
 }
 
 function ParameterControlsBar(props: {
@@ -187,10 +215,13 @@ export function OutputStudioModal(props: {
         props.formsByModel,
       );
 
-  const [name, setName] = createSignal(props.initial?.name || starter.name);
-  const [kind, setKind] = createSignal<ContainerOutputKind>(
-    props.initial && REPORT_FORMATS.includes(props.initial.kind) ? props.initial.kind : "pdf",
-  );
+  const initialName = props.initial?.name || starter.name;
+  const initialKind: ContainerOutputKind =
+    props.initial && REPORT_FORMATS.includes(props.initial.kind) ? props.initial.kind : "pdf";
+  // What was last saved (or opened); closing with anything else asks first.
+  const savedSnapshot = JSON.stringify({ name: initialName, kind: initialKind, spec: starter.spec });
+  const [name, setName] = createSignal(initialName);
+  const [kind, setKind] = createSignal<ContainerOutputKind>(initialKind);
   const [spec, setSpec] = createSignal<OutputDocSpec>(starter.spec);
   const [runtimeParams, setRuntimeParams] = createSignal<OutputRuntimeParams>(
     resolveDefaultRuntimeParams(starter.spec),
@@ -201,6 +232,36 @@ export function OutputStudioModal(props: {
   );
   const [saving, setSaving] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
+  const [confirmClose, setConfirmClose] = createSignal(false);
+  let modalEl: HTMLDivElement | undefined;
+
+  const isDirty = () => JSON.stringify({ name: name(), kind: kind(), spec: spec() }) !== savedSnapshot;
+
+  function requestClose() {
+    if (saving()) return;
+    if (isDirty()) setConfirmClose(true);
+    else props.onClose();
+  }
+
+  // Escape in a field only leaves the field; elsewhere it closes (asking first when there are unsaved edits).
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      if (confirmClose()) {
+        setConfirmClose(false);
+        return;
+      }
+      const active = document.activeElement;
+      if (isEditableElement(active) && modalEl?.contains(active)) {
+        active.blur();
+        return;
+      }
+      requestClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const availableCollections = createMemo(() =>
     props.allBlocks
@@ -235,6 +296,7 @@ export function OutputStudioModal(props: {
       props.allNodes,
       props.allBlocks,
       runtimeParams(),
+      props.formsByModel,
     ),
   );
 
@@ -245,6 +307,7 @@ export function OutputStudioModal(props: {
       props.allNodes,
       props.allBlocks,
       runtimeParams(),
+      props.formsByModel,
     ),
   );
 
@@ -395,10 +458,9 @@ export function OutputStudioModal(props: {
 
   function addDataSource() {
     const firstCol = availableCollections()[0];
-    const nextIdx = spec().sources.length + 1;
     const src: OutputDataSource = {
       id: makeStudioId("src"),
-      name: `table${nextIdx}`,
+      name: firstUnusedName("table", spec().sources.map((s) => s.name)),
       collectionBlockId: firstCol?.block.id,
       collectionTag: firstCol?.tag || undefined,
       sortDir: "asc",
@@ -422,12 +484,11 @@ export function OutputStudioModal(props: {
   }
 
   function addParam() {
-    const idx = spec().params.length + 1;
-    const key = `param_${idx}`;
+    const key = firstUnusedName("param_", spec().params.map((p) => p.key));
     const p: OutputParamDef = {
       id: makeStudioId("p"),
       key,
-      label: `Parameter ${idx}`,
+      label: `Parameter ${key.slice("param_".length)}`,
       type: "text",
       defaultValue: "",
     };
@@ -441,11 +502,21 @@ export function OutputStudioModal(props: {
       ...prev,
       params: prev.params.map((p) => (p.id === paramId ? { ...p, ...patch } : p)),
     }));
-    if (oldParam && patch.key && patch.key !== oldParam.key) {
-      const next = { ...runtimeParams() };
-      next[patch.key] = next[oldParam.key] ?? "";
-      delete next[oldParam.key];
-      setRuntimeParams(next);
+    if (oldParam && patch.key !== undefined && patch.key !== oldParam.key) {
+      const oldKey = oldParam.key;
+      const newKey = patch.key;
+      setRuntimeParams((prev) => {
+        const next = { ...prev };
+        next[newKey] = next[oldKey] ?? "";
+        delete next[oldKey];
+        return next;
+      });
+    }
+    // A new default shows in the preview right away.
+    if (oldParam && patch.defaultValue !== undefined) {
+      const key = patch.key ?? oldParam.key;
+      const resolved = resolveDefaultRuntimeParams({ ...spec(), params: [{ ...oldParam, ...patch }] })[key] ?? "";
+      setRuntimeParams((prev) => ({ ...prev, [key]: resolved }));
     }
   }
 
@@ -481,6 +552,7 @@ export function OutputStudioModal(props: {
       props.allNodes,
       props.allBlocks,
       runtimeParams(),
+      props.formsByModel,
     );
     props.onNotify?.(res.detail);
   }
@@ -498,8 +570,23 @@ export function OutputStudioModal(props: {
   const isHtmlPreview = () => kind() === "pdf" || kind() === "html";
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal studio-modal" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(requestClose)}>
+      <div class="modal studio-modal" ref={modalEl} onClick={(e) => e.stopPropagation()}>
+        <Show when={confirmClose()}>
+          <div
+            class="studio-confirm-close row"
+            role="alertdialog"
+            style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--subtle-bg)"
+          >
+            <span style="flex: 1">This report has unsaved changes. Close without saving?</span>
+            <button type="button" class="btn compact" onClick={() => setConfirmClose(false)}>
+              Keep editing
+            </button>
+            <button type="button" class="btn compact danger" onClick={() => props.onClose()}>
+              Discard changes
+            </button>
+          </div>
+        </Show>
         {/* Top Studio Toolbar */}
         <div class="studio-topbar">
           <div class="row" style="gap: 8px; flex: 1; min-width: 0">
@@ -554,7 +641,7 @@ export function OutputStudioModal(props: {
             >
               {saving() ? "Saving…" : "Save report"}
             </button>
-            <button type="button" class="icon-btn" onClick={props.onClose}>
+            <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
               ×
             </button>
           </div>
@@ -618,28 +705,29 @@ export function OutputStudioModal(props: {
                 </div>
 
                 <div class="studio-block-list">
-                  <For each={spec().blocks}>
+                  <For each={spec().blocks} keyed={(b) => b.id}>
                     {(blk, idx) => {
-                      const isOpen = () => expandedBlockId() === blk.id;
-                      const meta = BLOCK_KIND_LABELS[blk.kind];
+                      const isOpen = () => expandedBlockId() === blk().id;
+                      const meta = () => BLOCK_KIND_LABELS[blk().kind];
                       const summaryLabel = () => {
-                        if (blk.kind === "header") return blk.title;
-                        if (blk.kind === "table") return blk.heading || `${blk.columns.length} cols`;
-                        if (blk.kind === "calculations") return `${blk.rows.length} rows · ${blk.layout}`;
-                        if (blk.kind === "equation") return blk.label || blk.math.slice(0, 28);
-                        if (blk.kind === "text") return blk.heading || blk.markdown.slice(0, 28);
-                        if (blk.kind === "meta") return `${blk.leftHeading || "Left"} / ${blk.rightHeading || "Right"}`;
-                        if (blk.kind === "items") return blk.heading || `${blk.layout}${blk.showBody ? " · with body" : ""}`;
-                        return blk.style;
+                        const b = blk();
+                        if (b.kind === "header") return b.title;
+                        if (b.kind === "table") return b.heading || `${b.columns.length} cols`;
+                        if (b.kind === "calculations") return `${b.rows.length} rows · ${b.layout}`;
+                        if (b.kind === "equation") return b.label || b.math.slice(0, 28);
+                        if (b.kind === "text") return b.heading || b.markdown.slice(0, 28);
+                        if (b.kind === "meta") return `${b.leftHeading || "Left"} / ${b.rightHeading || "Right"}`;
+                        if (b.kind === "items") return b.heading || `${b.layout}${b.showBody ? " · with body" : ""}`;
+                        return b.style;
                       };
                       return (
                         <div class={isOpen() ? "studio-block-card open" : "studio-block-card"}>
                           <div
                             class="studio-block-head"
-                            onClick={() => setExpandedBlockId(isOpen() ? "" : blk.id)}
+                            onClick={() => setExpandedBlockId(isOpen() ? "" : blk().id)}
                           >
-                            <span class="ws-tab-icon">{meta.icon}</span>
-                            <strong>{meta.label}</strong>
+                            <span class="ws-tab-icon">{meta().icon}</span>
+                            <strong>{meta().label}</strong>
                             <span class="muted studio-block-summary">{summaryLabel()}</span>
                             <div class="row" style="gap: 2px; margin-left: auto" onClick={(e) => e.stopPropagation()}>
                               <button
@@ -647,7 +735,7 @@ export function OutputStudioModal(props: {
                                 class="icon-btn"
                                 disabled={idx() === 0}
                                 title="Move up"
-                                onClick={() => moveBlock(blk.id, -1)}
+                                onClick={() => moveBlock(blk().id, -1)}
                               >
                                 ↑
                               </button>
@@ -656,7 +744,7 @@ export function OutputStudioModal(props: {
                                 class="icon-btn"
                                 disabled={idx() === spec().blocks.length - 1}
                                 title="Move down"
-                                onClick={() => moveBlock(blk.id, 1)}
+                                onClick={() => moveBlock(blk().id, 1)}
                               >
                                 ↓
                               </button>
@@ -664,7 +752,7 @@ export function OutputStudioModal(props: {
                                 type="button"
                                 class="icon-btn danger-hover"
                                 title="Remove block"
-                                onClick={() => removeBlock(blk.id)}
+                                onClick={() => removeBlock(blk().id)}
                               >
                                 ×
                               </button>
@@ -674,9 +762,9 @@ export function OutputStudioModal(props: {
                           <Show when={isOpen()}>
                             <div class="studio-block-editor">
                               {/* HEADER EDITOR */}
-                              <Show when={blk.kind === "header"}>
+                              <Show when={blk().kind === "header"}>
                                 {(() => {
-                                  const hb = () => blk as Extract<OutputDocBlock, { kind: "header" }>;
+                                  const hb = () => blk() as Extract<OutputDocBlock, { kind: "header" }>;
                                   return (
                                     <>
                                       <div class="studio-grid-2">
@@ -686,7 +774,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={hb().title}
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                                 title: e.currentTarget.value,
                                               }))
@@ -699,7 +787,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={hb().subtitle ?? ""}
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                                 subtitle: e.currentTarget.value,
                                               }))
@@ -714,7 +802,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={hb().rightTitle ?? ""}
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                                 rightTitle: e.currentTarget.value,
                                               }))
@@ -727,7 +815,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={hb().align}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                                 align: e.currentTarget.value as "split" | "left" | "center",
                                               }))
@@ -746,7 +834,7 @@ export function OutputStudioModal(props: {
                                           rows={2}
                                           value={hb().rightLines ?? ""}
                                           onInput={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                               rightLines: e.currentTarget.value,
                                             }))
@@ -758,7 +846,7 @@ export function OutputStudioModal(props: {
                                           type="checkbox"
                                           checked={Boolean(hb().showAccentBar)}
                                           onChange={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "header" }>),
                                               showAccentBar: e.currentTarget.checked,
                                             }))
@@ -772,9 +860,9 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* META GRID EDITOR */}
-                              <Show when={blk.kind === "meta"}>
+                              <Show when={blk().kind === "meta"}>
                                 {(() => {
-                                  const mb = () => blk as Extract<OutputDocBlock, { kind: "meta" }>;
+                                  const mb = () => blk() as Extract<OutputDocBlock, { kind: "meta" }>;
                                   const renderPairCol = (side: "left" | "right") => {
                                     const heading = () =>
                                       side === "left" ? mb().leftHeading ?? "" : mb().rightHeading ?? "";
@@ -784,7 +872,7 @@ export function OutputStudioModal(props: {
                                       nextPairs: { label: string; value: string }[],
                                       nextHeading?: string,
                                     ) =>
-                                      patchBlock(blk.id, (b) => {
+                                      patchBlock(blk().id, (b) => {
                                         const cur = b as Extract<OutputDocBlock, { kind: "meta" }>;
                                         return side === "left"
                                           ? {
@@ -806,17 +894,17 @@ export function OutputStudioModal(props: {
                                           value={heading()}
                                           onInput={(e) => setSide(pairs(), e.currentTarget.value)}
                                         />
-                                        <For each={pairs()}>
+                                        <For each={pairs()} keyed={false}>
                                           {(pair, pi) => (
                                             <div class="row" style="gap: 4px">
                                               <input
                                                 class="input compact"
                                                 style="width: 38%"
                                                 placeholder="Label"
-                                                value={pair.label}
+                                                value={pair().label}
                                                 onInput={(e) => {
                                                   const copy = pairs().map((x, i) =>
-                                                    i === pi() ? { ...x, label: e.currentTarget.value } : x,
+                                                    i === pi ? { ...x, label: e.currentTarget.value } : x,
                                                   );
                                                   setSide(copy);
                                                 }}
@@ -825,10 +913,10 @@ export function OutputStudioModal(props: {
                                                 class="input compact"
                                                 style="flex: 1"
                                                 placeholder="Value or {{expr}}"
-                                                value={pair.value}
+                                                value={pair().value}
                                                 onInput={(e) => {
                                                   const copy = pairs().map((x, i) =>
-                                                    i === pi() ? { ...x, value: e.currentTarget.value } : x,
+                                                    i === pi ? { ...x, value: e.currentTarget.value } : x,
                                                   );
                                                   setSide(copy);
                                                 }}
@@ -837,7 +925,7 @@ export function OutputStudioModal(props: {
                                                 type="button"
                                                 class="icon-btn danger-hover"
                                                 onClick={() =>
-                                                  setSide(pairs().filter((_, i) => i !== pi()))
+                                                  setSide(pairs().filter((_, i) => i !== pi))
                                                 }
                                               >
                                                 ×
@@ -866,9 +954,9 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* DYNAMIC TABLE EDITOR */}
-                              <Show when={blk.kind === "table"}>
+                              <Show when={blk().kind === "table"}>
                                 {(() => {
-                                  const tb = () => blk as Extract<OutputDocBlock, { kind: "table" }>;
+                                  const tb = () => blk() as Extract<OutputDocBlock, { kind: "table" }>;
                                   const boundSrc = () =>
                                     spec().sources.find((s) => s.id === tb().sourceId) ?? spec().sources[0];
                                   const srcFields = () =>
@@ -882,7 +970,7 @@ export function OutputStudioModal(props: {
                                         )
                                       : ["title"];
                                   const patchCol = (colId: string, patch: Partial<OutputTableColumn>) =>
-                                    patchBlock(blk.id, (b) => {
+                                    patchBlock(blk().id, (b) => {
                                       const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
                                       return {
                                         ...cur,
@@ -901,7 +989,7 @@ export function OutputStudioModal(props: {
                                             value={tb().heading ?? ""}
                                             placeholder="Optional heading"
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "table" }>),
                                                 heading: e.currentTarget.value,
                                               }))
@@ -914,7 +1002,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={tb().sourceId}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "table" }>),
                                                 sourceId: e.currentTarget.value,
                                               }))
@@ -937,7 +1025,7 @@ export function OutputStudioModal(props: {
                                             type="checkbox"
                                             checked={Boolean(tb().striped)}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "table" }>),
                                                 striped: e.currentTarget.checked,
                                               }))
@@ -950,7 +1038,7 @@ export function OutputStudioModal(props: {
                                             type="checkbox"
                                             checked={Boolean(tb().bordered)}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "table" }>),
                                                 bordered: e.currentTarget.checked,
                                               }))
@@ -963,7 +1051,7 @@ export function OutputStudioModal(props: {
                                             type="checkbox"
                                             checked={Boolean(tb().compact)}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "table" }>),
                                                 compact: e.currentTarget.checked,
                                               }))
@@ -982,7 +1070,7 @@ export function OutputStudioModal(props: {
                                               class="link-btn"
                                               style="font-size: 11px"
                                               onClick={() =>
-                                                patchBlock(blk.id, (b) => {
+                                                patchBlock(blk().id, (b) => {
                                                   const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
                                                   return {
                                                     ...cur,
@@ -1009,7 +1097,7 @@ export function OutputStudioModal(props: {
                                               class="link-btn"
                                               style="font-size: 11px"
                                               onClick={() =>
-                                                patchBlock(blk.id, (b) => {
+                                                patchBlock(blk().id, (b) => {
                                                   const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
                                                   return {
                                                     ...cur,
@@ -1034,23 +1122,23 @@ export function OutputStudioModal(props: {
                                           </div>
                                         </div>
 
-                                        <For each={tb().columns}>
+                                        <For each={tb().columns} keyed={(c) => c.id}>
                                           {(col) => (
                                             <div class="studio-col-row">
                                               <div class="row" style="gap: 4px">
                                                 <input
                                                   class="input compact"
                                                   style="width: 34%"
-                                                  value={col.label}
+                                                  value={col().label}
                                                   placeholder="Header"
-                                                  onInput={(e) => patchCol(col.id, { label: e.currentTarget.value })}
+                                                  onInput={(e) => patchCol(col().id, { label: e.currentTarget.value })}
                                                 />
                                                 <select
                                                   class="input compact"
                                                   style="width: 78px"
-                                                  value={col.mode}
+                                                  value={col().mode}
                                                   onChange={(e) =>
-                                                    patchCol(col.id, {
+                                                    patchCol(col().id, {
                                                       mode: e.currentTarget.value as "field" | "formula",
                                                     })
                                                   }
@@ -1059,14 +1147,14 @@ export function OutputStudioModal(props: {
                                                   <option value="formula">ƒ Expr</option>
                                                 </select>
                                                 <Show
-                                                  when={col.mode === "formula"}
+                                                  when={col().mode === "formula"}
                                                   fallback={
                                                     <select
                                                       class="input compact"
                                                       style="flex: 1; min-width: 0"
-                                                      value={col.field ?? "title"}
+                                                      value={col().field ?? "title"}
                                                       onChange={(e) =>
-                                                        patchCol(col.id, { field: e.currentTarget.value })
+                                                        patchCol(col().id, { field: e.currentTarget.value })
                                                       }
                                                     >
                                                       <For each={srcFields()}>
@@ -1078,10 +1166,10 @@ export function OutputStudioModal(props: {
                                                   <input
                                                     class="input compact mono-input"
                                                     style="flex: 1; min-width: 0"
-                                                    value={col.formula ?? ""}
+                                                    value={col().formula ?? ""}
                                                     placeholder="e.g. Hours * Rate"
                                                     onInput={(e) =>
-                                                      patchCol(col.id, { formula: e.currentTarget.value })
+                                                      patchCol(col().id, { formula: e.currentTarget.value })
                                                     }
                                                   />
                                                 </Show>
@@ -1089,11 +1177,11 @@ export function OutputStudioModal(props: {
                                                   type="button"
                                                   class="icon-btn danger-hover"
                                                   onClick={() =>
-                                                    patchBlock(blk.id, (b) => {
+                                                    patchBlock(blk().id, (b) => {
                                                       const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
                                                       return {
                                                         ...cur,
-                                                        columns: cur.columns.filter((x) => x.id !== col.id),
+                                                        columns: cur.columns.filter((x) => x.id !== col().id),
                                                       };
                                                     })
                                                   }
@@ -1106,9 +1194,9 @@ export function OutputStudioModal(props: {
                                                   class="input compact"
                                                   style="flex: 1"
                                                   title="Value format"
-                                                  value={col.format}
+                                                  value={col().format}
                                                   onChange={(e) =>
-                                                    patchCol(col.id, {
+                                                    patchCol(col().id, {
                                                       format: e.currentTarget.value as OutputValueFormat,
                                                     })
                                                   }
@@ -1123,9 +1211,9 @@ export function OutputStudioModal(props: {
                                                   class="input compact"
                                                   style="width: 72px"
                                                   title="Alignment"
-                                                  value={col.align}
+                                                  value={col().align}
                                                   onChange={(e) =>
-                                                    patchCol(col.id, {
+                                                    patchCol(col().id, {
                                                       align: e.currentTarget.value as "left" | "center" | "right",
                                                     })
                                                   }
@@ -1138,9 +1226,9 @@ export function OutputStudioModal(props: {
                                                   class="input compact"
                                                   style="flex: 1"
                                                   title="Footer summary"
-                                                  value={col.summary}
+                                                  value={col().summary}
                                                   onChange={(e) =>
-                                                    patchCol(col.id, {
+                                                    patchCol(col().id, {
                                                       summary: e.currentTarget.value as OutputTableAgg,
                                                     })
                                                   }
@@ -1163,12 +1251,12 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* CALCULATIONS / TOTALS / KPIS EDITOR */}
-                              <Show when={blk.kind === "calculations"}>
+                              <Show when={blk().kind === "calculations"}>
                                 {(() => {
                                   const cb = () =>
-                                    blk as Extract<OutputDocBlock, { kind: "calculations" }>;
+                                    blk() as Extract<OutputDocBlock, { kind: "calculations" }>;
                                   const patchRow = (rowId: string, patch: Partial<OutputCalcRow>) =>
-                                    patchBlock(blk.id, (b) => {
+                                    patchBlock(blk().id, (b) => {
                                       const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
                                       return {
                                         ...cur,
@@ -1187,7 +1275,7 @@ export function OutputStudioModal(props: {
                                             value={cb().heading ?? ""}
                                             placeholder="Optional heading"
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "calculations" }>),
                                                 heading: e.currentTarget.value,
                                               }))
@@ -1200,7 +1288,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={cb().layout}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "calculations" }>),
                                                 layout: e.currentTarget.value as "totals" | "kpis",
                                               }))
@@ -1216,26 +1304,26 @@ export function OutputStudioModal(props: {
                                         Use <code>sum("work", "Hours * Rate")</code>, <code>avg()</code>, <code>count()</code>, params, or prior row keys (e.g. <code>subtotal * 0.08</code>).
                                       </div>
 
-                                      <For each={cb().rows}>
+                                      <For each={cb().rows} keyed={(r) => r.id}>
                                         {(row) => {
-                                          const live = () => evaluated().calcResults[row.id];
+                                          const live = () => evaluated().calcResults[row().id];
                                           return (
                                             <div class="studio-col-row">
                                               <div class="row" style="gap: 4px">
                                                 <input
                                                   class="input compact mono-input"
                                                   style="width: 30%"
-                                                  value={row.key}
+                                                  value={row().key}
                                                   placeholder="var_key"
                                                   title="Variable name usable in later formulas"
-                                                  onInput={(e) => patchRow(row.id, { key: e.currentTarget.value })}
+                                                  onInput={(e) => patchRow(row().id, { key: e.currentTarget.value })}
                                                 />
                                                 <input
                                                   class="input compact"
                                                   style="flex: 1"
-                                                  value={row.label}
+                                                  value={row().label}
                                                   placeholder="Label (e.g. Subtotal)"
-                                                  onInput={(e) => patchRow(row.id, { label: e.currentTarget.value })}
+                                                  onInput={(e) => patchRow(row().id, { label: e.currentTarget.value })}
                                                 />
                                                 <span
                                                   class={live()?.error ? "studio-live-val err" : "studio-live-val"}
@@ -1246,11 +1334,11 @@ export function OutputStudioModal(props: {
                                                   type="button"
                                                   class="icon-btn danger-hover"
                                                   onClick={() =>
-                                                    patchBlock(blk.id, (b) => {
+                                                    patchBlock(blk().id, (b) => {
                                                       const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
                                                       return {
                                                         ...cur,
-                                                        rows: cur.rows.filter((x) => x.id !== row.id),
+                                                        rows: cur.rows.filter((x) => x.id !== row().id),
                                                       };
                                                     })
                                                   }
@@ -1262,16 +1350,16 @@ export function OutputStudioModal(props: {
                                                 <input
                                                   class="input compact mono-input"
                                                   style="flex: 1"
-                                                  value={row.expr}
+                                                  value={row().expr}
                                                   placeholder='sum("work", "Hours * Rate")'
-                                                  onInput={(e) => patchRow(row.id, { expr: e.currentTarget.value })}
+                                                  onInput={(e) => patchRow(row().id, { expr: e.currentTarget.value })}
                                                 />
                                                 <select
                                                   class="input compact"
                                                   style="width: 86px"
-                                                  value={row.format}
+                                                  value={row().format}
                                                   onChange={(e) =>
-                                                    patchRow(row.id, {
+                                                    patchRow(row().id, {
                                                       format: e.currentTarget.value as OutputValueFormat,
                                                     })
                                                   }
@@ -1284,9 +1372,9 @@ export function OutputStudioModal(props: {
                                                 <label class="row" style="gap: 3px; font-size: 11px; cursor: pointer" title="Emphasize total row">
                                                   <input
                                                     type="checkbox"
-                                                    checked={Boolean(row.emphasize)}
+                                                    checked={Boolean(row().emphasize)}
                                                     onChange={(e) =>
-                                                      patchRow(row.id, { emphasize: e.currentTarget.checked })
+                                                      patchRow(row().id, { emphasize: e.currentTarget.checked })
                                                     }
                                                   />
                                                   <span>Bold</span>
@@ -1302,7 +1390,7 @@ export function OutputStudioModal(props: {
                                         class="link-btn"
                                         style="font-size: 11.5px; align-self: flex-start"
                                         onClick={() =>
-                                          patchBlock(blk.id, (b) => {
+                                          patchBlock(blk().id, (b) => {
                                             const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
                                             return {
                                               ...cur,
@@ -1310,7 +1398,10 @@ export function OutputStudioModal(props: {
                                                 ...cur.rows,
                                                 {
                                                   id: makeStudioId("c"),
-                                                  key: `calc_${cur.rows.length + 1}`,
+                                                  key: firstUnusedName(
+                                                    "calc_",
+                                                    spec().blocks.flatMap((x) => (x.kind === "calculations" ? x.rows.map((r) => r.key) : [])),
+                                                  ),
                                                   label: "New Calculation",
                                                   expr: "0",
                                                   format: "currency",
@@ -1328,11 +1419,11 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* EQUATION EDITOR */}
-                              <Show when={blk.kind === "equation"}>
+                              <Show when={blk().kind === "equation"}>
                                 {(() => {
-                                  const eb = () => blk as Extract<OutputDocBlock, { kind: "equation" }>;
+                                  const eb = () => blk() as Extract<OutputDocBlock, { kind: "equation" }>;
                                   const insertSym = (sym: string) =>
-                                    patchBlock(blk.id, (b) => {
+                                    patchBlock(blk().id, (b) => {
                                       const cur = b as Extract<OutputDocBlock, { kind: "equation" }>;
                                       return { ...cur, math: cur.math + sym };
                                     });
@@ -1345,7 +1436,7 @@ export function OutputStudioModal(props: {
                                           value={eb().label ?? ""}
                                           placeholder="e.g. Total Billing Formula"
                                           onInput={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
                                               label: e.currentTarget.value,
                                             }))
@@ -1358,7 +1449,7 @@ export function OutputStudioModal(props: {
                                           class="input compact mono-input"
                                           value={eb().math}
                                           onInput={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
                                               math: e.currentTarget.value,
                                             }))
@@ -1386,7 +1477,7 @@ export function OutputStudioModal(props: {
                                             value={eb().evalExpr ?? ""}
                                             placeholder="e.g. subtotal + tax"
                                             onInput={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
                                                 evalExpr: e.currentTarget.value,
                                               }))
@@ -1399,7 +1490,7 @@ export function OutputStudioModal(props: {
                                             class="input compact"
                                             value={eb().format ?? "number"}
                                             onChange={(e) =>
-                                              patchBlock(blk.id, (b) => ({
+                                              patchBlock(blk().id, (b) => ({
                                                 ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
                                                 format: e.currentTarget.value as OutputValueFormat,
                                               }))
@@ -1417,7 +1508,7 @@ export function OutputStudioModal(props: {
                                           type="checkbox"
                                           checked={eb().showEvaluated !== false}
                                           onChange={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
                                               showEvaluated: e.currentTarget.checked,
                                             }))
@@ -1431,9 +1522,9 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* TEXT / NOTES EDITOR */}
-                              <Show when={blk.kind === "text"}>
+                              <Show when={blk().kind === "text"}>
                                 {(() => {
-                                  const tb = () => blk as Extract<OutputDocBlock, { kind: "text" }>;
+                                  const tb = () => blk() as Extract<OutputDocBlock, { kind: "text" }>;
                                   return (
                                     <>
                                       <label class="field compact">
@@ -1442,7 +1533,7 @@ export function OutputStudioModal(props: {
                                           class="input compact"
                                           value={tb().heading ?? ""}
                                           onInput={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "text" }>),
                                               heading: e.currentTarget.value,
                                             }))
@@ -1456,7 +1547,7 @@ export function OutputStudioModal(props: {
                                           rows={4}
                                           value={tb().markdown}
                                           onInput={(e) =>
-                                            patchBlock(blk.id, (b) => ({
+                                            patchBlock(blk().id, (b) => ({
                                               ...(b as Extract<OutputDocBlock, { kind: "text" }>),
                                               markdown: e.currentTarget.value,
                                             }))
@@ -1469,12 +1560,12 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* ITEM LIST EDITOR */}
-                              <Show when={blk.kind === "items"}>
+                              <Show when={blk().kind === "items"}>
                                 {(() => {
                                   type ItemsBlock = Extract<OutputDocBlock, { kind: "items" }>;
-                                  const ib = () => blk as ItemsBlock;
+                                  const ib = () => blk() as ItemsBlock;
                                   const patchItems = (patch: Partial<ItemsBlock>) =>
-                                    patchBlock(blk.id, (b) => ({ ...(b as ItemsBlock), ...patch }));
+                                    patchBlock(blk().id, (b) => ({ ...(b as ItemsBlock), ...patch }));
                                   const boundSrc = () => spec().sources.find((x) => x.id === ib().sourceId) ?? spec().sources[0];
                                   const srcFields = () =>
                                     boundSrc()
@@ -1522,15 +1613,15 @@ export function OutputStudioModal(props: {
                               </Show>
 
                               {/* DIVIDER EDITOR */}
-                              <Show when={blk.kind === "divider"}>
+                              <Show when={blk().kind === "divider"}>
                                 {(() => {
-                                  const db = () => blk as Extract<OutputDocBlock, { kind: "divider" }>;
+                                  const db = () => blk() as Extract<OutputDocBlock, { kind: "divider" }>;
                                   return (
                                     <select
                                       class="input compact"
                                       value={db().style}
                                       onChange={(e) =>
-                                        patchBlock(blk.id, (b) => ({
+                                        patchBlock(blk().id, (b) => ({
                                           ...(b as Extract<OutputDocBlock, { kind: "divider" }>),
                                           style: e.currentTarget.value as "line" | "dashed" | "space",
                                         }))
@@ -1555,29 +1646,29 @@ export function OutputStudioModal(props: {
               {/* TAB 2: DYNAMIC DATA SOURCES & FILTERS */}
               <Show when={tab() === "data"}>
                 <div class="studio-block-list">
-                  <For each={spec().sources}>
+                  <For each={spec().sources} keyed={(s) => s.id}>
                     {(src) => {
                       const flds = () =>
                         discoverSourceFields(
-                          src,
+                          src(),
                           props.container,
                           props.allNodes,
                           props.allBlocks,
                           props.formsByModel,
                         );
-                      const matchCount = () => (evaluated().sourcesById[src.id] ?? []).length;
+                      const matchCount = () => (evaluated().sourcesById[src().id] ?? []).length;
                       return (
                         <div class="studio-block-card open">
                           <div class="studio-block-head">
                             <span class="ws-tab-icon">⊞</span>
-                            <strong>{src.name}</strong>
+                            <strong>{src().name}</strong>
                             <span class="tool-badge">{matchCount()} rows</span>
                             <Show when={spec().sources.length > 1}>
                               <button
                                 type="button"
                                 class="icon-btn danger-hover"
                                 style="margin-left: auto"
-                                onClick={() => removeSource(src.id)}
+                                onClick={() => removeSource(src().id)}
                               >
                                 ×
                               </button>
@@ -1589,19 +1680,19 @@ export function OutputStudioModal(props: {
                                 <span>Source Alias (for formulas)</span>
                                 <input
                                   class="input compact mono-input"
-                                  value={src.name}
-                                  onInput={(e) => patchSource(src.id, { name: e.currentTarget.value })}
+                                  value={src().name}
+                                  onInput={(e) => patchSource(src().id, { name: e.currentTarget.value })}
                                 />
                               </label>
                               <label class="field compact">
                                 <span>Bound Table / Collection</span>
                                 <select
                                   class="input compact"
-                                  value={src.collectionBlockId ? String(src.collectionBlockId) : ""}
+                                  value={src().collectionBlockId ? String(src().collectionBlockId) : ""}
                                   onChange={(e) => {
                                     const bid = Number(e.currentTarget.value || 0);
                                     const col = availableCollections().find((c) => c.block.id === bid);
-                                    patchSource(src.id, {
+                                    patchSource(src().id, {
                                       collectionBlockId: bid > 0 ? bid : undefined,
                                       collectionTag: col?.tag || undefined,
                                     });
@@ -1626,9 +1717,9 @@ export function OutputStudioModal(props: {
                                   <span>Date Field</span>
                                   <select
                                     class="input compact"
-                                    value={src.dateField ?? ""}
+                                    value={src().dateField ?? ""}
                                     onChange={(e) =>
-                                      patchSource(src.id, { dateField: e.currentTarget.value || undefined })
+                                      patchSource(src().id, { dateField: e.currentTarget.value || undefined })
                                     }
                                   >
                                     <option value="">(None)</option>
@@ -1639,9 +1730,9 @@ export function OutputStudioModal(props: {
                                   <span>Start Param</span>
                                   <select
                                     class="input compact"
-                                    value={src.startDateParam ?? ""}
+                                    value={src().startDateParam ?? ""}
                                     onChange={(e) =>
-                                      patchSource(src.id, { startDateParam: e.currentTarget.value || undefined })
+                                      patchSource(src().id, { startDateParam: e.currentTarget.value || undefined })
                                     }
                                   >
                                     <option value="">(None)</option>
@@ -1654,9 +1745,9 @@ export function OutputStudioModal(props: {
                                   <span>End Param</span>
                                   <select
                                     class="input compact"
-                                    value={src.endDateParam ?? ""}
+                                    value={src().endDateParam ?? ""}
                                     onChange={(e) =>
-                                      patchSource(src.id, { endDateParam: e.currentTarget.value || undefined })
+                                      patchSource(src().id, { endDateParam: e.currentTarget.value || undefined })
                                     }
                                   >
                                     <option value="">(None)</option>
@@ -1675,9 +1766,9 @@ export function OutputStudioModal(props: {
                                   <span>Match Field</span>
                                   <select
                                     class="input compact"
-                                    value={src.filterField ?? ""}
+                                    value={src().filterField ?? ""}
                                     onChange={(e) =>
-                                      patchSource(src.id, { filterField: e.currentTarget.value || undefined })
+                                      patchSource(src().id, { filterField: e.currentTarget.value || undefined })
                                     }
                                   >
                                     <option value="">(None)</option>
@@ -1688,9 +1779,9 @@ export function OutputStudioModal(props: {
                                   <span>Match Parameter</span>
                                   <select
                                     class="input compact"
-                                    value={src.filterParam ?? ""}
+                                    value={src().filterParam ?? ""}
                                     onChange={(e) =>
-                                      patchSource(src.id, { filterParam: e.currentTarget.value || undefined })
+                                      patchSource(src().id, { filterParam: e.currentTarget.value || undefined })
                                     }
                                   >
                                     <option value="">(Static value below)</option>
@@ -1700,12 +1791,12 @@ export function OutputStudioModal(props: {
                                   </select>
                                 </label>
                               </div>
-                              <Show when={src.filterField && !src.filterParam}>
+                              <Show when={src().filterField && !src().filterParam}>
                                 <input
                                   class="input compact"
-                                  value={src.filterValue ?? ""}
+                                  value={src().filterValue ?? ""}
                                   placeholder="Static match value..."
-                                  onInput={(e) => patchSource(src.id, { filterValue: e.currentTarget.value })}
+                                  onInput={(e) => patchSource(src().id, { filterValue: e.currentTarget.value })}
                                 />
                               </Show>
                             </div>
@@ -1714,22 +1805,29 @@ export function OutputStudioModal(props: {
                               <span>ƒ Script Filter (optional · supports {"{{param}}"})</span>
                               <input
                                 class="input compact mono-input"
-                                value={src.filterScript ?? ""}
+                                value={src().filterScript ?? ""}
                                 placeholder='e.g. status != "Cancelled" && hours > 0'
                                 onInput={(e) =>
-                                  patchSource(src.id, { filterScript: e.currentTarget.value || undefined })
+                                  patchSource(src().id, { filterScript: e.currentTarget.value || undefined })
                                 }
                               />
                             </label>
+                            <Show when={evaluated().sourceErrors[src().id]}>
+                              {(err) => (
+                                <div class="studio-source-error" role="alert" style="color: var(--danger); font-size: 11.5px">
+                                  {err()}
+                                </div>
+                              )}
+                            </Show>
 
                             <div class="studio-grid-2">
                               <label class="field compact">
                                 <span>Sort Rows By</span>
                                 <select
                                   class="input compact"
-                                  value={src.sortField ?? ""}
+                                  value={src().sortField ?? ""}
                                   onChange={(e) =>
-                                    patchSource(src.id, { sortField: e.currentTarget.value || undefined })
+                                    patchSource(src().id, { sortField: e.currentTarget.value || undefined })
                                   }
                                 >
                                   <option value="">(Default)</option>
@@ -1740,9 +1838,9 @@ export function OutputStudioModal(props: {
                                 <span>Direction</span>
                                 <select
                                   class="input compact"
-                                  value={src.sortDir ?? "asc"}
+                                  value={src().sortDir ?? "asc"}
                                   onChange={(e) =>
-                                    patchSource(src.id, { sortDir: e.currentTarget.value as "asc" | "desc" })
+                                    patchSource(src().id, { sortDir: e.currentTarget.value as "asc" | "desc" })
                                   }
                                 >
                                   <option value="asc">↑ Ascending</option>
@@ -1768,10 +1866,10 @@ export function OutputStudioModal(props: {
                   <div class="muted" style="font-size: 12px">
                     Parameters appear at the top of Preview &amp; when running the output (e.g., pick a Customer and billing period to dynamically generate an invoice).
                   </div>
-                  <For each={spec().params}>
+                  <For each={spec().params} keyed={(x) => x.id}>
                     {(p) => {
                       const src = () =>
-                        spec().sources.find((s) => s.id === p.sourceId) ?? spec().sources[0];
+                        spec().sources.find((s) => s.id === p().sourceId) ?? spec().sources[0];
                       const flds = () =>
                         src()
                           ? discoverSourceFields(
@@ -1788,21 +1886,21 @@ export function OutputStudioModal(props: {
                             <input
                               class="input compact mono-input"
                               style="width: 34%"
-                              value={p.key}
+                              value={p().key}
                               placeholder="key"
-                              onInput={(e) => patchParam(p.id, { key: e.currentTarget.value })}
+                              onInput={(e) => patchParam(p().id, { key: e.currentTarget.value })}
                             />
                             <input
                               class="input compact"
                               style="flex: 1"
-                              value={p.label}
+                              value={p().label}
                               placeholder="Display Label"
-                              onInput={(e) => patchParam(p.id, { label: e.currentTarget.value })}
+                              onInput={(e) => patchParam(p().id, { label: e.currentTarget.value })}
                             />
                             <button
                               type="button"
                               class="icon-btn danger-hover"
-                              onClick={() => removeParam(p.id)}
+                              onClick={() => removeParam(p().id)}
                             >
                               ×
                             </button>
@@ -1811,9 +1909,9 @@ export function OutputStudioModal(props: {
                             <select
                               class="input compact"
                               style="width: 96px"
-                              value={p.type}
+                              value={p().type}
                               onChange={(e) =>
-                                patchParam(p.id, { type: e.currentTarget.value as OutputParamType })
+                                patchParam(p().id, { type: e.currentTarget.value as OutputParamType })
                               }
                             >
                               <option value="text">Text</option>
@@ -1824,20 +1922,20 @@ export function OutputStudioModal(props: {
                             <input
                               class="input compact"
                               style="flex: 1"
-                              value={p.defaultValue ?? ""}
+                              value={p().defaultValue ?? ""}
                               placeholder="Default (e.g. {{today}} or {{month_start}})"
-                              onInput={(e) => patchParam(p.id, { defaultValue: e.currentTarget.value })}
+                              onInput={(e) => patchParam(p().id, { defaultValue: e.currentTarget.value })}
                             />
                           </div>
-                          <Show when={p.type === "select"}>
+                          <Show when={p().type === "select"}>
                             <div class="studio-grid-2">
                               <label class="field compact">
                                 <span>Options From Source Field</span>
                                 <select
                                   class="input compact"
-                                  value={p.sourceField ?? ""}
+                                  value={p().sourceField ?? ""}
                                   onChange={(e) =>
-                                    patchParam(p.id, {
+                                    patchParam(p().id, {
                                       sourceId: src()?.id,
                                       sourceField: e.currentTarget.value || undefined,
                                     })
@@ -1851,9 +1949,9 @@ export function OutputStudioModal(props: {
                                 <span>Extra Choices (CSV)</span>
                                 <input
                                   class="input compact"
-                                  value={p.choices ?? ""}
+                                  value={p().choices ?? ""}
                                   placeholder="Option A, Option B"
-                                  onInput={(e) => patchParam(p.id, { choices: e.currentTarget.value })}
+                                  onInput={(e) => patchParam(p().id, { choices: e.currentTarget.value })}
                                 />
                               </label>
                             </div>
@@ -2088,6 +2186,7 @@ export function OutputStudioModal(props: {
                 <iframe
                   class="studio-iframe"
                   title="Live Output Preview"
+                  sandbox="allow-same-origin"
                   srcdoc={rendered().content}
                   onLoad={(e) => attachPreviewIframeKeyBridge(e.currentTarget)}
                 />
@@ -2109,6 +2208,8 @@ export function RunOutputModal(props: {
   container: TrackrNode;
   allNodes: TrackrNode[];
   allBlocks: ContainerBlock[];
+  /** Model forms, so formula and rollup fields have values. */
+  formsByModel?: Record<string, ModelForm>;
   onClose: () => void;
   onEditInStudio?: () => void;
   onNotify?: (msg: string) => void;
@@ -2125,13 +2226,14 @@ export function RunOutputModal(props: {
       props.allNodes,
       props.allBlocks,
       params(),
+      props.formsByModel,
     ),
   );
 
   const isHtml = () => props.output.kind === "pdf" || props.output.kind === "html";
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <div class="modal" style="max-width: 920px; width: 94vw" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <div class="row" style="gap: 8px">
@@ -2182,6 +2284,7 @@ export function RunOutputModal(props: {
                   props.allNodes,
                   props.allBlocks,
                   params(),
+                  props.formsByModel,
                 );
                 props.onNotify?.(res.detail);
               }}
@@ -2217,6 +2320,7 @@ export function RunOutputModal(props: {
             class="output-preview-frame"
             style="height: 68vh"
             title={`Preview ${props.output.name}`}
+            sandbox="allow-same-origin"
             srcdoc={rendered().content}
             onLoad={(e) => attachPreviewIframeKeyBridge(e.currentTarget)}
           />

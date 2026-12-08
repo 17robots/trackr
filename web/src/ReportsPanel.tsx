@@ -41,10 +41,10 @@ export function ReportsPanel(props: {
   );
 
   onSettled(() => {
+    // The Studio handles its own Escape (it may have unsaved edits); this only closes the preview.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (studio()) setStudio(null);
-      else if (running()) setRunning(null);
+      if (e.key !== "Escape" || studio()) return;
+      if (running()) setRunning(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -64,7 +64,7 @@ export function ReportsPanel(props: {
       setRunning(out);
       return;
     }
-    const res = executeDocumentOutput(out, props.container, props.allNodes, props.allBlocks);
+    const res = executeDocumentOutput(out, props.container, props.allNodes, props.allBlocks, undefined, props.formsByModel);
     props.onNotify?.(res.detail);
   }
 
@@ -156,6 +156,7 @@ export function ReportsPanel(props: {
             container={props.container}
             allNodes={props.allNodes}
             allBlocks={props.allBlocks}
+            formsByModel={props.formsByModel}
             onClose={() => setRunning(null)}
             onEditInStudio={() => setStudio({ initial: out() })}
             onNotify={props.onNotify}

@@ -66,7 +66,12 @@ export interface CollectionProps {
   headerDraggable?: boolean;
   onHeaderPointerDown?: (e: PointerEvent) => void;
   onAddNew?: (initialProps?: Record<string, PropValue>) => void;
-  onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
+  /** Creates an item; imports also pass the note's body and models. */
+  onQuickCreate?: (
+    title: string,
+    initialProps?: Record<string, PropValue>,
+    extra?: { body_md?: string; models?: string[] },
+  ) => Promise<void>;
   onQuickRename?: (node: TrackrNode, title: string) => void;
   onDeleteNode?: (node: TrackrNode) => void;
   addLabel?: string;
@@ -107,6 +112,8 @@ export interface CollectionProps {
   onExitUp?: () => void;
   onExitDown?: () => void;
   sourceBlockId?: number;
+  /** The collection's name, used for export file names. */
+  exportName?: string;
 }
 
 export function CollectionViews(props: CollectionProps) {

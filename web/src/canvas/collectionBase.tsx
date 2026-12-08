@@ -191,6 +191,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       >
       <CollectionViews
         sourceBlockId={liveBlock().id}
+        exportName={colDisplayTitle()}
         nodes={nodes()}
         allNodes={props.allNodes}
         views={views()}
@@ -336,7 +337,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         onQuickCreate={
           liveBlock().kind === "collection" || isLegacyContainers()
-            ? (title, initialProps) => {
+            ? (title, initialProps, extra) => {
                 const def = !isContainerCollection() ? defaultTpl() : null;
                 const liveDefNode =
                   def?.nodeId ? props.allNodes.find((n) => n.id === def.nodeId) : undefined;
@@ -358,9 +359,12 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                       : "item",
                   parentId: liveBlock().container_id,
                   model: isContainerCollection() ? undefined : cfg().model || undefined,
-                  models: defModels,
-                  body_md: defBody,
-                  templateNodeId: liveDefNode?.id,
+                  // An imported note brings its own body and models instead of the template's.
+                  models: extra?.models?.length
+                    ? [...new Set([...(defModels ?? (cfg().model ? [cfg().model] : [])), ...extra.models])]
+                    : defModels,
+                  body_md: extra?.body_md ?? defBody,
+                  templateNodeId: extra?.body_md !== undefined ? undefined : liveDefNode?.id,
                   props: {
                     ...resolveDefaultProps(mergedForm()),
                     ...(def?.icon && !rawDefProps.icon ? { icon: def.icon } : {}),

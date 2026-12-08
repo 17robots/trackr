@@ -3028,7 +3028,7 @@ export function App() {
       setRunOutputModal({ output: out, container });
       return;
     }
-    showToast(executeDocumentOutput(out, container, nodes(), allBlocks()).detail);
+    showToast(executeDocumentOutput(out, container, nodes(), allBlocks(), undefined, formsForScope(container.id)).detail);
   }
 
 
@@ -3849,11 +3849,13 @@ export function App() {
                               initialProps: extraProps,
                             });
                           }}
-                          onQuickCreate={(title, initialProps) =>
+                          onQuickCreate={(title, initialProps, extra) =>
                             handleQuickCreate({
                               title,
                               kind: "item",
                               model: browseBaseModel(),
+                              models: extra?.models?.length ? [...new Set([browseBaseModel(), ...extra.models])] : undefined,
+                              body_md: extra?.body_md,
                               props: initialProps,
                             })
                           }
@@ -5016,6 +5018,7 @@ export function App() {
               container={rm().container}
               allNodes={nodes()}
               allBlocks={allBlocks()}
+              formsByModel={formsForScope(rm().container.id)}
               onClose={() => setRunOutputModal(null)}
               onEditInStudio={() => {
                 setStudioRequest(rm().output.id);

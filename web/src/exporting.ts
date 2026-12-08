@@ -37,6 +37,8 @@ export function downloadFile(filename: string, content: string | Uint8Array, mim
     copy.set(content);
     part = copy.buffer;
   }
+  // Excel only reads a CSV as UTF-8 when it starts with a byte order mark.
+  if (typeof part === "string" && mime.startsWith("text/csv") && !part.startsWith("\uFEFF")) part = `\uFEFF${part}`;
   const url = URL.createObjectURL(new Blob([part], { type: mime }));
   const a = document.createElement("a");
   a.href = url;
@@ -93,7 +95,24 @@ function isExportedProp(key: string): boolean {
   return !key.startsWith("_") && key !== "container";
 }
 
-/** A node as portable Markdown: YAML frontmatter, then the body without embed markers. */
+/** Frontmatter keys Trackr writes for its own fields; props with these names are nested under `props:`. */
+export const TRACKR_FRONTMATTER_KEYS = ["title", "kind", "models", "props"];
+
+/** A YAML key: bare when it is plain words, otherwise double-quoted (JSON string syntax is valid YAML). */
+export function yamlKey(key: string): string {
+  const plain = /^[A-Za-z_][A-Za-z0-9_\- ]*$/.test(key) && !/ $/.test(key);
+  return plain && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(key) ? key : JSON.stringify(key);
+}
+
+function yamlScalar(v: unknown): string {
+  return typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) ? String(v) : JSON.stringify(String(v));
+}
+
+/**
+ * A node as portable Markdown: YAML frontmatter, then the body without embed markers.
+ * Props sit at the top level (Obsidian reads them as properties), except a prop
+ * whose name matches one of Trackr's own keys, which goes under `props:`.
+ */
 export function nodeToMarkdown(node: TrackrNode): string {
   const fm: string[] = ["---"];
   fm.push(`title: ${JSON.stringify(node.title)}`);
@@ -101,17 +120,36 @@ export function nodeToMarkdown(node: TrackrNode): string {
   if (node.models.length > 0) {
     fm.push(`models: [${node.models.map((m) => JSON.stringify(m)).join(", ")}]`);
   }
+  const nested: string[] = [];
   for (const [k, v] of Object.entries(node.props)) {
-    if (!isExportedProp(k)) continue;
-    if (typeof v === "boolean" || typeof v === "number") {
-      fm.push(`${k}: ${v}`);
+    if (!isExportedProp(k) || v === null || v === undefined) continue;
+    if (TRACKR_FRONTMATTER_KEYS.includes(k.toLowerCase())) {
+      nested.push(`  ${yamlKey(k)}: ${yamlScalar(v)}`);
     } else {
-      fm.push(`${k}: ${JSON.stringify(String(v))}`);
+      fm.push(`${yamlKey(k)}: ${yamlScalar(v)}`);
     }
   }
+  if (nested.length > 0) fm.push("props:", ...nested);
   fm.push("---");
   const body = stripAllEmbedMarkers(node.body_md || "");
   return body ? `${fm.join("\n")}\n\n${body}\n` : `${fm.join("\n")}\n`;
+}
+
+/**
+ * A URL that is safe to put in exported HTML: http(s), mailto (links only),
+ * data:image (images only), or a relative/#anchor URL. Anything else
+ * (javascript:, vbscript:, data:text/html...) gives null.
+ */
+export function safeUrl(raw: string, image: boolean): string | null {
+  const url = raw.trim();
+  // Browsers ignore control characters and whitespace while reading a scheme ("java\tscript:").
+  const probe = url.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase();
+  const scheme = probe.match(/^([a-z][a-z0-9+.-]*):/)?.[1];
+  if (!scheme) return url;
+  if (scheme === "http" || scheme === "https") return url;
+  if (!image && scheme === "mailto") return url;
+  if (image && /^data:image\/(png|jpe?g|gif|webp|avif|bmp);/.test(probe)) return url;
+  return null;
 }
 
 function renderInlineHtml(text: string): string {
@@ -137,11 +175,15 @@ function renderInlineHtml(text: string): string {
     } else if (tok.kind === "tag") {
       out += `<span class="tag">#${escapeHtml(tok.tag)}</span>`;
     } else if (tok.kind === "image") {
-      out += `<img src="${escapeHtml(tok.src)}" alt="${escapeHtml(tok.alt)}" />`;
-    } else if (tok.kind === "link") {
-      out += `<a href="${escapeHtml(tok.href)}" target="_blank" rel="noreferrer">${escapeHtml(tok.label)}</a>`;
-    } else if (tok.kind === "autolink") {
-      out += `<a href="${escapeHtml(tok.href)}" target="_blank" rel="noreferrer">${escapeHtml(tok.href)}</a>`;
+      const src = safeUrl(tok.src, true);
+      out += src === null ? escapeHtml(tok.alt) : `<img src="${escapeHtml(src)}" alt="${escapeHtml(tok.alt)}" />`;
+    } else if (tok.kind === "link" || tok.kind === "autolink") {
+      const label = tok.kind === "link" ? tok.label : tok.href;
+      const href = safeUrl(tok.href, false);
+      out +=
+        href === null
+          ? escapeHtml(label)
+          : `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`;
     } else if (tok.kind === "wikilink" || tok.kind === "transclusion") {
       const label = tok.kind === "transclusion" ? tok.alias : tok.label;
       out += `<span class="wikilink">${escapeHtml(label)}</span>`;
@@ -319,25 +361,43 @@ export function exportPage(node: TrackrNode, format: PageExportFormat): void {
 
 export type CollectionExportFormat = "csv" | "md" | "json";
 
+/**
+ * Reads a formula/rollup column's value for an item; undefined for stored props.
+ * Exports call it so computed columns are not blank.
+ */
+export type ComputedColumnValue = (node: TrackrNode, column: string) => string | number | boolean | null | undefined;
+
+function exportCell(n: TrackrNode, c: string, computed?: ComputedColumnValue): string {
+  const cv = computed?.(n, c);
+  const v = cv !== undefined ? cv : n.props[c];
+  return v === undefined || v === null ? "" : String(v);
+}
+
 /** Title plus the given columns, one row per item. */
-export function collectionToCsv(nodes: TrackrNode[], columns: string[]): string {
+export function collectionToCsv(nodes: TrackrNode[], columns: string[], computed?: ComputedColumnValue): string {
   const cols = columns.filter((c) => c && isExportedProp(c));
   const rows = [["Title", ...cols]];
   for (const n of nodes) {
-    rows.push([n.title, ...cols.map((c) => (n.props[c] === undefined || n.props[c] === null ? "" : String(n.props[c])))]);
+    rows.push([n.title, ...cols.map((c) => exportCell(n, c, computed))]);
   }
   return toCsv(rows);
 }
 
 /** One Markdown file: a heading per item, its visible fields as a list, then its body. */
-export function collectionToMarkdown(name: string, nodes: TrackrNode[], columns: string[]): string {
+export function collectionToMarkdown(
+  name: string,
+  nodes: TrackrNode[],
+  columns: string[],
+  computed?: ComputedColumnValue,
+): string {
   const cols = columns.filter((c) => c && isExportedProp(c));
   const parts = [`# ${name}`, ""];
   for (const n of nodes) {
     parts.push(`## ${n.title}`, "");
     const fields = cols
-      .filter((c) => n.props[c] !== undefined && n.props[c] !== null && String(n.props[c]) !== "")
-      .map((c) => `- **${c}:** ${String(n.props[c])}`);
+      .map((c) => [c, exportCell(n, c, computed)])
+      .filter(([, v]) => v !== "")
+      .map(([c, v]) => `- **${c}:** ${v}`);
     if (fields.length > 0) parts.push(fields.join("\n"), "");
     const body = stripAllEmbedMarkers(n.body_md || "");
     if (body) parts.push(body, "");
@@ -345,7 +405,20 @@ export function collectionToMarkdown(name: string, nodes: TrackrNode[], columns:
   return parts.join("\n");
 }
 
-export function collectionToJson(name: string, nodes: TrackrNode[]): string {
+export function collectionToJson(
+  name: string,
+  nodes: TrackrNode[],
+  columns: string[] = [],
+  computed?: ComputedColumnValue,
+): string {
+  const computedOf = (n: TrackrNode) => {
+    const out: Record<string, unknown> = {};
+    for (const c of columns) {
+      const v = computed?.(n, c);
+      if (v !== undefined && v !== null && v !== "") out[c] = v;
+    }
+    return out;
+  };
   return JSON.stringify(
     {
       collection: name,
@@ -355,7 +428,10 @@ export function collectionToJson(name: string, nodes: TrackrNode[]): string {
         id: n.id,
         title: n.title,
         models: n.models,
-        props: Object.fromEntries(Object.entries(n.props).filter(([k]) => isExportedProp(k))),
+        props: {
+          ...Object.fromEntries(Object.entries(n.props).filter(([k]) => isExportedProp(k))),
+          ...computedOf(n),
+        },
         body_md: stripAllEmbedMarkers(n.body_md || ""),
         updated_at: n.updated_at,
       })),
@@ -370,13 +446,14 @@ export function exportCollection(
   nodes: TrackrNode[],
   columns: string[],
   format: CollectionExportFormat,
+  computed?: ComputedColumnValue,
 ): void {
   if (format === "csv") {
-    downloadFile(safeFilename(name, "csv", "collection"), collectionToCsv(nodes, columns), "text/csv;charset=utf-8");
+    downloadFile(safeFilename(name, "csv", "collection"), collectionToCsv(nodes, columns, computed), "text/csv;charset=utf-8");
   } else if (format === "md") {
-    downloadFile(safeFilename(name, "md", "collection"), collectionToMarkdown(name, nodes, columns), "text/markdown;charset=utf-8");
+    downloadFile(safeFilename(name, "md", "collection"), collectionToMarkdown(name, nodes, columns, computed), "text/markdown;charset=utf-8");
   } else {
-    downloadFile(safeFilename(name, "json", "collection"), collectionToJson(name, nodes), "application/json;charset=utf-8");
+    downloadFile(safeFilename(name, "json", "collection"), collectionToJson(name, nodes, columns, computed), "application/json;charset=utf-8");
   }
 }
 
@@ -503,12 +580,16 @@ function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
   return out;
 }
 
-function sanitizeZipSegment(raw: string): string {
-  const clean = raw
+/** One file or folder name inside the zip: no separators, no "."/".." (zip-slip), nothing Windows refuses. */
+export function sanitizeZipSegment(raw: string): string {
+  let clean = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, "")
     .trim()
     .replace(/[\\/:*?"<>|]+/g, "-")
     .replace(/\s+/g, " ")
-    .slice(0, 80);
+    .slice(0, 80)
+    .replace(/[. ]+$/, "");
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i.test(clean)) clean = `${clean}_`;
   return clean || "Untitled";
 }
 

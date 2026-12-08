@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
+import { isComputedField } from "../api";
 import { exportCollection, type CollectionExportFormat } from "../exporting";
+import { evaluateComputedField } from "../formulas";
 import { parseCsvForCollection, parseMarkdownWithFrontmatter } from "../vaultTransfer";
 import { iconForViewType } from "../collectionEngine";
 import { FilterPopover } from "./FilterPopover";
@@ -77,7 +79,15 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
   } = p.ctx;
 
   function handleExport(format: CollectionExportFormat) {
-    exportCollection(activeView().name || props.addLabel || "collection", visibleNodes(), visibleColumns(), format);
+    // Formula and rollup columns are computed, not stored, so evaluate them for the file.
+    const computed = (n: Parameters<typeof evaluateComputedField>[0], col: string) => {
+      const f = fieldByCol(col);
+      if (!f || !isComputedField(f)) return undefined;
+      const res = evaluateComputedField(n, f, poolNodes(), props.formsByModel);
+      return !res || res.error ? "" : res.display;
+    };
+    const name = props.exportName?.trim() || props.addLabel || activeView().name || "collection";
+    exportCollection(name, visibleNodes(), visibleColumns(), format, computed);
     setOpenMenu(null);
   }
 
@@ -113,7 +123,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         const text = await file.text();
         const parsed = parseMarkdownWithFrontmatter(text, file.name);
         for (const note of parsed.slice(0, 200)) {
-          await props.onQuickCreate(note.title, note.props);
+          await props.onQuickCreate(note.title, note.props, { body_md: note.body_md, models: note.models });
         }
       }
     };

@@ -466,6 +466,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   >
                     <CollectionViews
                       sourceBlockId={blockId}
+                      exportName={dbCfg().title || linkedContainer()?.title || undefined}
                       keyboardActive={Boolean(props.fullPage)}
                       nodes={dbItems()}
                       allNodes={props.allNodes}
@@ -566,7 +567,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                       }
                       onQuickCreate={
                         props.onQuickCreate && linkedContainer()
-                          ? (itemTitle, initialProps) => {
+                          ? (itemTitle, initialProps, extra) => {
                               const nextProps: Record<string, PropValue> = {
                                 ...(initialProps ?? {}),
                               };
@@ -574,12 +575,14 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                               if (tag && dbCfg().scope !== "global") {
                                 nextProps._collection = tag;
                               }
+                              const models = [...new Set([...dbModelNames(), ...(extra?.models ?? [])])];
                               return props.onQuickCreate!({
                                 title: itemTitle,
                                 kind: "item",
                                 parentId: linkedContainer()!.id,
                                 model: dbPrimaryModel() || undefined,
-                                models: dbModelNames().length > 0 ? dbModelNames() : undefined,
+                                models: models.length > 0 ? models : undefined,
+                                body_md: extra?.body_md,
                                 props: nextProps,
                               });
                             }
@@ -1824,6 +1827,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 >
                   <CollectionViews
                     sourceBlockId={blockId}
+                    exportName={title()}
                     keyboardActive={Boolean(props.fullPage)}
                     nodes={items()}
                     allNodes={props.allNodes}
@@ -1994,7 +1998,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   }
                   onQuickCreate={
                     props.onQuickCreate
-                      ? (itemTitle, initialProps) => {
+                      ? (itemTitle, initialProps, extra) => {
                           const defId = defaultTplId();
                           const def = defId
                             ? collectionTemplates().find((t) => t.id === defId) ?? null
@@ -2027,14 +2031,16 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           if (tag && cfg().scope !== "global") {
                             nextProps._collection = tag;
                           }
+                          // An imported note brings its own body and models instead of the template's.
+                          const models = [...new Set([...(defModels ?? modelNames()), ...(extra?.models ?? [])])];
                           return props.onQuickCreate!({
                             title: def?.titlePrefix ? `${def.titlePrefix}${itemTitle}` : itemTitle,
                             kind: "item",
                             parentId: props.hostNode.id,
                             model: primaryModel() || undefined,
-                            models: defModels ?? (modelNames().length > 0 ? modelNames() : undefined),
-                            body_md: defBody,
-                            templateNodeId: liveDefNode?.id,
+                            models: models.length > 0 ? models : undefined,
+                            body_md: extra?.body_md ?? defBody,
+                            templateNodeId: extra?.body_md !== undefined ? undefined : liveDefNode?.id,
                             props: nextProps,
                           });
                         }

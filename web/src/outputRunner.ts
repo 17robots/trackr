@@ -1,4 +1,4 @@
-import type { ContainerBlock, TrackrNode } from "./api";
+import type { ContainerBlock, ModelForm, TrackrNode } from "./api";
 import { downloadFile, printHtml } from "./exporting";
 import { renderStudioDocument, specForOutput, type OutputRuntimeParams } from "./outputStudio";
 import type { ContainerOutputDef, RenderedOutputDoc } from "./reports";
@@ -12,8 +12,17 @@ export function renderOutputDocument(
   allNodes: TrackrNode[],
   allBlocks?: ContainerBlock[],
   runtimeParams?: OutputRuntimeParams,
+  formsByModel?: Record<string, ModelForm>,
 ): RenderedOutputDoc {
-  return renderStudioDocument(out, specForOutput(out, container, allNodes), container, allNodes, allBlocks ?? [], runtimeParams);
+  return renderStudioDocument(
+    out,
+    specForOutput(out, container, allNodes),
+    container,
+    allNodes,
+    allBlocks ?? [],
+    runtimeParams,
+    formsByModel,
+  );
 }
 
 export function executeDocumentOutput(
@@ -22,8 +31,10 @@ export function executeDocumentOutput(
   allNodes: TrackrNode[],
   allBlocks?: ContainerBlock[],
   runtimeParams?: OutputRuntimeParams,
+  /** Model forms, so formula and rollup fields have values. */
+  formsByModel?: Record<string, ModelForm>,
 ): { ok: boolean; detail: string } {
-  const rendered = renderOutputDocument(out, container, allNodes, allBlocks, runtimeParams);
+  const rendered = renderOutputDocument(out, container, allNodes, allBlocks, runtimeParams, formsByModel);
 
   const entries = `${rendered.itemCount} ${rendered.itemCount === 1 ? "entry" : "entries"}`;
   if (out.kind === "pdf") {
