@@ -313,13 +313,13 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
   };
 }
 
-export interface UndoEntry {
+interface UndoEntry {
   label: string;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
 }
 
-export interface NodeClipboardDeps {
+interface NodeClipboardDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
   rawNodes: Accessor<TrackrNode[]>;

@@ -47,7 +47,7 @@ export function isModKey(e: KeyboardEvent | MouseEvent): boolean {
  *   collection-block  a collection block is selected on the Layout canvas
  *   container         the container Layout canvas: app shortcuts apply
  */
-export type ShortcutScope = "blocked" | "collection" | "page" | "collection-block" | "container";
+type ShortcutScope = "blocked" | "collection" | "page" | "collection-block" | "container";
 
 export interface ShortcutFacts {
   typing: boolean;

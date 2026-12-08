@@ -3,7 +3,7 @@
 import type { TrackrNode } from "./api";
 import { isoDate } from "./dates";
 
-export type RecurrenceRule = "daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly";
+type RecurrenceRule = "daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly";
 
 
 function parseIso(iso: string): Date | null {

@@ -138,7 +138,7 @@ export function collectColumns(
   return cols;
 }
 
-export function containerNameOf(node: TrackrNode, allNodes?: TrackrNode[]): string {
+function containerNameOf(node: TrackrNode, allNodes?: TrackrNode[]): string {
   if (node.parent_id === null || !allNodes) return "Root";
   return allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
 }

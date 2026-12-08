@@ -11,14 +11,14 @@ export interface SearchMatchLine {
   matchEnd: number;
 }
 
-export interface SearchNodeHit {
+interface SearchNodeHit {
   node: TrackrNode;
   breadcrumb: string;
   matches: SearchMatchLine[];
   totalMatches: number;
 }
 
-export interface GlobalSearchOptions {
+interface GlobalSearchOptions {
   caseSensitive?: boolean;
   modelFilter?: string;
   kindFilter?: "all" | "container" | "doc" | "item";

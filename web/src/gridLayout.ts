@@ -34,7 +34,7 @@ export function groupIntoLayout(blocks: ContainerBlock[]): LayoutRow[] {
     });
 }
 
-export function evenWidths(count: number): number[] {
+function evenWidths(count: number): number[] {
   if (count <= 1) return [12];
   if (count === 2) return [6, 6];
   if (count === 3) return [4, 4, 4];

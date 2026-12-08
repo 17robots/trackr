@@ -25,7 +25,7 @@ export type OptionDraft = {
 };
 
 let optDraftSeq = 0;
-export function nextOptDraftId(): string {
+function nextOptDraftId(): string {
   optDraftSeq += 1;
   return `opt_${optDraftSeq}`;
 }

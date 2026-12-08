@@ -128,7 +128,7 @@ export interface ContainerIntegrationDef {
   lastStatus?: string;
 }
 
-export interface IntegrationPreset {
+interface IntegrationPreset {
   provider: IntegrationProvider;
   label: string;
   icon: string;

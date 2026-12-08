@@ -319,7 +319,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
   };
 }
 
-export interface NodeDropDeps {
+interface NodeDropDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
   nodes: Accessor<TrackrNode[]>;

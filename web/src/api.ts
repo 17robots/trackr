@@ -8,7 +8,7 @@ export interface Workspace {
   created_at: string;
 }
 
-export interface EventRecord {
+interface EventRecord {
   seq: number;
   workspace_id: number;
   event_type: string;
@@ -18,7 +18,7 @@ export interface EventRecord {
   created_at: string;
 }
 
-export interface ServerMeta {
+interface ServerMeta {
   name: string;
   version: string;
   protocol: string;
@@ -157,7 +157,7 @@ export type ChartKind = "bar" | "hbar" | "line" | "donut";
 export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
 export type TimelineZoom = "week" | "month" | "quarter";
 
-export type BaseFilterOp =
+type BaseFilterOp =
   | "is"
   | "is_not"
   | "contains"
@@ -683,7 +683,7 @@ export function parseCollectionTemplates(cfg: Record<string, string>): Collectio
   return [];
 }
 
-export interface CollectionPreset {
+interface CollectionPreset {
   id: string;
   label: string;
   icon: string;
@@ -989,7 +989,7 @@ export function collectionTemplateBlockId(node: TrackrNode): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-export function isCollectionTemplateNode(node: TrackrNode): boolean {
+function isCollectionTemplateNode(node: TrackrNode): boolean {
   return collectionTemplateBlockId(node) !== null;
 }
 
@@ -1490,7 +1490,7 @@ export function resolveRelationNode(
   return (allNodes as TrackrNode[]).find((n) => n.id === id) ?? null;
 }
 
-export function extractWikilinks(md: string): string[] {
+function extractWikilinks(md: string): string[] {
   const out: string[] = [];
   const regex = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
   let m: RegExpExecArray | null;
@@ -1651,7 +1651,7 @@ export function computeBacklinks(
   return out;
 }
 
-export interface DateRangeValue {
+interface DateRangeValue {
   start: string;
   end: string;
 }

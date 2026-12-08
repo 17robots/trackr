@@ -45,7 +45,7 @@ function renderInlineMarkdownHtml(raw: string): string {
   return s;
 }
 
-export function renderSimpleMarkdownHtml(md: string): string {
+function renderSimpleMarkdownHtml(md: string): string {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let inCode = false;

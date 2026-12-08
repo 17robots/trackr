@@ -22,7 +22,7 @@ export {
   type ParsedCapture,
 };
 
-export interface CaptureTemplateOption {
+interface CaptureTemplateOption {
   id: string;
   name: string;
   icon: string;

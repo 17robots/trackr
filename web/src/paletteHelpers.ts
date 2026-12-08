@@ -27,7 +27,7 @@ export interface ParsedCapture {
   targetCollectionTitle?: string;
 }
 
-export const RECENT_COMMANDS_STORAGE_KEY = "trackr.palette.recentCmds.v1";
+const RECENT_COMMANDS_STORAGE_KEY = "trackr.palette.recentCmds.v1";
 const MAX_RECENT_COMMANDS = 16;
 
 export function loadRecentCommandIds(): string[] {

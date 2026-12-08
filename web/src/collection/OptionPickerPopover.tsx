@@ -10,13 +10,13 @@ import {
   type TrackrNode,
 } from "../api";
 
-export interface SelectOptionState {
+interface SelectOptionState {
   type: "select" | "multiselect";
   choices: string[];
   colors: Record<string, NotionColor>;
 }
 
-export interface SelectOptionMutation {
+interface SelectOptionMutation {
   choices: string[];
   colors: Record<string, NotionColor>;
   choiceRenames?: Record<string, string>;

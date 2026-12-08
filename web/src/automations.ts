@@ -10,7 +10,7 @@ import { todayIso } from "./dates";
 
 export type AutomationTriggerKind = "manual" | "webhook" | "node.created" | "prop.changed";
 
-export interface AutomationTrigger {
+interface AutomationTrigger {
   kind: AutomationTriggerKind;
   model?: string;
   field?: string;

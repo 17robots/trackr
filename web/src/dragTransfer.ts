@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 
-export interface DraggedItemsPayload {
+interface DraggedItemsPayload {
   nodeIds: number[];
   sourceBlockId: number | null;
   label: string;

@@ -7,13 +7,13 @@ import { EMBED_MARKER_RE } from "./docEmbeds";
 export type CalloutTone = "note" | "tip" | "warning" | "danger" | "quote" | "info";
 export type CalloutFold = "none" | "open" | "closed";
 
-export interface CalloutMeta {
+interface CalloutMeta {
   tone: CalloutTone;
   icon: string;
   defaultTitle: string;
 }
 
-export interface ParsedCalloutHeader {
+interface ParsedCalloutHeader {
   prefix: string;
   rawType: string;
   tone: CalloutTone;
@@ -26,7 +26,7 @@ export interface ParsedCalloutHeader {
 
 export const CALLOUT_HEAD_RE = /^(\s*>\s?)\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/;
 
-export function calloutMetaOf(rawType: string): CalloutMeta {
+function calloutMetaOf(rawType: string): CalloutMeta {
   const low = rawType.trim().toLowerCase();
   const label = low ? low.charAt(0).toUpperCase() + low.slice(1) : "Note";
   if (
@@ -135,7 +135,7 @@ export function splitMarkdownTableRow(line: string): string[] {
   return cells;
 }
 
-export function escapeMarkdownTableCell(raw: string): string {
+function escapeMarkdownTableCell(raw: string): string {
   return raw
     .replace(/\r\n?/g, "\n")
     .replace(/\n/g, "<br>")
@@ -296,7 +296,7 @@ export function parseTableAlignments(sepLine: string, colCount?: number): TableA
  * Headings, Slugs, Outline & Wikilink #Heading Refs
  * ============================================================================ */
 
-export interface HeadingItem {
+interface HeadingItem {
   level: number;
   text: string;
   lineIdx: number; // 0-based
@@ -422,9 +422,9 @@ export function extractFootnoteDefs(md: string): Map<string, FootnoteDef> {
  * Lightweight Code Syntax Highlighter (zero dependencies)
  * ============================================================================ */
 
-export type CodeTokenKind = "plain" | "kw" | "str" | "num" | "comment" | "type" | "fn";
+type CodeTokenKind = "plain" | "kw" | "str" | "num" | "comment" | "type" | "fn";
 
-export interface CodeToken {
+interface CodeToken {
   kind: CodeTokenKind;
   text: string;
   from: number;
@@ -744,7 +744,7 @@ export function tokenizeInline(text: string): InlineToken[] {
  * Block-Level Markdown Parser (Reading Mode + Transclusion Preview)
  * ============================================================================ */
 
-export type MdBlock =
+type MdBlock =
   | { kind: "heading"; level: number; text: string; slug: string; lineIdx: number }
   | { kind: "task"; lineIdx: number; checked: boolean; text: string; indent: number }
   | { kind: "bullet"; text: string; indent: number }
@@ -997,7 +997,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
  * Editor Micro-Ergonomics (Smart URL Paste & Selection Auto-Wrap)
  * ============================================================================ */
 
-export const SELECTION_WRAP_PAIRS: Record<string, [string, string]> = {
+const SELECTION_WRAP_PAIRS: Record<string, [string, string]> = {
   "*": ["*", "*"],
   _: ["_", "_"],
   "`": ["`", "`"],

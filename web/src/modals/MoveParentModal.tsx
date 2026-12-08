@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 
-export interface MoveParentOption {
+interface MoveParentOption {
   id: string;
   targetParentId: number | null;
   title: string;

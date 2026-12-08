@@ -6,7 +6,7 @@ export function formatEmbedMarker(blockId: number): string {
   return `:::trackr-embed ${blockId}:::`;
 }
 
-export interface ParsedDocFlow {
+interface ParsedDocFlow {
   /** Ordered embedded block IDs appearing in the document flow. */
   embedIds: number[];
   /** Always has length === embedIds.length + 1 (text segment before each embed, plus trailing segment). */

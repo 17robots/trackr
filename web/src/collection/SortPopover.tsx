@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 
-export interface SortRule {
+interface SortRule {
   field: string;
   dir: "asc" | "desc";
 }

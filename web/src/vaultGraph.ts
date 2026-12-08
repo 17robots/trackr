@@ -10,25 +10,25 @@ export interface GraphVertex {
   degree: number;
 }
 
-export interface GraphEdge {
+interface GraphEdge {
   source: number;
   target: number;
   kind: "wikilink" | "prop";
 }
 
-export interface WorkspaceGraph {
+interface WorkspaceGraph {
   vertices: GraphVertex[];
   edges: GraphEdge[];
   byId: Map<number, GraphVertex>;
 }
 
-export interface UnresolvedLinkReport {
+interface UnresolvedLinkReport {
   target: string;
   count: number;
   sources: { nodeId: number; title: string; snippet: string }[];
 }
 
-export interface VaultHealthReport {
+interface VaultHealthReport {
   totalArticles: number;
   unresolvedLinks: UnresolvedLinkReport[];
   orphans: TrackrNode[];
@@ -36,7 +36,7 @@ export interface VaultHealthReport {
   typeCounts: Record<string, number>;
 }
 
-export interface UnlinkedMention {
+interface UnlinkedMention {
   node: TrackrNode;
   matchText: string;
   snippet: string;

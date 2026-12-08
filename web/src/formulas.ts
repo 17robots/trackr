@@ -572,7 +572,7 @@ const DONE_VALUES = new Set([
   "true",
 ]);
 
-export function evaluateRollup(
+function evaluateRollup(
   node: TrackrNode,
   spec: RollupSpec,
   allNodes: TrackrNode[],
@@ -660,12 +660,12 @@ export function evaluateComputedField(
   return null;
 }
 
-export interface FilterScriptContext {
+interface FilterScriptContext {
   allNodes?: TrackrNode[];
   resolveField?: (node: TrackrNode, name: string) => FormulaVal;
 }
 
-export type CompiledFilterScript =
+type CompiledFilterScript =
   | { ok: true; empty?: boolean; test: (node: TrackrNode, ctx?: FilterScriptContext) => boolean }
   | { ok: false; error: string };
 

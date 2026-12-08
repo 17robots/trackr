@@ -49,7 +49,7 @@ export type OutputFontFamily = "sans" | "serif" | "mono";
 export type OutputMargins = "compact" | "normal" | "wide";
 export type OutputValueFormat = "text" | "number" | "currency" | "percent" | "date";
 
-export interface OutputDocStyle {
+interface OutputDocStyle {
   pageSize: "letter" | "a4" | "legal";
   orientation: "portrait" | "landscape";
   margins: OutputMargins;
@@ -85,7 +85,7 @@ export interface OutputCalcRow {
   emphasize?: boolean;
 }
 
-export interface OutputMetaPair {
+interface OutputMetaPair {
   label: string;
   value: string;
 }
@@ -162,7 +162,7 @@ export function makeStudioId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function defaultDocStyle(): OutputDocStyle {
+function defaultDocStyle(): OutputDocStyle {
   return {
     pageSize: "letter",
     orientation: "portrait",
@@ -309,7 +309,7 @@ function truthy(v: ExprVal): boolean {
   return !(v === null || v === false || v === 0 || v === "");
 }
 
-export interface OutputEvalEnv {
+interface OutputEvalEnv {
   vars: Record<string, ExprVal>;
   sourcesByName: Record<string, TrackrNode[]>;
   currencySymbol: string;
@@ -345,7 +345,7 @@ function formatCurrencyVal(n: number, sym: string): string {
   })}`;
 }
 
-export function formatOutputValue(
+function formatOutputValue(
   raw: ExprVal,
   format: OutputValueFormat,
   currencySymbol = "$",
@@ -723,7 +723,7 @@ export function evalOutputExpr(
   }
 }
 
-export function interpolateTemplateExprs(text: string, env: OutputEvalEnv): string {
+function interpolateTemplateExprs(text: string, env: OutputEvalEnv): string {
   if (!text || !text.includes("{{")) return text;
   return text.replace(/\{\{([^}]+)\}\}/g, (_, inner: string) => {
     const res = evalOutputExpr(inner.trim(), env);
@@ -741,7 +741,7 @@ export function interpolateTemplateExprs(text: string, env: OutputEvalEnv): stri
 
 /* ---------------- Dynamic Data Source Resolution ---------------- */
 
-export function resolveOutputSourceRows(
+function resolveOutputSourceRows(
   src: OutputDataSource,
   container: TrackrNode,
   allNodes: TrackrNode[],
@@ -973,7 +973,7 @@ function slugifyName(name: string, fallback: string): string {
   return s || fallback;
 }
 
-export interface EvaluatedStudioContext {
+interface EvaluatedStudioContext {
   env: OutputEvalEnv;
   sourcesById: Record<string, TrackrNode[]>;
   calcResults: Record<string, { value: ExprVal; formatted: string; error?: string }>;

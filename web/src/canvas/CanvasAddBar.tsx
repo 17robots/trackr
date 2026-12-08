@@ -2,7 +2,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import type { PageTemplate } from "../api";
 import { SlashInsertPopover, type SlashInsertItem } from "./SlashInsertPopover";
 
-export type AddableBlockKind = "doc" | "container" | "hoist" | "button" | "collection";
+type AddableBlockKind = "doc" | "container" | "hoist" | "button" | "collection";
 
 export interface CanvasAddBarProps {
   slashInsertOpen: boolean;

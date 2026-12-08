@@ -1,11 +1,11 @@
 import type { VaultConnection } from "./api";
 
 export const VAULTS_STORAGE_KEY = "trackr.vaults.v1";
-export const LAST_SESSION_KEY = "trackr.lastSession.v1";
-export const THEME_STORAGE_KEY = "trackr.theme.v2";
-export const SCALE_STORAGE_KEY = "trackr.scale.v1";
+const LAST_SESSION_KEY = "trackr.lastSession.v1";
+const THEME_STORAGE_KEY = "trackr.theme.v2";
+const SCALE_STORAGE_KEY = "trackr.scale.v1";
 export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
-export const TABS_STORAGE_KEY = "trackr.tabs.v1";
+const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
 export type ContainerTab = "layout" | "base" | "automations" | "settings" | "graph" | "health" | "empty";
 
@@ -96,7 +96,7 @@ export function normalizeVaultUrl(raw: string): string {
   return `http://${trimmed}`;
 }
 
-export interface LastSession {
+interface LastSession {
   url: string;
   workspaceId?: number;
   containerId?: number;
@@ -150,7 +150,7 @@ export function parseFormHash(): number | null {
   return m ? Number(m[1]) : null;
 }
 
-export interface SavedTabsState {
+interface SavedTabsState {
   url: string;
   workspaceId: number;
   tabs: WorkspaceTab[];

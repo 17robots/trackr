@@ -10,9 +10,9 @@ export interface PageSnapshot {
   label?: string;
 }
 
-export type DiffLineKind = "same" | "add" | "del";
+type DiffLineKind = "same" | "add" | "del";
 
-export interface DiffLine {
+interface DiffLine {
   kind: DiffLineKind;
   text: string;
 }

@@ -1,8 +1,8 @@
 import type { TrackrNode } from "./api";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
-export type CanvasEnd = "none" | "arrow";
-export type CanvasNodeType = "text" | "file" | "link" | "group";
+type CanvasEnd = "none" | "arrow";
+type CanvasNodeType = "text" | "file" | "link" | "group";
 
 export interface CanvasNode {
   id: string;
@@ -42,7 +42,7 @@ export interface CanvasDocument {
   edges: CanvasEdge[];
 }
 
-export interface CanvasBounds {
+interface CanvasBounds {
   minX: number;
   minY: number;
   maxX: number;
@@ -53,7 +53,7 @@ export interface CanvasBounds {
   cy: number;
 }
 
-export interface CanvasColorPreset {
+interface CanvasColorPreset {
   id: string;
   name: string;
   hex: string;
@@ -358,7 +358,7 @@ export function anchorPointForSide(
   }
 }
 
-export function sideNormal(side: CanvasSide): { dx: number; dy: number } {
+function sideNormal(side: CanvasSide): { dx: number; dy: number } {
   switch (side) {
     case "top":
       return { dx: 0, dy: -1 };
@@ -410,7 +410,7 @@ export function nearestSideForPoint(
   return best;
 }
 
-export interface EdgeCurveGeometry {
+interface EdgeCurveGeometry {
   path: string;
   x1: number;
   y1: number;

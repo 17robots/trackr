@@ -13,15 +13,15 @@ import {
 export { fuzzyMatch, loadRecentCommandIds, orderCommandsWithMru, recordRecentCommandId };
 
 export type PaletteMode = "open" | "commands";
-export type QuickOpenFilter = "all" | "pages" | "layouts" | "collections" | "canvas";
+type QuickOpenFilter = "all" | "pages" | "layouts" | "collections" | "canvas";
 
-export interface PaletteCollectionItem {
+interface PaletteCollectionItem {
   block: ContainerBlock;
   containerTitle: string;
   title: string;
 }
 
-export interface PaletteEntry {
+interface PaletteEntry {
   id: string;
   group: string;
   icon: string;

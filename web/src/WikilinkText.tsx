@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { getNodeTitleSet, isTemplateNode, type TrackrNode } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
 
-export type WikilinkSegment =
+type WikilinkSegment =
   | { type: "text"; text: string }
   | { type: "link"; target: string; alias: string; raw: string };
 
@@ -14,7 +14,7 @@ export function hasWikilinks(text: string): boolean {
   return WIKILINK_RE.test(text);
 }
 
-export function parseWikilinkSegments(text: string): WikilinkSegment[] {
+function parseWikilinkSegments(text: string): WikilinkSegment[] {
   const out: WikilinkSegment[] = [];
   if (!text) return out;
   WIKILINK_RE.lastIndex = 0;

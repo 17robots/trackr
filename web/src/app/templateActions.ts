@@ -545,7 +545,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
   };
 }
 
-export interface TemplateActionDeps {
+interface TemplateActionDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
   nodes: Accessor<TrackrNode[]>;

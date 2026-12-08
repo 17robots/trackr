@@ -6,7 +6,7 @@ import {
   type WorkspaceTab,
 } from "../workspacePrefs";
 
-export interface UseTabManagerDeps {
+interface UseTabManagerDeps {
   getFallbackContainerId: () => number;
   getPersistContext: () => { connected: boolean; workspaceId: number; url: string };
   onClearOverlays?: () => void;

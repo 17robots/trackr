@@ -27,7 +27,7 @@ export interface PlannedCollection {
   items: PlannedDoc[];
 }
 
-export interface PlannedDoc {
+interface PlannedDoc {
   title: string;
   kind: "doc" | "item";
   props: Record<string, PropValue>;
@@ -114,7 +114,7 @@ function coerceYamlScalar(raw: string): PropValue {
 }
 
 /** Parse Obsidian YAML frontmatter including multi-line lists, inline arrays, numbers, booleans, and wikilinks. */
-export function parseObsidianMarkdown(rawText: string, fallbackTitle: string): {
+function parseObsidianMarkdown(rawText: string, fallbackTitle: string): {
   title: string;
   props: Record<string, PropValue>;
   body: string;
@@ -219,7 +219,7 @@ function translateObsidianBaseFilter(expr: string): string {
 }
 
 /** Parse an Obsidian `.base` / ```base``` YAML block into Trackr SavedBaseView definitions. */
-export function parseObsidianBaseViews(
+function parseObsidianBaseViews(
   yamlText: string,
   allKnownCols: string[],
 ): SavedBaseView[] {
@@ -357,7 +357,7 @@ export function parseObsidianBaseViews(
 }
 
 /** Parse an Obsidian `.canvas` JSON file into a native interactive Canvas Diagram doc. */
-export function parseObsidianCanvas(
+function parseObsidianCanvas(
   jsonText: string,
   title: string,
 ): PlannedDoc | null {
@@ -408,7 +408,7 @@ const ENUM_LIKE_KEYS = new Set([
 ]);
 
 /** Infer clean typed CollectionFieldSpec[] from a set of imported items. */
-export function inferCollectionFieldsFromItems(items: PlannedDoc[]): CollectionFieldSpec[] {
+function inferCollectionFieldsFromItems(items: PlannedDoc[]): CollectionFieldSpec[] {
   const keyOrder: string[] = [];
   const keyVals = new Map<string, PropValue[]>();
 
@@ -796,7 +796,7 @@ export function parseNotionDateValue(raw: string): string | null {
 }
 
 /** Convert Notion relative `.md` links and `<aside>` callouts into Trackr Markdown. */
-export function cleanNotionMarkdownBody(raw: string): string {
+function cleanNotionMarkdownBody(raw: string): string {
   let out = raw.replace(/\r\n/g, "\n");
 
   // Convert <aside> ... </aside> callouts into > [!note]
@@ -841,7 +841,7 @@ function coerceNotionPropValue(raw: string): PropValue {
 }
 
 /** Parse a single Notion exported `.md` file (stripping `# Title`, reading `Key: Value` header properties). */
-export function parseNotionMarkdown(rawText: string, fallbackName: string): {
+function parseNotionMarkdown(rawText: string, fallbackName: string): {
   title: string;
   props: Record<string, PropValue>;
   body: string;

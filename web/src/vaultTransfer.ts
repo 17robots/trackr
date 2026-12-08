@@ -2,13 +2,13 @@
 
 import type { PropValue, TrackrNode } from "./api";
 
-export interface ParsedCsvImport {
+interface ParsedCsvImport {
   headers: string[];
   rows: { title: string; props: Record<string, PropValue> }[];
 }
 
 /** RFC-4180 compliant CSV parser supporting quoted fields, embedded commas, and newlines. */
-export function parseCsvMatrix(text: string): string[][] {
+function parseCsvMatrix(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -259,12 +259,12 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-export interface ZipEntryInput {
+interface ZipEntryInput {
   path: string;
   content: string | Uint8Array;
 }
 
-export function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
+function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
   const enc = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
