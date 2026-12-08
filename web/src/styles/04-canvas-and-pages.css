@@ -2719,10 +2719,6 @@ table.md-table tbody tr:hover td {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.prop-type-grid.cols-4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
 .opt-move-btn {
   width: 22px;
   height: 22px;
@@ -3312,48 +3308,6 @@ table.md-table tbody tr:hover td {
   position: relative;
 }
 
-.page-notes-spot {
-  min-height: 44px;
-  padding: 4px 2px;
-  cursor: text;
-  display: flex;
-  align-items: flex-start;
-  outline: none;
-}
-
-.page-notes-spot-hint {
-  font-size: 14px;
-  color: var(--muted);
-  opacity: 0.45;
-  transition: opacity 140ms ease;
-  user-select: none;
-}
-
-.page-notes-spot:hover .page-notes-spot-hint,
-.page-notes-spot:focus-visible .page-notes-spot-hint {
-  opacity: 0.8;
-}
-
-.page-notes-clear-float {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 4;
-  font-size: 11.5px;
-  padding: 2px 7px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.page-notes-wrap:hover .page-notes-clear-float,
-.page-notes-clear-float:focus-visible {
-  opacity: 0.8;
-}
-
-.page-notes-clear-float:hover {
-  opacity: 1;
-}
-
 .card-checklist-bar {
   display: flex;
   align-items: center;
@@ -3420,17 +3374,6 @@ table.md-table tbody tr:hover td {
   flex: 1;
   min-height: 0;
   gap: 0;
-}
-
-.page-flow-seg-inline {
-  flex: 0 0 auto !important;
-  min-height: 0 !important;
-}
-
-.page-flow-seg-inline .obsidian-wrap,
-.page-flow-seg-inline .obsidian-cm-host {
-  flex: 0 0 auto !important;
-  min-height: 24px !important;
 }
 
 .obsidian-cm-host.compact {

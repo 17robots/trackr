@@ -2285,10 +2285,6 @@ tr.row-drag-over,
   transition: opacity 140ms ease;
 }
 
-.obsidian-editor-wrap:focus-within .vim-bottom-bar.inline-vim-bar {
-  opacity: 0.85;
-}
-
 .vim-bottom-left,
 .vim-bottom-right {
   display: flex;
@@ -2326,13 +2322,6 @@ tr.row-drag-over,
 .vim-bottom-bar.mode-replace .vim-bottom-badge {
   background: rgba(228, 124, 124, 0.18);
   color: var(--n-red-fg, #e47c7c);
-}
-
-.vim-bottom-hint {
-  opacity: 0.72;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .vim-bottom-right {
@@ -2945,22 +2934,6 @@ tr.row-drag-over,
   color: var(--muted);
   opacity: 0.8;
   margin-top: 4px;
-}
-
-.vault-health-modal {
-  width: min(820px, 92vw);
-  max-height: 84vh;
-  max-width: none;
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-}
-
-.vault-health-modal .modal-head {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  margin: 0;
 }
 
 .health-tabs {
@@ -5238,21 +5211,9 @@ tr.row-drag-over,
     display: none;
   }
 
-  .node-page-inner,
-  .canvas-inner {
+  .node-page-inner {
     padding-left: 14px;
     padding-right: 14px;
-  }
-
-  .page-topbar {
-    padding: 6px 10px;
-    gap: 6px;
-  }
-
-  .base-table-wrap,
-  .base-board-wrap {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
   }
 
   .health-view-inner {

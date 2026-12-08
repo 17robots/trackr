@@ -615,14 +615,6 @@ body,
   transition: background 0.6s ease;
 }
 
-.vault-theme-section {
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .theme-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
