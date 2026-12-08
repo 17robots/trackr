@@ -33,3 +33,50 @@ export function hasActiveTextSelection(): boolean {
 export function isModKey(e: KeyboardEvent | MouseEvent): boolean {
   return e.metaKey || e.ctrlKey;
 }
+
+/*
+ * Single-key shortcut routing.
+ *
+ * The app-wide keydown listener runs in the capture phase, before any component
+ * sees the key. For single keys (no Ctrl/⌘/Alt) it first resolves which surface
+ * owns the key, most specific first, and steps aside when a component owns it:
+ *
+ *   blocked           typing, a modal or intake form is open, or focus is in a popover
+ *   collection        focus is inside a collection, or a collection is expanded / full page
+ *   page              a Page or Peek Card is showing
+ *   collection-block  a collection block is selected on the Layout canvas
+ *   container         the container Layout canvas: app shortcuts apply
+ */
+export type ShortcutScope = "blocked" | "collection" | "page" | "collection-block" | "container";
+
+export interface ShortcutFacts {
+  typing: boolean;
+  overlayOpen: boolean;
+  inPopover: boolean;
+  focusInCollection: boolean;
+  collectionExpanded: boolean;
+  fullPageDatabase: boolean;
+  pageSurface: boolean;
+  collectionBlockSelected: boolean;
+}
+
+export function resolveShortcutScope(f: ShortcutFacts): ShortcutScope {
+  if (f.typing || f.overlayOpen || f.inPopover) return "blocked";
+  if (f.focusInCollection || f.collectionExpanded || f.fullPageDatabase) return "collection";
+  if (f.pageSurface) return "page";
+  if (f.collectionBlockSelected) return "collection-block";
+  return "container";
+}
+
+// A selected collection block owns only n / a / i (with or without Shift);
+// its other keys stay container shortcuts.
+const COLLECTION_BLOCK_KEYS = new Set(["n", "a", "i"]);
+
+// True when the focused surface handles this single key itself, so the app must not.
+// The app handles a few keys before asking (w, t, ?, Backspace); see App's onKeyDown.
+export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
+  if (scope === "blocked") return true;
+  if (scope === "container") return false;
+  if (scope === "collection-block") return COLLECTION_BLOCK_KEYS.has(key.toLowerCase());
+  return true;
+}

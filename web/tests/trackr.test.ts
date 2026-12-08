@@ -21,6 +21,7 @@ import {
 } from "../src/api";
 import { compileFilterScript, evaluateFormula } from "../src/formulas";
 import { renderMathHtml } from "../src/mathRender";
+import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import { evalOutputExpr } from "../src/outputStudio";
 import {
   exportNodesToCsv,
@@ -1479,5 +1480,43 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(remapEmbedMarkersInBody(body, idMap)).toBe(
       "Intro\n\n:::trackr-embed 511:::\n\n:::trackr-embed 999:::\n",
     );
+  });
+});
+
+describe("Single-key shortcut routing (shortcuts)", () => {
+  const none: ShortcutFacts = {
+    typing: false,
+    overlayOpen: false,
+    inPopover: false,
+    focusInCollection: false,
+    collectionExpanded: false,
+    fullPageDatabase: false,
+    pageSurface: false,
+    collectionBlockSelected: false,
+  };
+
+  test("resolveShortcutScope picks the most specific surface first", () => {
+    expect(resolveShortcutScope(none)).toBe("container");
+    expect(resolveShortcutScope({ ...none, collectionBlockSelected: true })).toBe("collection-block");
+    expect(resolveShortcutScope({ ...none, pageSurface: true, collectionBlockSelected: true })).toBe("page");
+    expect(resolveShortcutScope({ ...none, focusInCollection: true, pageSurface: true })).toBe("collection");
+    expect(resolveShortcutScope({ ...none, fullPageDatabase: true })).toBe("collection");
+    expect(resolveShortcutScope({ ...none, collectionExpanded: true })).toBe("collection");
+    expect(resolveShortcutScope({ ...none, typing: true, focusInCollection: true })).toBe("blocked");
+    expect(resolveShortcutScope({ ...none, overlayOpen: true })).toBe("blocked");
+    expect(resolveShortcutScope({ ...none, inPopover: true })).toBe("blocked");
+  });
+
+  test("componentOwnsKey: a selected collection block owns only n / a / i", () => {
+    for (const k of ["n", "N", "a", "i", "I"]) {
+      expect(componentOwnsKey("collection-block", k)).toBe(true);
+    }
+    for (const k of ["e", "1", "[", "j", "/"]) {
+      expect(componentOwnsKey("collection-block", k)).toBe(false);
+    }
+    expect(componentOwnsKey("container", "n")).toBe(false);
+    expect(componentOwnsKey("collection", "n")).toBe(true);
+    expect(componentOwnsKey("page", "e")).toBe(true);
+    expect(componentOwnsKey("blocked", "n")).toBe(true);
   });
 });

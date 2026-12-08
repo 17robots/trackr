@@ -163,7 +163,7 @@ import {
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "./QuickCaptureModal";
-import { isTypingTarget } from "./shortcuts";
+import { componentOwnsKey, isTypingTarget, resolveShortcutScope } from "./shortcuts";
 import {
   applyScale,
   applyTheme,
@@ -3712,14 +3712,9 @@ export function App() {
       }
     }
 
-    // Single-key & Shift+key shortcuts (only when not typing, no modifiers, and no modal open)
-    if (mod || e.altKey || isTypingTarget(e.target) || hasOpenModal() || intakeFormId() !== null) {
-      return;
-    }
-    // Never hijack keys while focus is inside an open popover (e.g. Sort, Filter, Properties)
-    if (activeEl && activeEl.closest(".base-popover")) {
-      return;
-    }
+    // Single-key & Shift+key shortcuts. Which surface owns the key is decided once,
+    // by resolveShortcutScope (see shortcuts.ts), most specific surface first.
+    if (mod || e.altKey) return;
 
     const activeSurfaceNode =
       openNodeId() !== null
@@ -3730,6 +3725,19 @@ export function App() {
       (activeSurfaceNode !== null &&
         !isLayoutSurface(activeSurfaceNode) &&
         (openNodeId() !== null || containerTab() === "layout"));
+    const scope = resolveShortcutScope({
+      typing: isTypingTarget(e.target),
+      overlayOpen: hasOpenModal() || intakeFormId() !== null,
+      inPopover: Boolean(activeEl && activeEl.closest(".base-popover")),
+      focusInCollection: Boolean(activeEl && activeEl.closest(".base-wrap")),
+      collectionExpanded: expandedBlockId() !== null,
+      fullPageDatabase:
+        activeSurfaceNode?.view_mode === "database" && isLayoutSurface(activeSurfaceNode),
+      pageSurface: onPageSurface,
+      collectionBlockSelected: kbdFocusedCollectionBlock() !== null,
+    });
+    if (scope === "blocked") return;
+    const inCollection = scope === "collection";
 
     // Backspace moves up to parent (Peek -> Container, Page -> Container, Settings/Expanded Collection -> Container, Nested Container -> Parent Container)
     if (e.key === "Backspace" && !e.shiftKey) {
@@ -3783,23 +3791,10 @@ export function App() {
       }
       return;
     }
-    const inCollection =
-      Boolean(activeEl && activeEl.closest(".base-wrap")) ||
-      expandedBlockId() !== null ||
-      (activeSurfaceNode?.view_mode === "database" && isLayoutSurface(activeSurfaceNode));
     if (!e.shiftKey && low === "t" && !inCollection) {
       e.preventDefault();
       e.stopPropagation();
       openBlankTab();
-      return;
-    }
-
-    // Let active Collections and Document/Peek views handle their own single-key shortcuts!
-    if (inCollection || onPageSurface) {
-      if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen(true);
-      }
       return;
     }
 
@@ -3808,6 +3803,9 @@ export function App() {
       setShortcutsOpen(true);
       return;
     }
+
+    // Collections, Pages / Peek Cards and selected collection blocks handle their own keys
+    if (componentOwnsKey(scope, e.key)) return;
 
     if (
       e.key === "/" &&
@@ -3902,12 +3900,6 @@ export function App() {
         setAddBlockKind("hoist");
         return;
       }
-    }
-
-    // A keyboard-focused Collection block on the Layout canvas owns n / a / i / Shift+N:
-    // GridCanvas routes them into that collection instead of creating a Page in the container.
-    if (!e.altKey && (low === "n" || low === "a" || low === "i") && kbdFocusedCollectionBlock()) {
-      return;
     }
 
     // Single-key quick actions
