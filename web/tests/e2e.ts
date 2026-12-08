@@ -2263,6 +2263,124 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("27. An automation built in the editor runs on the server when a property changes", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Auto Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        const page = await waitFor('.auto-page');
+        if (!page) return { step: 'page' };
+        button(page, 'New automation').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        type(ed.querySelector('.model-identity-grid input'), 'Stamp finished');
+        button(ed, 'When a property changes').click();
+        await sleep(50);
+        const field = (label) => Array.from(ed.querySelectorAll('.field')).find(f => f.querySelector('label span')?.textContent === label)?.querySelector('input');
+        type(field('Property'), 'status');
+        type(field('Changes to'), 'done');
+        ed.querySelector('.auto-step-head button[title="Remove step"]').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-add-steps'), 'Update an item').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-step'), '+ Property').click();
+        await sleep(50);
+        const pair = ed.querySelectorAll('.auto-step .auto-pair-row:not(.auto-pair-head) input');
+        type(pair[0], 'finished');
+        type(pair[1], '{{today}}');
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.auto-editor'); i++) await sleep(100);
+        await sleep(200);
+        const row = Array.from(document.querySelectorAll('.auto-row')).find(r => r.textContent.includes('Stamp finished'));
+        return { step: 'saved', editorClosed: !document.querySelector('.auto-editor'), desc: row?.querySelector('.auto-row-desc')?.textContent ?? null };
+      })()`);
+      assert(res.step === "saved" && res.editorClosed, `Editor flow failed: ${JSON.stringify(res)}`);
+      assert(res.desc === "When status changes to “done” → update an item", `List should describe the automation: ${JSON.stringify(res)}`);
+
+      const task = (await post(`${wsPath}/nodes`, { title: "Ship it", kind: "item", parent_id: hub.id, props: { status: "todo" } })) as { id: number };
+      await new Promise((r) => setTimeout(r, 1500));
+      await api("PATCH", `${wsPath}/nodes/${task.id}`, { props: { status: "Done" } });
+      let finished: unknown;
+      for (let i = 0; i < 40 && !finished; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        finished = (await listNodes()).find((n) => n.id === task.id)?.props?.finished;
+      }
+      assert(typeof finished === "string" && /^\d{4}-\d{2}-\d{2}$/.test(finished), `Server should stamp finished: ${JSON.stringify(finished)}`);
+      const lastRun = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 80; i++) {
+          const row = Array.from(document.querySelectorAll('.auto-row')).find(r => r.textContent.includes('Stamp finished'));
+          const last = row?.querySelector('.auto-row-last');
+          if (last) return last.textContent;
+          await sleep(100);
+        }
+        return null;
+      })()`);
+      assert(typeof lastRun === "string" && lastRun.startsWith("✓"), `The list should show the server run: ${JSON.stringify(lastRun)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("28. Legacy intake inputs upgrade to form automations whose form creates items", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Legacy Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const legacy = {
+        name: "Bug report",
+        kind: "intake_form",
+        enabled: true,
+        fields: [
+          { id: "f1", name: "title", label: "Title", type: "text" },
+          { id: "f2", name: "severity", label: "Severity", type: "select", choices: "low, high" },
+        ],
+        titleField: "title",
+      };
+      const inputBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "input",
+        config_dcf: encodeFlatDcf({ input_json: JSON.stringify(legacy) }),
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+      })) as { id: number };
+      await openPage(hub.id);
+      let auto: any = null;
+      let blocks: any[] = [];
+      for (let i = 0; i < 40 && !auto; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        blocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks;
+        auto = blocks.find((b) => b.kind === "automation");
+      }
+      assert(auto && !blocks.some((b) => b.id === inputBlk.id), `Input block should be replaced: ${JSON.stringify(blocks.map((b) => b.kind))}`);
+      const def = JSON.parse(parseFlatDcf(auto.config_dcf).automation_json);
+      assert(def.version === 2 && def.trigger.kind === "form", `Upgraded automation should be a form: ${JSON.stringify(def)}`);
+
+      await resetBrowserState();
+      await cdp.navigate(`${baseUrl}/#form=${auto.id}`);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 60 && !document.querySelector('.intake-form input'); i++) await sleep(100);
+        const form = document.querySelector('.intake-form');
+        if (!form) return { step: 'form' };
+        const input = form.querySelector('input');
+        input.value = 'Crash on save';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const select = form.querySelector('select');
+        select.value = 'high';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        // Both edits land in the same tick (before Solid flushes); neither may be lost.
+        await sleep(100);
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 50 && !document.querySelector('.intake-success'); i++) await sleep(100);
+        return { step: 'done', result: document.querySelector('.intake-success .npill')?.textContent ?? null };
+      })()`);
+      assert(res.step === "done" && res.result === "✓ Sent", `Form submission failed: ${JSON.stringify(res)}`);
+      const created = (await listNodes()).find((n) => n.title === "Crash on save");
+      assert(created && created.parent_id === hub.id && created.props?.severity === "high", `Form should create the item: ${JSON.stringify(created)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

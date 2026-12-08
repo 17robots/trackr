@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
-import type { AutomationDef } from "./automations";
+import type { Automation } from "./automations/model";
 import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
 import {
@@ -103,7 +103,7 @@ export function CommandPaletteModal(props: {
   pinnedIds?: number[];
   openNodeIds?: number[];
   models: Model[];
-  automations: AutomationDef[];
+  automations: Automation[];
   templates: ContainerTemplate[];
   pageTemplates?: PageTemplate[];
   hasActiveContainer: boolean;
@@ -122,8 +122,8 @@ export function CommandPaletteModal(props: {
   onEditModel: (m: Model) => void;
   onOpenModelBase: (name: string) => void;
   onGoToModels: () => void;
-  onRunAutomation: (a: AutomationDef) => void;
-  onOpenIntakeForm: (a: AutomationDef) => void;
+  onRunAutomation: (a: Automation) => void;
+  onOpenIntakeForm: (a: Automation) => void;
   onInstantNewDoc: (title?: string) => void;
   onInstantNewCanvas?: (title?: string) => void;
   onInstantNewContainer: (title: string) => void;
@@ -937,10 +937,21 @@ export function CommandPaletteModal(props: {
     );
 
     for (const a of props.automations) {
+      if (!a.enabled) continue;
+      if (a.trigger.kind === "form") {
+        cmds.push({
+          id: `auto:form:${a.id}`,
+          group: "Automations",
+          icon: "☰",
+          label: `Open form: ${a.name}`,
+          keywords: `automation form ${a.name}`,
+          run: () => props.onOpenIntakeForm(a),
+        });
+      }
       cmds.push({
         id: `auto:${a.id}`,
         group: "Automations",
-        icon: "▷",
+        icon: "▶",
         label: `Run: ${a.name}`,
         keywords: `automation run ${a.name}`,
         run: () => props.onRunAutomation(a),

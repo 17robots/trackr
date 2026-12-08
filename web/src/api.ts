@@ -1725,6 +1725,31 @@ export function resolveBlobUrl(baseUrl: string | undefined, url: string): string
   return trimmed;
 }
 
+export interface AutomationRunStep {
+  kind: string;
+  ok: boolean;
+  message: string;
+}
+
+/** One recorded automation run (server-side history). */
+export interface AutomationRun {
+  id: number;
+  automation_id: number;
+  automation_name: string;
+  trigger: string;
+  status: "ok" | "error";
+  item_id: number | null;
+  started_at: string;
+  finished_at: string;
+  summary: string;
+  steps: AutomationRunStep[];
+}
+
+export interface SecretInfo {
+  name: string;
+  updated_at: string;
+}
+
 export class TrackrClient {
   static onMutation: ((state: "start" | "ok" | "error") => void) | null = null;
 
@@ -1976,6 +2001,41 @@ export class TrackrClient {
       `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks/${blockId}`,
       { method: "DELETE" },
     );
+  }
+
+  /** Runs an enabled automation now (Run button, palette, canvas button, form). */
+  runAutomation(wsId: number, automationId: number, body: { inputs?: Record<string, string>; item_id?: number } = {}) {
+    return this.request<AutomationRun>(`/api/v1/workspaces/${wsId}/automations/${automationId}/run`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Newest first. `sinceId` returns only runs after that run id. */
+  listAutomationRuns(wsId: number, opts: { automationId?: number; sinceId?: number; limit?: number } = {}) {
+    const q = new URLSearchParams();
+    if (opts.automationId) q.set("automation", String(opts.automationId));
+    if (opts.sinceId) q.set("since", String(opts.sinceId));
+    if (opts.limit) q.set("limit", String(opts.limit));
+    return this.request<{ runs: AutomationRun[] }>(`/api/v1/workspaces/${wsId}/automation-runs?${q}`);
+  }
+
+  /** Secret names only: values never come back from the server. */
+  listSecrets(wsId: number) {
+    return this.request<{ secrets: SecretInfo[] }>(`/api/v1/workspaces/${wsId}/secrets`);
+  }
+
+  setSecret(wsId: number, name: string, value: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify({ value }),
+    });
+  }
+
+  deleteSecret(wsId: number, name: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
   }
 
   async uploadBlob(

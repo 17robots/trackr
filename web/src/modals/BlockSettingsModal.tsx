@@ -8,7 +8,7 @@ import {
   type Model,
   type TrackrNode,
 } from "../api";
-import type { AutomationDef } from "../automations";
+import type { Automation } from "../automations/model";
 import { OUTPUT_KIND_META, type ContainerOutputDef } from "../integrations";
 import { focusInput } from "./dcfFields";
 
@@ -19,7 +19,7 @@ export function BlockSettingsModal(props: {
   containers: TrackrNode[];
   allContainers: TrackrNode[];
   otherCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
-  automations: AutomationDef[];
+  automations: Automation[];
   outputs?: ContainerOutputDef[];
   onClose: () => void;
   onSave: (updated: ContainerBlock) => Promise<void>;

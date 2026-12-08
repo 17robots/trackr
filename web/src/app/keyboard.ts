@@ -5,7 +5,7 @@
 
 import type { Accessor, Setter } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
-import type { AutomationDef } from "../automations";
+import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { ContainerOutputDef } from "../integrations";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
@@ -82,8 +82,8 @@ export interface AppKeyDeps {
   setSettingsSection: Setter<ContainerSettingsTab>;
   autoModal: Accessor<AutoModalState | null>;
   setAutoModal: Setter<AutoModalState | null>;
-  runAutoPrompt: Accessor<AutomationDef | null>;
-  setRunAutoPrompt: Setter<AutomationDef | null>;
+  runAutoPrompt: Accessor<Automation | null>;
+  setRunAutoPrompt: Setter<Automation | null>;
   runOutputModal: Accessor<{ output: ContainerOutputDef; container: TrackrNode; } | null>;
   setRunOutputModal: Setter<{ output: ContainerOutputDef; container: TrackrNode; } | null>;
   setEditLayout: Setter<boolean>;

@@ -168,7 +168,6 @@ export interface GridCanvasProps {
   onMoveCollectionBlock?: (block: ContainerBlock) => void;
   onMoveContainerNode?: (container: TrackrNode) => void;
   onOpenDailyNote?: () => void;
-  onSyncIntegrationById?: (blockId: number) => void;
   onDropNodesToContainer?: (
     nodeIds: number[],
     targetContainerId: number,

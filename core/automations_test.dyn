@@ -208,10 +208,16 @@ fn test_automation_event_triggers() {
 
   set_prop(arena, eng, ws.id, task.id, PropInput{ key: "status", val_type: .String, val_text: "doing" }, "web") catch {}
   testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 0, "status change to another value does not match")
-  set_prop(arena, eng, ws.id, task.id, PropInput{ key: "status", val_type: .String, val_text: "done" }, "web") catch {}
-  testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 1, "status -> done matches")
+  set_prop(arena, eng, ws.id, task.id, PropInput{ key: "status", val_type: .String, val_text: "Done" }, "web") catch {}
+  testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 1, "status -> Done matches \"done\" ignoring case")
   testing.expect(bytes.equal(prop_of(arena, eng, task.id, "was"), "doing"), "change.from available")
   testing.expect(prop_of(arena, eng, task.id, "finished").len == 10, "today stamped")
+
+  // An empty prop watches every property.
+  _ = add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Any change\", \"trigger\": {\"kind\": \"prop_changed\", \"prop\": \"\"}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"last_change\": \"{{change.key}}\"}}]}")
+  set_prop(arena, eng, ws.id, task.id, PropInput{ key: "priority", val_type: .String, val_text: "high" }, "web") catch {}
+  testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 1, "any-property trigger matches")
+  testing.expect(bytes.equal(prop_of(arena, eng, task.id, "last_change"), "priority"), "change.key available")
 }
 
 fn test_automation_schedule_slots() {

@@ -31,7 +31,6 @@ export interface ModalSubmitDeps {
   client: () => TrackrClient;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
   expanded: Accessor<Record<number, boolean>>;
-  fireReactiveTriggers: (kind: "node.created" | "prop.changed", node: TrackrNode, changedKey?: string, changedVal?: PropValue) => void;
   formsByModelId: Accessor<Record<number, ModelForm>>;
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
@@ -52,7 +51,7 @@ export interface ModalSubmitDeps {
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
-    allBlocks, client, commitBlock, expanded, fireReactiveTriggers, formsByModelId,
+    allBlocks, client, commitBlock, expanded, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace
@@ -360,7 +359,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           ? `Created "${created.title}" from "${tpl.name}"`
           : `Created "${created.title}"`,
       );
-      fireReactiveTriggers("node.created", created);
     } catch (e) {
       setModalError(e instanceof Error ? e.message : String(e));
     }

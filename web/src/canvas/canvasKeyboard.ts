@@ -100,8 +100,6 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         props.onRunOutputById?.(Number(cfg.output_id));
       } else if (action === "daily") {
         props.onOpenDailyNote?.();
-      } else if (action === "integration" && Number(cfg.integration_id || 0) > 0) {
-        props.onSyncIntegrationById?.(Number(cfg.integration_id));
       } else if (action === "open" && Number(cfg.target_node_id || 0) > 0) {
         const target = props.allNodes.find((n) => n.id === Number(cfg.target_node_id));
         if (target) props.onOpenNode(target);

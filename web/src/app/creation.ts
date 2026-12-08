@@ -46,7 +46,6 @@ export interface CreationDeps {
   setAddBlockKind: Setter<AddBlockKind | null>;
   takeOptimisticId: () => number;
   markLocalMutation: () => void;
-  fireReactiveTriggers: (kind: "node.created" | "prop.changed", node: TrackrNode, changedKey?: string, changedVal?: PropValue) => void;
 }
 
 export function createCreationActions(deps: CreationDeps) {
@@ -55,7 +54,7 @@ export function createCreationActions(deps: CreationDeps) {
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, activeContainer, openContainer, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation, fireReactiveTriggers,
+    takeOptimisticId, markLocalMutation,
   } = deps;
 
   async function handleQuickInsertBlock(
@@ -453,7 +452,6 @@ export function createCreationActions(deps: CreationDeps) {
         ...extraNodes,
       ]);
       showToast(`Added "${created.title}"`);
-      fireReactiveTriggers("node.created", created);
     } catch (e) {
       setNodes(nodes().filter((n) => n.id !== tempId));
       setGlobalError(e instanceof Error ? e.message : String(e));

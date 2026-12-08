@@ -27,7 +27,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setTabs,
     activeContainer,
     takeOptimisticId,
-    fireReactiveTriggers,
     pushHistory,
     pruneNodeIdsFromHistory,
     markLocalMutation,
@@ -128,7 +127,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       for (const p of payloads) {
         const created = await client().createNode(ws.id, p.input);
         createdList.push(created);
-        fireReactiveTriggers("node.created", created);
       }
 
       if (clip.mode === "cut") {
@@ -327,12 +325,6 @@ interface NodeClipboardDeps {
   setTabs: (next: WorkspaceTab[]) => void;
   activeContainer: Accessor<TrackrNode | null>;
   takeOptimisticId: () => number;
-  fireReactiveTriggers: (
-    kind: "node.created" | "prop.changed",
-    node: TrackrNode,
-    changedKey?: string,
-    changedVal?: PropValue,
-  ) => void;
   pushHistory: (entry: HistoryEntry) => void;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   markLocalMutation: () => void;

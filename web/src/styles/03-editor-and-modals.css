@@ -2185,7 +2185,139 @@ tr:hover .inline-rename-btn,
   opacity: 0.9;
 }
 
-/* --- Automations Tab & Editor --- */
+/* --- Automations: page, editor, history, secrets --- */
+
+.auto-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 980px;
+}
+
+.auto-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auto-page-head h2 {
+  margin: 0 0 2px;
+  font-size: 18px;
+}
+
+.auto-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.auto-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 6px 10px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.auto-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.auto-group-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.auto-row.paused .auto-row-text {
+  opacity: 0.65;
+}
+
+.auto-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.auto-row-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--pill-bg);
+  color: var(--accent);
+}
+
+.auto-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auto-row-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.auto-row-desc,
+.auto-row-last {
+  font-size: var(--fs-sm);
+}
+
+.auto-row-last {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-row-last.error {
+  color: var(--danger);
+}
+
+.auto-row-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.auto-hint {
+  font-size: var(--fs-sm);
+}
+
+.auto-editor {
+  max-width: 820px;
+}
 
 .auto-section {
   border: 1px solid var(--border);
@@ -2197,11 +2329,178 @@ tr:hover .inline-rename-btn,
   gap: 10px;
 }
 
+.auto-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auto-section-title {
+  font-weight: 600;
+}
+
+.auto-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px;
+}
+
+.auto-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-choice:hover {
+  border-color: var(--border-strong);
+}
+
+.auto-choice.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.auto-choice-icon {
+  width: 18px;
+  text-align: center;
+  color: var(--accent);
+}
+
+.auto-days {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.auto-day {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-transform: capitalize;
+  cursor: pointer;
+}
+
+.auto-day.active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--pill-bg);
+}
+
 .auto-input-row {
   display: grid;
-  grid-template-columns: 1fr 1.1fr 0.85fr 1fr auto;
+  grid-template-columns: 1.2fr 1fr 0.8fr 1.3fr auto auto;
   gap: 6px;
   align-items: center;
+}
+
+.auto-step {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auto-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--pill-bg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.auto-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-pairs {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auto-pair-row {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.auto-pair-head {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.auto-add-steps,
+.auto-vars {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.auto-vars {
+  font-size: var(--fs-sm);
+}
+
+.auto-var {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.auto-warning {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--n-yellow-bg);
+  color: var(--n-yellow-fg);
+  font-size: var(--fs-sm);
+}
+
+.auto-history,
+.auto-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auto-secret-form {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr auto;
+  gap: 6px;
 }
 
 .run-log-list {
@@ -2210,16 +2509,69 @@ tr:hover .inline-rename-btn,
   gap: 6px;
 }
 
+.run-log-entry {
+  display: flex;
+  flex-direction: column;
+}
+
 .run-log-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--surface);
+  color: var(--text);
+  font: inherit;
   font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.run-log-row.static {
+  cursor: default;
+}
+
+.run-log-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-log-time {
+  flex: none;
+  font-size: 11.5px;
+}
+
+.run-log-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px 4px 24px;
+  font-size: var(--fs-sm);
+}
+
+.run-log-step {
+  display: flex;
+  gap: 8px;
+}
+
+.run-log-step.error {
+  color: var(--danger);
+}
+
+@media (max-width: 720px) {
+  .auto-row-main {
+    flex-wrap: wrap;
+  }
+  .auto-input-row,
+  .auto-secret-form {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 /* --- Computed Properties: Formulas & Rollups --- */

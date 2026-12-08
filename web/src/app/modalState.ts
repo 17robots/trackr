@@ -9,7 +9,7 @@ import type {
   PropValue,
   TrackrNode,
 } from "../api";
-import type { AutomationDef } from "../automations";
+import type { Automation } from "../automations/model";
 
 export type AddBlockKind = "collection" | "doc" | "container" | "button" | "hoist";
 
@@ -43,7 +43,7 @@ export interface ModelModalState {
 
 export interface AutoModalState {
   open: true;
-  initial: AutomationDef | null;
+  initial: Automation | null;
 }
 
 export interface PeekState {

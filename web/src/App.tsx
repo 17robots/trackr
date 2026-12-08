@@ -30,13 +30,8 @@ import {
   type VaultConnection,
   type Workspace,
 } from "./api";
-import {
-  encodeAutomationConfig,
-  executeAutomation,
-  parseAutomationBlock,
-  type AutomationDef,
-  type AutomationRunLog,
-} from "./automations";
+import { createAutomationActions } from "./app/automationActions";
+import type { Automation } from "./automations/model";
 import { CollectionViews } from "./CollectionViews";
 import type { PaletteMode } from "./CommandPalette";
 import { parseWikilinkRef, rewriteWikilinksInMarkdown } from "./markdownHelpers";
@@ -83,8 +78,8 @@ const MoveToCollectionModal = lazy(() => import("./QuickCaptureModal"), {
 const AutomationEditorModal = lazy(() => import("./AutomationsView"), {
   export: "AutomationEditorModal",
 });
-const AutomationsTab = lazy(() => import("./AutomationsView"), { export: "AutomationsTab" });
-const IntakeFormView = lazy(() => import("./AutomationsView"), { export: "IntakeFormView" });
+const AutomationsPage = lazy(() => import("./AutomationsView"), { export: "AutomationsPage" });
+const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
 const RunAutomationModal = lazy(() => import("./AutomationsView"), {
   export: "RunAutomationModal",
 });
@@ -101,17 +96,9 @@ const MoveParentModal = lazy(() => import("./modals/MoveParentModal"), {
 import { isCanvasPageNode } from "./canvasDiagram";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
-  encodeInputConfig,
-  encodeIntegrationConfig,
   encodeOutputConfig,
-  fireOutputWebhook,
   isDocumentOutputKind,
-  parseInputBlock,
-  parseIntegrationBlock,
   parseOutputBlock,
-  runIntegrationSync,
-  type ContainerInputDef,
-  type ContainerIntegrationDef,
   type ContainerOutputDef,
   type ImportedEntry,
 } from "./integrations";
@@ -208,7 +195,7 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   });
 
-  function openIntakeForm(a: AutomationDef) {
+  function openIntakeForm(a: Automation) {
     window.location.hash = `#form=${a.id}`;
     setIntakeFormId(a.id);
   }
@@ -881,15 +868,6 @@ export function App() {
     }
   }
 
-  function handleSyncIntegrationById(blockId: number) {
-    const integ = containerIntegrations().find((x) => x.id === blockId);
-    if (integ) {
-      void handleSyncIntegration(integ);
-    } else {
-      showToast("Integration not found in this container");
-    }
-  }
-
   function tabSpecForNode(n: TrackrNode): Omit<WorkspaceTab, "id"> {
     return buildTabSpecForNode(n, activeContainerId() ?? rootContainers()[0]?.id ?? n.id);
   }
@@ -967,11 +945,37 @@ export function App() {
       ? allBlocks().filter((b) => b.container_id === cid && isCanvasBlock(b))
       : [];
   });
-  const automations = createMemo((): AutomationDef[] =>
-    allBlocks()
-      .map(parseAutomationBlock)
-      .filter((a): a is AutomationDef => a !== null),
-  );
+  const autoActions = createAutomationActions({
+    client,
+    workspace,
+    allBlocks,
+    setAllBlocks,
+    showToast: (msg) => showToast(msg),
+    setGlobalError,
+    markLocalMutation: () => markLocalMutation(),
+    afterRun: () => void reloadWorkspaceData(),
+  });
+  const automations = autoActions.automations;
+  const triggerAutomationById = (id: number) => autoActions.runById(id);
+  const automationCollections = createMemo(() => {
+    const seen = new Map<string, string>();
+    for (const b of allBlocks()) {
+      if (b.kind !== "collection") continue;
+      const cfg = parseFlatDcf(b.config_dcf);
+      const tag = cfg.collection_tag;
+      if (!tag || seen.has(tag)) continue;
+      const host = nodesById().get(b.container_id);
+      seen.set(tag, `${cfg.title || tag}${host ? ` · ${host.title}` : ""}`);
+    }
+    return [...seen].map(([value, label]) => ({ value, label }));
+  });
+  const automationContainers = createMemo(() => allContainers().map((c) => ({ value: String(c.id), label: c.title })));
+  const automationHookUrl = (a: Automation) => `${activeUrl().replace(/\/+$/, "")}/api/v1/workspaces/${workspace()?.id ?? 0}/hooks/${a.id}`;
+  const automationFormUrl = (a: Automation) => `${window.location.origin}${window.location.pathname}#form=${a.id}`;
+  function openAutomationEditor(initial: Automation | null) {
+    void autoActions.refreshSecrets();
+    setAutoModal({ open: true, initial });
+  }
 
   const templates = createMemo((): ContainerTemplate[] =>
     allBlocks()
@@ -1112,22 +1116,13 @@ export function App() {
     for (const b of allBlocks()) {
       if (
         b.container_id === nodeId &&
-        (b.kind === "input" || b.kind === "output" || b.kind === "automation" || b.kind === "integration")
+        (b.kind === "output" || b.kind === "automation")
       ) {
         count += 1;
       }
     }
     return count;
   }
-
-  const containerInputs = createMemo((): ContainerInputDef[] => {
-    const cid = settingsHostNode()?.id ?? null;
-    if (cid === null) return [];
-    return allBlocks()
-      .filter((b) => b.container_id === cid)
-      .map(parseInputBlock)
-      .filter((x): x is ContainerInputDef => x !== null);
-  });
 
   const containerOutputs = createMemo((): ContainerOutputDef[] => {
     const cid = settingsHostNode()?.id ?? null;
@@ -1138,24 +1133,15 @@ export function App() {
       .filter((x): x is ContainerOutputDef => x !== null);
   });
 
-  const containerIntegrations = createMemo((): ContainerIntegrationDef[] => {
-    const cid = settingsHostNode()?.id ?? null;
-    if (cid === null) return [];
-    return allBlocks()
-      .filter((b) => b.container_id === cid)
-      .map(parseIntegrationBlock)
-      .filter((x): x is ContainerIntegrationDef => x !== null);
-  });
-
   const [settingsSection, setSettingsSection] = createSignal<ContainerSettingsTab>("general");
 
   const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
-  const [runAutoPrompt, setRunAutoPrompt] = createSignal<AutomationDef | null>(null);
+  const runAutoPrompt = autoActions.runPrompt;
+  const setRunAutoPrompt = autoActions.setRunPrompt;
   const [runOutputModal, setRunOutputModal] = createSignal<{
     output: ContainerOutputDef;
     container: TrackrNode;
   } | null>(null);
-  const [autoRunLogs, setAutoRunLogs] = createSignal<AutomationRunLog[]>([]);
   const [editLayout, setEditLayout] = createSignal(true);
   const [globalBaseViews, setGlobalBaseViews] = createSignal<
     Record<string, { views: SavedBaseView[]; activeId: string }>
@@ -1622,6 +1608,19 @@ export function App() {
     }
   }
 
+  /** Reloads nodes and blocks after something outside this tab (e.g. an automation run) changed them. */
+  async function reloadWorkspaceData() {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      const [nRes, bRes] = await Promise.all([client().listNodes(ws.id), client().listAllBlocks(ws.id)]);
+      setRawNodes((prev) => reconcileNodesById(prev, nRes.nodes));
+      setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
+    } catch {
+      // The regular event sync catches up.
+    }
+  }
+
   async function loadAllWorkspaceBlocks(c: TrackrClient, wsId: number, allNodes: TrackrNode[]) {
     try {
       const res = await c.listAllBlocks(wsId);
@@ -1726,6 +1725,7 @@ export function App() {
           ),
         ]);
         setBlocksLoaded(true);
+        void autoActions.migrateLegacyBlocks();
         const liveIds = new Set(nodes().map((n) => n.id));
         const staleIds = new Set(
           [...recentIds(), ...pinnedIds()].filter((id) => !liveIds.has(id)),
@@ -1966,6 +1966,7 @@ export function App() {
       }
     };
     const syncTimer = window.setInterval(() => void pollExternalEvents(), 4500);
+    const stopRunPolling = autoActions.startRunPolling();
     const onVisChange = () => {
       if (document.visibilityState === "visible") void pollExternalEvents();
     };
@@ -1975,6 +1976,7 @@ export function App() {
       TrackrClient.onMutation = null;
       if (savedFadeTimer !== undefined) window.clearTimeout(savedFadeTimer);
       window.clearInterval(syncTimer);
+      stopRunPolling();
       document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener("popstate", onPopState);
@@ -2043,7 +2045,7 @@ export function App() {
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, rawNodes, docBlocksForNode,
     setAllBlocks, allBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    handleRunOutputById, openDailyNote, handleSyncIntegration, openNode, activeContainer,
+    handleRunOutputById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   });
 
@@ -2333,7 +2335,6 @@ export function App() {
     setTabs,
     activeContainer,
     takeOptimisticId,
-    fireReactiveTriggers,
     pushHistory,
     pruneNodeIdsFromHistory,
     markLocalMutation,
@@ -2677,7 +2678,6 @@ export function App() {
     try {
       const updated = await client().updateNode(ws.id, node.id, { props: { [key]: val } });
       setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
-      fireReactiveTriggers("prop.changed", updated, key, val);
       markLocalMutation();
       if (prevVal !== val) {
         const undoVal: PropValue = prevVal !== undefined ? prevVal : "";
@@ -2856,7 +2856,7 @@ export function App() {
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, activeContainer, openContainer, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation, fireReactiveTriggers,
+    takeOptimisticId, markLocalMutation,
   });
 
   function takeOptimisticId() {
@@ -2959,190 +2959,6 @@ export function App() {
     if (cloned.createdBlocks.length > 0) setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
   }
 
-  async function runAutomationNow(
-    auto: AutomationDef,
-    inputs: Record<string, string> = {},
-    triggerNode?: TrackrNode,
-  ): Promise<AutomationRunLog> {
-    const ws = workspace();
-    if (!ws) {
-      return {
-        id: `run_${Date.now().toString(36)}`,
-        automationId: auto.id,
-        automationName: auto.name,
-        ranAt: new Date().toLocaleTimeString(),
-        ok: false,
-        summary: "No workspace connected",
-        outputs: [],
-        createdNodes: [],
-      };
-    }
-    const log = await executeAutomation({
-      automation: auto,
-      client: client(),
-      workspaceId: ws.id,
-      activeContainerId: activeContainerId(),
-      allNodes: nodes(),
-      inputs,
-      triggerNode,
-      onNodesChanged: (next) => setNodes(next),
-      onNotify: (msg) => showToast(msg),
-      applyTemplate: (cid, tid) => instantiateTemplateIntoContainer(cid, tid),
-    });
-    setAutoRunLogs([log, ...autoRunLogs().slice(0, 24)]);
-    return log;
-  }
-
-  function triggerAutomationById(autoId: number) {
-    const auto = automations().find((a) => a.id === autoId);
-    if (!auto) {
-      showToast("Automation not found — check Button settings");
-      return;
-    }
-    if (auto.inputs.length > 0) {
-      setRunAutoPrompt(auto);
-    } else {
-      void runAutomationNow(auto);
-    }
-  }
-
-  async function saveAutomation(def: Omit<AutomationDef, "id">, existingId?: number) {
-    const ws = workspace();
-    const hostContainer =
-      rootContainers()[0] ?? activeContainer() ?? nodes().find((n) => n.kind === "container");
-    if (!ws || !hostContainer) return;
-    const existingBlock = existingId ? allBlocks().find((b) => b.id === existingId) : undefined;
-    const saved = await client().upsertBlock(ws.id, existingBlock?.container_id ?? hostContainer.id, {
-      id: existingId,
-      kind: "automation",
-      config_dcf: encodeAutomationConfig(def),
-      x: 0,
-      y: 0,
-      w: 1,
-      h: 1,
-    });
-    if (existingId) {
-      setAllBlocks(allBlocks().map((b) => (b.id === saved.id ? saved : b)));
-    } else {
-      setAllBlocks([...allBlocks(), saved]);
-    }
-    setAutoModal(null);
-    showToast(`Saved automation "${def.name}"`);
-  }
-
-  async function deleteAutomation(a: AutomationDef) {
-    const ws = workspace();
-    const blk = allBlocks().find((b) => b.id === a.id);
-    if (!ws || !blk) return;
-    setAllBlocks(allBlocks().filter((b) => b.id !== a.id));
-    try {
-      await client().deleteBlock(ws.id, blk.container_id, blk.id);
-      showToast(`Deleted "${a.name}"`);
-    } catch {
-      await refreshContainerBlocks(ws.id, blk.container_id);
-    }
-  }
-
-  function fireReactiveTriggers(
-    kind: "node.created" | "prop.changed",
-    node: TrackrNode,
-    changedKey?: string,
-    changedVal?: PropValue,
-  ) {
-    for (const a of automations()) {
-      if (!a.enabled || a.trigger.kind !== kind) continue;
-      if (a.trigger.model && !node.models.includes(a.trigger.model)) continue;
-      if (kind === "prop.changed") {
-        if (a.trigger.field && a.trigger.field !== changedKey) continue;
-        if (
-          a.trigger.equals &&
-          String(changedVal ?? "").toLowerCase() !== a.trigger.equals.toLowerCase()
-        ) {
-          continue;
-        }
-      }
-      void runAutomationNow(a, {}, node);
-    }
-
-    // Also fire any enabled Container Outputs (Webhooks / Discord / Slack) scoped to this container!
-    if (node.parent_id !== null) {
-      const parentCont = nodes().find((n) => n.id === node.parent_id);
-      const outs = allBlocks()
-        .filter((b) => b.container_id === node.parent_id)
-        .map(parseOutputBlock)
-        .filter((o): o is ContainerOutputDef => o !== null);
-      for (const out of outs) {
-        if (!out.enabled || isDocumentOutputKind(out.kind) || out.event !== kind) continue;
-        if (kind === "prop.changed") {
-          if (out.filterField && out.filterField !== changedKey) continue;
-          if (
-            out.filterEquals &&
-            String(changedVal ?? "").toLowerCase() !== out.filterEquals.toLowerCase()
-          ) {
-            continue;
-          }
-        }
-        void fireOutputWebhook(out, parentCont?.title ?? "Container", node);
-      }
-    }
-  }
-
-  async function saveContainerInput(
-    def: Omit<ContainerInputDef, "id" | "containerId">,
-    existingId?: number,
-  ) {
-    const ws = workspace();
-    const cur = settingsHostNode();
-    if (!ws || !cur) return;
-    const saved = await client().upsertBlock(ws.id, cur.id, {
-      id: existingId,
-      kind: "input",
-      config_dcf: encodeInputConfig(def),
-      x: 0,
-      y: 0,
-      w: 0,
-      h: 0,
-    });
-    if (existingId) {
-      setAllBlocks(allBlocks().map((b) => (b.id === saved.id ? saved : b)));
-    } else {
-      setAllBlocks([...allBlocks(), saved]);
-    }
-    showToast(`Saved input "${def.name}"`);
-  }
-
-  async function deleteContainerInput(inp: ContainerInputDef) {
-    const ws = workspace();
-    if (!ws) return;
-    await client().deleteBlock(ws.id, inp.containerId, inp.id);
-    setAllBlocks(allBlocks().filter((b) => b.id !== inp.id));
-    showToast(`Deleted input "${inp.name}"`);
-  }
-
-  async function runInputSubmission(
-    inp: ContainerInputDef,
-    payload: { title: string; body_md: string; props: Record<string, PropValue> },
-  ) {
-    const ws = workspace();
-    const cur = settingsHostNode();
-    if (!ws || !cur) return;
-    const propsOut: Record<string, PropValue> = {
-      ...payload.props,
-      ...(inp.targetCollectionTag ? { _collection: inp.targetCollectionTag } : {}),
-    };
-    const created = await client().createNode(ws.id, {
-      title: payload.title,
-      kind: "item",
-      parent_id: cur.id,
-      models: inp.targetModel ? [inp.targetModel] : [],
-      props: propsOut,
-      body_md: payload.body_md,
-    });
-    setNodes([...nodes(), created]);
-    fireReactiveTriggers("node.created", created);
-    showToast(`Added "${created.title}" via ${inp.name}`);
-  }
-
   async function handleBulkImport(
     entries: ImportedEntry[],
     opts: { targetModel?: string; targetCollectionTag?: string },
@@ -3223,8 +3039,7 @@ export function App() {
       showToast(res.detail);
       return;
     }
-    const res = await fireOutputWebhook(out, container.title);
-    showToast(`${out.name}: ${res.detail}`);
+    showToast(`${out.name} is now an automation; open the Automations tab to run it`);
   }
 
   async function handleDeleteModel(m: Model) {
@@ -3272,69 +3087,6 @@ export function App() {
     }
   }
 
-  async function saveContainerIntegration(
-    def: Omit<ContainerIntegrationDef, "id" | "containerId">,
-    existingId?: number,
-  ) {
-    const ws = workspace();
-    const cur = settingsHostNode();
-    if (!ws || !cur) return;
-    const saved = await client().upsertBlock(ws.id, cur.id, {
-      id: existingId,
-      kind: "integration",
-      config_dcf: encodeIntegrationConfig(def),
-      x: 0,
-      y: 0,
-      w: 0,
-      h: 0,
-    });
-    if (existingId) {
-      setAllBlocks(allBlocks().map((b) => (b.id === saved.id ? saved : b)));
-    } else {
-      setAllBlocks([...allBlocks(), saved]);
-    }
-    showToast(`Saved integration "${def.name}"`);
-  }
-
-  async function deleteContainerIntegration(integ: ContainerIntegrationDef) {
-    const ws = workspace();
-    if (!ws) return;
-    await client().deleteBlock(ws.id, integ.containerId, integ.id);
-    setAllBlocks(allBlocks().filter((b) => b.id !== integ.id));
-    showToast(`Deleted integration "${integ.name}"`);
-  }
-
-  async function handleSyncIntegration(integ: ContainerIntegrationDef) {
-    const ws = workspace();
-    const cur = settingsHostNode();
-    if (!ws || !cur) return;
-    const res = await runIntegrationSync(integ, {
-      client: client(),
-      workspaceId: ws.id,
-      container: cur,
-      existingNodes: nodes(),
-    });
-    if (res.created.length > 0) {
-      setNodes([...nodes(), ...res.created]);
-    }
-    await saveContainerIntegration(
-      {
-        name: integ.name,
-        provider: integ.provider,
-        direction: integ.direction,
-        enabled: integ.enabled,
-        endpoint: integ.endpoint,
-        authToken: integ.authToken,
-        targetModel: integ.targetModel,
-        targetCollectionTag: integ.targetCollectionTag,
-        lastSyncAt: new Date().toISOString(),
-        lastStatus: res.ok ? `✓ ${res.detail}` : `✕ ${res.detail}`,
-      },
-      integ.id,
-    );
-    showToast(`${integ.name}: ${res.detail}`);
-  }
-
   async function openBlueprint() {
     const ws = workspace();
     if (!ws) return;
@@ -3347,7 +3099,7 @@ export function App() {
   }
 
   const { submitContainerModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
-    allBlocks, client, commitBlock, expanded, fireReactiveTriggers, formsByModelId,
+    allBlocks, client, commitBlock, expanded, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace,
@@ -3526,38 +3278,10 @@ export function App() {
         setModelModal({ open: true, initial: m, scopeNode: sc });
       },
       onDeleteModel: handleDeleteModel,
-      get inputs() { return containerInputs(); },
-      onSaveInput: saveContainerInput,
-      onDeleteInput: deleteContainerInput,
-      onRunInputSubmission: runInputSubmission,
       onBulkImport: handleBulkImport,
       get outputs() { return containerOutputs(); },
       onSaveOutput: saveContainerOutput,
       onDeleteOutput: deleteContainerOutput,
-      onTestOutput: (out: ContainerOutputDef) => fireOutputWebhook(out, container().title),
-      get automations() { return automations(); },
-      get runLogs() { return autoRunLogs(); },
-      onNewAutomation: () => setAutoModal({ open: true, initial: null }),
-      onEditAutomation: (a: AutomationDef) => setAutoModal({ open: true, initial: a }),
-      onRunAutomation: (a: AutomationDef) => triggerAutomationById(a.id),
-      onOpenIntakeForm: openIntakeForm,
-      onToggleAutomation: (a: AutomationDef) =>
-        void saveAutomation(
-          {
-            name: a.name,
-            description: a.description,
-            enabled: !a.enabled,
-            trigger: a.trigger,
-            inputs: a.inputs,
-            steps: a.steps,
-          },
-          a.id,
-        ),
-      onDeleteAutomation: (a: AutomationDef) => void deleteAutomation(a),
-      get integrations() { return containerIntegrations(); },
-      onSaveIntegration: saveContainerIntegration,
-      onDeleteIntegration: deleteContainerIntegration,
-      onSyncIntegration: handleSyncIntegration,
     } satisfies Partial<ContainerSettingsViewProps>;
   }
 
@@ -3660,7 +3384,6 @@ export function App() {
       onQuickPropChange: handleQuickPropChange,
       onRunAutomation: triggerAutomationById,
       onRunOutputById: (id: number) => void handleRunOutputById(id),
-      onSyncIntegrationById: handleSyncIntegrationById,
       onOpenDailyNote: () => void openDailyNote(),
       onEditModel: ((mName, autoAdd) => openModelEditorByName(mName, autoAdd, host().id)) satisfies GridCanvasProps["onEditModel"],
       onAddExtraField: addExtraFieldToBlock,
@@ -3702,10 +3425,10 @@ export function App() {
       when={intakeFormId() === null}
       fallback={
         <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading form...</span></div>}>
-          <IntakeFormView
+          <AutomationFormView
             automation={automations().find((a) => a.id === intakeFormId()) ?? null}
             workspaceName={workspace()?.name ?? "Trackr"}
-            onSubmit={(auto, inputs) => runAutomationNow(auto, inputs)}
+            onSubmit={(auto, inputs) => autoActions.run(auto, inputs)}
             onBackToWorkspace={closeIntakeForm}
           />
         </Loading>
@@ -3970,10 +3693,6 @@ export function App() {
                             setBrowseBaseModel(mName);
                             setContainerTab("base");
                           }}
-                          onOpenNode={(n) => {
-                            setNodeSettingsId(null);
-                            openNode(n);
-                          }}
                         />
                       </Loading>
                     }
@@ -4171,39 +3890,40 @@ export function App() {
                   })()}
                 </Show>
 
-                {/* TAB 3: AUTOMATIONS (Triggers -> Inputs -> Actions -> Outputs) */}
+                {/* TAB 3: AUTOMATIONS (server-run: trigger -> steps; history; secrets) */}
                 <Show when={containerTab() === "automations"}>
                   <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading automations...</span></div>}>
-                  <AutomationsTab
+                  <AutomationsPage
                     automations={automations()}
-                    runLogs={autoRunLogs()}
-                    serverBaseUrl={activeUrl()}
-                    workspaceId={workspace()?.id}
+                    runs={autoActions.runs()}
+                    secrets={autoActions.secrets()}
+                    containerId={activeContainerId()}
+                    containerTitle={(id) => nodesById().get(id)?.title}
+                    hookUrl={automationHookUrl}
+                    formUrl={automationFormUrl}
+                    onMount={() => {
+                      void autoActions.refreshRuns();
+                      void autoActions.refreshSecrets();
+                    }}
+                    onNew={() => openAutomationEditor(null)}
+                    onEdit={(a) => openAutomationEditor(a)}
+                    onRun={(a) => autoActions.runById(a.id)}
+                    onToggle={(a) => void autoActions.toggle(a)}
+                    onDelete={(a) => void autoActions.remove(a)}
+                    onOpenForm={openIntakeForm}
+                    onOpenItem={(id) => {
+                      const n = nodesById().get(id);
+                      if (n) openNode(n);
+                      else showToast("That item no longer exists");
+                    }}
+                    onSaveSecret={autoActions.saveSecret}
+                    onDeleteSecret={(name) => void autoActions.removeSecret(name)}
                     onNotify={showToast}
-                    onOpenIntakeForm={openIntakeForm}
-                    onCreateNew={() => setAutoModal({ open: true, initial: null })}
-                    onEdit={(a) => setAutoModal({ open: true, initial: a })}
-                    onRun={(a) => triggerAutomationById(a.id)}
-                    onToggleEnabled={(a) =>
-                      void saveAutomation(
-                        {
-                          name: a.name,
-                          description: a.description,
-                          enabled: !a.enabled,
-                          trigger: a.trigger,
-                          inputs: a.inputs,
-                          steps: a.steps,
-                        },
-                        a.id,
-                      )
-                    }
-                    onDelete={(a) => void deleteAutomation(a)}
-                    onOpenNode={openNode}
                   />
                   </Loading>
                 </Show>
 
-                {/* TAB 4: CONTAINER SETTINGS HUB (General, Models, Inputs, Outputs, Automations, Integrations) */}
+                {/* TAB 4: CONTAINER SETTINGS HUB (General, Models, Import, Outputs) */}
                 <Show when={containerTab() === "settings"}>
                   <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading settings...</span></div>}>
                   <ContainerSettingsView
@@ -4224,7 +3944,6 @@ export function App() {
                       setBrowseBaseModel(mName);
                       setContainerTab("base");
                     }}
-                    onOpenNode={openNode}
                   />
                   </Loading>
                 </Show>
@@ -4446,7 +4165,6 @@ export function App() {
                               setBrowseBaseModel(mName);
                               setContainerTab("base");
                             }}
-                            onOpenNode={openNode}
                           />
                         </Loading>
                       }
@@ -4787,11 +4505,17 @@ export function App() {
           <Loading fallback={null}>
             <AutomationEditorModal
               initial={am().initial}
-              models={models()}
-              containers={allContainers()}
-              templates={templates()}
+              containers={automationContainers()}
+              collections={automationCollections()}
+              models={[...new Set(models().map((m) => m.name))].sort()}
+              secrets={autoActions.secrets().map((x) => x.name)}
               onClose={() => setAutoModal(null)}
-              onSave={saveAutomation}
+              onSave={async (draft, existing) => {
+                const saved = await autoActions.save(draft, existing, activeContainerId() ?? rootContainers()[0]?.id ?? 0);
+                if (saved) showToast(`Saved “${saved.name}”`);
+                return saved !== null;
+              }}
+              onNotify={showToast}
             />
           </Loading>
         )}
@@ -4803,9 +4527,7 @@ export function App() {
             <RunAutomationModal
               automation={auto()}
               onClose={() => setRunAutoPrompt(null)}
-              onRun={async (inputs) => {
-                await runAutomationNow(auto(), inputs);
-              }}
+              onRun={(inputs) => autoActions.run(auto(), inputs)}
             />
           </Loading>
         )}
@@ -4945,7 +4667,7 @@ export function App() {
             setModalError("");
             setModelModal({ open: true, initial: null, initialName });
           }}
-          onNewAutomation={() => setAutoModal({ open: true, initial: null })}
+          onNewAutomation={() => openAutomationEditor(null)}
           onAddBlockKind={(k) => {
             setContainerTab("layout");
             openAddBlock(k);

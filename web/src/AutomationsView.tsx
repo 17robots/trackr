@@ -1,35 +1,107 @@
-import { createSignal, For, Show } from "solid-js";
-import type { ContainerTemplate, Model, TrackrNode } from "./api";
-import type {
-  AutomationDef,
-  AutomationInput,
-  AutomationRunLog,
-  AutomationStep,
-  AutomationStepKind,
-  AutomationTriggerKind,
-} from "./automations";
+import { createMemo, createSignal, createStore, For, onSettled, Show, snapshot } from "solid-js";
+import type { AutomationRun, SecretInfo } from "./api";
+import {
+  blankAutomation,
+  blankStep,
+  DAY_KEYS,
+  describeTrigger,
+  importPreset,
+  STEP_META,
+  templateVars,
+  TRIGGER_META,
+  webhookPreset,
+  type Automation,
+  type AutomationDraft,
+  type AutomationInput,
+  type AutomationStep,
+  type AutomationTrigger,
+  type InputType,
+  type ScheduleEvery,
+  type StepKind,
+  type TriggerKind,
+} from "./automations/model";
 import { writeClipboardText } from "./clipboardText";
 
-function makeId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+/* --- Shared bits --- */
+
+export interface PickOption {
+  value: string;
+  label: string;
 }
 
-/* --- Runtime Inputs Prompt Modal (when clicking a Button tied to an Automation with Inputs) --- */
+function inputDefaults(a: Automation): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const inp of a.inputs) out[inp.id] = inp.default ?? (inp.type === "select" ? (inp.choices?.[0] ?? "") : "");
+  return out;
+}
+
+function missingRequired(a: Automation, vals: Record<string, string>): string | null {
+  for (const inp of a.inputs) if (inp.required && !(vals[inp.id] ?? "").trim()) return inp.label || inp.id;
+  return null;
+}
+
+function InputField(props: { input: AutomationInput; value: string; autofocus?: boolean; onInput: (v: string) => void }) {
+  const inp = () => props.input;
+  return (
+    <div class="field">
+      <label>
+        <span>
+          {inp().label || inp().id}
+          {inp().required ? " *" : ""}
+        </span>
+      </label>
+      <Show
+        when={inp().type === "select"}
+        fallback={
+          <Show
+            when={inp().type === "textarea"}
+            fallback={
+              <input
+                class="input"
+                autofocus={props.autofocus}
+                type={inp().type === "date" ? "date" : inp().type === "number" ? "number" : "text"}
+                value={props.value}
+                onInput={(e) => props.onInput(e.currentTarget.value)}
+              />
+            }
+          >
+            <textarea class="input" rows={4} autofocus={props.autofocus} value={props.value} onInput={(e) => props.onInput(e.currentTarget.value)} />
+          </Show>
+        }
+      >
+        <select class="input" value={props.value} onChange={(e) => props.onInput(e.currentTarget.value)}>
+          <For each={inp().choices ?? []}>{(c) => <option value={c}>{c}</option>}</For>
+        </select>
+      </Show>
+    </div>
+  );
+}
+
+function formatWhen(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+/* --- Run prompt (inputs asked for before a manual run) --- */
 
 export function RunAutomationModal(props: {
-  automation: AutomationDef;
+  automation: Automation;
   onClose: () => void;
-  onRun: (inputs: Record<string, string>) => Promise<void>;
+  onRun: (inputs: Record<string, string>) => Promise<unknown>;
 }) {
-  const initial: Record<string, string> = {};
-  for (const inp of props.automation.inputs) {
-    initial[inp.name] = inp.defaultVal ?? "";
-  }
-  const [vals, setVals] = createSignal<Record<string, string>>(initial);
+  const [vals, setVals] = createSignal<Record<string, string>>(inputDefaults(props.automation));
   const [running, setRunning] = createSignal(false);
+  const [error, setError] = createSignal("");
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
+    const missing = missingRequired(props.automation, vals());
+    if (missing) {
+      setError(`“${missing}” is required`);
+      return;
+    }
     setRunning(true);
     try {
       await props.onRun(vals());
@@ -41,15 +113,10 @@ export function RunAutomationModal(props: {
 
   return (
     <div class="modal-backdrop" onClick={props.onClose}>
-      <form
-        class="modal"
-        style="max-width: 480px"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void submit(e)}
-      >
+      <form class="modal" style="max-width: 480px" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <div class="modal-head">
           <div>
-            <h3>▷ {props.automation.name}</h3>
+            <h3>▶ {props.automation.name}</h3>
             <Show when={props.automation.description}>
               <div class="muted" style="margin-top: 2px">
                 {props.automation.description}
@@ -60,52 +127,20 @@ export function RunAutomationModal(props: {
             ×
           </button>
         </div>
-
         <For each={props.automation.inputs}>
           {(inp, idx) => (
-            <div class="field">
-              <label>
-                <span>{inp.label || inp.name}</span>
-                <span class="mono-hint">{`{{input.${inp.name}}}`}</span>
-              </label>
-              <Show
-                when={inp.type === "select"}
-                fallback={
-                  <input
-                    class="input"
-                    autofocus={idx() === 0}
-                    type={inp.type === "date" ? "date" : inp.type === "number" ? "number" : "text"}
-                    value={vals()[inp.name] ?? ""}
-                    onInput={(e) => setVals({ ...vals(), [inp.name]: e.currentTarget.value })}
-                    placeholder={inp.defaultVal || `Enter ${inp.label || inp.name}...`}
-                  />
-                }
-              >
-                <select
-                  class="input"
-                  value={vals()[inp.name] ?? ""}
-                  onChange={(e) => setVals({ ...vals(), [inp.name]: e.currentTarget.value })}
-                >
-                  <For
-                    each={(inp.choices || "")
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean)}
-                  >
-                    {(opt) => <option value={opt}>{opt}</option>}
-                  </For>
-                </select>
-              </Show>
-            </div>
+            <InputField input={inp} autofocus={idx() === 0} value={vals()[inp.id] ?? ""} onInput={(v) => setVals((prev) => ({ ...prev, [inp.id]: v }))} />
           )}
         </For>
-
+        <Show when={error()}>
+          <div class="error-banner">{error()}</div>
+        </Show>
         <div class="modal-footer">
           <button type="button" class="btn" onClick={props.onClose}>
             Cancel
           </button>
           <button type="submit" class="btn primary" disabled={running()}>
-            {running() ? "Running..." : "▶ Run Automation"}
+            {running() ? "Running…" : "Run"}
           </button>
         </div>
       </form>
@@ -113,646 +148,663 @@ export function RunAutomationModal(props: {
   );
 }
 
-/* --- Automation Visual Editor Modal (Trigger -> Inputs -> Steps -> Outputs) --- */
+/* --- Editor --- */
 
-export function AutomationEditorModal(props: {
-  initial: AutomationDef | null;
-  models: Model[];
-  containers: TrackrNode[];
-  templates?: ContainerTemplate[];
-  onClose: () => void;
-  onSave: (def: Omit<AutomationDef, "id">, existingId?: number) => Promise<void>;
-}) {
-  const init = props.initial;
-  const [name, setName] = createSignal(init?.name ?? "");
-  const [description, setDescription] = createSignal(init?.description ?? "");
-  const [enabled, setEnabled] = createSignal(init?.enabled !== false);
-  const [trigKind, setTrigKind] = createSignal<AutomationTriggerKind>(
-    init?.trigger.kind ?? "manual",
+interface Pair {
+  k: string;
+  v: string;
+}
+
+interface EditInput {
+  uid: string;
+  id: string;
+  idTouched: boolean;
+  label: string;
+  type: InputType;
+  choicesText: string;
+  required: boolean;
+  default: string;
+}
+
+type EditStep = Omit<AutomationStep, "props" | "headers"> & { uid: string; props: Pair[]; headers: Pair[] };
+
+interface EditorState {
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  inputs: EditInput[];
+  steps: EditStep[];
+}
+
+let uidCounter = 0;
+function uid(): string {
+  uidCounter += 1;
+  return `u${uidCounter}`;
+}
+
+function slug(label: string): string {
+  return (
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "field"
   );
-  const [trigModel, setTrigModel] = createSignal(init?.trigger.model ?? "");
-  const [trigField, setTrigField] = createSignal(init?.trigger.field ?? "status");
-  const [trigEquals, setTrigEquals] = createSignal(init?.trigger.equals ?? "done");
+}
 
-  const initInputs: AutomationInput[] = init?.inputs ? init.inputs.map((x) => ({ ...x })) : [];
-  const initInputMap: Record<string, AutomationInput> = {};
-  for (const x of initInputs) initInputMap[x.id] = x;
-  const [inputOrder, setInputOrder] = createSignal<string[]>(initInputs.map((x) => x.id));
-  const [inputMap, setInputMap] = createSignal<Record<string, AutomationInput>>(initInputMap);
-  const inputs = (): AutomationInput[] =>
-    inputOrder()
-      .map((id) => inputMap()[id])
-      .filter((x): x is AutomationInput => Boolean(x));
+function toPairs(rec: Record<string, string> | undefined): Pair[] {
+  return Object.entries(rec ?? {}).map(([k, v]) => ({ k, v }));
+}
 
-  const initSteps: AutomationStep[] =
-    init?.steps && init.steps.length > 0
-      ? init.steps.map((s) => ({ ...s, props: s.props ? { ...s.props } : undefined }))
-      : [
-          {
-            id: makeId("step"),
-            kind: "create_item",
-            nodeKind: "item",
-            title: "{{input.title}}",
-            props: { status: "todo" },
-          },
-        ];
-  const initStepMap: Record<string, AutomationStep> = {};
-  for (const s of initSteps) initStepMap[s.id] = s;
-  const [stepOrder, setStepOrder] = createSignal<string[]>(initSteps.map((s) => s.id));
-  const [stepMap, setStepMap] = createSignal<Record<string, AutomationStep>>(initStepMap);
-  const steps = (): AutomationStep[] =>
-    stepOrder()
-      .map((id) => stepMap()[id])
-      .filter((x): x is AutomationStep => Boolean(x));
+function fromPairs(pairs: Pair[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of pairs) if (p.k.trim()) out[p.k.trim()] = p.v;
+  return out;
+}
 
-  function addInput() {
-    const id = makeId("in");
-    setInputMap({
-      ...inputMap(),
-      [id]: { id, name: "title", label: "Title", type: "text", defaultVal: "" },
+function toEditStep(s: AutomationStep): EditStep {
+  return {
+    ...s,
+    uid: uid(),
+    props: toPairs(s.props),
+    headers: (s.headers ?? []).map((h) => ({ k: h.name, v: h.value })),
+  };
+}
+
+function fromEditStep(s: EditStep): AutomationStep {
+  const { uid: _uid, props, headers, ...rest } = s;
+  const out: AutomationStep = { ...rest };
+  if (s.kind === "create_item" || s.kind === "update_item" || s.kind === "import_url") out.props = fromPairs(props);
+  if (s.kind === "send_webhook" || s.kind === "import_url") {
+    out.headers = headers.filter((h) => h.k.trim()).map((h) => ({ name: h.k.trim(), value: h.v }));
+  }
+  for (const key of Object.keys(out) as (keyof AutomationStep)[]) {
+    if (out[key] === "" || out[key] === undefined) delete out[key];
+  }
+  return out;
+}
+
+function toEditorState(d: AutomationDraft): EditorState {
+  return {
+    name: d.name,
+    description: d.description,
+    enabled: d.enabled,
+    trigger: { ...d.trigger },
+    inputs: d.inputs.map((i) => ({
+      uid: uid(),
+      id: i.id,
+      idTouched: i.id !== slug(i.label),
+      label: i.label,
+      type: i.type,
+      choicesText: (i.choices ?? []).join(", "),
+      required: Boolean(i.required),
+      default: i.default ?? "",
+    })),
+    steps: d.steps.map(toEditStep),
+  };
+}
+
+function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
+  const out: AutomationTrigger = { kind: t.kind };
+  if (t.kind === "item_created" || t.kind === "prop_changed") {
+    if (t.containerId) out.containerId = t.containerId;
+    if (t.collection) out.collection = t.collection;
+    if (t.model) out.model = t.model;
+  }
+  if (t.kind === "prop_changed") {
+    if (t.prop?.trim()) out.prop = t.prop.trim();
+    if (t.to?.trim()) out.to = t.to.trim();
+  }
+  if (t.kind === "schedule") {
+    out.every = t.every ?? "day";
+    if (out.every === "minutes") out.interval = Math.max(5, Number(t.interval) || 60);
+    else out.at = t.at || (out.every === "hour" ? "0" : "09:00");
+    if (out.every === "week") out.days = t.days || "mon";
+  }
+  if ((t.kind === "form" || t.kind === "webhook") && t.secret) out.secret = t.secret;
+  return out;
+}
+
+function fromEditorState(s: EditorState): AutomationDraft {
+  const asksInputs = s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
+  return {
+    name: s.name.trim(),
+    description: s.description.trim(),
+    enabled: s.enabled,
+    trigger: cleanTrigger(s.trigger),
+    inputs: asksInputs
+      ? s.inputs
+          .filter((i) => i.label.trim() || i.id.trim())
+          .map((i) => {
+            const out: AutomationInput = { id: i.id.trim() || slug(i.label), label: i.label.trim() || i.id.trim(), type: i.type };
+            if (i.type === "select") out.choices = i.choicesText.split(",").map((c) => c.trim()).filter(Boolean);
+            if (i.required) out.required = true;
+            if (i.default.trim()) out.default = i.default;
+            return out;
+          })
+      : [],
+    steps: s.steps.map(fromEditStep),
+  };
+}
+
+function validate(d: AutomationDraft): string | null {
+  if (!d.name) return "Give the automation a name.";
+  if (d.steps.length === 0) return "Add at least one step.";
+  if (d.trigger.kind === "schedule" && d.trigger.every === "week" && !d.trigger.days) return "Pick at least one weekday.";
+  const ids = new Set<string>();
+  for (const inp of d.inputs) {
+    if (ids.has(inp.id)) return `Two fields share the name “${inp.id}”.`;
+    ids.add(inp.id);
+    if (inp.type === "select" && !inp.choices?.length) return `Give “${inp.label}” some choices.`;
+  }
+  for (const [i, s] of d.steps.entries()) {
+    const n = `Step ${i + 1}`;
+    if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new item needs a title.`;
+    if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
+    if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
+    if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;
+    if (s.kind === "send_webhook" && s.preset === "generic" && s.body?.trim()) {
+      // Template markers are replaced on the server; check the rest is JSON.
+      try {
+        JSON.parse(s.body.replace(/\{\{[^}]*\}\}/g, "x"));
+      } catch {
+        return `${n}: the body is not valid JSON.`;
+      }
+    }
+  }
+  return null;
+}
+
+function PairsEditor(props: {
+  pairs: Pair[];
+  keyLabel: string;
+  valueLabel: string;
+  keyPlaceholder?: string;
+  valuePlaceholder?: string;
+  addLabel: string;
+  onChange: (fn: (pairs: Pair[]) => void) => void;
+}) {
+  return (
+    <div class="auto-pairs">
+      <Show when={props.pairs.length > 0}>
+        <div class="auto-pair-row auto-pair-head">
+          <span>{props.keyLabel}</span>
+          <span>{props.valueLabel}</span>
+          <span />
+        </div>
+      </Show>
+      <For each={props.pairs}>
+        {(p, i) => (
+          <div class="auto-pair-row">
+            <input
+              class="input compact"
+              value={p.k}
+              placeholder={props.keyPlaceholder}
+              onInput={(e) => {
+                const v = e.currentTarget.value;
+                props.onChange((ps) => {
+                  ps[i()].k = v;
+                });
+              }}
+            />
+            <input
+              class="input compact"
+              value={p.v}
+              placeholder={props.valuePlaceholder}
+              onInput={(e) => {
+                const v = e.currentTarget.value;
+                props.onChange((ps) => {
+                  ps[i()].v = v;
+                });
+              }}
+            />
+            <button type="button" class="icon-btn" title="Remove" onClick={() => props.onChange((ps) => void ps.splice(i(), 1))}>
+              ×
+            </button>
+          </div>
+        )}
+      </For>
+      <button type="button" class="ghost-tool" style="align-self: flex-start" onClick={() => props.onChange((ps) => void ps.push({ k: "", v: "" }))}>
+        + {props.addLabel}
+      </button>
+    </div>
+  );
+}
+
+function Select(props: { label: string; value: string; options: PickOption[]; onChange: (v: string) => void; hint?: string }) {
+  return (
+    <div class="field">
+      <label>
+        <span>{props.label}</span>
+        <Show when={props.hint}>
+          <span>{props.hint}</span>
+        </Show>
+      </label>
+      <select class="input compact" value={props.value} onChange={(e) => props.onChange(e.currentTarget.value)}>
+        <For each={props.options}>{(o) => <option value={o.value}>{o.label}</option>}</For>
+      </select>
+    </div>
+  );
+}
+
+function TextField(props: {
+  label: string;
+  value: string;
+  onInput: (v: string) => void;
+  placeholder?: string;
+  hint?: string;
+  multiline?: boolean;
+  mono?: boolean;
+  type?: string;
+}) {
+  return (
+    <div class="field">
+      <label>
+        <span>{props.label}</span>
+        <Show when={props.hint}>
+          <span>{props.hint}</span>
+        </Show>
+      </label>
+      <Show
+        when={props.multiline}
+        fallback={
+          <input
+            class={props.mono ? "input compact mono-input" : "input compact"}
+            type={props.type ?? "text"}
+            value={props.value}
+            placeholder={props.placeholder}
+            onInput={(e) => props.onInput(e.currentTarget.value)}
+          />
+        }
+      >
+        <textarea
+          class={props.mono ? "input mono-input" : "input"}
+          rows={4}
+          value={props.value}
+          placeholder={props.placeholder}
+          onInput={(e) => props.onInput(e.currentTarget.value)}
+        />
+      </Show>
+    </div>
+  );
+}
+
+export interface AutomationEditorProps {
+  initial: Automation | null;
+  containers: PickOption[];
+  collections: PickOption[];
+  models: string[];
+  secrets: string[];
+  onClose: () => void;
+  onSave: (draft: AutomationDraft, existing: Automation | null) => Promise<boolean>;
+  onNotify: (msg: string) => void;
+}
+
+export function AutomationEditorModal(props: AutomationEditorProps) {
+  const [s, setS] = createStore<EditorState>(toEditorState(props.initial ?? blankAutomation()));
+  const [error, setError] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+
+  const asksInputs = () => s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
+  const itemScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
+
+  const anywhere = (label: string): PickOption[] => [{ value: "", label }];
+  const containerOptions = (empty: string) => [...anywhere(empty), ...props.containers];
+  const collectionOptions = () => [...anywhere("Any collection"), ...props.collections];
+  const modelOptions = () => [...anywhere("Any model"), ...props.models.map((m) => ({ value: m, label: m }))];
+
+  const missingSecrets = createMemo(() => {
+    const used = new Set<string>();
+    for (const m of JSON.stringify(snapshot(s.steps)).matchAll(/\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}/g)) used.add(m[1]);
+    if (s.trigger.secret) used.add(s.trigger.secret);
+    return [...used].filter((n) => !props.secrets.includes(n));
+  });
+
+  const vars = createMemo(() => {
+    const draft = fromEditorState(snapshot(s));
+    const hasCreated = draft.steps.some((st) => st.kind === "create_item");
+    return templateVars(draft, hasCreated);
+  });
+
+  function setTrigger(fn: (t: AutomationTrigger) => void) {
+    setS((st) => {
+      fn(st.trigger);
     });
-    setInputOrder([...inputOrder(), id]);
   }
 
-  function updateInput(id: string, patch: Partial<AutomationInput>) {
-    const cur = inputMap()[id];
-    if (!cur) return;
-    setInputMap({ ...inputMap(), [id]: { ...cur, ...patch } });
+  function setStep(i: number, fn: (st: EditStep) => void) {
+    setS((st) => {
+      fn(st.steps[i]);
+    });
   }
 
-  function removeInput(id: string) {
-    setInputOrder(inputOrder().filter((x) => x !== id));
-    const next = { ...inputMap() };
-    delete next[id];
-    setInputMap(next);
+  function addStep(kind: StepKind) {
+    setS((st) => {
+      const step = blankStep(kind);
+      if (kind === "update_item") step.target = itemScoped() ? "item" : "created";
+      if (kind === "create_item" && asksInputs() && st.inputs.length > 0) step.title = `{{input.${st.inputs[0].id}}}`;
+      st.steps.push(toEditStep(step));
+    });
   }
 
-  function addStep(kind: AutomationStepKind) {
-    const id = makeId("step");
-    const base: AutomationStep = { id, kind };
-    if (kind === "create_item") {
-      base.nodeKind = "item";
-      base.title = "New item ({{today}})";
-      base.props = {};
-    } else if (kind === "create_container") {
-      base.title = "{{input.name}}";
-    } else if (kind === "update_prop") {
-      base.target = trigKind() === "manual" ? "matching" : "trigger";
-      base.propKey = "status";
-      base.propValue = "done";
-    } else if (kind === "webhook") {
-      base.url = "https://";
-      base.payloadJson = "";
-    } else if (kind === "notify") {
-      base.message = "Automation finished!";
-    }
-    setStepMap({ ...stepMap(), [id]: base });
-    setStepOrder([...stepOrder(), id]);
+  function moveStep(i: number, by: number) {
+    setS((st) => {
+      const j = i + by;
+      if (j < 0 || j >= st.steps.length) return;
+      const [x] = st.steps.splice(i, 1);
+      st.steps.splice(j, 0, x);
+    });
   }
 
-  function updateStep(id: string, patch: Partial<AutomationStep>) {
-    const cur = stepMap()[id];
-    if (!cur) return;
-    setStepMap({ ...stepMap(), [id]: { ...cur, ...patch } });
-  }
-
-  function removeStep(id: string) {
-    setStepOrder(stepOrder().filter((x) => x !== id));
-    const next = { ...stepMap() };
-    delete next[id];
-    setStepMap(next);
-  }
-
-  function propsToText(p: Record<string, string> | undefined): string {
-    if (!p) return "";
-    return Object.entries(p)
-      .map(([k, v]) => `${k}=${v}`)
-      .join(", ");
-  }
-
-  function parsePropsText(raw: string): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const part of raw.split(",")) {
-      const eq = part.indexOf("=");
-      if (eq <= 0) continue;
-      const k = part.slice(0, eq).trim();
-      const v = part.slice(eq + 1).trim();
-      if (k) out[k] = v;
-    }
-    return out;
+  function applyPreset(i: number, patch: Partial<AutomationStep>) {
+    setStep(i, (st) => {
+      const e = toEditStep({ ...fromEditStep(st), ...patch } as AutomationStep);
+      Object.assign(st, { ...e, uid: st.uid });
+      if (!patch.headers) st.headers = [];
+      if (!patch.props) st.props = [];
+      if (patch.props) st.props = toPairs(patch.props);
+      if (patch.headers) st.headers = patch.headers.map((h) => ({ k: h.name, v: h.value }));
+    });
   }
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
-    if (!name().trim()) return;
-    await props.onSave(
-      {
-        name: name().trim(),
-        description: description().trim(),
-        enabled: enabled(),
-        trigger: {
-          kind: trigKind(),
-          model: trigModel() || undefined,
-          field: trigKind() === "prop.changed" ? trigField().trim() : undefined,
-          equals: trigKind() === "prop.changed" ? trigEquals().trim() : undefined,
-        },
-        inputs: inputs().filter((x) => x.name.trim()),
-        steps: steps(),
-      },
-      props.initial?.id,
-    );
+    const draft = fromEditorState(snapshot(s));
+    const problem = validate(draft);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      if (await props.onSave(draft, props.initial)) props.onClose();
+    } finally {
+      setSaving(false);
+    }
   }
+
+  function copyVar(v: string) {
+    void writeClipboardText(`{{${v}}}`).then((ok) => props.onNotify(ok ? `Copied {{${v}}}` : "The browser blocked clipboard access"));
+  }
+
+  const secretOptions = () => [...anywhere("No token (anyone with the link)"), ...props.secrets.map((n) => ({ value: n, label: `secret.${n}` }))];
 
   return (
     <div class="modal-backdrop" onClick={props.onClose}>
-      <form
-        class="modal model-editor-modal"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void submit(e)}
-      >
+      <form class="modal model-editor-modal auto-editor" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <div class="modal-head">
-          <div>
-            <h3>{props.initial ? `Edit Automation · ${props.initial.name}` : "New Automation"}</h3>
-            <div class="muted" style="margin-top: 2px">
-              Chain Triggers → Inputs → Actions → Outputs (bind to any Button block!)
-            </div>
-          </div>
+          <h3>{props.initial ? `Edit “${props.initial.name}”` : "New automation"}</h3>
           <button type="button" class="icon-btn" onClick={props.onClose}>
             ×
           </button>
         </div>
 
         <div class="model-identity-grid">
-          <div class="field">
-            <label><span>Automation Name</span></label>
-            <input
-              class="input"
-              autofocus
-              value={name()}
-              onInput={(e) => setName(e.currentTarget.value)}
-              placeholder="e.g. Kick off New Sprint, Archive Done Tasks..."
-            />
-          </div>
-          <div class="field">
-            <label><span>Description</span><span>optional</span></label>
-            <input
-              class="input"
-              value={description()}
-              onInput={(e) => setDescription(e.currentTarget.value)}
-              placeholder="What does this workflow do?"
-            />
-          </div>
+          <TextField label="Name" value={s.name} placeholder="e.g. Triage new bugs" onInput={(v) => setS((st) => void (st.name = v))} />
+          <TextField label="Description" hint="optional" value={s.description} onInput={(v) => setS((st) => void (st.description = v))} />
         </div>
 
-        {/* 1. TRIGGER */}
+        {/* WHEN */}
         <div class="auto-section">
-          <div class="row" style="justify-content: space-between">
-            <span class="popover-label" style="padding: 0">
-              1 · Trigger (When)
-            </span>
-            <label class="req-toggle" style="height: 26px">
-              <input
-                type="checkbox"
-                checked={enabled()}
-                onChange={(e) => setEnabled(e.currentTarget.checked)}
-              />
-              <span>Enabled</span>
+          <div class="auto-section-head">
+            <span class="auto-section-title">When</span>
+            <label class="req-toggle">
+              <input type="checkbox" checked={s.enabled} onChange={(e) => setS((st) => void (st.enabled = e.currentTarget.checked))} />
+              <span>On</span>
             </label>
           </div>
-          <div class="field-grid">
-            <div class="field">
-              <label><span>Trigger Type</span></label>
-              <select
-                class="input compact"
-                value={trigKind()}
-                onChange={(e) => setTrigKind(e.currentTarget.value as AutomationTriggerKind)}
-              >
-                <option value="manual">▷ Button click / Manual run</option>
-                <option value="webhook">↙ Inbound Webhook / Intake Form</option>
-                <option value="node.created">✦ When an item is created</option>
-                <option value="prop.changed">⇄ When a property changes</option>
-              </select>
-            </div>
-
-            <Show when={trigKind() !== "manual" && trigKind() !== "webhook"}>
-              <div class="field">
-                <label><span>Filter Model</span><span>optional</span></label>
-                <select
-                  class="input compact"
-                  value={trigModel()}
-                  onChange={(e) => setTrigModel(e.currentTarget.value)}
+          <div class="auto-choice-grid">
+            <For each={Object.keys(TRIGGER_META) as TriggerKind[]}>
+              {(k) => (
+                <button
+                  type="button"
+                  class={s.trigger.kind === k ? "auto-choice active" : "auto-choice"}
+                  onClick={() => setTrigger((t) => void (t.kind = k))}
                 >
-                  <option value="">Any model</option>
-                  <For each={props.models}>{(m) => <option value={m.name}>{m.name}</option>}</For>
-                </select>
-              </div>
-            </Show>
-
-            <Show when={trigKind() === "prop.changed"}>
-              <div class="field">
-                <label><span>Property</span></label>
-                <input
-                  class="input compact"
-                  value={trigField()}
-                  onInput={(e) => setTrigField(e.currentTarget.value)}
-                  placeholder="e.g. status"
-                />
-              </div>
-              <div class="field">
-                <label><span>Becomes Value</span><span>blank = any</span></label>
-                <input
-                  class="input compact"
-                  value={trigEquals()}
-                  onInput={(e) => setTrigEquals(e.currentTarget.value)}
-                  placeholder="e.g. done"
-                />
-              </div>
-            </Show>
+                  <span class="auto-choice-icon">{TRIGGER_META[k].icon}</span>
+                  <span>{TRIGGER_META[k].label}</span>
+                </button>
+              )}
+            </For>
           </div>
-        </div>
+          <div class="muted auto-hint">{TRIGGER_META[s.trigger.kind].hint}</div>
 
-        {/* 2. INPUTS (for Button / Manual / Webhook / Intake Form workflows) */}
-        <Show when={trigKind() === "manual" || trigKind() === "webhook"}>
-          <div class="auto-section">
-            <div class="row" style="justify-content: space-between">
-              <span class="popover-label" style="padding: 0">
-                2 · Inputs ({trigKind() === "webhook" ? "Webhook JSON Fields & Intake Form" : "Optional Prompt Variables"})
-              </span>
-              <button type="button" class="base-add-btn" onClick={addInput}>
-                + Add Input
-              </button>
+          <Show when={itemScoped()}>
+            <div class="field-grid">
+              <Select
+                label="Only items in"
+                value={String(s.trigger.containerId ?? "")}
+                options={containerOptions("Anywhere")}
+                onChange={(v) => setTrigger((t) => void (t.containerId = v ? Number(v) : undefined))}
+              />
+              <Select label="Collection" value={s.trigger.collection ?? ""} options={collectionOptions()} onChange={(v) => setTrigger((t) => void (t.collection = v || undefined))} />
+              <Select label="Model" value={s.trigger.model ?? ""} options={modelOptions()} onChange={(v) => setTrigger((t) => void (t.model = v || undefined))} />
             </div>
-
-            <Show
-              when={inputs().length > 0}
-              fallback={
-                <div class="muted" style="font-size: 12.5px">
-                  {trigKind() === "webhook"
-                    ? "Add input fields to generate a shareable Intake Form and map JSON webhook keys via {{input.key}}."
-                    : "No inputs — clicking a linked Button runs this automation instantly in 1 click."}
-                </div>
-              }
-            >
-              <div class="model-field-list">
-                <For each={inputOrder()}>
-                  {(iid) => {
-                    const inp = () => inputMap()[iid]!;
+          </Show>
+          <Show when={s.trigger.kind === "prop_changed"}>
+            <div class="field-grid">
+              <TextField label="Property" hint="empty = any" value={s.trigger.prop ?? ""} placeholder="status" onInput={(v) => setTrigger((t) => void (t.prop = v))} />
+              <TextField label="Changes to" hint="optional, any case" value={s.trigger.to ?? ""} placeholder="any value" onInput={(v) => setTrigger((t) => void (t.to = v))} />
+            </div>
+          </Show>
+          <Show when={s.trigger.kind === "schedule"}>
+            <div class="field-grid">
+              <Select
+                label="Repeat"
+                value={s.trigger.every ?? "day"}
+                options={[
+                  { value: "minutes", label: "Every few minutes" },
+                  { value: "hour", label: "Every hour" },
+                  { value: "day", label: "Every day" },
+                  { value: "week", label: "On chosen weekdays" },
+                ]}
+                onChange={(v) =>
+                  setTrigger((t) => {
+                    t.every = v as ScheduleEvery;
+                    t.at = v === "hour" ? "0" : "09:00";
+                  })
+                }
+              />
+              <Show when={s.trigger.every === "minutes"}>
+                <TextField label="Minutes" hint="5 or more" type="number" value={String(s.trigger.interval ?? 60)} onInput={(v) => setTrigger((t) => void (t.interval = Number(v)))} />
+              </Show>
+              <Show when={s.trigger.every === "hour"}>
+                <TextField label="Minutes past the hour" type="number" value={s.trigger.at ?? "0"} onInput={(v) => setTrigger((t) => void (t.at = v))} />
+              </Show>
+              <Show when={(s.trigger.every ?? "day") === "day" || s.trigger.every === "week"}>
+                <TextField label="At" type="time" value={s.trigger.at ?? "09:00"} onInput={(v) => setTrigger((t) => void (t.at = v))} />
+              </Show>
+            </div>
+            <Show when={s.trigger.every === "week"}>
+              <div class="auto-days">
+                <For each={DAY_KEYS}>
+                  {(d) => {
+                    const on = () => (s.trigger.days ?? "").split(",").includes(d);
                     return (
-                      <div class="auto-input-row">
-                        <input
-                          class="input compact"
-                          value={inp().name}
-                          placeholder="key (e.g. title)"
-                          onInput={(e) => updateInput(iid, { name: e.currentTarget.value })}
-                        />
-                        <input
-                          class="input compact"
-                          value={inp().label}
-                          placeholder="Prompt label"
-                          onInput={(e) => updateInput(iid, { label: e.currentTarget.value })}
-                        />
-                        <select
-                          class="input compact"
-                          value={inp().type}
-                          onChange={(e) =>
-                            updateInput(iid, {
-                              type: e.currentTarget.value as AutomationInput["type"],
-                            })
-                          }
-                        >
-                          <option value="text">Text</option>
-                          <option value="date">Date</option>
-                          <option value="number">Number</option>
-                          <option value="select">Select</option>
-                        </select>
-                        <input
-                          class="input compact"
-                          value={inp().type === "select" ? (inp().choices ?? "") : (inp().defaultVal ?? "")}
-                          placeholder={inp().type === "select" ? "opt1, opt2" : "default"}
-                          onInput={(e) =>
-                            inp().type === "select"
-                              ? updateInput(iid, { choices: e.currentTarget.value })
-                              : updateInput(iid, { defaultVal: e.currentTarget.value })
-                          }
-                        />
-                        <button
-                          type="button"
-                          class="icon-btn danger-hover"
-                          onClick={() => removeInput(iid)}
-                        >
-                          ×
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        class={on() ? "auto-day active" : "auto-day"}
+                        onClick={() =>
+                          setTrigger((t) => {
+                            const set = new Set((t.days ?? "").split(",").filter(Boolean));
+                            if (set.has(d)) set.delete(d);
+                            else set.add(d);
+                            t.days = DAY_KEYS.filter((x) => set.has(x)).join(",");
+                          })
+                        }
+                      >
+                        {d}
+                      </button>
                     );
                   }}
                 </For>
               </div>
             </Show>
+            <div class="muted auto-hint">Times use this computer's time zone, as the server sees it.</div>
+          </Show>
+          <Show when={s.trigger.kind === "webhook" || s.trigger.kind === "form"}>
+            <Select
+              label="Require a token"
+              hint="optional"
+              value={s.trigger.secret ?? ""}
+              options={secretOptions()}
+              onChange={(v) => setTrigger((t) => void (t.secret = v || undefined))}
+            />
+            <Show when={s.trigger.kind === "webhook"}>
+              <div class="muted auto-hint">The URL appears in the list after saving. Callers send the token as an X-Trackr-Token header or ?token=.</div>
+            </Show>
+          </Show>
+        </div>
+
+        {/* ASK FOR */}
+        <Show when={asksInputs()}>
+          <div class="auto-section">
+            <div class="auto-section-head">
+              <span class="auto-section-title">{s.trigger.kind === "webhook" ? "Expect these fields" : "Ask for"}</span>
+              <span class="muted">{s.trigger.kind === "form" ? "the form's fields" : "optional"}</span>
+            </div>
+            <For each={s.inputs}>
+              {(inp, i) => (
+                <div class="auto-input-row">
+                  <input
+                    class="input compact"
+                    value={inp.label}
+                    placeholder="Label"
+                    onInput={(e) => {
+                      const v = e.currentTarget.value;
+                      setS((st) => {
+                        st.inputs[i()].label = v;
+                        if (!st.inputs[i()].idTouched) st.inputs[i()].id = slug(v);
+                      });
+                    }}
+                  />
+                  <input
+                    class="input compact mono-input"
+                    value={inp.id}
+                    title="Use it in steps as {{input.<name>}}"
+                    onInput={(e) => {
+                      const v = e.currentTarget.value.replace(/[^A-Za-z0-9_]/g, "_");
+                      setS((st) => {
+                        st.inputs[i()].id = v;
+                        st.inputs[i()].idTouched = true;
+                      });
+                    }}
+                  />
+                  <select class="input compact" value={inp.type} onChange={(e) => setS((st) => void (st.inputs[i()].type = e.currentTarget.value as InputType))}>
+                    <option value="text">Text</option>
+                    <option value="textarea">Long text</option>
+                    <option value="number">Number</option>
+                    <option value="date">Date</option>
+                    <option value="select">Choice</option>
+                  </select>
+                  <Show
+                    when={inp.type === "select"}
+                    fallback={
+                      <input class="input compact" value={inp.default} placeholder="Default" onInput={(e) => setS((st) => void (st.inputs[i()].default = e.currentTarget.value))} />
+                    }
+                  >
+                    <input class="input compact" value={inp.choicesText} placeholder="Choices, comma separated" onInput={(e) => setS((st) => void (st.inputs[i()].choicesText = e.currentTarget.value))} />
+                  </Show>
+                  <label class="req-toggle" title="Required">
+                    <input type="checkbox" checked={inp.required} onChange={(e) => setS((st) => void (st.inputs[i()].required = e.currentTarget.checked))} />
+                    <span>Req.</span>
+                  </label>
+                  <button type="button" class="icon-btn" title="Remove" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}>
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+            <button
+              type="button"
+              class="ghost-tool"
+              style="align-self: flex-start"
+              onClick={() =>
+                setS((st) => {
+                  const first = st.inputs.length === 0;
+                  st.inputs.push({ uid: uid(), id: first ? "title" : "", idTouched: false, label: first ? "Title" : "", type: "text", choicesText: "", required: first, default: "" });
+                })
+              }
+            >
+              + Field
+            </button>
           </div>
         </Show>
 
-        {/* 3. STEPS & OUTPUTS */}
+        {/* DO */}
         <div class="auto-section">
-          <div class="row" style="justify-content: space-between">
-            <span class="popover-label" style="padding: 0">
-              {trigKind() === "manual" || trigKind() === "webhook" ? "3" : "2"} · Actions &amp; Outputs
-            </span>
-            <div class="row" style="gap: 5px">
-              <button type="button" class="ghost-tool" onClick={() => addStep("create_item")}>
-                + Create Item
-              </button>
-              <button type="button" class="ghost-tool" onClick={() => addStep("create_container")}>
-                + Container
-              </button>
-              <button type="button" class="ghost-tool" onClick={() => addStep("update_prop")}>
-                + Update Prop
-              </button>
-              <button type="button" class="ghost-tool" onClick={() => addStep("webhook")}>
-                + Webhook
-              </button>
-              <button type="button" class="ghost-tool" onClick={() => addStep("notify")}>
-                + Notify
-              </button>
-            </div>
+          <div class="auto-section-head">
+            <span class="auto-section-title">Do</span>
+            <span class="muted">steps run in order; the first failure stops the run</span>
           </div>
-
-          <div class="muted" style="font-size: 12px">
-            Variables: <code>{"{{today}}"}</code>, <code>{"{{input.key}}"}</code>,{" "}
-            <code>{"{{trigger.title}}"}</code>, <code>{"{{step.1.title}}"}</code>
-          </div>
-
-          <div class="model-field-list">
-            <For each={stepOrder()}>
-              {(sid, idx) => {
-                const s = () => stepMap()[sid]!;
-                return (
-                <div class="model-field-card open">
-                  <div class="model-field-head">
-                    <span class="field-type-glyph">{idx() + 1}</span>
-                    <strong style="font-size: 13px">
-                      {s().kind === "create_item"
-                        ? "Create Item / Doc in Collection"
-                        : s().kind === "create_container"
-                          ? "Create Container"
-                          : s().kind === "update_prop"
-                            ? "Update Property"
-                            : s().kind === "webhook"
-                              ? "Output: Send Webhook (POST)"
-                              : "Output: Notify Toast"}
-                    </strong>
-                    <button
-                      type="button"
-                      class="icon-btn danger-hover"
-                      style="margin-left: auto"
-                      onClick={() => removeStep(sid)}
-                    >
-                      ×
-                    </button>
-                  </div>
-
-                  <div class="model-field-details">
-                    <Show when={s().kind === "create_item"}>
-                      <div class="field-grid">
-                        <div class="field">
-                          <label><span>Title</span></label>
-                          <input
-                            class="input compact"
-                            value={s().title ?? ""}
-                            onInput={(e) => updateStep(sid, { title: e.currentTarget.value })}
-                            placeholder="e.g. Review {{input.name}}"
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>Target Container</span></label>
-                          <select
-                            class="input compact"
-                            value={String(s().containerId ?? "")}
-                            onChange={(e) =>
-                              updateStep(sid, {
-                                containerId: e.currentTarget.value
-                                  ? Number(e.currentTarget.value)
-                                  : undefined,
-                              })
-                            }
-                          >
-                            <option value="">Active (or previous step) container</option>
-                            <For each={props.containers}>
-                              {(c) => <option value={String(c.id)}>▣ {c.title}</option>}
-                            </For>
-                          </select>
-                        </div>
-                        <div class="field">
-                          <label><span>Model</span></label>
-                          <select
-                            class="input compact"
-                            value={s().model ?? ""}
-                            onChange={(e) => updateStep(sid, { model: e.currentTarget.value })}
-                          >
-                            <option value="">Freeform</option>
-                            <For each={props.models}>
-                              {(m) => <option value={m.name}>{m.name}</option>}
-                            </For>
-                          </select>
-                        </div>
-                        <div class="field">
-                          <label><span>Properties (key=val, ...)</span></label>
-                          <input
-                            class="input compact"
-                            value={propsToText(s().props)}
-                            onInput={(e) =>
-                              updateStep(sid, { props: parsePropsText(e.currentTarget.value) })
-                            }
-                            placeholder="status=todo, due={{today}}"
-                          />
-                        </div>
-                      </div>
-                    </Show>
-
-                    <Show when={s().kind === "create_container"}>
-                      <div class="field-grid">
-                        <div class="field">
-                          <label><span>Container Name</span></label>
-                          <input
-                            class="input compact"
-                            value={s().title ?? ""}
-                            onInput={(e) => updateStep(sid, { title: e.currentTarget.value })}
-                            placeholder="e.g. Sprint {{today}}"
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>Parent Container</span></label>
-                          <select
-                            class="input compact"
-                            value={String(s().containerId ?? "")}
-                            onChange={(e) =>
-                              updateStep(sid, {
-                                containerId: e.currentTarget.value
-                                  ? Number(e.currentTarget.value)
-                                  : undefined,
-                              })
-                            }
-                          >
-                            <option value="">Active container</option>
-                            <For each={props.containers}>
-                              {(c) => <option value={String(c.id)}>▣ {c.title}</option>}
-                            </For>
-                          </select>
-                        </div>
-                        <Show when={(props.templates ?? []).length > 0}>
-                          <div class="field">
-                            <label><span>Apply Template</span><span>optional</span></label>
-                            <select
-                              class="input compact"
-                              value={String(s().templateId ?? "")}
-                              onChange={(e) =>
-                                updateStep(sid, {
-                                  templateId: e.currentTarget.value
-                                    ? Number(e.currentTarget.value)
-                                    : undefined,
-                                })
-                              }
-                            >
-                              <option value="">Blank Container</option>
-                              <For each={props.templates ?? []}>
-                                {(tpl) => (
-                                  <option value={String(tpl.id)}>
-                                    ⊞ {tpl.name} ({tpl.blocks.length} blocks)
-                                  </option>
-                                )}
-                              </For>
-                            </select>
-                          </div>
-                        </Show>
-                      </div>
-                    </Show>
-
-                    <Show when={s().kind === "update_prop"}>
-                      <div class="field-grid">
-                        <div class="field">
-                          <label><span>Target Items</span></label>
-                          <select
-                            class="input compact"
-                            value={s().target ?? "trigger"}
-                            onChange={(e) =>
-                              updateStep(sid, {
-                                target: e.currentTarget.value as "trigger" | "prev_step" | "matching",
-                              })
-                            }
-                          >
-                            <option value="trigger">Triggering item</option>
-                            <option value="prev_step">Item from previous step</option>
-                            <option value="matching">All matching items in workspace</option>
-                          </select>
-                        </div>
-                        <div class="field">
-                          <label><span>Set Property</span></label>
-                          <input
-                            class="input compact"
-                            value={s().propKey ?? ""}
-                            onInput={(e) => updateStep(sid, { propKey: e.currentTarget.value })}
-                            placeholder="e.g. completed_at"
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>To Value</span></label>
-                          <input
-                            class="input compact"
-                            value={s().propValue ?? ""}
-                            onInput={(e) => updateStep(sid, { propValue: e.currentTarget.value })}
-                            placeholder="e.g. {{today}} or true"
-                          />
-                        </div>
-                      </div>
-                      <Show when={s().target === "matching"}>
-                        <div class="field-grid">
-                          <div class="field">
-                            <label><span>Match Model</span></label>
-                            <select
-                              class="input compact"
-                              value={s().matchModel ?? ""}
-                              onChange={(e) =>
-                                updateStep(sid, { matchModel: e.currentTarget.value })
-                              }
-                            >
-                              <option value="">Any model</option>
-                              <For each={props.models}>
-                                {(m) => <option value={m.name}>{m.name}</option>}
-                              </For>
-                            </select>
-                          </div>
-                          <div class="field">
-                            <label><span>Where Field</span></label>
-                            <input
-                              class="input compact"
-                              value={s().matchField ?? ""}
-                              onInput={(e) =>
-                                updateStep(sid, { matchField: e.currentTarget.value })
-                              }
-                              placeholder="e.g. status"
-                            />
-                          </div>
-                          <div class="field">
-                            <label><span>Equals</span></label>
-                            <input
-                              class="input compact"
-                              value={s().matchValue ?? ""}
-                              onInput={(e) =>
-                                updateStep(sid, { matchValue: e.currentTarget.value })
-                              }
-                              placeholder="e.g. done"
-                            />
-                          </div>
-                        </div>
-                      </Show>
-                    </Show>
-
-                    <Show when={s().kind === "webhook"}>
-                      <div class="field">
-                        <label><span>Webhook URL (HTTP POST)</span></label>
-                        <input
-                          class="input compact"
-                          value={s().url ?? ""}
-                          onInput={(e) => updateStep(sid, { url: e.currentTarget.value })}
-                          placeholder="https://hooks.slack.com/... or http://localhost:5678/webhook/..."
-                        />
-                      </div>
-                      <div class="field">
-                        <label><span>JSON Payload</span><span>leave blank for default JSON</span></label>
-                        <textarea
-                          class="input compact"
-                          style="min-height: 64px; font-family: ui-monospace, monospace"
-                          value={s().payloadJson ?? ""}
-                          onInput={(e) => updateStep(sid, { payloadJson: e.currentTarget.value })}
-                          placeholder='{"text": "Created {{step.1.title}}"}'
-                        />
-                      </div>
-                    </Show>
-
-                    <Show when={s().kind === "notify"}>
-                      <div class="field">
-                        <label><span>Notification Message</span></label>
-                        <input
-                          class="input compact"
-                          value={s().message ?? ""}
-                          onInput={(e) => updateStep(sid, { message: e.currentTarget.value })}
-                          placeholder="e.g. Added {{step.1.title}}!"
-                        />
-                      </div>
-                    </Show>
-                  </div>
+          <For each={s.steps}>
+            {(step, i) => (
+              <div class="auto-step">
+                <div class="auto-step-head">
+                  <span class="auto-step-num">{i() + 1}</span>
+                  <strong>
+                    {STEP_META[step.kind].icon} {STEP_META[step.kind].label}
+                  </strong>
+                  <span style="flex: 1" />
+                  <button type="button" class="icon-btn" title="Move up" disabled={i() === 0} onClick={() => moveStep(i(), -1)}>
+                    ↑
+                  </button>
+                  <button type="button" class="icon-btn" title="Move down" disabled={i() === s.steps.length - 1} onClick={() => moveStep(i(), 1)}>
+                    ↓
+                  </button>
+                  <button type="button" class="icon-btn" title="Remove step" onClick={() => setS((st) => void st.steps.splice(i(), 1))}>
+                    ×
+                  </button>
                 </div>
-                );
-              }}
+                <StepFields
+                  step={step}
+                  itemScoped={itemScoped()}
+                  containers={props.containers}
+                  collections={props.collections}
+                  models={props.models}
+                  set={(fn) => setStep(i(), fn)}
+                  applyPreset={(p) => applyPreset(i(), p)}
+                />
+              </div>
+            )}
+          </For>
+          <div class="auto-add-steps">
+            <For each={Object.keys(STEP_META) as StepKind[]}>
+              {(k) => (
+                <button type="button" class="ghost-tool" title={STEP_META[k].hint} onClick={() => addStep(k)}>
+                  + {STEP_META[k].label}
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="auto-vars">
+            <span class="muted">Insert values with</span>
+            <For each={vars()}>
+              {(v) => (
+                <button type="button" class="auto-var" title="Copy" onClick={() => copyVar(v)}>
+                  {`{{${v}}}`}
+                </button>
+              )}
             </For>
           </div>
         </div>
 
+        <Show when={missingSecrets().length > 0}>
+          <div class="auto-warning">
+            Not set up yet: {missingSecrets().map((n) => `secret.${n}`).join(", ")}. Add {missingSecrets().length === 1 ? "it" : "them"} under Automations → Secrets, or runs will fail.
+          </div>
+        </Show>
+        <Show when={error()}>
+          <div class="error-banner">{error()}</div>
+        </Show>
         <div class="modal-footer">
           <button type="button" class="btn" onClick={props.onClose}>
             Cancel
           </button>
-          <button type="submit" class="btn primary">
-            Save Automation
+          <button type="submit" class="btn primary" disabled={saving()}>
+            {saving() ? "Saving…" : "Save"}
           </button>
         </div>
       </form>
@@ -760,204 +812,355 @@ export function AutomationEditorModal(props: {
   );
 }
 
-/* --- Automations Tab (Dashboard of Triggers, Workflows & Recent Run Outputs) --- */
-
-export function AutomationsTab(props: {
-  automations: AutomationDef[];
-  runLogs: AutomationRunLog[];
-  serverBaseUrl?: string;
-  workspaceId?: number;
-  onNotify?: (msg: string) => void;
-  onOpenIntakeForm?: (a: AutomationDef) => void;
-  onCreateNew: () => void;
-  onEdit: (a: AutomationDef) => void;
-  onRun: (a: AutomationDef) => void;
-  onToggleEnabled: (a: AutomationDef) => void;
-  onDelete: (a: AutomationDef) => void;
-  onOpenNode: (n: TrackrNode) => void;
+function StepFields(props: {
+  step: EditStep;
+  itemScoped: boolean;
+  containers: PickOption[];
+  collections: PickOption[];
+  models: string[];
+  set: (fn: (s: EditStep) => void) => void;
+  applyPreset: (p: Partial<AutomationStep>) => void;
 }) {
-  function triggerLabel(a: AutomationDef): string {
-    if (a.trigger.kind === "manual") return "Button / Manual";
-    if (a.trigger.kind === "webhook") return "↙ Webhook / Form";
-    if (a.trigger.kind === "node.created") {
-      return `On create${a.trigger.model ? ` (${a.trigger.model})` : ""}`;
-    }
-    return `When ${a.trigger.field || "prop"}${a.trigger.equals ? ` → ${a.trigger.equals}` : " changes"}`;
-  }
-
-  function webhookUrlFor(a: AutomationDef): string {
-    const base = (props.serverBaseUrl || "http://127.0.0.1:7331").replace(/\/+$/, "");
-    const ws = props.workspaceId ?? 1;
-    return `${base}/api/v1/workspaces/${ws}/hooks/${a.id}`;
-  }
-
-  function curlSnippetFor(a: AutomationDef): string {
-    const sample: Record<string, string> = {};
-    for (const inp of a.inputs) {
-      sample[inp.name] = inp.defaultVal || `sample_${inp.name}`;
-    }
-    if (Object.keys(sample).length === 0) sample.title = "Hello from webhook";
-    return `curl -X POST ${webhookUrlFor(a)} -H "Content-Type: application/json" -d '${JSON.stringify(sample)}'`;
-  }
-
-  function copyText(text: string, msg: string) {
-    void writeClipboardText(text).then((ok) => {
-      props.onNotify?.(ok ? msg : "Couldn't copy: the browser blocked clipboard access");
-    });
-  }
+  const st = () => props.step;
+  const where = () => (
+    <div class="field-grid">
+      <Select
+        label="In"
+        value={String(st().containerId ?? "")}
+        options={[{ value: "", label: "This automation's container" }, ...props.containers]}
+        onChange={(v) => props.set((s) => void (s.containerId = v ? Number(v) : undefined))}
+      />
+      <Select
+        label="Collection"
+        value={st().collection ?? ""}
+        options={[{ value: "", label: "None" }, ...props.collections]}
+        onChange={(v) => props.set((s) => void (s.collection = v || undefined))}
+      />
+      <Select
+        label="Model"
+        value={st().model ?? ""}
+        options={[{ value: "", label: "None" }, ...props.models.map((m) => ({ value: m, label: m }))]}
+        onChange={(v) => props.set((s) => void (s.model = v || undefined))}
+      />
+    </div>
+  );
+  const propsEditor = (hint: string) => (
+    <PairsEditor
+      pairs={st().props}
+      keyLabel="Property"
+      valueLabel={hint}
+      keyPlaceholder="status"
+      valuePlaceholder="todo"
+      addLabel="Property"
+      onChange={(fn) => props.set((s) => fn(s.props))}
+    />
+  );
+  const headersEditor = () => (
+    <PairsEditor
+      pairs={st().headers}
+      keyLabel="Header"
+      valueLabel="Value"
+      keyPlaceholder="Authorization"
+      valuePlaceholder="Bearer {{secret.token}}"
+      addLabel="Header"
+      onChange={(fn) => props.set((s) => fn(s.headers))}
+    />
+  );
 
   return (
-    <div style="display: flex; flex-direction: column; gap: 18px">
-      <div class="row" style="justify-content: space-between">
-        <div class="muted">
-          Build reusable workflows with Triggers, Inbound Webhooks, Shareable Intake Forms, and Collection actions — or bind them to any Button block.
+    <div class="auto-step-body">
+      <Show when={st().kind === "create_item"}>
+        {where()}
+        <div class="field-grid">
+          <TextField label="Title" value={st().title ?? ""} placeholder="{{input.title}}" onInput={(v) => props.set((s) => void (s.title = v))} />
+          <Select
+            label="Kind"
+            value={st().nodeKind ?? "item"}
+            options={[
+              { value: "item", label: "Item" },
+              { value: "doc", label: "Page" },
+              { value: "container", label: "Container" },
+            ]}
+            onChange={(v) => props.set((s) => void (s.nodeKind = v as EditStep["nodeKind"]))}
+          />
         </div>
-        <button type="button" class="btn primary" onClick={props.onCreateNew}>
-          + New Automation
+        <TextField label="Body" hint="Markdown, optional" multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+        {propsEditor("Value")}
+      </Show>
+
+      <Show when={st().kind === "update_item"}>
+        <Select
+          label="Which item"
+          value={st().target ?? "item"}
+          options={[
+            ...(props.itemScoped ? [{ value: "item", label: "The item that started the run" }] : []),
+            { value: "created", label: "The item an earlier step created" },
+          ]}
+          onChange={(v) => props.set((s) => void (s.target = v as "item" | "created"))}
+        />
+        <TextField label="New title" hint="optional" value={st().title ?? ""} onInput={(v) => props.set((s) => void (s.title = v))} />
+        {propsEditor("New value (empty removes it)")}
+      </Show>
+
+      <Show when={st().kind === "send_webhook"}>
+        <Select
+          label="Send to"
+          value={st().preset ?? "generic"}
+          options={[
+            { value: "slack", label: "Slack (incoming webhook)" },
+            { value: "discord", label: "Discord (webhook)" },
+            { value: "generic", label: "Any URL (JSON POST)" },
+          ]}
+          onChange={(v) => props.applyPreset(webhookPreset(v as "slack" | "discord" | "generic"))}
+        />
+        <TextField label="URL" mono value={st().url ?? ""} hint="keep it in a secret" onInput={(v) => props.set((s) => void (s.url = v))} />
+        <Show
+          when={st().preset === "generic"}
+          fallback={<TextField label="Message" multiline value={st().message ?? ""} placeholder="New item: {{item.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />}
+        >
+          <TextField label="JSON body" mono multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+          {headersEditor()}
+        </Show>
+      </Show>
+
+      <Show when={st().kind === "import_url"}>
+        <Select
+          label="Source"
+          value={st().preset === "github" ? "github" : "generic"}
+          options={[
+            { value: "github", label: "GitHub issues" },
+            { value: "generic", label: "Any JSON URL" },
+          ]}
+          onChange={(v) => props.applyPreset(importPreset(v as "github" | "generic"))}
+        />
+        <div class="muted auto-hint">Items already imported (same unique id) are updated, not duplicated. “List at” is the path to the array when the response wraps it.</div>
+        <TextField label="URL" mono value={st().url ?? ""} onInput={(v) => props.set((s) => void (s.url = v))} />
+        {headersEditor()}
+        <div class="field-grid">
+          <TextField label="List at" hint="optional" mono value={st().itemsPath ?? ""} placeholder="data.items" onInput={(v) => props.set((s) => void (s.itemsPath = v))} />
+          <TextField label="Title from" mono value={st().titleField ?? ""} placeholder="title" onInput={(v) => props.set((s) => void (s.titleField = v))} />
+          <TextField label="Unique id from" mono value={st().keyField ?? ""} placeholder="id" onInput={(v) => props.set((s) => void (s.keyField = v))} />
+          <TextField label="At most" type="number" value={String(st().limit ?? 100)} onInput={(v) => props.set((s) => void (s.limit = Number(v) || undefined))} />
+        </div>
+        {where()}
+        <PairsEditor
+          pairs={st().props}
+          keyLabel="Property"
+          valueLabel="From JSON field"
+          keyPlaceholder="url"
+          valuePlaceholder="html_url"
+          addLabel="Property"
+          onChange={(fn) => props.set((s) => fn(s.props))}
+        />
+      </Show>
+
+      <Show when={st().kind === "notify"}>
+        <TextField label="Message" value={st().message ?? ""} placeholder="Created {{created.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />
+      </Show>
+    </div>
+  );
+}
+
+/* --- The Automations page (container tab) --- */
+
+export interface AutomationsPageProps {
+  automations: Automation[];
+  runs: AutomationRun[];
+  secrets: SecretInfo[];
+  containerId: number | null;
+  containerTitle: (id: number) => string | undefined;
+  hookUrl: (a: Automation) => string;
+  formUrl: (a: Automation) => string;
+  onMount: () => void;
+  onNew: () => void;
+  onEdit: (a: Automation) => void;
+  onRun: (a: Automation) => void;
+  onToggle: (a: Automation) => void;
+  onDelete: (a: Automation) => void;
+  onOpenForm: (a: Automation) => void;
+  onOpenItem: (id: number) => void;
+  onSaveSecret: (name: string, value: string) => Promise<boolean>;
+  onDeleteSecret: (name: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type PageTab = "list" | "history" | "secrets";
+
+export function AutomationsPage(props: AutomationsPageProps) {
+  const [tab, setTab] = createSignal<PageTab>("list");
+  onSettled(() => props.onMount());
+
+  const here = () => props.automations.filter((a) => a.containerId === props.containerId);
+  const elsewhere = () => props.automations.filter((a) => a.containerId !== props.containerId);
+
+  return (
+    <div class="auto-page">
+      <div class="auto-page-head">
+        <div>
+          <h2>Automations</h2>
+          <div class="muted">When something happens, Trackr runs the steps on the server, even with this window closed.</div>
+        </div>
+        <button type="button" class="btn primary" onClick={props.onNew}>
+          + New automation
         </button>
       </div>
 
-      <Show
-        when={props.automations.length > 0}
-        fallback={
-          <div class="empty-state">
-            <div>No automations yet.</div>
-            <div class="muted">
-              Create workflows like "Start New Sprint", "Bug Report Intake Form", "Inbound Webhook", or "Log Completed Date".
+      <div class="auto-tabs">
+        <button type="button" class={tab() === "list" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("list")}>
+          All <span class="muted">{props.automations.length}</span>
+        </button>
+        <button type="button" class={tab() === "history" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("history")}>
+          History
+        </button>
+        <button type="button" class={tab() === "secrets" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("secrets")}>
+          Secrets <span class="muted">{props.secrets.length}</span>
+        </button>
+      </div>
+
+      <Show when={tab() === "list"}>
+        <Show
+          when={props.automations.length > 0}
+          fallback={
+            <div class="empty-state">
+              <div>No automations yet.</div>
+              <div class="muted">For example: stamp a date when status becomes done, post new bugs to Slack, or pull GitHub issues every hour.</div>
+              <button type="button" class="btn primary" onClick={props.onNew}>
+                + New automation
+              </button>
             </div>
-            <button type="button" class="btn primary" onClick={props.onCreateNew}>
-              + Create First Automation
-            </button>
-          </div>
-        }
-      >
-        <div class="models-grid">
-          <For each={props.automations}>
-            {(a) => (
-              <div class="model-card">
-                <div class="row" style="justify-content: space-between">
-                  <div class="row" style="gap: 8px">
-                    <span class={a.enabled ? "status-dot online" : "status-dot"} />
-                    <strong>{a.name}</strong>
-                  </div>
-                  <span class={a.trigger.kind === "webhook" ? "npill npill-purple" : "npill npill-blue"}>
-                    {triggerLabel(a)}
-                  </span>
-                </div>
-
-                <Show when={a.description}>
-                  <div class="muted">{a.description}</div>
-                </Show>
-
-                <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <Show when={a.inputs.length > 0}>
-                    <span class="pill">{a.inputs.length} inputs</span>
-                  </Show>
-                  <span class="pill">{a.steps.length} steps</span>
-                  <For each={a.steps.slice(0, 3)}>
-                    {(s) => <span class="subtle-tag">{s.kind.replace("_", " ")}</span>}
-                  </For>
-                </div>
-
-                {/* Inbound Webhook Endpoint + Shareable Intake Form */}
-                <Show when={a.trigger.kind === "webhook" || a.trigger.kind === "manual"}>
-                  <div class="webhook-box">
-                    <div class="webhook-url-row">
-                      <span class="subtle-tag">POST</span>
-                      <code class="webhook-url">{webhookUrlFor(a)}</code>
-                    </div>
-                    <div class="row" style="gap: 6px; flex-wrap: wrap">
-                      <button
-                        type="button"
-                        class="ghost-tool"
-                        onClick={() => copyText(webhookUrlFor(a), "Copied webhook URL")}
-                      >
-                        Copy URL
-                      </button>
-                      <button
-                        type="button"
-                        class="ghost-tool"
-                        onClick={() => copyText(curlSnippetFor(a), "Copied curl command")}
-                      >
-                        Copy curl
-                      </button>
-                      <Show when={props.onOpenIntakeForm}>
-                        <button
-                          type="button"
-                          class="ghost-tool active"
-                          onClick={() => props.onOpenIntakeForm?.(a)}
-                        >
-                          ⊞ Open Intake Form
-                        </button>
-                      </Show>
-                    </div>
-                  </div>
-                </Show>
-
-                <div class="row" style="margin-top: auto; justify-content: space-between">
-                  <button
-                    type="button"
-                    class="popover-ghost danger"
-                    onClick={() => props.onDelete(a)}
-                  >
-                    Delete
-                  </button>
-                  <div class="row" style="gap: 6px">
-                    <button
-                      type="button"
-                      class="btn"
-                      onClick={() => props.onToggleEnabled(a)}
-                    >
-                      {a.enabled ? "Pause" : "Enable"}
-                    </button>
-                    <button type="button" class="btn" onClick={() => props.onEdit(a)}>
-                      Edit
-                    </button>
-                    <button type="button" class="btn primary" onClick={() => props.onRun(a)}>
-                      ▶ Run
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </For>
-        </div>
+          }
+        >
+          <Show when={here().length > 0}>
+            <div class="auto-group-label">In {props.containerId !== null ? (props.containerTitle(props.containerId) ?? "this container") : "this container"}</div>
+            <div class="auto-list">
+              <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
+            </div>
+          </Show>
+          <Show when={elsewhere().length > 0}>
+            <div class="auto-group-label">Elsewhere in the workspace</div>
+            <div class="auto-list">
+              <For each={elsewhere()}>{(a) => <AutomationRow a={a} {...props} showHome />}</For>
+            </div>
+          </Show>
+        </Show>
       </Show>
 
-      {/* Live Run History & Outputs */}
-      <Show when={props.runLogs.length > 0}>
-        <div style="display: flex; flex-direction: column; gap: 8px">
-          <span class="popover-label" style="padding: 0">
-            Recent Outputs &amp; Runs
-          </span>
-          <div class="run-log-list">
-            <For each={props.runLogs}>
-              {(log) => (
-                <div class="run-log-row">
-                  <span class={log.ok ? "npill npill-green" : "npill npill-red"}>
-                    {log.ok ? "✓ OK" : "× Err"}
-                  </span>
-                  <strong>{log.automationName}</strong>
-                  <span class="muted" style="flex: 1">
-                    {log.summary}
-                  </span>
-                  <For each={log.createdNodes.slice(0, 3)}>
-                    {(n) => (
-                      <button
-                        type="button"
-                        class="relation-pill"
-                        onClick={() => props.onOpenNode(n)}
-                      >
-                        ↗ {n.title}
-                      </button>
-                    )}
-                  </For>
-                  <span class="muted" style="font-size: 11.5px">
-                    {log.ranAt}
-                  </span>
-                </div>
-              )}
-            </For>
+      <Show when={tab() === "history"}>
+        <RunHistory runs={props.runs} automations={props.automations} onOpenItem={props.onOpenItem} />
+      </Show>
+
+      <Show when={tab() === "secrets"}>
+        <SecretsPanel secrets={props.secrets} onSave={props.onSaveSecret} onDelete={props.onDeleteSecret} />
+      </Show>
+    </div>
+  );
+}
+
+function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?: boolean }) {
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [showUrl, setShowUrl] = createSignal(false);
+  const a = () => props.a;
+  const lastRun = () => props.runs.find((r) => r.automation_id === a().id);
+
+  function copy(text: string, what: string) {
+    void writeClipboardText(text).then((ok) => props.onNotify(ok ? `Copied ${what}` : "The browser blocked clipboard access"));
+  }
+
+  function curl(): string {
+    const sample: Record<string, string> = {};
+    for (const inp of a().inputs) sample[inp.id] = inp.default || inp.label || inp.id;
+    if (Object.keys(sample).length === 0) sample.title = "Hello";
+    const token = a().trigger.secret ? ` -H "X-Trackr-Token: <${a().trigger.secret}>"` : "";
+    return `curl -X POST ${props.hookUrl(a())} -H "Content-Type: application/json"${token} -d '${JSON.stringify(sample)}'`;
+  }
+
+  return (
+    <div class={a().enabled ? "auto-row" : "auto-row paused"}>
+      <div class="auto-row-main">
+        <span class="auto-row-icon" title={TRIGGER_META[a().trigger.kind].label}>
+          {TRIGGER_META[a().trigger.kind].icon}
+        </span>
+        <div class="auto-row-text">
+          <div class="auto-row-title">
+            <strong>{a().name}</strong>
+            <Show when={!a().enabled}>
+              <span class="npill npill-gray">Paused</span>
+            </Show>
+            <Show when={props.showHome}>
+              <span class="subtle-tag">{props.containerTitle(a().containerId) ?? "?"}</span>
+            </Show>
+          </div>
+          <div class="muted auto-row-desc">
+            {describeTrigger(a().trigger, props.containerTitle)} → {a().steps.map((s) => STEP_META[s.kind].label.toLowerCase()).join(", then ")}
+          </div>
+          <Show when={lastRun()}>
+            {(r) => (
+              <div class={r().status === "ok" ? "auto-row-last" : "auto-row-last error"}>
+                {r().status === "ok" ? "✓" : "✕"} {formatWhen(r().started_at)} · {r().summary}
+              </div>
+            )}
+          </Show>
+        </div>
+        <div class="auto-row-actions">
+          <Show when={a().trigger.kind === "form"}>
+            <button type="button" class="btn compact" onClick={() => props.onOpenForm(a())}>
+              Open form
+            </button>
+          </Show>
+          <Show when={a().trigger.kind === "webhook" || a().trigger.kind === "form"}>
+            <button type="button" class="btn compact" onClick={() => setShowUrl(!showUrl())}>
+              {a().trigger.kind === "webhook" ? "URL" : "Links"}
+            </button>
+          </Show>
+          <Show when={a().trigger.kind !== "item_created" && a().trigger.kind !== "prop_changed"}>
+            <button type="button" class="btn compact" onClick={() => props.onRun(a())} disabled={!a().enabled} title="Run now">
+              ▶ Run
+            </button>
+          </Show>
+          <button type="button" class="btn compact" onClick={() => props.onToggle(a())}>
+            {a().enabled ? "Pause" : "Turn on"}
+          </button>
+          <button type="button" class="btn compact" onClick={() => props.onEdit(a())}>
+            Edit
+          </button>
+          <Show
+            when={confirmDelete()}
+            fallback={
+              <button type="button" class="btn compact" onClick={() => setConfirmDelete(true)} onBlur={() => setConfirmDelete(false)}>
+                Delete
+              </button>
+            }
+          >
+            <button type="button" class="btn compact danger" onClick={() => props.onDelete(a())} onBlur={() => setConfirmDelete(false)}>
+              Confirm delete
+            </button>
+          </Show>
+        </div>
+      </div>
+      <Show when={showUrl()}>
+        <div class="webhook-box">
+          <Show when={a().trigger.kind === "form"}>
+            <div class="webhook-url-row">
+              <span class="subtle-tag">FORM</span>
+              <code class="webhook-url">{props.formUrl(a())}</code>
+              <button type="button" class="ghost-tool" onClick={() => copy(props.formUrl(a()), "the form link")}>
+                Copy
+              </button>
+            </div>
+          </Show>
+          <div class="webhook-url-row">
+            <span class="subtle-tag">POST</span>
+            <code class="webhook-url">{props.hookUrl(a())}</code>
+            <button type="button" class="ghost-tool" onClick={() => copy(props.hookUrl(a()), "the webhook URL")}>
+              Copy
+            </button>
+            <button type="button" class="ghost-tool" onClick={() => copy(curl(), "a curl command")}>
+              Copy curl
+            </button>
+          </div>
+          <div class="muted auto-hint">
+            Send JSON; its fields become {"{{input.…}}"} values.
+            {a().trigger.secret ? ` Include the “${a().trigger.secret}” secret as an X-Trackr-Token header.` : ""} The server listens on this computer only.
           </div>
         </div>
       </Show>
@@ -965,94 +1168,194 @@ export function AutomationsTab(props: {
   );
 }
 
-/* --- Standalone Shareable Intake Form View (#form=<automationId>) --- */
+function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; onOpenItem: (id: number) => void }) {
+  const [filter, setFilter] = createSignal("");
+  const [open, setOpen] = createSignal<number | null>(null);
+  const shown = () => (filter() ? props.runs.filter((r) => String(r.automation_id) === filter()) : props.runs);
+  const triggerLabel: Record<string, string> = {
+    manual: "run by hand",
+    form: "form",
+    webhook: "webhook",
+    item_created: "item created",
+    prop_changed: "property changed",
+    schedule: "schedule",
+  };
 
-export function IntakeFormView(props: {
-  automation: AutomationDef | null;
+  return (
+    <div class="auto-history">
+      <div class="row" style="justify-content: space-between">
+        <span class="muted">The last 500 runs are kept.</span>
+        <select class="input compact" style="max-width: 240px" value={filter()} onChange={(e) => setFilter(e.currentTarget.value)}>
+          <option value="">All automations</option>
+          <For each={props.automations}>{(a) => <option value={String(a.id)}>{a.name}</option>}</For>
+        </select>
+      </div>
+      <Show when={shown().length > 0} fallback={<div class="empty-state muted">No runs yet.</div>}>
+        <div class="run-log-list">
+          <For each={shown()}>
+            {(r) => (
+              <div class="run-log-entry">
+                <button type="button" class="run-log-row" onClick={() => setOpen(open() === r.id ? null : r.id)}>
+                  <span class={r.status === "ok" ? "npill npill-green" : "npill npill-red"}>{r.status === "ok" ? "✓ OK" : "✕ Failed"}</span>
+                  <strong>{r.automation_name}</strong>
+                  <span class="muted">{triggerLabel[r.trigger] ?? r.trigger}</span>
+                  <span class="run-log-summary">{r.summary}</span>
+                  <span class="muted run-log-time">{formatWhen(r.started_at)}</span>
+                </button>
+                <Show when={open() === r.id}>
+                  <div class="run-log-steps">
+                    <For each={r.steps}>
+                      {(st, i) => (
+                        <div class={st.ok ? "run-log-step" : "run-log-step error"}>
+                          <span>{st.ok ? "✓" : "✕"}</span>
+                          <span class="muted">
+                            {i() + 1}. {STEP_META[st.kind as StepKind]?.label ?? st.kind}
+                          </span>
+                          <span>{st.message}</span>
+                        </div>
+                      )}
+                    </For>
+                    <Show when={r.item_id}>
+                      {(id) => (
+                        <button type="button" class="ghost-tool" style="align-self: flex-start" onClick={() => props.onOpenItem(id())}>
+                          Open the item that started it
+                        </button>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function SecretsPanel(props: { secrets: SecretInfo[]; onSave: (name: string, value: string) => Promise<boolean>; onDelete: (name: string) => void }) {
+  const [name, setName] = createSignal("");
+  const [value, setValue] = createSignal("");
+  const validName = () => /^[A-Za-z0-9_.-]{1,64}$/.test(name());
+
+  async function submit(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (!validName() || !value()) return;
+    if (await props.onSave(name(), value())) {
+      setName("");
+      setValue("");
+    }
+  }
+
+  return (
+    <div class="auto-secrets">
+      <div class="muted">
+        Tokens and webhook URLs live here, on the server, and never appear in pages or exports. Use them in a step as <code>{"{{secret.name}}"}</code>.
+      </div>
+      <Show when={props.secrets.length > 0}>
+        <div class="run-log-list">
+          <For each={props.secrets}>
+            {(sec) => (
+              <div class="run-log-row static">
+                <code>secret.{sec.name}</code>
+                <span class="muted run-log-summary">updated {formatWhen(sec.updated_at)}</span>
+                <button type="button" class="btn compact" onClick={() => setName(sec.name)}>
+                  Replace
+                </button>
+                <button type="button" class="btn compact" onClick={() => props.onDelete(sec.name)}>
+                  Delete
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+      <form class="auto-secret-form" onSubmit={(e) => void submit(e)}>
+        <input class="input compact mono-input" value={name()} placeholder="github_token" onInput={(e) => setName(e.currentTarget.value)} />
+        <input class="input compact" type="password" autocomplete="off" value={value()} placeholder="Value" onInput={(e) => setValue(e.currentTarget.value)} />
+        <button type="submit" class="btn compact primary" disabled={!validName() || !value()}>
+          Save secret
+        </button>
+      </form>
+      <Show when={name() && !validName()}>
+        <div class="muted">Use letters, digits, _ . or - (up to 64).</div>
+      </Show>
+    </div>
+  );
+}
+
+/* --- Standalone form (#form=<automationId>) --- */
+
+export function AutomationFormView(props: {
+  automation: Automation | null;
   workspaceName: string;
-  onSubmit: (automation: AutomationDef, inputs: Record<string, string>) => Promise<AutomationRunLog>;
+  onSubmit: (a: Automation, inputs: Record<string, string>) => Promise<AutomationRun | null>;
   onBackToWorkspace: () => void;
 }) {
-  const buildInitial = () => {
-    const out: Record<string, string> = {};
-    for (const inp of props.automation?.inputs ?? []) {
-      out[inp.name] = inp.defaultVal ?? "";
-    }
-    return out;
-  };
-  const [vals, setVals] = createSignal<Record<string, string>>(buildInitial());
+  const [vals, setVals] = createSignal<Record<string, string>>(props.automation ? inputDefaults(props.automation) : {});
   const [submitting, setSubmitting] = createSignal(false);
-  const [result, setResult] = createSignal<AutomationRunLog | null>(null);
-  const [copiedLink, setCopiedLink] = createSignal(false);
+  const [result, setResult] = createSignal<AutomationRun | null>(null);
+  const [error, setError] = createSignal("");
 
   async function handleSubmit(ev: SubmitEvent) {
     ev.preventDefault();
-    const auto = props.automation;
-    if (!auto) return;
+    const a = props.automation;
+    if (!a) return;
+    const missing = missingRequired(a, vals());
+    if (missing) {
+      setError(`“${missing}” is required`);
+      return;
+    }
+    setError("");
     setSubmitting(true);
     try {
-      const log = await props.onSubmit(auto, vals());
-      setResult(log);
+      const run = await props.onSubmit(a, vals());
+      if (run) setResult(run);
+      else setError("The form could not be sent. Try again.");
     } finally {
       setSubmitting(false);
     }
   }
 
-  function resetForm() {
+  function reset() {
     setResult(null);
-    setVals(buildInitial());
-  }
-
-  function copyShareLink() {
-    void writeClipboardText(window.location.href).then((ok) => {
-      if (!ok) return;
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 1800);
-    });
+    setVals(props.automation ? inputDefaults(props.automation) : {});
   }
 
   return (
     <div class="intake-shell">
       <div class="intake-topbar">
         <button type="button" class="ghost-tool" onClick={props.onBackToWorkspace}>
-          ← Back to {props.workspaceName || "Workspace"}
-        </button>
-        <button type="button" class="ghost-tool" onClick={copyShareLink}>
-          {copiedLink() ? "✓ Link Copied" : "↗ Copy Form Link"}
+          ← Back to {props.workspaceName || "workspace"}
         </button>
       </div>
-
       <div class="intake-card">
         <Show
           when={props.automation}
           fallback={
             <div class="empty-state">
-              <div>Intake form not found.</div>
-              <div class="muted">
-                This automation may have been deleted or belongs to a different vault.
-              </div>
+              <div>Form not found.</div>
+              <div class="muted">Its automation may have been deleted.</div>
               <button type="button" class="btn primary" onClick={props.onBackToWorkspace}>
-                Return to Workspace
+                Back to workspace
               </button>
             </div>
           }
         >
-          {(auto) => (
+          {(a) => (
             <Show
               when={!result()}
               fallback={
                 <div class="intake-success">
-                  <div class={result()!.ok ? "npill npill-green" : "npill npill-red"}>
-                    {result()!.ok ? "✓ Submitted" : "× Error"}
-                  </div>
-                  <h2>{auto().name}</h2>
+                  <div class={result()!.status === "ok" ? "npill npill-green" : "npill npill-red"}>{result()!.status === "ok" ? "✓ Sent" : "✕ Failed"}</div>
+                  <h2>{a().name}</h2>
                   <p class="muted">{result()!.summary}</p>
                   <div class="row" style="gap: 10px; margin-top: 8px">
-                    <button type="button" class="btn primary" onClick={resetForm}>
-                      Submit Another
+                    <button type="button" class="btn primary" onClick={reset}>
+                      Send another
                     </button>
                     <button type="button" class="btn" onClick={props.onBackToWorkspace}>
-                      Open Workspace
+                      Open workspace
                     </button>
                   </div>
                 </div>
@@ -1060,73 +1363,25 @@ export function IntakeFormView(props: {
             >
               <form class="intake-form" onSubmit={(e) => void handleSubmit(e)}>
                 <div class="intake-head">
-                  <span class="npill npill-purple">⊞ Intake Form</span>
-                  <h1>{auto().name}</h1>
-                  <Show when={auto().description}>
-                    <p class="muted">{auto().description}</p>
+                  <h1>{a().name}</h1>
+                  <Show when={a().description}>
+                    <p class="muted">{a().description}</p>
                   </Show>
                 </div>
-
-                <Show
-                  when={auto().inputs.length > 0}
-                  fallback={
-                    <div class="muted">
-                      This workflow has no input fields — click Submit below to run it directly.
-                    </div>
-                  }
-                >
-                  <For each={auto().inputs}>
-                    {(inp, idx) => (
-                      <div class="field">
-                        <label>
-                          <span>{inp.label || inp.name}</span>
-                        </label>
-                        <Show
-                          when={inp.type === "select"}
-                          fallback={
-                            <input
-                              class="input"
-                              autofocus={idx() === 0}
-                              type={
-                                inp.type === "date"
-                                  ? "date"
-                                  : inp.type === "number"
-                                    ? "number"
-                                    : "text"
-                              }
-                              value={vals()[inp.name] ?? ""}
-                              onInput={(e) =>
-                                setVals({ ...vals(), [inp.name]: e.currentTarget.value })
-                              }
-                              placeholder={inp.defaultVal || `Enter ${inp.label || inp.name}...`}
-                            />
-                          }
-                        >
-                          <select
-                            class="input"
-                            value={vals()[inp.name] ?? ""}
-                            onChange={(e) =>
-                              setVals({ ...vals(), [inp.name]: e.currentTarget.value })
-                            }
-                          >
-                            <For
-                              each={(inp.choices || "")
-                                .split(",")
-                                .map((s) => s.trim())
-                                .filter(Boolean)}
-                            >
-                              {(opt) => <option value={opt}>{opt}</option>}
-                            </For>
-                          </select>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
+                <Show when={!a().enabled}>
+                  <div class="error-banner">This form is paused.</div>
                 </Show>
-
+                <For each={a().inputs}>
+                  {(inp, idx) => (
+                    <InputField input={inp} autofocus={idx() === 0} value={vals()[inp.id] ?? ""} onInput={(v) => setVals((prev) => ({ ...prev, [inp.id]: v }))} />
+                  )}
+                </For>
+                <Show when={error()}>
+                  <div class="error-banner">{error()}</div>
+                </Show>
                 <div class="row" style="justify-content: flex-end; margin-top: 6px">
-                  <button type="submit" class="btn primary" disabled={submitting()}>
-                    {submitting() ? "Submitting..." : "Submit"}
+                  <button type="submit" class="btn primary" disabled={submitting() || !a().enabled}>
+                    {submitting() ? "Sending…" : "Submit"}
                   </button>
                 </div>
               </form>

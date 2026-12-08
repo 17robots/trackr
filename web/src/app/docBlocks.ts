@@ -13,7 +13,6 @@ import {
   type Workspace,
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
-import { parseIntegrationBlock, type ContainerIntegrationDef } from "../integrations";
 import type { ContainerModalState, CreateModalState } from "./modalState";
 
 export interface DocBlockDeps {
@@ -32,7 +31,6 @@ export interface DocBlockDeps {
   triggerAutomationById: (autoId: number) => void;
   handleRunOutputById: (outputId: number) => Promise<void>;
   openDailyNote: () => Promise<void>;
-  handleSyncIntegration: (integ: ContainerIntegrationDef) => Promise<void>;
   openNode: (n: TrackrNode) => void;
   activeContainer: Accessor<TrackrNode | null>;
   setModalError: Setter<string>;
@@ -44,7 +42,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   const {
     workspace, markLocalMutation, nodesById, client, setRawNodes, rawNodes, docBlocksForNode,
     setAllBlocks, allBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    handleRunOutputById, openDailyNote, handleSyncIntegration, openNode, activeContainer,
+    handleRunOutputById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   } = deps;
 
@@ -308,13 +306,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
     if (action === "daily") {
       void openDailyNote();
-      return;
-    }
-    if (action === "integration" && Number(cfg.integration_id || 0) > 0) {
-      const integ = allBlocks()
-        .map(parseIntegrationBlock)
-        .find((x) => x && x.id === Number(cfg.integration_id));
-      if (integ) void handleSyncIntegration(integ);
       return;
     }
     if (action === "open" && Number(cfg.target_node_id || 0) > 0) {

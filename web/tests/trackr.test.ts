@@ -25,6 +25,13 @@ import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import { evalOutputExpr } from "../src/outputStudio";
 import {
+  blankAutomation,
+  describeTrigger,
+  encodeAutomationConfig,
+  parseAutomationBlock,
+  planLegacyMigration,
+} from "../src/automations/model";
+import {
   exportNodesToCsv,
   inferCsvPropValue,
   nodeToMarkdownWithFrontmatter,
@@ -2042,5 +2049,68 @@ describe("Following wikilinks (markdownHelpers)", () => {
   test("a page ref (with or without a heading) opens the page", () => {
     expect(follow("Notes")).toEqual(["open:Notes:false"]);
     expect(follow("Notes#Setup", true)).toEqual(["open:Notes#Setup:true"]);
+  });
+});
+
+describe("Automations model (automations/model)", () => {
+  const block = (id: number, kind: string, cfg: Record<string, string>, containerId = 7): ContainerBlock => ({
+    id,
+    container_id: containerId,
+    kind,
+    config_dcf: encodeFlatDcf(cfg),
+    x: 0,
+    y: 0,
+    w: 1,
+    h: 1,
+  } as ContainerBlock);
+
+  test("version-2 config round-trips; older configs are not parsed", () => {
+    const draft = { ...blankAutomation(), name: "Stamp", trigger: { kind: "prop_changed" as const, prop: "status", to: "done" } };
+    const parsed = parseAutomationBlock(block(1, "automation", parseFlatDcf(encodeAutomationConfig(draft))));
+    expect(parsed?.name).toBe("Stamp");
+    expect(parsed?.containerId).toBe(7);
+    expect(parsed?.trigger).toEqual({ kind: "prop_changed", prop: "status", to: "done" });
+    expect(parseAutomationBlock(block(2, "automation", { automation_json: JSON.stringify({ name: "Old" }) }))).toBeNull();
+  });
+
+  test("trigger descriptions read as sentences", () => {
+    const title = (id: number) => (id === 7 ? "Inbox" : undefined);
+    expect(describeTrigger({ kind: "item_created", containerId: 7, collection: "bugs" }, title)).toBe("When an item is created in Inbox in collection “bugs”");
+    expect(describeTrigger({ kind: "prop_changed" }, title)).toBe("When any property changes");
+    expect(describeTrigger({ kind: "schedule", every: "week", days: "mon,fri", at: "08:30" }, title)).toBe("On a schedule: every mon, fri at 08:30");
+  });
+
+  test("legacy blocks become automations and their tokens become secrets", () => {
+    const blocks = [
+      block(10, "automation", {
+        automation_json: JSON.stringify({
+          name: "Old flow",
+          trigger: { kind: "prop.changed", field: "status", equals: "done" },
+          steps: [{ id: "s1", kind: "create_item", title: "Follow up {{trigger.title}}" }],
+        }),
+      }),
+      block(11, "input", { input_json: JSON.stringify({ name: "Bug form", kind: "intake_form", fields: [{ name: "title", label: "Title", type: "text" }, { name: "sev", label: "Severity", type: "select", choices: "low, high" }] }) }),
+      block(12, "output", { output_json: JSON.stringify({ name: "Ping", kind: "slack", event: "node.created", url: "https://hooks.slack.com/x" }) }),
+      block(13, "output", { output_json: JSON.stringify({ name: "Invoice", kind: "pdf" }) }),
+      block(14, "integration", { integration_json: JSON.stringify({ name: "GH", provider: "github", endpoint: "https://api.github.com/repos/a/b/issues", authToken: "ghp_x" }) }),
+    ];
+    const plan = planLegacyMigration(blocks, ["ping_url"]);
+    expect(plan.deleteBlocks.map((b) => b.id).sort()).toEqual([11, 12, 14]);
+    const byName = Object.fromEntries(plan.automations.map((a) => [a.draft.name, a]));
+    expect(byName["Old flow"].blockId).toBe(10);
+    expect(byName["Old flow"].draft.trigger).toMatchObject({ kind: "prop_changed", prop: "status", to: "done" });
+    expect(byName["Old flow"].draft.steps[0].title).toBe("Follow up {{item.title}}");
+    expect(byName["Bug form"].sourceBlockId).toBe(11);
+    expect(byName["Bug form"].draft.trigger.kind).toBe("form");
+    expect(byName["Bug form"].draft.inputs.find((i) => i.id === "sev")?.choices).toEqual(["low", "high"]);
+    expect(byName["Ping"].draft.trigger.kind).toBe("item_created");
+    expect(byName["Ping"].draft.steps[0].url).toBe("{{secret.ping_url_2}}");
+    expect(byName["GH"].draft.steps[0].kind).toBe("import_url");
+    expect(byName["GH"].draft.steps[0].headers?.[0].value).toBe("Bearer {{secret.gh_token}}");
+    expect(plan.secrets).toEqual([
+      { name: "ping_url_2", value: "https://hooks.slack.com/x" },
+      { name: "gh_token", value: "ghp_x" },
+    ]);
+    expect(byName["Invoice"]).toBeUndefined();
   });
 });

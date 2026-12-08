@@ -328,7 +328,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const isAuto = () => action() === "automation" && Number(cfg().automation_id || 0) > 0;
     const isOutput = () => action() === "output" && Number(cfg().output_id || 0) > 0;
     const isDaily = () => action() === "daily";
-    const isInteg = () => action() === "integration" && Number(cfg().integration_id || 0) > 0;
     const isOpen = () => action() === "open" && Number(cfg().target_node_id || 0) > 0;
     const flashed = () => btnFlashId() === blockId;
 
@@ -357,10 +356,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
               props.onOpenDailyNote?.();
               return;
             }
-            if (isInteg()) {
-              props.onSyncIntegrationById?.(Number(cfg().integration_id));
-              return;
-            }
             if (isOpen()) {
               const target = props.allNodes.find(
                 (n) => n.id === Number(cfg().target_node_id),
@@ -385,9 +380,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           </Show>
           <Show when={!flashed() && isDaily() && !(cfg().label || "").includes("◷")}>
             <span>◷</span>
-          </Show>
-          <Show when={!flashed() && isInteg() && !(cfg().label || "").includes("↻")}>
-            <span>↻</span>
           </Show>
           <span>{cfg().label || "+ Action"}</span>
         </button>

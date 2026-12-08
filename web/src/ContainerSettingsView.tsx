@@ -5,27 +5,17 @@ import {
   type ContainerTemplate,
   type Model,
   type ModelForm,
-  type PropValue,
   type TrackrNode,
 } from "./api";
-import type { AutomationDef, AutomationRunLog } from "./automations";
-import { AutomationsTab } from "./AutomationsView";
 import {
   buildContainerExport,
-  INTEGRATION_PRESETS,
   isDocumentOutputKind,
   OUTPUT_KIND_META,
   parseBulkImportText,
-  type ContainerInputDef,
-  type ContainerInputKind,
-  type ContainerIntegrationDef,
   type ContainerOutputDef,
   type ContainerOutputEvent,
   type ContainerOutputKind,
   type ImportedEntry,
-  type InputFieldSpec,
-  type IntegrationDirection,
-  type IntegrationProvider,
   type OutputLayout,
   type OutputPageSize,
 } from "./integrations";
@@ -40,10 +30,8 @@ import type { OutputBlueprintId } from "./outputStudio";
 export type ContainerSettingsTab =
   | "general"
   | "models"
-  | "inputs"
-  | "outputs"
-  | "automations"
-  | "integrations";
+  | "import"
+  | "outputs";
 
 export interface ContainerSettingsViewProps {
   container: TrackrNode;
@@ -77,17 +65,6 @@ export interface ContainerSettingsViewProps {
   onBrowseModel: (modelName: string) => void;
   onDeleteModel?: (m: Model) => Promise<void>;
 
-  // Inputs
-  inputs: ContainerInputDef[];
-  onSaveInput: (
-    def: Omit<ContainerInputDef, "id" | "containerId">,
-    existingId?: number,
-  ) => Promise<void>;
-  onDeleteInput: (inp: ContainerInputDef) => Promise<void>;
-  onRunInputSubmission: (
-    inp: ContainerInputDef,
-    payload: { title: string; body_md: string; props: Record<string, PropValue> },
-  ) => Promise<void>;
   onBulkImport: (
     entries: ImportedEntry[],
     opts: { targetModel?: string; targetCollectionTag?: string },
@@ -100,31 +77,6 @@ export interface ContainerSettingsViewProps {
     existingId?: number,
   ) => Promise<void>;
   onDeleteOutput: (out: ContainerOutputDef) => Promise<void>;
-  onTestOutput: (out: ContainerOutputDef) => Promise<{ ok: boolean; detail: string }>;
-
-  // Automations
-  automations: AutomationDef[];
-  runLogs: AutomationRunLog[];
-  onNewAutomation: () => void;
-  onEditAutomation: (a: AutomationDef) => void;
-  onRunAutomation: (a: AutomationDef) => void;
-  onOpenIntakeForm: (a: AutomationDef) => void;
-  onToggleAutomation: (a: AutomationDef) => void;
-  onDeleteAutomation: (a: AutomationDef) => void;
-  onOpenNode: (n: TrackrNode) => void;
-
-  // Integrations
-  integrations: ContainerIntegrationDef[];
-  onSaveIntegration: (
-    def: Omit<ContainerIntegrationDef, "id" | "containerId">,
-    existingId?: number,
-  ) => Promise<void>;
-  onDeleteIntegration: (integ: ContainerIntegrationDef) => Promise<void>;
-  onSyncIntegration: (integ: ContainerIntegrationDef) => Promise<void>;
-}
-
-function makeFieldId(): string {
-  return `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
 }
 
 export function ContainerSettingsView(props: ContainerSettingsViewProps) {
@@ -148,23 +100,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
   const isFullWidth = () =>
     props.container.props.full_width === true || props.container.props.full_width === "true";
 
-  // --- Inputs tab state ---
-  const [creatingInput, setCreatingInput] = createSignal(false);
-  const [inpName, setInpName] = createSignal("");
-  const [inpKind, setInpKind] = createSignal<ContainerInputKind>("intake_form");
-  const [inpDesc, setInpDesc] = createSignal("");
-  const [inpTargetCol, setInpTargetCol] = createSignal("");
-  const [inpTargetModel, setInpTargetModel] = createSignal("");
-  const [inpFields, setInpFields] = createSignal<InputFieldSpec[]>([
-    { id: makeFieldId(), name: "title", label: "Title", type: "text" },
-    { id: makeFieldId(), name: "Status", label: "Status", type: "select", choices: "Todo, In Progress, Done" },
-  ]);
-  const [activeFormInput, setActiveFormInput] = createSignal<ContainerInputDef | null>(null);
-  const [formVals, setFormVals] = createSignal<Record<string, string>>({});
-  const [webhookSimInput, setWebhookSimInput] = createSignal<ContainerInputDef | null>(null);
-  const [webhookPayloadDraft, setWebhookPayloadDraft] = createSignal(
-    '{\n  "title": "New incoming item",\n  "Status": "Todo",\n  "body": "Sent via inbound webhook"\n}',
-  );
   const [bulkText, setBulkText] = createSignal("");
   const [bulkTargetCol, setBulkTargetCol] = createSignal("");
   const [bulkTargetModel, setBulkTargetModel] = createSignal("");
@@ -202,25 +137,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
 
   const resolvedAllBlocks = () => props.allBlocks ?? props.canvasBlocks;
 
-  function resetOutputForm(defaultKind: ContainerOutputKind = "webhook") {
-    setEditingOutputId(null);
-    setOutName("");
-    setOutKind(defaultKind);
-    setOutEvent(isDocumentOutputKind(defaultKind) ? "manual" : "node.created");
-    setOutSourceCol("");
-    setOutLayout("table");
-    setOutPageSize("letter");
-    setOutIncludeBody(true);
-    setOutIncludeProps("");
-    setOutHeaderText("");
-    setOutFooterText("");
-    setOutFilterField("");
-    setOutFilterEquals("");
-    setOutUrl("");
-    setOutAuth("");
-    setOutPayloadTpl("");
-  }
-
   function startEditOutput(out: ContainerOutputDef) {
     if (isDocumentOutputKind(out.kind)) {
       setCreatingOutput(false);
@@ -256,17 +172,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
     if (res.ok) props.onNotify?.(res.detail);
   }
 
-  // --- Integrations tab state ---
-  const [creatingInteg, setCreatingInteg] = createSignal(false);
-  const [integProvider, setIntegProvider] = createSignal<IntegrationProvider>("github");
-  const [integName, setIntegName] = createSignal("GitHub Issues");
-  const [integDir, setIntegDir] = createSignal<IntegrationDirection>("input");
-  const [integEndpoint, setIntegEndpoint] = createSignal("");
-  const [integToken, setIntegToken] = createSignal("");
-  const [integTargetCol, setIntegTargetCol] = createSignal("");
-  const [integTargetModel, setIntegTargetModel] = createSignal("");
-  const [syncingId, setSyncingId] = createSignal<number | null>(null);
-
   const exportPreview = () =>
     buildContainerExport(props.container, props.allNodes, exportFormat());
 
@@ -288,56 +193,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
       setTimeout(() => setExportCopied(false), 1800);
     } catch {
       // ignore clipboard denial
-    }
-  }
-
-  function openInputForm(inp: ContainerInputDef) {
-    const init: Record<string, string> = {};
-    for (const f of inp.fields) {
-      init[f.name] = f.type === "select" ? (f.choices?.split(",")[0]?.trim() ?? "") : "";
-    }
-    setFormVals(init);
-    setActiveFormInput(inp);
-  }
-
-  async function submitInputForm(ev: SubmitEvent) {
-    ev.preventDefault();
-    const inp = activeFormInput();
-    if (!inp) return;
-    const vals = formVals();
-    const titleKey = inp.titleField || inp.fields[0]?.name || "title";
-    const title = (vals[titleKey] || vals.title || "").trim() || `${inp.name} entry`;
-    const body_md = vals.body || vals.notes || "";
-    const propsOut: Record<string, PropValue> = {};
-    for (const [k, v] of Object.entries(vals)) {
-      if (k === titleKey || k === "body" || k === "notes" || !v.trim()) continue;
-      propsOut[k] = v.trim();
-    }
-    await props.onRunInputSubmission(inp, { title, body_md, props: propsOut });
-    setActiveFormInput(null);
-  }
-
-  async function submitSimulatedWebhook(ev: SubmitEvent) {
-    ev.preventDefault();
-    const inp = webhookSimInput();
-    if (!inp) return;
-    try {
-      const parsed = JSON.parse(webhookPayloadDraft()) as Record<string, unknown>;
-      const titleKey = inp.titleField || "title";
-      const bodyKey = inp.bodyField || "body";
-      const title = String(parsed[titleKey] ?? parsed.title ?? parsed.name ?? "Webhook Entry").trim();
-      const body_md = String(parsed[bodyKey] ?? parsed.body_md ?? parsed.body ?? "");
-      const propsOut: Record<string, PropValue> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (k === titleKey || k === bodyKey || k === "body_md") continue;
-        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-          propsOut[k] = v;
-        }
-      }
-      await props.onRunInputSubmission(inp, { title, body_md, props: propsOut });
-      setWebhookSimInput(null);
-    } catch (e) {
-      setBulkStatus(e instanceof Error ? `Invalid JSON: ${e.message}` : "Invalid JSON");
     }
   }
 
@@ -363,10 +218,8 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
   const TABS: { id: ContainerSettingsTab; icon: string; label: string; count?: () => number }[] = [
     { id: "general", icon: "≡", label: "General" },
     { id: "models", icon: "❖", label: "Models", count: () => props.models.length },
-    { id: "inputs", icon: "⇥", label: "Inputs", count: () => props.inputs.length },
+    { id: "import", icon: "⇥", label: "Import" },
     { id: "outputs", icon: "⇤", label: "Outputs", count: () => props.outputs.length },
-    { id: "automations", icon: "▷", label: "Automations", count: () => props.automations.length },
-    { id: "integrations", icon: "⇄", label: "Integrations", count: () => props.integrations.length },
   ];
 
   function onSettingsKeyDown(e: KeyboardEvent) {
@@ -423,21 +276,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
     window.addEventListener("keydown", onSettingsKeyDown);
     return () => window.removeEventListener("keydown", onSettingsKeyDown);
   });
-
-  const webhookCurlFor = (inp: ContainerInputDef) => {
-    const bodyObj: Record<string, unknown> = {
-      title: "Example Entry",
-      kind: "item",
-      parent_id: props.container.id,
-      ...(inp.targetModel ? { models: [inp.targetModel] } : {}),
-      props: {
-        ...(inp.targetCollectionTag ? { _collection: inp.targetCollectionTag } : {}),
-        Status: "Todo",
-      },
-      body_md: "Created via inbound webhook",
-    };
-    return `curl -X POST "${props.apiBaseUrl}/api/v1/workspaces/${props.workspaceId}/nodes" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(bodyObj)}'`;
-  };
 
   return (
     <div class="csettings-shell">
@@ -717,258 +555,13 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           </div>
         </Show>
 
-        {/* ================= 3. INPUTS ================= */}
-        <Show when={props.section === "inputs"}>
+        {/* ================= 3. IMPORT ================= */}
+        <Show when={props.section === "import"}>
           <div class="csettings-stack">
-            <div class="row" style="justify-content: space-between">
-              <div class="muted" style="font-size: 13px">
-                Configure Intake Forms, Inbound Webhooks, and CSV/JSON imports feeding into{" "}
-                <strong>{props.container.title}</strong>.
-              </div>
-              <button
-                type="button"
-                class="btn primary"
-                onClick={() => {
-                  setCreatingInput(!creatingInput());
-                  setInpName("");
-                  setInpDesc("");
-                }}
-              >
-                {creatingInput() ? "Cancel" : "+ New Input"}
-              </button>
+            <div class="muted" style="font-size: 13px">
+              Paste rows to add them to <strong>{props.container.title}</strong>. For forms, webhooks and
+              imports from other apps, use the Automations tab.
             </div>
-
-            <Show when={creatingInput()}>
-              <form
-                class="model-card"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!inpName().trim()) return;
-                  await props.onSaveInput({
-                    name: inpName().trim(),
-                    kind: inpKind(),
-                    enabled: true,
-                    description: inpDesc().trim(),
-                    targetCollectionTag: inpTargetCol() || undefined,
-                    targetModel: inpTargetModel() || undefined,
-                    fields: inpFields(),
-                    titleField: inpFields()[0]?.name || "title",
-                    bodyField: "body",
-                  });
-                  setCreatingInput(false);
-                }}
-              >
-                <strong>New Container Input</strong>
-                <div class="field-grid">
-                  <div class="field">
-                    <label><span>Name</span></label>
-                    <input
-                      class="input"
-                      value={inpName()}
-                      onInput={(e) => setInpName(e.currentTarget.value)}
-                      placeholder="e.g. Bug Intake Form, Zapier Webhook..."
-                    />
-                  </div>
-                  <div class="field">
-                    <label><span>Input Type</span></label>
-                    <select
-                      class="input"
-                      value={inpKind()}
-                      onChange={(e) => setInpKind(e.currentTarget.value as ContainerInputKind)}
-                    >
-                      <option value="intake_form">¶ Intake Form (guided entry)</option>
-                      <option value="webhook_in">⇥ Inbound Webhook (HTTP POST JSON)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="field-grid">
-                  <Show when={localCollections().length > 0}>
-                    <div class="field">
-                      <label><span>Target Collection</span></label>
-                      <select
-                        class="input"
-                        value={inpTargetCol()}
-                        onChange={(e) => setInpTargetCol(e.currentTarget.value)}
-                      >
-                        <option value="">Container root</option>
-                        <For each={localCollections()}>
-                          {(c) => <option value={c.tag}>⊞ {c.title}</option>}
-                        </For>
-                      </select>
-                    </div>
-                  </Show>
-                  <Show when={props.models.length > 0}>
-                    <div class="field">
-                      <label><span>Attach Model (optional)</span></label>
-                      <select
-                        class="input"
-                        value={inpTargetModel()}
-                        onChange={(e) => setInpTargetModel(e.currentTarget.value)}
-                      >
-                        <option value="">None</option>
-                        <For each={props.models}>
-                          {(m) => <option value={m.name}>❖ {m.name}</option>}
-                        </For>
-                      </select>
-                    </div>
-                  </Show>
-                </div>
-
-                <Show when={inpKind() === "intake_form"}>
-                  <div class="field">
-                    <label>
-                      <span>Form Fields</span>
-                      <button
-                        type="button"
-                        class="popover-ghost accent"
-                        onClick={() =>
-                          setInpFields([
-                            ...inpFields(),
-                            { id: makeFieldId(), name: "Notes", label: "Notes", type: "text" },
-                          ])
-                        }
-                      >
-                        + Add field
-                      </button>
-                    </label>
-                    <div class="csettings-field-rows">
-                      <For each={inpFields()}>
-                        {(f) => (
-                          <div class="row" style="gap: 6px">
-                            <input
-                              class="input compact"
-                              style="width: 130px"
-                              value={f.name}
-                              placeholder="Property key"
-                              onInput={(e) =>
-                                setInpFields(
-                                  inpFields().map((x) =>
-                                    x.id === f.id
-                                      ? { ...x, name: e.currentTarget.value, label: e.currentTarget.value }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            />
-                            <select
-                              class="input compact"
-                              value={f.type}
-                              onChange={(e) =>
-                                setInpFields(
-                                  inpFields().map((x) =>
-                                    x.id === f.id
-                                      ? { ...x, type: e.currentTarget.value as InputFieldSpec["type"] }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            >
-                              <option value="text">Text</option>
-                              <option value="number">Number</option>
-                              <option value="date">Date</option>
-                              <option value="select">Select</option>
-                            </select>
-                            <Show when={f.type === "select"}>
-                              <input
-                                class="input compact"
-                                style="flex: 1"
-                                value={f.choices ?? ""}
-                                placeholder="Option 1, Option 2..."
-                                onInput={(e) =>
-                                  setInpFields(
-                                    inpFields().map((x) =>
-                                      x.id === f.id ? { ...x, choices: e.currentTarget.value } : x,
-                                    ),
-                                  )
-                                }
-                              />
-                            </Show>
-                            <button
-                              type="button"
-                              class="icon-btn danger-hover"
-                              onClick={() => setInpFields(inpFields().filter((x) => x.id !== f.id))}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-
-                <div class="row" style="justify-content: flex-end; gap: 6px">
-                  <button type="button" class="btn" onClick={() => setCreatingInput(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" class="btn primary" disabled={!inpName().trim()}>
-                    Save Input
-                  </button>
-                </div>
-              </form>
-            </Show>
-
-            {/* Saved Inputs List */}
-            <Show when={props.inputs.length > 0}>
-              <div class="csettings-card-grid">
-                <For each={props.inputs}>
-                  {(inp) => (
-                    <div class="model-card">
-                      <div class="row" style="justify-content: space-between">
-                        <div class="row" style="gap: 8px">
-                          <span class="pill accent">
-                            {inp.kind === "intake_form" ? "¶ Form" : "⇥ Webhook"}
-                          </span>
-                          <strong>{inp.name}</strong>
-                        </div>
-                        <div class="row" style="gap: 6px">
-                          <Show
-                            when={inp.kind === "intake_form"}
-                            fallback={
-                              <button
-                                type="button"
-                                class="btn compact primary"
-                                onClick={() => setWebhookSimInput(inp)}
-                              >
-                                ▶ Test / Simulate
-                              </button>
-                            }
-                          >
-                            <button
-                              type="button"
-                              class="btn compact primary"
-                              onClick={() => openInputForm(inp)}
-                            >
-                              ▶ Open Form
-                            </button>
-                          </Show>
-                          <button
-                            type="button"
-                            class="icon-btn danger-hover"
-                            title="Delete input"
-                            onClick={() => void props.onDeleteInput(inp)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                      <Show when={inp.kind === "webhook_in"}>
-                        <pre class="csettings-code">{webhookCurlFor(inp)}</pre>
-                      </Show>
-                      <Show when={inp.kind === "intake_form" && inp.fields.length > 0}>
-                        <div class="row" style="flex-wrap: wrap; gap: 4px">
-                          <For each={inp.fields}>
-                            {(f) => <span class="subtle-tag">{f.label || f.name}</span>}
-                          </For>
-                        </div>
-                      </Show>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
-
             {/* Quick CSV / JSON Bulk Importer */}
             <div class="model-card">
               <div class="row" style="justify-content: space-between">
@@ -1037,24 +630,9 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
             <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
               <div class="muted" style="font-size: 13px">
                 Build dynamic PDFs, invoices, HTML reports, Markdown digests, CSV/JSON exports
-                with live tables, formulas &amp; equations — or send webhooks.
+                with live tables, formulas &amp; equations. To post to Slack or a webhook, use Automations.
               </div>
               <div class="row" style="gap: 6px; flex-wrap: wrap">
-                <button
-                  type="button"
-                  class="btn"
-                  onClick={() => {
-                    if (creatingOutput()) {
-                      setCreatingOutput(false);
-                      setEditingOutputId(null);
-                    } else {
-                      resetOutputForm("webhook");
-                      setCreatingOutput(true);
-                    }
-                  }}
-                >
-                  {creatingOutput() ? "Cancel Webhook" : "+ Webhook"}
-                </button>
                 <button
                   type="button"
                   class="btn primary"
@@ -1523,21 +1101,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                           </div>
 
                           <div class="row" style="gap: 6px">
-                            <Show
-                              when={isDoc()}
-                              fallback={
-                                <button
-                                  type="button"
-                                  class="btn compact"
-                                  onClick={async () => {
-                                    const r = await props.onTestOutput(out);
-                                    setOutTestResult({ ...outTestResult(), [out.id]: r });
-                                  }}
-                                >
-                                  ▶ Test Send
-                                </button>
-                              }
-                            >
+                            <Show when={isDoc()}>
                               <button
                                 type="button"
                                 class="btn compact"
@@ -1661,374 +1225,8 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           </div>
         </Show>
 
-        {/* ================= 5. AUTOMATIONS ================= */}
-        <Show when={props.section === "automations"}>
-          <AutomationsTab
-            automations={props.automations}
-            runLogs={props.runLogs}
-            serverBaseUrl={props.apiBaseUrl}
-            workspaceId={props.workspaceId}
-            onNotify={props.onNotify}
-            onCreateNew={props.onNewAutomation}
-            onEdit={props.onEditAutomation}
-            onRun={props.onRunAutomation}
-            onOpenIntakeForm={props.onOpenIntakeForm}
-            onToggleEnabled={props.onToggleAutomation}
-            onDelete={props.onDeleteAutomation}
-            onOpenNode={props.onOpenNode}
-          />
-        </Show>
-
-        {/* ================= 6. INTEGRATIONS ================= */}
-        <Show when={props.section === "integrations"}>
-          <div class="csettings-stack">
-            <div class="row" style="justify-content: space-between">
-              <div class="muted" style="font-size: 13px">
-                Connect external apps &amp; APIs directly to <strong>{props.container.title}</strong>.
-              </div>
-              <button
-                type="button"
-                class="btn primary"
-                onClick={() => setCreatingInteg(!creatingInteg())}
-              >
-                {creatingInteg() ? "Cancel" : "+ Add Integration"}
-              </button>
-            </div>
-
-            {/* 1-Click Connector Presets */}
-            <Show when={creatingInteg() || props.integrations.length === 0}>
-              <div class="model-card">
-                <strong>Choose Connector</strong>
-                <div class="preset-grid">
-                  <For each={INTEGRATION_PRESETS}>
-                    {(p) => (
-                      <button
-                        type="button"
-                        class={integProvider() === p.provider ? "preset-pill active" : "preset-pill"}
-                        title={p.hint}
-                        onClick={() => {
-                          setCreatingInteg(true);
-                          setIntegProvider(p.provider);
-                          setIntegName(p.label);
-                          setIntegDir(p.direction);
-                          setIntegEndpoint(p.placeholderUrl);
-                        }}
-                      >
-                        <span>{p.icon}</span>
-                        <span>{p.label}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-
-                <Show when={creatingInteg()}>
-                  <form
-                    class="csettings-stack"
-                    style="margin-top: 8px; gap: 10px"
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!integName().trim() || !integEndpoint().trim()) return;
-                      await props.onSaveIntegration({
-                        name: integName().trim(),
-                        provider: integProvider(),
-                        direction: integDir(),
-                        enabled: true,
-                        endpoint: integEndpoint().trim(),
-                        authToken: integToken().trim() || undefined,
-                        targetCollectionTag: integTargetCol() || undefined,
-                        targetModel: integTargetModel() || undefined,
-                      });
-                      setCreatingInteg(false);
-                    }}
-                  >
-                    <div class="field-grid">
-                      <div class="field">
-                        <label><span>Connection Name</span></label>
-                        <input
-                          class="input"
-                          value={integName()}
-                          onInput={(e) => setIntegName(e.currentTarget.value)}
-                          placeholder="e.g. Trackr GitHub Issues"
-                        />
-                      </div>
-                      <div class="field">
-                        <label><span>Direction</span></label>
-                        <select
-                          class="input"
-                          value={integDir()}
-                          onChange={(e) => setIntegDir(e.currentTarget.value as IntegrationDirection)}
-                        >
-                          <option value="input">⇥ Input (pull into container)</option>
-                          <option value="output">⇤ Output (push from container)</option>
-                          <option value="two_way">⇄ Two-way</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div class="field">
-                      <label><span>Endpoint / Webhook URL</span></label>
-                      <input
-                        class="input"
-                        value={integEndpoint()}
-                        onInput={(e) => setIntegEndpoint(e.currentTarget.value)}
-                        placeholder="https://api.github.com/repos/owner/repo/issues"
-                      />
-                    </div>
-
-                    <div class="field-grid">
-                      <div class="field">
-                        <label><span>API Token / Auth (optional)</span></label>
-                        <input
-                          class="input"
-                          type="password"
-                          value={integToken()}
-                          onInput={(e) => setIntegToken(e.currentTarget.value)}
-                          placeholder="ghp_... or Bearer token"
-                        />
-                      </div>
-                      <Show when={localCollections().length > 0}>
-                        <div class="field">
-                          <label><span>Target Collection (optional)</span></label>
-                          <select
-                            class="input"
-                            value={integTargetCol()}
-                            onChange={(e) => setIntegTargetCol(e.currentTarget.value)}
-                          >
-                            <option value="">Container root</option>
-                            <For each={localCollections()}>
-                              {(c) => <option value={c.tag}>⊞ {c.title}</option>}
-                            </For>
-                          </select>
-                        </div>
-                      </Show>
-                      <Show when={props.models.length > 0}>
-                        <div class="field">
-                          <label><span>Attach Model (optional)</span></label>
-                          <select
-                            class="input"
-                            value={integTargetModel()}
-                            onChange={(e) => setIntegTargetModel(e.currentTarget.value)}
-                          >
-                            <option value="">None</option>
-                            <For each={props.models}>
-                              {(m) => <option value={m.name}>❖ {m.name}</option>}
-                            </For>
-                          </select>
-                        </div>
-                      </Show>
-                    </div>
-
-                    <div class="row" style="justify-content: flex-end; gap: 6px">
-                      <button type="button" class="btn" onClick={() => setCreatingInteg(false)}>
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        class="btn primary"
-                        disabled={!integName().trim() || !integEndpoint().trim()}
-                      >
-                        Save Integration
-                      </button>
-                    </div>
-                  </form>
-                </Show>
-              </div>
-            </Show>
-
-            {/* Active Integrations List */}
-            <Show when={props.integrations.length > 0}>
-              <div class="csettings-card-grid">
-                <For each={props.integrations}>
-                  {(integ) => {
-                    const preset = () =>
-                      INTEGRATION_PRESETS.find((p) => p.provider === integ.provider);
-                    return (
-                      <div class="model-card">
-                        <div class="row" style="justify-content: space-between">
-                          <div class="row" style="gap: 8px">
-                            <input
-                              type="checkbox"
-                              checked={integ.enabled}
-                              onChange={() =>
-                                void props.onSaveIntegration(
-                                  {
-                                    name: integ.name,
-                                    provider: integ.provider,
-                                    direction: integ.direction,
-                                    enabled: !integ.enabled,
-                                    endpoint: integ.endpoint,
-                                    authToken: integ.authToken,
-                                    targetModel: integ.targetModel,
-                                    targetCollectionTag: integ.targetCollectionTag,
-                                    lastSyncAt: integ.lastSyncAt,
-                                    lastStatus: integ.lastStatus,
-                                  },
-                                  integ.id,
-                                )
-                              }
-                            />
-                            <span>{preset()?.icon ?? "⇄"}</span>
-                            <strong>{integ.name}</strong>
-                            <span class="subtle-tag">
-                              {integ.direction === "input"
-                                ? "⇥ Input"
-                                : integ.direction === "output"
-                                  ? "⇤ Output"
-                                  : "⇄ Two-way"}
-                            </span>
-                          </div>
-                          <div class="row" style="gap: 6px">
-                            <button
-                              type="button"
-                              class="btn compact primary"
-                              disabled={syncingId() === integ.id}
-                              onClick={async () => {
-                                setSyncingId(integ.id);
-                                try {
-                                  await props.onSyncIntegration(integ);
-                                } finally {
-                                  setSyncingId(null);
-                                }
-                              }}
-                            >
-                              {syncingId() === integ.id
-                                ? "Syncing..."
-                                : integ.direction === "output"
-                                  ? "▶ Test Ping"
-                                  : "↻ Sync Now"}
-                            </button>
-                            <button
-                              type="button"
-                              class="icon-btn danger-hover"
-                              onClick={() => void props.onDeleteIntegration(integ)}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        </div>
-                        <div class="muted" style="font-size: 12px; word-break: break-all">
-                          {integ.endpoint}
-                        </div>
-                        <Show when={integ.lastStatus}>
-                          <div class="csettings-status ok">
-                            {integ.lastStatus}
-                            {integ.lastSyncAt ? ` · ${new Date(integ.lastSyncAt).toLocaleTimeString()}` : ""}
-                          </div>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-          </div>
-        </Show>
       </div>
 
-      {/* Live Intake Form Modal (for Container Inputs) */}
-      <Show when={activeFormInput()}>
-        {(inp) => (
-          <div class="modal-backdrop" onClick={() => setActiveFormInput(null)}>
-            <form
-              class="modal"
-              style="max-width: 460px"
-              onClick={(e) => e.stopPropagation()}
-              onSubmit={(e) => void submitInputForm(e)}
-            >
-              <div class="modal-head">
-                <h3>¶ {inp().name}</h3>
-                <button type="button" class="icon-btn" onClick={() => setActiveFormInput(null)}>
-                  ×
-                </button>
-              </div>
-              <For each={inp().fields}>
-                {(f, idx) => (
-                  <div class="field">
-                    <label><span>{f.label || f.name}</span></label>
-                    <Show
-                      when={f.type === "select"}
-                      fallback={
-                        <input
-                          class="input"
-                          autofocus={idx() === 0}
-                          type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
-                          value={formVals()[f.name] ?? ""}
-                          onInput={(e) =>
-                            setFormVals({ ...formVals(), [f.name]: e.currentTarget.value })
-                          }
-                        />
-                      }
-                    >
-                      <select
-                        class="input"
-                        value={formVals()[f.name] ?? ""}
-                        onChange={(e) =>
-                          setFormVals({ ...formVals(), [f.name]: e.currentTarget.value })
-                        }
-                      >
-                        <For
-                          each={(f.choices ?? "")
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter(Boolean)}
-                        >
-                          {(opt) => <option value={opt}>{opt}</option>}
-                        </For>
-                      </select>
-                    </Show>
-                  </div>
-                )}
-              </For>
-              <div class="row" style="justify-content: flex-end; gap: 8px">
-                <button type="button" class="btn" onClick={() => setActiveFormInput(null)}>
-                  Cancel
-                </button>
-                <button type="submit" class="btn primary">
-                  Submit to {props.container.title}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-      </Show>
-
-      {/* Simulate Inbound Webhook Payload Modal */}
-      <Show when={webhookSimInput()}>
-        {(inp) => (
-          <div class="modal-backdrop" onClick={() => setWebhookSimInput(null)}>
-            <form
-              class="modal"
-              style="max-width: 500px"
-              onClick={(e) => e.stopPropagation()}
-              onSubmit={(e) => void submitSimulatedWebhook(e)}
-            >
-              <div class="modal-head">
-                <h3>⇥ Simulate "{inp().name}"</h3>
-                <button type="button" class="icon-btn" onClick={() => setWebhookSimInput(null)}>
-                  ×
-                </button>
-              </div>
-              <div class="field">
-                <label><span>JSON Payload</span></label>
-                <textarea
-                  class="input"
-                  rows={6}
-                  value={webhookPayloadDraft()}
-                  onInput={(e) => setWebhookPayloadDraft(e.currentTarget.value)}
-                />
-              </div>
-              <div class="row" style="justify-content: flex-end; gap: 8px">
-                <button type="button" class="btn" onClick={() => setWebhookSimInput(null)}>
-                  Cancel
-                </button>
-                <button type="submit" class="btn primary">
-                  ▶ Send Payload
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-      </Show>
       {/* Output Document Studio Modal */}
       <Show when={studioModal()}>
         {(st) => (
