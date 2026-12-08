@@ -70,7 +70,7 @@ import {
   type MarkdownTableData,
   type TableAlign,
 } from "./markdownHelpers";
-import { renderMathHtml } from "./outputStudio";
+import { renderMathHtml } from "./mathRender";
 import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "./vaultGraph";
 
 export type ObsidianMode = "live" | "source" | "preview";

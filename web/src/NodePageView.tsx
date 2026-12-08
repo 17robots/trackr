@@ -36,6 +36,9 @@ import {
 } from "./api";
 import { evaluateComputedField } from "./formulas";
 import type { ObsidianMode } from "./ObsidianEditor";
+const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
+  export: "DocEmbeddedBlock",
+});
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 import {
   CORE_PROPERTY_TYPES,
@@ -45,7 +48,6 @@ import {
   type OptionDraft,
 } from "./PropertyEditorParts";
 import { DateRangeInput } from "./InlineCellEditors";
-import { DocEmbeddedBlock } from "./DocEmbeddedCollections";
 import {
   ensureEmbedMarkersInBody,
   stripAllEmbedMarkers,
@@ -1595,41 +1597,43 @@ export function NodePageView(props: NodePageViewProps) {
               </div>
             </div>
             <div class="expanded-body flush">
-              <DocEmbeddedBlock
-                hostNode={props.node}
-                block={blk()}
-                allBlocks={props.allBlocks ?? []}
-                allNodes={props.allNodes}
-                formsByModel={props.formsByModel}
-                fullPage={true}
-                onCommitBlock={props.onCommitBlock!}
-                onEditBlock={props.onEditBlock}
-                onMoveBlock={props.onMoveBlock}
-                onDeleteBlock={
-                  props.onDeleteBlock
-                    ? (id) => {
-                        props.onExpandDocBlock?.(null);
-                        removeEmbeddedBlock(id);
-                      }
-                    : undefined
-                }
-                onOpenNode={props.onOpenNode}
-                onOpenNodeNewTab={props.onOpenNodeNewTab}
-                onOpenWikilink={props.onOpenWikilink}
-                onQuickCreate={props.onQuickCreateItem}
-                onQuickRename={props.onUpdateTitle}
-                onQuickPropChange={props.onUpdateProp}
-                onDeleteNode={props.onDeleteItem}
-                onDuplicateNode={props.onDuplicateItem}
-                onUpsertCollectionField={props.onUpsertCollectionField}
-                onRenameExtraField={props.onRenameExtraField}
-                onDeleteExtraField={props.onDeleteExtraField}
-                onCreateItemFromTemplate={props.onCreateItemFromTemplate}
-                onNewCollectionTemplate={props.onNewCollectionTemplate}
-                onEditCollectionTemplate={props.onEditCollectionTemplate}
-                onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
-                onSaveCollectionTemplates={props.onSaveCollectionTemplates}
-              />
+              <Loading fallback={<div class="muted" style="padding: 12px">Loading…</div>}>
+                <DocEmbeddedBlock
+                  hostNode={props.node}
+                  block={blk()}
+                  allBlocks={props.allBlocks ?? []}
+                  allNodes={props.allNodes}
+                  formsByModel={props.formsByModel}
+                  fullPage={true}
+                  onCommitBlock={props.onCommitBlock!}
+                  onEditBlock={props.onEditBlock}
+                  onMoveBlock={props.onMoveBlock}
+                  onDeleteBlock={
+                    props.onDeleteBlock
+                      ? (id) => {
+                          props.onExpandDocBlock?.(null);
+                          removeEmbeddedBlock(id);
+                        }
+                      : undefined
+                  }
+                  onOpenNode={props.onOpenNode}
+                  onOpenNodeNewTab={props.onOpenNodeNewTab}
+                  onOpenWikilink={props.onOpenWikilink}
+                  onQuickCreate={props.onQuickCreateItem}
+                  onQuickRename={props.onUpdateTitle}
+                  onQuickPropChange={props.onUpdateProp}
+                  onDeleteNode={props.onDeleteItem}
+                  onDuplicateNode={props.onDuplicateItem}
+                  onUpsertCollectionField={props.onUpsertCollectionField}
+                  onRenameExtraField={props.onRenameExtraField}
+                  onDeleteExtraField={props.onDeleteExtraField}
+                  onCreateItemFromTemplate={props.onCreateItemFromTemplate}
+                  onNewCollectionTemplate={props.onNewCollectionTemplate}
+                  onEditCollectionTemplate={props.onEditCollectionTemplate}
+                  onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
+                  onSaveCollectionTemplates={props.onSaveCollectionTemplates}
+                />
+              </Loading>
             </div>
           </div>
         );

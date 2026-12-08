@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseFlatDcf } from "../src/api";
+import { encodeFlatDcf, parseFlatDcf } from "../src/api";
 
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
 const BINARY_PATH = join(TRACKR_ROOT, "build", "trackr");
@@ -273,6 +273,117 @@ async function run() {
     })()`);
     await cdp.navigate(baseUrl);
 
+    // Each test sets up its own starting point with these helpers instead of
+    // relying on where the previous test left the app.
+    const api = async (method: string, path: string, body?: unknown) => {
+      const r = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error(`${method} ${path} failed: ${r.status} ${await r.text()}`);
+      return r.json();
+    };
+    const post = (path: string, body: unknown) => api("POST", path, body);
+    const wsPath = `/api/v1/workspaces/${fixture.wsId}`;
+    const listNodes = async () => ((await api("GET", `${wsPath}/nodes`)) as { nodes: any[] }).nodes;
+
+    // Page vs Layout surface of a node ("doc" | "grid"), persisted like Alt+Shift+L does.
+    const setSurface = async (nodeId: number, surface: "doc" | "grid") => {
+      await api("PATCH", `${wsPath}/nodes/${nodeId}`, { props: { _surface: surface } });
+    };
+    // Merge keys into a block's flat DCF config (null removes a key).
+    const patchBlockConfig = async (containerId: number, blockId: number, patch: Record<string, string | null>) => {
+      const res = (await api("GET", `${wsPath}/containers/${containerId}/blocks`)) as any;
+      const list = (Array.isArray(res) ? res : res.blocks) as any[];
+      const blk = list.find((b) => b.id === blockId);
+      if (!blk) throw new Error(`block ${blockId} not found in container ${containerId}`);
+      const cfg = parseFlatDcf(String(blk.config_dcf || ""));
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete cfg[k];
+        else cfg[k] = v;
+      }
+      await api("POST", `${wsPath}/containers/${containerId}/blocks`, { ...blk, config_dcf: encodeFlatDcf(cfg) });
+    };
+
+    // Two Articles templates shared by the template tests, seeded once:
+    // "World Hub" (Layout template with a local "Peoples" collection and a union
+    // "World Overview" over it) and "Character Sheet" (plain item template).
+    let worldTemplates: { worldHubId: number; characterSheetId: number; peoplesBlkId: number } | null = null;
+    const ensureWorldTemplates = async () => {
+      if (worldTemplates) return worldTemplates;
+      const worldHub = (await api("POST", `${wsPath}/nodes`, {
+        title: "World Hub",
+        kind: "item",
+        parent_id: fixture.pageId,
+        props: {
+          _collection_template: String(fixture.colBlockId),
+          _surface: "grid",
+          full_width: true,
+          status: "draft",
+        },
+        body_md: "Template notes",
+      })) as { id: number };
+      const peoplesBlk = (await api("POST", `${wsPath}/containers/${worldHub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Peoples"\nscope = "local"\ncollection_tag = "tpl_peoples"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 6,
+        h: 6,
+      })) as { id: number };
+      await api("POST", `${wsPath}/containers/${worldHub.id}/blocks`, {
+        kind: "collection",
+        config_dcf:
+          'title = "World Overview"\nscope = "local"\nview = "table"\nsource_collections = "' +
+          String(peoplesBlk.id) +
+          '"\n',
+        x: 6,
+        y: 0,
+        w: 6,
+        h: 6,
+      });
+      const characterSheet = (await api("POST", `${wsPath}/nodes`, {
+        title: "Character Sheet",
+        kind: "item",
+        parent_id: fixture.pageId,
+        props: {
+          _collection_template: String(fixture.colBlockId),
+          status: "active",
+          role: "Hero",
+        },
+        body_md: "Character bio",
+      })) as { id: number };
+      worldTemplates = { worldHubId: worldHub.id, characterSheetId: characterSheet.id, peoplesBlkId: peoplesBlk.id };
+      return worldTemplates;
+    };
+
+    // Clear per-browser UI state (tabs, recents, command history) but keep the vault connection.
+    // Runs on a same-origin JSON URL so the app is not loaded (and cannot re-save its state).
+    const resetBrowserState = async () => {
+      await cdp.navigate(`${baseUrl}/api/v1/meta`);
+      await cdp.eval(`(() => {
+        localStorage.clear();
+        localStorage.setItem('trackr.vaults.v1', JSON.stringify([{ label: 'E2E', url: ${JSON.stringify(baseUrl)} }]));
+        localStorage.setItem('trackr.lastSession.v1', JSON.stringify({ url: ${JSON.stringify(baseUrl)}, workspaceId: ${fixture.wsId}, containerId: ${fixture.spaceId} }));
+        localStorage.setItem('trackr_vim_mode', '1');
+      })()`);
+    };
+
+    // Fresh load straight onto a page, with a single tab and no leftover UI state.
+    const openPage = async (nodeId: number) => {
+      await resetBrowserState();
+      await cdp.navigate(`${baseUrl}/#node/${nodeId}`);
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 60; i++) {
+          if (document.querySelector('.ws-tab') && location.hash === '#node/${nodeId}' && !document.title.startsWith('Trackr')) break;
+          await sleep(100);
+        }
+        await sleep(400);
+      })()`);
+    };
+
     await test("1. Single-binary UI loads cleanly with zero errors", async () => {
       const state = await cdp.eval(`(async () => {
         for (let i = 0; i < 40; i++) {
@@ -366,6 +477,7 @@ async function run() {
     });
 
     await test("4. Page ⋯ menu opens & closes on Esc; Alt+Shift+L toggles Page ↔ Layout (Alt+l stays free for block move)", async () => {
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         document.querySelector('.page-more-anchor button')?.click();
@@ -398,6 +510,7 @@ async function run() {
     });
 
     await test("5. Tab lifecycle (Alt+T blank tab, Alt+[/] switch, Alt+W closes to blank tab)", async () => {
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const count0 = document.querySelectorAll('.ws-tab').length;
@@ -425,6 +538,12 @@ async function run() {
     });
 
     await test("6. Split View hides split tab from tab bar, Alt+\\ switches pane focus, reload persists tabs", async () => {
+      // Start from a blank tab, with E2E World in Recent
+      await openPage(fixture.pageId);
+      await cdp.eval(`(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', altKey: true, bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Open E2E Hub from the blank tab's Containers list
@@ -520,9 +639,24 @@ async function run() {
     });
 
     await test("8. Revamped Ctrl+P MRU top command, Ctrl+O filter pills & fuzzy highlight, Ctrl+J Page-first & templates", async () => {
+      // Make Vault Health the last command run from Ctrl+P
+      await openPage(fixture.pageId);
+      await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(220);
+        const input = document.querySelector('.cmd-input');
+        input.value = 'Vault Health';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(100);
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await sleep(300);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(150);
+      })()`);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
-        // 1) Ctrl+P should have Vault Health (last command from test 7) pinned at index 0 with "Last used"
+        // 1) Ctrl+P should have Vault Health (last command, run above) pinned at index 0 with "Last used"
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(160);
         const topCmdLabel = document.querySelector('.cmd-results .cmd-item .cmd-item-label')?.textContent?.trim() || '';
@@ -660,6 +794,7 @@ async function run() {
     });
 
     await test("10. In-Page Find & Replace (Ctrl+H) highlights matches & Esc returns cleanly; Rename auto-updates wikilinks", async () => {
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // We are on E2E World page from test 9. Focus CodeMirror editor and open Find & Replace (Ctrl+H)
@@ -1041,6 +1176,9 @@ async function run() {
     });
 
     await test("14. Inline '/' collection filter opens top match on Enter, Peek Card auto-focuses, and internal columns stay hidden", async () => {
+      // Articles lives on E2E World; Layout view opens items in a Peek Card
+      await setSurface(fixture.pageId, "grid");
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Open E2E World -> Layout view (has Articles collection with Alpha, Beta, Gamma)
@@ -1140,6 +1278,10 @@ async function run() {
     });
 
     await test("15. Collection Default view (Page | Layout): items inherit Layout view, Alt+Shift+L overrides & clears cleanly", async () => {
+      // E2E World in Layout view, Articles items set to full width (Page width: Full)
+      await setSurface(fixture.pageId, "grid");
+      await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_width: "full" });
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Ensure we are on E2E World in Layout view where the collection block lives
@@ -1316,6 +1458,10 @@ async function run() {
     });
 
     await test("16. True 1-key i/a/o into Vim Insert mode on Peek Cards + Alt+h/l Table column reorder & Shift+W toggle", async () => {
+      // E2E World in Layout view; Articles items open in Peek Cards (Default view: Page)
+      await setSurface(fixture.pageId, "grid");
+      await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_surface: null });
+      await openPage(fixture.pageId);
       // Ensure the E2E collection has at least 2 property columns (status + priority) so Alt+h/l visibly reorders columns
       const nodesResp = (await (
         await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
@@ -1453,74 +1599,17 @@ async function run() {
     });
 
     await test("17. Layout template with saved sub-collections clones fresh tags & remaps union refs", async () => {
-      // Seed a Layout collection template on `fixture.colBlockId` with 2 saved sub-collections:
+      // Layout template "World Hub" on Articles with 2 saved sub-collections:
       // 1) local `Peoples` (`collection_tag = tpl_peoples`)
       // 2) union `World Overview` (`source_collections = "<peoplesBlkId>"`)
-      const post = async (path: string, body: unknown) => {
-        const r = await fetch(`${baseUrl}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
-        return r.json();
-      };
-      const tplNode = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
-        title: "World Hub",
-        kind: "item",
-        parent_id: fixture.pageId,
-        props: {
-          _collection_template: String(fixture.colBlockId),
-          _surface: "grid",
-          full_width: true,
-          status: "draft",
-        },
-        body_md: "Template notes",
-      })) as { id: number };
+      const { worldHubId } = await ensureWorldTemplates();
+      const tplNode = { id: worldHubId };
 
-      const peoplesBlk = (await post(
-        `/api/v1/workspaces/${fixture.wsId}/containers/${tplNode.id}/blocks`,
-        {
-          kind: "collection",
-          config_dcf:
-            'title = "Peoples"\nscope = "local"\ncollection_tag = "tpl_peoples"\nview = "table"\n',
-          x: 0,
-          y: 0,
-          w: 6,
-          h: 6,
-        },
-      )) as { id: number };
-
-      const overviewBlk = (await post(
-        `/api/v1/workspaces/${fixture.wsId}/containers/${tplNode.id}/blocks`,
-        {
-          kind: "collection",
-          config_dcf:
-            'title = "World Overview"\nscope = "local"\nview = "table"\nsource_collections = "' +
-            String(peoplesBlk.id) +
-            '"\n',
-          x: 6,
-          y: 0,
-          w: 6,
-          h: 6,
-        },
-      )) as { id: number };
-      assert(overviewBlk.id > 0, "Failed to seed overview block on layout template");
-
-      // Reload so the client fetches the new layout template node and its blocks
-      await cdp.navigate(baseUrl);
+      // Fresh load on E2E World (Page view) so the client has the template node and its blocks
+      await setSurface(fixture.pageId, "doc");
+      await openPage(fixture.pageId);
       const uiRes = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        for (let i = 0; i < 40; i++) {
-          if (document.querySelector('.sidebar-tree')) break;
-          await sleep(100);
-        }
-        // Navigate to E2E World page
-        const worldBtn = Array.from(document.querySelectorAll('.tree-row')).find(
-          (el) => el.textContent && el.textContent.includes('E2E World')
-        );
-        worldBtn?.click();
-        await sleep(350);
 
         // Open New ▾ template dropdown on Articles collection
         const caret = document.querySelector('.tpl-menu-trigger');
@@ -1624,29 +1713,12 @@ async function run() {
     });
 
     await test("18. Default template + Shift+N modal pre-fills properties, switches templates & clones layout blocks", async () => {
-      // Seed a second template ("Character Sheet") on Articles with distinct default props
-      const post = async (path: string, body: unknown) => {
-        const r = await fetch(`${baseUrl}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
-        return r.json();
-      };
-      await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
-        title: "Character Sheet",
-        kind: "item",
-        parent_id: fixture.pageId,
-        props: {
-          _collection_template: String(fixture.colBlockId),
-          status: "active",
-          role: "Hero",
-        },
-        body_md: "Character bio",
-      });
+      // Templates "World Hub" and "Character Sheet" on Articles; no default yet
+      await ensureWorldTemplates();
+      await patchBlockConfig(fixture.pageId, fixture.colBlockId, { default_template_id: null });
+      await setSurface(fixture.pageId, "doc");
+      await openPage(fixture.pageId);
 
-      await cdp.navigate(`${baseUrl}/#node/${fixture.pageId}`);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const setInputVal = (el, val) => {
@@ -1795,17 +1867,6 @@ async function run() {
     });
 
     await test("19. Plain n inside a focused collection adds an item to that collection, never a new Page", async () => {
-      const post = async (path: string, body: unknown) => {
-        const r = await fetch(`${baseUrl}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
-        return r.json();
-      };
-      const listNodes = async () =>
-        ((await (await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)).json()) as any).nodes as any[];
       const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "N Probe Hub",
         kind: "container",
@@ -2005,8 +2066,11 @@ async function run() {
     });
 
     await test("20. Shift+N template picker: Alt+number / Alt+arrows switch, summary line, template-filled fields marked", async () => {
-      await cdp.navigate("about:blank");
-      await cdp.navigate(`${baseUrl}/#node/${fixture.pageId}`);
+      // Articles with both templates and "World Hub" as its default
+      const { worldHubId } = await ensureWorldTemplates();
+      await patchBlockConfig(fixture.pageId, fixture.colBlockId, { default_template_id: `node_${worldHubId}` });
+      await setSurface(fixture.pageId, "doc");
+      await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         for (let i = 0; i < 50; i++) {
@@ -2085,15 +2149,6 @@ async function run() {
     });
 
     await test("21. Deep link #node/<id> on load opens that page even when other tabs were restored", async () => {
-      const post = async (path: string, body: unknown) => {
-        const r = await fetch(`${baseUrl}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
-        return r.json();
-      };
       const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Link Hub",
         kind: "container",

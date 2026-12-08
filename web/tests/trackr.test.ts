@@ -20,7 +20,8 @@ import {
   type TrackrNode,
 } from "../src/api";
 import { compileFilterScript, evaluateFormula } from "../src/formulas";
-import { evalOutputExpr, renderMathHtml } from "../src/outputStudio";
+import { renderMathHtml } from "../src/mathRender";
+import { evalOutputExpr } from "../src/outputStudio";
 import {
   exportNodesToCsv,
   inferCsvPropValue,

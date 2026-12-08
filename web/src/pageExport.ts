@@ -1,7 +1,7 @@
 import type { TrackrNode } from "./api";
 import { stripAllEmbedMarkers } from "./docEmbeds";
 import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
-import { renderMathHtml } from "./outputStudio";
+import { renderMathHtml } from "./mathRender";
 import { nodeToMarkdownWithFrontmatter, triggerTextDownload } from "./vaultTransfer";
 
 function escHtml(s: string): string {
