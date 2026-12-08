@@ -42,6 +42,30 @@ import {
  * Live Preview Decoration Builder (Obsidian-style hybrid rendering)
  * ============================================================================ */
 
+/** Markdown state that carries from one line to the next. */
+interface LineState {
+  inCodeBlock: boolean;
+  codeLang: string;
+  inCommentBlock: boolean;
+  activeCalloutTone: CalloutTone | null;
+  inMdTable: boolean;
+}
+
+/**
+ * Saved line state every CHECKPOINT_EVERY lines (keyed by line number, the state before
+ * that line). A rebuild resumes from the nearest checkpoint above the viewport instead
+ * of rescanning from the top. A checkpoint for line n depends on lines 1..n (table
+ * detection looks one line ahead), so an edit drops checkpoints from its line on.
+ */
+const CHECKPOINT_EVERY = 256;
+type LineCheckpoints = Map<number, LineState>;
+
+function dropCheckpointsFrom(points: LineCheckpoints, firstChangedLine: number) {
+  for (const ln of points.keys()) {
+    if (ln >= firstChangedLine) points.delete(ln);
+  }
+}
+
 export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
   let lastFootnoteDoc: EditorState["doc"] | null = null;
   let lastFootnoteDefs: Map<string, FootnoteDef> = new Map();
@@ -63,8 +87,10 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
   const openLinkOrHeading = (target: string, inNewTab?: boolean) =>
     followWikilink(target, inNewTab ?? false, opts.onOpenWikilink, opts.onJumpToHeading);
 
-  function buildDecorations(view: EditorView): DecorationSet {
+  function buildDecorations(view: EditorView, points: LineCheckpoints): DecorationSet {
     const decos: Range<Decoration>[] = [];
+    const offscreen: Range<Decoration>[] = [];
+    const viewport = view.viewport;
     const doc = view.state.doc;
     const ranges = view.state.selection.ranges;
     const footnoteDefs = getFootnoteDefs(doc);
@@ -75,14 +101,30 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
     const cursorOnLine = (from: number, to: number) =>
       ranges.some((r) => r.from <= to && r.to >= from);
 
-    let inCodeBlock = false;
-    let codeLang = "";
-    let inCommentBlock = false;
-    let activeCalloutTone: CalloutTone | null = null;
-    let inMdTable = false;
-    for (let ln = 1; ln <= doc.lines; ln++) {
+    // Only lines up to the end of the viewport are scanned, starting from the nearest
+    // checkpoint above it.
+    const firstViewLine = doc.lineAt(viewport.from).number;
+    const lastViewLine = doc.lineAt(viewport.to).number;
+    let startLine = firstViewLine - ((firstViewLine - 1) % CHECKPOINT_EVERY);
+    while (startLine > 1 && !points.has(startLine)) startLine -= CHECKPOINT_EVERY;
+    const resume = points.get(startLine);
+    let inCodeBlock = resume?.inCodeBlock ?? false;
+    let codeLang = resume?.codeLang ?? "";
+    let inCommentBlock = resume?.inCommentBlock ?? false;
+    let activeCalloutTone: CalloutTone | null = resume?.activeCalloutTone ?? null;
+    let inMdTable = resume?.inMdTable ?? false;
+    for (let ln = startLine; ln <= lastViewLine; ln++) {
+      if ((ln - 1) % CHECKPOINT_EVERY === 0 && !points.has(ln)) {
+        points.set(ln, { inCodeBlock, codeLang, inCommentBlock, activeCalloutTone, inMdTable });
+      }
       const line = doc.line(ln);
       const text = line.text;
+      // Lines outside the viewport still run the cheap prefix checks, because fence,
+      // comment, callout and table state carries across lines, but their decorations
+      // are dropped and the costly work (inline tokens, code highlighting) is skipped.
+      const inView = line.to >= viewport.from && line.from <= viewport.to;
+      const out = inView ? decos : offscreen;
+      offscreen.length = 0;
       const trimmed = text.trim();
       if (EMBED_MARKER_RE.test(trimmed)) {
         activeCalloutTone = null;
@@ -100,44 +142,45 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           inCodeBlock = true;
           codeLang = fenceMatch[1].trim();
           const codeLines: string[] = [];
-          for (let k = ln + 1; k <= doc.lines; k++) {
+          for (let k = ln + 1; inView && k <= doc.lines; k++) {
             const t = doc.line(k).text;
             if (/^\s*```/.test(t)) break;
             codeLines.push(t);
           }
           const codeText = codeLines.join("\n");
-          decos.push(Decoration.line({ class: "cm-md-code-line cm-md-code-start" }).range(line.from));
+          out.push(Decoration.line({ class: "cm-md-code-line cm-md-code-start" }).range(line.from));
           if (!onLine && line.from < line.to) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new CodeFenceCapWidget(codeLang, codeText, false),
               }).range(line.from, line.to),
             );
           } else if (line.from < line.to) {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
           }
         } else {
           inCodeBlock = false;
           codeLang = "";
-          decos.push(Decoration.line({ class: "cm-md-code-line cm-md-code-end" }).range(line.from));
+          out.push(Decoration.line({ class: "cm-md-code-line cm-md-code-end" }).range(line.from));
           if (!onLine && line.from < line.to) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new CodeFenceCapWidget("", "", true),
               }).range(line.from, line.to),
             );
           } else if (line.from < line.to) {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
           }
         }
         continue;
       }
 
       if (inCodeBlock) {
-        decos.push(Decoration.line({ class: "cm-md-code-line" }).range(line.from));
+        if (!inView) continue;
+        out.push(Decoration.line({ class: "cm-md-code-line" }).range(line.from));
         for (const tok of highlightCodeLine(text, codeLang)) {
           if (tok.kind !== "plain" && tok.to > tok.from) {
-            decos.push(
+            out.push(
               Decoration.mark({ class: `cm-tok-${tok.kind}` }).range(
                 line.from + tok.from,
                 line.from + tok.to,
@@ -151,14 +194,14 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       // Multi-line Obsidian comment blocks (%% ... %%)
       if (trimmed === "%%") {
         inCommentBlock = !inCommentBlock;
-        decos.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
+        out.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
         if (line.from < line.to) {
-          decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+          out.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
         }
         continue;
       }
       if (inCommentBlock) {
-        decos.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
+        out.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
         continue;
       }
 
@@ -166,11 +209,11 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
         activeCalloutTone = null;
         inMdTable = false;
-        decos.push(Decoration.line({ class: "cm-md-hr-line" }).range(line.from));
+        out.push(Decoration.line({ class: "cm-md-hr-line" }).range(line.from));
         if (!onLine && line.from < line.to) {
-          decos.push(Decoration.replace({ widget: new HrWidget() }).range(line.from, line.to));
+          out.push(Decoration.replace({ widget: new HrWidget() }).range(line.from, line.to));
         } else if (line.from < line.to) {
-          decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+          out.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
         }
         continue;
       }
@@ -185,11 +228,11 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       ) {
         activeCalloutTone = null;
         inMdTable = true;
-        decos.push(Decoration.line({ class: "cm-md-table-line cm-md-table-head" }).range(line.from));
+        out.push(Decoration.line({ class: "cm-md-table-line cm-md-table-head" }).range(line.from));
       } else if (inMdTable) {
         if (isMarkdownTableSeparator(text)) {
           const nextIsRow = ln < doc.lines && doc.line(ln + 1).text.trim().includes("|");
-          decos.push(
+          out.push(
             Decoration.line({
               class: nextIsRow
                 ? "cm-md-table-line cm-md-table-sep"
@@ -197,12 +240,12 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             }).range(line.from),
           );
           if (line.from < line.to) {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
           }
           continue;
         } else if (trimmed.includes("|")) {
           const nextIsRow = ln < doc.lines && doc.line(ln + 1).text.trim().includes("|");
-          decos.push(
+          out.push(
             Decoration.line({
               class: nextIsRow
                 ? "cm-md-table-line cm-md-table-row"
@@ -223,11 +266,11 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           activeCalloutTone = null;
           const level = hMatch[1].length;
           const prefixLen = hMatch[0].length;
-          decos.push(Decoration.line({ class: `cm-md-h cm-md-h${level}` }).range(line.from));
+          out.push(Decoration.line({ class: `cm-md-h cm-md-h${level}` }).range(line.from));
           if (!onLine) {
-            decos.push(Decoration.replace({}).range(line.from, line.from + prefixLen));
+            out.push(Decoration.replace({}).range(line.from, line.from + prefixLen));
           } else {
-            decos.push(
+            out.push(
               Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.from + prefixLen),
             );
           }
@@ -240,8 +283,8 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           if (fnDef) {
             activeCalloutTone = null;
             const prefixLen = fnDef[1].length + 4; // [^id]:
-            decos.push(Decoration.line({ class: "cm-md-footnote-def" }).range(line.from));
-            decos.push(
+            out.push(Decoration.line({ class: "cm-md-footnote-def" }).range(line.from));
+            out.push(
               Decoration.mark({ class: "cm-md-footnote-def-id" }).range(
                 line.from,
                 Math.min(line.to, line.from + prefixLen),
@@ -253,7 +296,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             const nextLineText = ln < doc.lines ? doc.line(ln + 1).text : "";
             const hasBody = /^\s*>/.test(nextLineText) && !CALLOUT_HEAD_RE.test(nextLineText);
             const isFolded = calloutParsed.fold === "closed";
-            decos.push(
+            out.push(
               Decoration.line({
                 class: `cm-md-callout cm-md-callout-head cm-md-callout-${calloutParsed.tone}${
                   !hasBody || isFolded ? " cm-md-callout-end" : ""
@@ -261,7 +304,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               }).range(line.from),
             );
             if (!onLine && line.from < line.to) {
-              decos.push(
+              out.push(
                 Decoration.replace({
                   widget: new CalloutHeaderWidget(
                     calloutParsed.icon,
@@ -279,7 +322,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             } else {
               const syntaxEnd = Math.min(line.to, line.from + calloutParsed.markerEnd);
               if (line.from < syntaxEnd) {
-                decos.push(
+                out.push(
                   Decoration.mark({ class: "cm-md-syntax" }).range(line.from, syntaxEnd),
                 );
               }
@@ -292,7 +335,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               const nextLineText = ln < doc.lines ? doc.line(ln + 1).text : "";
               const nextContinues =
                 /^\s*>/.test(nextLineText) && !CALLOUT_HEAD_RE.test(nextLineText);
-              decos.push(
+              out.push(
                 Decoration.line({
                   class: `cm-md-callout cm-md-callout-body cm-md-callout-${activeCalloutTone}${
                     nextContinues ? "" : " cm-md-callout-end"
@@ -300,12 +343,12 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
                 }).range(line.from),
               );
             } else {
-              decos.push(Decoration.line({ class: "cm-md-quote-line" }).range(line.from));
+              out.push(Decoration.line({ class: "cm-md-quote-line" }).range(line.from));
             }
             if (!onLine) {
-              decos.push(Decoration.replace({}).range(qFrom, qTo));
+              out.push(Decoration.replace({}).range(qFrom, qTo));
             } else {
-              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(qFrom, qTo));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(qFrom, qTo));
             }
             inlineStartOffset = qMatch[0].length;
           } else {
@@ -319,29 +362,29 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               const markerFrom = line.from + indentLen;
               const bracketPos = markerFrom + taskMatch[2].length;
               const markerTo = bracketPos + 3;
-              decos.push(
+              out.push(
                 Decoration.line({
                   class: indent > 0 ? "cm-md-task-line cm-md-list-nested" : "cm-md-task-line",
                   attributes: indent > 0 ? { style: `--md-indent: ${indent}` } : undefined,
                 }).range(line.from),
               );
               if (indent > 0 && !onLine) {
-                decos.push(Decoration.replace({}).range(line.from, markerFrom));
+                out.push(Decoration.replace({}).range(line.from, markerFrom));
               }
               if (!cursorTouches(markerFrom, markerTo + 1)) {
-                decos.push(
+                out.push(
                   Decoration.replace({
                     widget: new CheckboxWidget(checked, bracketPos, opts.onDocMutateSave),
                   }).range(markerFrom, markerTo),
                 );
               } else {
-                decos.push(
+                out.push(
                   Decoration.mark({ class: "cm-md-syntax" }).range(markerFrom, markerTo),
                 );
               }
               inlineStartOffset = taskMatch[0].length;
               if (checked && line.from + inlineStartOffset < line.to) {
-                decos.push(
+                out.push(
                   Decoration.mark({ class: "cm-md-task-done" }).range(
                     line.from + inlineStartOffset,
                     line.to,
@@ -356,22 +399,22 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
                 const bFrom = line.from + bulletMatch[1].length;
                 const bTo = bFrom + 1;
                 if (indent > 0) {
-                  decos.push(
+                  out.push(
                     Decoration.line({
                       class: "cm-md-list-nested",
                       attributes: { style: `--md-indent: ${indent}` },
                     }).range(line.from),
                   );
                   if (!onLine) {
-                    decos.push(Decoration.replace({}).range(line.from, bFrom));
+                    out.push(Decoration.replace({}).range(line.from, bFrom));
                   }
                 }
                 if (!cursorTouches(bFrom, bTo + 1)) {
-                  decos.push(
+                  out.push(
                     Decoration.replace({ widget: new BulletWidget() }).range(bFrom, bTo),
                   );
                 } else {
-                  decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(bFrom, bTo));
+                  out.push(Decoration.mark({ class: "cm-md-syntax" }).range(bFrom, bTo));
                 }
                 inlineStartOffset = bulletMatch[0].length;
               } else {
@@ -382,17 +425,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
                   const numFrom = line.from + olMatch[1].length;
                   const numTo = numFrom + olMatch[2].length;
                   if (indent > 0) {
-                    decos.push(
+                    out.push(
                       Decoration.line({
                         class: "cm-md-list-nested",
                         attributes: { style: `--md-indent: ${indent}` },
                       }).range(line.from),
                     );
                     if (!onLine) {
-                      decos.push(Decoration.replace({}).range(line.from, numFrom));
+                      out.push(Decoration.replace({}).range(line.from, numFrom));
                     }
                   }
-                  decos.push(Decoration.mark({ class: "cm-md-ol-num" }).range(numFrom, numTo));
+                  out.push(Decoration.mark({ class: "cm-md-ol-num" }).range(numFrom, numTo));
                   inlineStartOffset = olMatch[0].length;
                 }
               }
@@ -400,6 +443,8 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         }
       }
+
+      if (!inView) continue;
 
       // Inline formatting pass (left-to-right, non-overlapping)
       const slice = text.slice(inlineStartOffset);
@@ -413,9 +458,9 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
 
         if (raw.startsWith("%%") && raw.endsWith("%%")) {
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, to));
+            out.push(Decoration.replace({}).range(from, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-comment" }).range(from, to));
+            out.push(Decoration.mark({ class: "cm-md-comment" }).range(from, to));
           }
         } else if (raw.startsWith("![[")) {
           const inner = raw.slice(3, -2);
@@ -423,7 +468,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
           const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
           if (!active) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new WikilinkWidget(
                   target,
@@ -435,9 +480,9 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               }).range(from, to),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
-            decos.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 3, to - 2));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+            out.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 3, to - 2));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
           }
         } else if (raw.startsWith("[[")) {
           const inner = raw.slice(2, -2);
@@ -445,7 +490,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
           const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
           if (!active) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new WikilinkWidget(
                   target,
@@ -457,99 +502,99 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               }).range(from, to),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
-            decos.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 2, to - 2));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            out.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 2, to - 2));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
           }
         } else if (raw.startsWith("`")) {
-          decos.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
+          out.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 1));
-            decos.push(Decoration.replace({}).range(to - 1, to));
+            out.push(Decoration.replace({}).range(from, from + 1));
+            out.push(Decoration.replace({}).range(to - 1, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
           }
         } else if (raw.startsWith("$") && raw.endsWith("$")) {
           const expr = raw.slice(1, -1);
           if (!active) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new MathInlineWidget(expr, from),
               }).range(from, to),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
-            decos.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            out.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
           }
         } else if (raw.startsWith("[^") && raw.endsWith("]")) {
           const id = raw.slice(2, -1);
           const def = footnoteDefs.get(id);
           if (!active) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new FootnoteRefWidget(id, def?.text ?? "", def?.lineIdx ?? null, from),
               }).range(from, to),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, to));
           }
         } else if (
           (raw.startsWith("***") && raw.endsWith("***")) ||
           (raw.startsWith("___") && raw.endsWith("___"))
         ) {
-          decos.push(
+          out.push(
             Decoration.mark({ class: "cm-md-bold cm-md-italic" }).range(from + 3, to - 3),
           );
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 3));
-            decos.push(Decoration.replace({}).range(to - 3, to));
+            out.push(Decoration.replace({}).range(from, from + 3));
+            out.push(Decoration.replace({}).range(to - 3, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 3, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 3, to));
           }
         } else if (
           (raw.startsWith("**") && raw.endsWith("**")) ||
           (raw.startsWith("__") && raw.endsWith("__"))
         ) {
-          decos.push(Decoration.mark({ class: "cm-md-bold" }).range(from + 2, to - 2));
+          out.push(Decoration.mark({ class: "cm-md-bold" }).range(from + 2, to - 2));
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 2));
-            decos.push(Decoration.replace({}).range(to - 2, to));
+            out.push(Decoration.replace({}).range(from, from + 2));
+            out.push(Decoration.replace({}).range(to - 2, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
           }
         } else if (raw.startsWith("~~")) {
-          decos.push(Decoration.mark({ class: "cm-md-strike" }).range(from + 2, to - 2));
+          out.push(Decoration.mark({ class: "cm-md-strike" }).range(from + 2, to - 2));
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 2));
-            decos.push(Decoration.replace({}).range(to - 2, to));
+            out.push(Decoration.replace({}).range(from, from + 2));
+            out.push(Decoration.replace({}).range(to - 2, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
           }
         } else if (raw.startsWith("==")) {
-          decos.push(Decoration.mark({ class: "cm-md-highlight" }).range(from + 2, to - 2));
+          out.push(Decoration.mark({ class: "cm-md-highlight" }).range(from + 2, to - 2));
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 2));
-            decos.push(Decoration.replace({}).range(to - 2, to));
+            out.push(Decoration.replace({}).range(from, from + 2));
+            out.push(Decoration.replace({}).range(to - 2, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
           }
         } else if (
           (raw.startsWith("*") && raw.endsWith("*")) ||
           (raw.startsWith("_") && raw.endsWith("_"))
         ) {
-          decos.push(Decoration.mark({ class: "cm-md-italic" }).range(from + 1, to - 1));
+          out.push(Decoration.mark({ class: "cm-md-italic" }).range(from + 1, to - 1));
           if (!active) {
-            decos.push(Decoration.replace({}).range(from, from + 1));
-            decos.push(Decoration.replace({}).range(to - 1, to));
+            out.push(Decoration.replace({}).range(from, from + 1));
+            out.push(Decoration.replace({}).range(to - 1, to));
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
-            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
           }
         } else if (raw.startsWith("![")) {
           const mid = raw.indexOf("](");
@@ -558,17 +603,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             const rawSrc = raw.slice(mid + 2, -1);
             const resolvedSrc = resolveBlobUrl(opts.getBlobBaseUrl(), rawSrc);
             if (!active) {
-              decos.push(
+              out.push(
                 Decoration.replace({
                   widget: new ImageWidget(alt, resolvedSrc, from, opts.onOpenLightbox),
                 }).range(from, to),
               );
             } else {
-              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
               if (mid > 2) {
-                decos.push(Decoration.mark({ class: "cm-md-link" }).range(from + 2, from + mid));
+                out.push(Decoration.mark({ class: "cm-md-link" }).range(from + 2, from + mid));
               }
-              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
             }
           }
         } else if (raw.startsWith("[")) {
@@ -578,15 +623,15 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             const rawHref = raw.slice(mid + 2, -1);
             const resolvedHref = resolveBlobUrl(opts.getBlobBaseUrl(), rawHref);
             if (!active) {
-              decos.push(
+              out.push(
                 Decoration.replace({
                   widget: new ExternalLinkWidget(label, resolvedHref, from),
                 }).range(from, to),
               );
             } else {
-              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
-              decos.push(Decoration.mark({ class: "cm-md-link" }).range(from + 1, from + mid));
-              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+              out.push(Decoration.mark({ class: "cm-md-link" }).range(from + 1, from + mid));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
             }
           }
         } else if (raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -594,24 +639,24 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           const urlTo = from + href.length;
           if (!cursorTouches(from, urlTo)) {
             const label = href.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "");
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new ExternalLinkWidget(label || href, href, from),
               }).range(from, urlTo),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-link" }).range(from, urlTo));
+            out.push(Decoration.mark({ class: "cm-md-link" }).range(from, urlTo));
           }
         } else if (raw.startsWith("#")) {
           const tag = raw.slice(1);
           if (!active) {
-            decos.push(
+            out.push(
               Decoration.replace({
                 widget: new TagWidget(tag, from, opts.onClickTag),
               }).range(from, to),
             );
           } else {
-            decos.push(Decoration.mark({ class: "cm-md-tag-edit" }).range(from, to));
+            out.push(Decoration.mark({ class: "cm-md-tag-edit" }).range(from, to));
           }
         }
       }
@@ -623,12 +668,22 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      points: LineCheckpoints = new Map();
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view);
+        this.decorations = buildDecorations(view, this.points);
       }
       update(update: ViewUpdate) {
+        if (update.docChanged) {
+          let firstChanged = Infinity;
+          update.changes.iterChangedRanges((fromA) => {
+            firstChanged = Math.min(firstChanged, fromA);
+          });
+          if (firstChanged !== Infinity) {
+            dropCheckpointsFrom(this.points, update.startState.doc.lineAt(firstChanged).number);
+          }
+        }
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
-          this.decorations = buildDecorations(update.view);
+          this.decorations = buildDecorations(update.view, this.points);
         }
       }
     },

@@ -1,4 +1,4 @@
-import { StateField, type EditorState, type Range } from "@codemirror/state";
+import { StateField, type EditorSelection, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { EMBED_MARKER_RE } from "../docEmbeds";
 import {
@@ -160,15 +160,27 @@ class TransclusionWidget extends WidgetType {
   }
 }
 
+interface RichBlocks {
+  decos: DecorationSet;
+  /** Every block range whose rendering depends on whether the selection touches it. */
+  regions: [number, number][];
+}
+
+function selectionTouches(sel: EditorSelection, from: number, to: number): boolean {
+  return sel.ranges.some((r) => r.from <= to && r.to >= from);
+}
+
 function buildRichBlockDecorations(
   state: EditorState,
   opts: LivePreviewCallbacks,
-): DecorationSet {
+): RichBlocks {
   const decos: Range<Decoration>[] = [];
+  const regions: [number, number][] = [];
   const doc = state.doc;
-  const ranges = state.selection.ranges;
-  const touches = (from: number, to: number) =>
-    ranges.some((r) => r.from <= to && r.to >= from);
+  const touches = (from: number, to: number) => {
+    regions.push([from, to]);
+    return selectionTouches(state.selection, from, to);
+  };
 
   let inCode = false;
   let inComment = false;
@@ -329,19 +341,28 @@ function buildRichBlockDecorations(
     ln++;
   }
 
-  return Decoration.set(decos, true);
+  return { decos: Decoration.set(decos, true), regions };
 }
 
 export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
-  const field = StateField.define<DecorationSet>({
+  const field = StateField.define<RichBlocks>({
     create(state) {
       return buildRichBlockDecorations(state, opts);
     },
-    update(decos, tr) {
-      if (!tr.docChanged && !tr.selection) return decos;
+    update(blocks, tr) {
+      if (!tr.docChanged && !tr.selection) return blocks;
+      // A cursor move only matters when it enters or leaves a rendered block.
+      if (!tr.docChanged) {
+        const before = tr.startState.selection;
+        const after = tr.state.selection;
+        const flips = blocks.regions.some(
+          ([from, to]) => selectionTouches(before, from, to) !== selectionTouches(after, from, to),
+        );
+        if (!flips) return blocks;
+      }
       return buildRichBlockDecorations(tr.state, opts);
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (blocks) => blocks.decos),
   });
   return field;
 }

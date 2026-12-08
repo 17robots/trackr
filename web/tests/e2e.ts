@@ -2218,6 +2218,51 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("26. Live preview keeps code-fence state across long notes and edits above the viewport", async () => {
+      const lines: string[] = [];
+      for (let i = 1; i <= 600; i++) {
+        if (i === 250) lines.push("```js");
+        else if (i === 400) lines.push("```");
+        else if (i > 250 && i < 400) lines.push(`code${i}`);
+        else lines.push(`plain${i}`);
+      }
+      const doc = (await post(`${wsPath}/nodes`, {
+        title: "Long Fence Doc",
+        kind: "doc",
+        parent_id: fixture.spaceId,
+        body_md: lines.join("\n"),
+      })) as { id: number };
+      await openPage(doc.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50 && !document.querySelector('.cm-content'); i++) await sleep(100);
+        const view = document.querySelector('.cm-content').cmTile.root.view;
+        const isCode = (text) => {
+          const el = Array.from(document.querySelectorAll('.cm-line')).find(l => l.textContent === text);
+          return el ? el.classList.contains('cm-md-code-line') : null;
+        };
+        const at = (n) => view.state.doc.line(n).from;
+        view.dispatch({ selection: { anchor: at(385) }, scrollIntoView: true });
+        await sleep(400);
+        const firstLine = view.state.doc.lineAt(view.viewport.from).number;
+        const before = { firstLine, code395: isCode('code395'), plain401: isCode('plain401') };
+        // An extra fence at the top flips every fence below it.
+        view.dispatch({ changes: { from: 0, insert: '\x60\x60\x60\\n' } });
+        await sleep(400);
+        const after = { code395: isCode('code395'), plain401: isCode('plain401') };
+        view.dispatch({ changes: { from: 0, to: 4 } });
+        await sleep(400);
+        const restored = { code395: isCode('code395'), plain401: isCode('plain401') };
+        return { before, after, restored };
+      })()`);
+      const ok =
+        res.before.code395 === true && res.before.plain401 === false &&
+        res.after.code395 === false && res.after.plain401 === true &&
+        res.restored.code395 === true && res.restored.plain401 === false;
+      assert(ok, `Code-fence state below the viewport top is wrong: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
