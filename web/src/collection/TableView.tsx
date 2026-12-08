@@ -1,0 +1,810 @@
+import { For, Show } from "solid-js";
+import {
+  formulaExprOf,
+  isComputedField,
+  isMultiSelectField,
+  notionColorForValue,
+  rollupSpecOf,
+  type ColumnSummaryAgg,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
+import { isTypingTarget } from "../shortcuts";
+import { fieldValueOf, isStatusLikeCol, propTypeIcon } from "../collectionEngine";
+import { clearNodeDrag } from "../dragTransfer";
+import type { CollectionCtx } from "./context";
+
+// The table view: sortable, resizable, draggable column headers, grouped or
+// virtualized rows, the inline quick-add row and the column summary footer.
+export function TableView(p: { ctx: CollectionCtx }) {
+  const {
+    props,
+    refs,
+    collapsedGroups,
+    toggleGroupCollapsed,
+    setTableEl,
+    renamingNode,
+    setRenamingNode,
+    colMenu,
+    setColMenu,
+    addPropMenu,
+    setAddPropMenu,
+    quickAddText,
+    setQuickAddText,
+    quickAddExpanded,
+    setQuickAddExpanded,
+    quickAddProps,
+    setQuickAddProps,
+    searchQuery,
+    selectedIds,
+    setSelectedIds,
+    selectedIdSet,
+    dragColName,
+    setDragColName,
+    dragOverColName,
+    setDragOverColName,
+    colWidthOverrides,
+    setColWidthOverrides,
+    dragRowId,
+    setDragRowId,
+    setDragOverRowId,
+    setFocusedNodeId,
+    setFocusedColIdx,
+    isRowFocused,
+    isCellFocusedKey,
+    isRowDragOver,
+    poolNodes,
+    fieldByCol,
+    colorsForCol,
+    activeView,
+    visibleColumns,
+    activeSorts,
+    visibleNodes,
+    virtualTableWindow,
+    activeRowGroups,
+    openRowContextMenu,
+    openColEditPopover,
+    openAddPropPopover,
+    refocusCollection,
+    beginItemDrag,
+    toggleSelectRow,
+    moveVisibleColumnOrder,
+    reorderColumnDrop,
+    patchActiveView,
+    reorderRowDrop,
+    setColSummary,
+    currentOptionsForCol,
+    inferInitialPropsFromView,
+    openTableQuickAdd,
+    submitQuickAdd,
+    handleQuickAddKeyDown,
+    handleQuickAddPaste,
+    renderEditableTitle,
+    renderTableCell,
+  } = p.ctx;
+
+  function startColResize(col: string, e: PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const th = (e.currentTarget as HTMLElement).closest("th");
+    const startX = e.clientX;
+    const startWidth = th ? th.getBoundingClientRect().width : (activeView().colWidths?.[col] ?? 150);
+    let latestWidth = Math.round(startWidth);
+
+    const onMove = (mv: PointerEvent) => {
+      latestWidth = Math.max(84, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
+      setColWidthOverrides({ ...colWidthOverrides(), [col]: latestWidth });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const nextWidths = { ...(activeView().colWidths ?? {}), [col]: latestWidth };
+      patchActiveView({ colWidths: nextWidths });
+      const rest = { ...colWidthOverrides() };
+      delete rest[col];
+      setColWidthOverrides(rest);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function widthForTableCol(col: string): number | undefined {
+    const ov = colWidthOverrides()[col];
+    if (ov !== undefined) return ov;
+    return activeView().colWidths?.[col];
+  }
+
+  function computeColSummary(col: string, agg: ColumnSummaryAgg): string {
+    if (agg === "none") return "";
+    const rows = visibleNodes();
+    if (agg === "count") return `${rows.length}`;
+    const vals = rows.map((n) =>
+      fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel).trim(),
+    );
+    if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
+    if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
+    if (agg === "pct_filled") {
+      const filledCount = vals.filter((v) => v !== "").length;
+      const pct = rows.length > 0 ? Math.round((filledCount / rows.length) * 100) : 0;
+      return `${pct}% filled`;
+    }
+    if (agg === "unique") {
+      const uniq = new Set(vals.filter((v) => v !== "")).size;
+      return `${uniq} unique`;
+    }
+    if (agg === "checked" || agg === "pct_checked") {
+      const checked = rows.filter(
+        (n) => n.props[col] === true || String(n.props[col] ?? "").toLowerCase() === "true",
+      ).length;
+      if (agg === "checked") return `${checked}/${rows.length} ✓`;
+      const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
+      return `${pct}% ✓`;
+    }
+    const nums = vals
+      .map((v) => Number(v.replace(/[$,%\s]/g, "")))
+      .filter((n) => !Number.isNaN(n) && Number.isFinite(n));
+    if (nums.length === 0) return "—";
+    if (agg === "sum") {
+      const s = nums.reduce((a, b) => a + b, 0);
+      return `Sum ${Number.isInteger(s) ? s : s.toFixed(2)}`;
+    }
+    if (agg === "avg") {
+      const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+      return `Avg ${avg.toFixed(1)}`;
+    }
+    if (agg === "min") return `Min ${Math.min(...nums)}`;
+    if (agg === "max") return `Max ${Math.max(...nums)}`;
+    return "";
+  }
+
+  return (
+    <div class="table-wrap">
+      <table
+        class="data-table"
+        ref={(el) => setTableEl(el)}
+      >
+        <thead>
+          <tr>
+            <th
+              class="table-name-th"
+              style={
+                widthForTableCol("__title__")
+                  ? { width: `${widthForTableCol("__title__")}px`, "min-width": `${widthForTableCol("__title__")}px` }
+                  : undefined
+              }
+            >
+              <div class="table-name-th-inner">
+                <input
+                  type="checkbox"
+                  class={
+                    selectedIds().length > 0
+                      ? "row-check-box visible"
+                      : "row-check-box"
+                  }
+                  title="Select all visible rows"
+                  checked={
+                    visibleNodes().length > 0 &&
+                    visibleNodes().every((n) => selectedIds().includes(n.id))
+                  }
+                  onChange={(e) => {
+                    if (e.currentTarget.checked) {
+                      setSelectedIds(visibleNodes().map((n) => n.id));
+                    } else {
+                      setSelectedIds([]);
+                    }
+                  }}
+                />
+                <span>Name</span>
+              </div>
+              <span
+                class="th-resize-handle"
+                title="Drag to resize column"
+                onPointerDown={(e) => startColResize("__title__", e)}
+              />
+            </th>
+            <For each={visibleColumns()}>
+              {(col) => {
+                const f = () => fieldByCol(col);
+                const prefix = () => {
+                  const fld = f();
+                  if (!fld) return "";
+                  if (formulaExprOf(fld) !== null) return "ƒ ";
+                  if (rollupSpecOf(fld) !== null) return "Σ ";
+                  return "";
+                };
+                const sortRankIdx = () =>
+                  activeSorts().findIndex((s) => s.field === col);
+                const sortRuleHere = () => {
+                  const i = sortRankIdx();
+                  return i >= 0 ? activeSorts()[i] : null;
+                };
+                const colW = () => widthForTableCol(col);
+                return (
+                  <th
+                    data-col-name={col}
+                    class={[
+                      "table-prop-th",
+                      dragOverColName() === col ? "col-drop-target" : "",
+                      dragColName() === col ? "col-dragging" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    style={
+                      colW()
+                        ? { width: `${colW()}px`, "min-width": `${colW()}px` }
+                        : undefined
+                    }
+                    draggable="true"
+                    onDragStart={(e) => {
+                      setDragColName(col);
+                      e.dataTransfer?.setData("application/x-trackr-col", col);
+                      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => {
+                      if (!dragColName() || dragColName() === col) return;
+                      e.preventDefault();
+                      if (dragOverColName() !== col) setDragOverColName(col);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColName() === col) setDragOverColName(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const src = dragColName();
+                      setDragColName(null);
+                      setDragOverColName(null);
+                      if (src && src !== col) reorderColumnDrop(src, col);
+                    }}
+                    onDragEnd={() => {
+                      setDragColName(null);
+                      setDragOverColName(null);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      class={
+                        colMenu()?.col === col
+                          ? "table-col-th-btn active"
+                          : "table-col-th-btn"
+                      }
+                      title={`Click to edit or sort "${col}" · Drag or Alt+h/l to reorder`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (colMenu()?.col === col) {
+                          setColMenu(null);
+                          return;
+                        }
+                        openColEditPopover(col, e.currentTarget, false);
+                      }}
+                      onKeyDown={(e) => {
+                        const k = e.key.toLowerCase();
+                        const isLeft = k === "h" || e.key === "ArrowLeft";
+                        const isRight = k === "l" || e.key === "ArrowRight";
+                        if (!e.ctrlKey && !e.metaKey && e.altKey && !e.shiftKey && (isLeft || isRight)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (moveVisibleColumnOrder(col, isLeft ? -1 : 1)) {
+                            queueMicrotask(() => {
+                              const movedBtn = refs.root?.querySelector(
+                                `th[data-col-name="${CSS.escape(col)}"] .table-col-th-btn`,
+                              );
+                              if (movedBtn instanceof HTMLElement) {
+                                movedBtn.focus({ preventScroll: true });
+                                movedBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+                              }
+                            });
+                          }
+                          return;
+                        }
+                        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (isLeft || isRight)) {
+                          const btns = Array.from(
+                            refs.root?.querySelectorAll(".table-col-th-btn") ?? [],
+                          );
+                          const idx = btns.indexOf(e.currentTarget);
+                          const nextIdx = idx + (isLeft ? -1 : 1);
+                          if (idx >= 0 && nextIdx >= 0 && nextIdx < btns.length) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const nextBtn = btns[nextIdx] as HTMLElement;
+                            nextBtn.focus({ preventScroll: true });
+                            nextBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+                          }
+                        }
+                      }}
+                    >
+                      <Show when={prefix()} fallback={<span class="th-type-glyph">{propTypeIcon(f())}</span>}>
+                        <span class="computed-glyph">{prefix()}</span>
+                      </Show>
+                      <span>{col}</span>
+                      <Show when={sortRuleHere()}>
+                        {(sr) => (
+                          <span class="table-col-sort-arrow">
+                            {sr().dir === "desc" ? "↓" : "↑"}
+                            <Show when={activeSorts().length > 1}>
+                              <sup class="table-col-sort-rank">{sortRankIdx() + 1}</sup>
+                            </Show>
+                          </span>
+                        )}
+                      </Show>
+                    </button>
+                    <span
+                      class="th-resize-handle"
+                      title="Drag to resize column"
+                      onPointerDown={(e) => startColResize(col, e)}
+                    />
+                  </th>
+                );
+              }}
+            </For>
+            <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+              <th class="table-add-col-th">
+                <button
+                  type="button"
+                  class="icon-btn add-prop-trigger"
+                  title="Add property (Text, Number, Select, Multi-Select, Checkbox, Date, URL, Email, Relation)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (addPropMenu() !== null) {
+                      setAddPropMenu(null);
+                    } else {
+                      openAddPropPopover(e.currentTarget);
+                    }
+                  }}
+                >
+                  +
+                </button>
+              </th>
+            </Show>
+          </tr>
+        </thead>
+        <tbody>
+          {(() => {
+            const renderTableRow = (n: TrackrNode) => {
+              const isChecked = () => selectedIdSet().has(n.id);
+              return (
+                <tr
+                  data-item-id={n.id}
+                  draggable={renamingNode() !== n.id ? "true" : "false"}
+                  class={[
+                    isChecked() ? "row-selected" : "",
+                    isRowFocused(n.id) ? "row-focused" : "",
+                    isRowDragOver(n.id) ? "row-drag-over" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onDragStart={(e) => {
+                    if (isTypingTarget(e.target)) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDragRowId(n.id);
+                    beginItemDrag(n, e);
+                  }}
+                  onDragEnd={() => {
+                    setDragRowId(null);
+                    setDragOverRowId(null);
+                    clearNodeDrag();
+                  }}
+                  onDragOver={(e) => {
+                    if (dragRowId() === null || dragRowId() === n.id) return;
+                    e.preventDefault();
+                    setDragOverRowId(n.id);
+                  }}
+                  onDragLeave={() => {
+                    if (isRowDragOver(n.id)) setDragOverRowId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const src = dragRowId();
+                    setDragRowId(null);
+                    setDragOverRowId(null);
+                    if (src !== null && src !== n.id) reorderRowDrop(src, n.id);
+                  }}
+                  onClick={() => setFocusedNodeId(n.id)}
+                  onContextMenu={(e) => openRowContextMenu(n, e)}
+                >
+                  <td
+                    data-col-idx={0}
+                    class={
+                      isCellFocusedKey(`${n.id}:0`)
+                        ? "table-name-cell cell-focused"
+                        : "table-name-cell"
+                    }
+                    onClick={(e) => {
+                      setFocusedNodeId(n.id);
+                      setFocusedColIdx(0);
+                      if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(n);
+                        return;
+                      }
+                      if (props.onQuickRename) {
+                        setRenamingNode(n.id);
+                      } else {
+                        props.onOpenNode(n);
+                      }
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1 && props.onOpenNodeNewTab) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(n);
+                      }
+                    }}
+                  >
+                    <div class="table-name-cell-inner">
+                      <span
+                        class="row-drag-grip"
+                        title="Drag to reorder or move outside collection"
+                        draggable="true"
+                        onClick={(e) => e.stopPropagation()}
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setDragRowId(n.id);
+                          beginItemDrag(n, e);
+                        }}
+                        onDragEnd={() => {
+                          setDragRowId(null);
+                          setDragOverRowId(null);
+                          clearNodeDrag();
+                        }}
+                      >
+                        ⋮⋮
+                      </span>
+                      <input
+                        type="checkbox"
+                        class={isChecked() ? "row-check-box visible" : "row-check-box"}
+                        checked={isChecked()}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelectRow(n.id)}
+                      />
+                      {renderEditableTitle(n, true)}
+                    </div>
+                  </td>
+                  <For each={visibleColumns()}>
+                    {(col, idx) => renderTableCell(n, col, idx() + 1)}
+                  </For>
+                  <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+                    <td class="table-add-col-td" />
+                  </Show>
+                </tr>
+              );
+            };
+
+            const totalColSpan = () =>
+              visibleColumns().length +
+              1 +
+              (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0);
+
+            return (
+              <Show
+                when={activeRowGroups()}
+                fallback={
+                  <>
+                    <Show when={virtualTableWindow().topPad > 0}>
+                      <tr aria-hidden="true">
+                        <td
+                          colspan={totalColSpan()}
+                          style={`height: ${virtualTableWindow().topPad}px; padding: 0; border: none`}
+                        />
+                      </tr>
+                    </Show>
+                    <For each={virtualTableWindow().items}>
+                      {(n) => renderTableRow(n)}
+                    </For>
+                    <Show when={virtualTableWindow().bottomPad > 0}>
+                      <tr aria-hidden="true">
+                        <td
+                          colspan={totalColSpan()}
+                          style={`height: ${virtualTableWindow().bottomPad}px; padding: 0; border: none`}
+                        />
+                      </tr>
+                    </Show>
+                  </>
+                }
+              >
+                {(groups) => (
+                  <For each={groups()}>
+                    {([groupLabel, groupNodes]) => {
+                      const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
+                      const grpCol = () => activeView().groupBy ?? "";
+                      const grpColors = () => colorsForCol(grpCol());
+                      const isPillGroup = () =>
+                        groupLabel !== "Unassigned" &&
+                        isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
+                      return (
+                        <>
+                          <tr
+                            class="table-group-row"
+                            onClick={() => toggleGroupCollapsed(groupLabel)}
+                          >
+                            <td colspan={totalColSpan()}>
+                              <div class="table-group-head-inner">
+                                <span class="group-fold-caret">
+                                  {isCollapsed() ? "▸" : "▾"}
+                                </span>
+                                <Show
+                                  when={isPillGroup()}
+                                  fallback={
+                                    <span class="group-header-label">{groupLabel}</span>
+                                  }
+                                >
+                                  {(() => {
+                                    const c = notionColorForValue(groupLabel, grpColors());
+                                    return (
+                                      <span class={`npill npill-${c}`}>
+                                        <span class={`status-mini-dot ndot-${c}`} />
+                                        <span>{groupLabel}</span>
+                                      </span>
+                                    );
+                                  })()}
+                                </Show>
+                                <span class="group-header-count">{groupNodes.length}</span>
+                                <Show when={props.onQuickCreate && groupLabel !== "Unassigned"}>
+                                  <button
+                                    type="button"
+                                    class="group-quick-add-btn"
+                                    title={`Add item in "${groupLabel}" (prefills ${grpCol()} = ${groupLabel})`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isCollapsed()) toggleGroupCollapsed(groupLabel);
+                                      openTableQuickAdd(groupLabel);
+                                    }}
+                                  >
+                                    +
+                                  </button>
+                                </Show>
+                              </div>
+                            </td>
+                          </tr>
+                          <Show when={!isCollapsed()}>
+                            <For each={groupNodes}>{(n) => renderTableRow(n)}</For>
+                          </Show>
+                        </>
+                      );
+                    }}
+                  </For>
+                )}
+              </Show>
+            );
+          })()}
+
+          <Show when={visibleNodes().length === 0 && !props.onQuickCreate}>
+            <tr>
+              <td
+                colspan={
+                  visibleColumns().length +
+                  1 +
+                  (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
+                }
+                class="base-empty"
+              >
+                {activeView().filters.length > 0 || searchQuery().trim().length > 0
+                  ? "No items match this view's search or filters."
+                  : "Empty collection."}
+              </td>
+            </tr>
+          </Show>
+
+          <Show when={props.onQuickCreate}>
+            <Show
+              when={quickAddExpanded()}
+              fallback={
+                <tr class="table-quick-add-row">
+                  <td
+                    colspan={
+                      visibleColumns().length +
+                      1 +
+                      (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
+                    }
+                  >
+                    <form class="inline-quick-add" onSubmit={(e) => void submitQuickAdd(e)}>
+                      <span class="muted">+</span>
+                      <input
+                        ref={(el) => {
+                          refs.quickAddInput = el;
+                        }}
+                        value={quickAddText()}
+                        onFocus={() => {
+                          setQuickAddProps(inferInitialPropsFromView());
+                          setQuickAddExpanded(true);
+                        }}
+                        onInput={(e) => setQuickAddText(e.currentTarget.value)}
+                        onKeyDown={(e) => handleQuickAddKeyDown(e)}
+                        onPaste={(e) => void handleQuickAddPaste(e)}
+                        placeholder={`New ${props.addLabel || "item"}... (N · Tab to prefill columns · ⇧N full form)`}
+                      />
+                    </form>
+                  </td>
+                </tr>
+              }
+            >
+              <tr class="table-quick-add-row expanded">
+                <td class="table-name-cell">
+                  <div class="inline-quick-add">
+                    <span class="muted">+</span>
+                    <input
+                      ref={(el) => {
+                        refs.quickAddInput = el;
+                      }}
+                      value={quickAddText()}
+                      onInput={(e) => setQuickAddText(e.currentTarget.value)}
+                      onKeyDown={(e) => handleQuickAddKeyDown(e)}
+                      onPaste={(e) => void handleQuickAddPaste(e)}
+                      placeholder={`New ${props.addLabel || "item"}… (Enter add · Tab fields · Esc)`}
+                    />
+                  </div>
+                </td>
+                <For each={visibleColumns()}>
+                  {(col) => {
+                    const fld = () => fieldByCol(col);
+                    const isReadonly = () =>
+                      col === "container" || Boolean(fld() && isComputedField(fld()!));
+                    const val = () => quickAddProps()[col];
+                    const setVal = (v: PropValue) =>
+                      setQuickAddProps((prev) => ({ ...prev, [col]: v }));
+                    const opts = () => {
+                      const f = fld();
+                      if (!f) return [];
+                      if (f.widget === "select" || isMultiSelectField(f)) {
+                        return currentOptionsForCol(col).choices;
+                      }
+                      return [];
+                    };
+
+                    return (
+                      <td class="table-quick-add-cell">
+                        <Show
+                          when={!isReadonly()}
+                          fallback={<span class="muted" style="font-size: 11px">—</span>}
+                        >
+                          {(() => {
+                            const f = fld();
+                            if (f?.widget === "checkbox") {
+                              return (
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(val())}
+                                  onChange={(e) => setVal(e.currentTarget.checked)}
+                                  onKeyDown={(e) => handleQuickAddKeyDown(e)}
+                                />
+                              );
+                            }
+                            if (opts().length > 0) {
+                              return (
+                                <select
+                                  class="table-qa-select"
+                                  value={String(val() ?? "")}
+                                  onChange={(e) => setVal(e.currentTarget.value)}
+                                  onKeyDown={(e) => handleQuickAddKeyDown(e)}
+                                >
+                                  <option value="">—</option>
+                                  <For each={opts()}>
+                                    {(o) => <option value={o}>{o}</option>}
+                                  </For>
+                                </select>
+                              );
+                            }
+                            return (
+                              <input
+                                class="table-qa-input"
+                                type={
+                                  f?.widget === "number"
+                                    ? "number"
+                                    : f?.widget === "date"
+                                      ? "date"
+                                      : "text"
+                                }
+                                placeholder={col}
+                                value={String(val() ?? "")}
+                                onInput={(e) => setVal(e.currentTarget.value)}
+                                onKeyDown={(e) => handleQuickAddKeyDown(e)}
+                              />
+                            );
+                          })()}
+                        </Show>
+                      </td>
+                    );
+                  }}
+                </For>
+                <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+                  <td class="table-quick-add-actions">
+                    <button
+                      type="button"
+                      class="ghost-tool"
+                      title="Add item (Enter)"
+                      onClick={() => void submitQuickAdd()}
+                    >
+                      ↵
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost-tool"
+                      title="Close quick-add (Esc)"
+                      onClick={() => {
+                        setQuickAddExpanded(false);
+                        refocusCollection();
+                      }}
+                    >
+                      ×
+                    </button>
+                  </td>
+                </Show>
+              </tr>
+            </Show>
+          </Show>
+        </tbody>
+        <Show when={visibleNodes().length > 0}>
+          <tfoot>
+            <tr class="table-summary-row">
+              <td class="table-summary-count">
+                <span class="muted">Count</span>{" "}
+                <strong>{visibleNodes().length}</strong>
+              </td>
+              <For each={visibleColumns()}>
+                {(col) => {
+                  const fld = () => fieldByCol(col);
+                  const agg = (): ColumnSummaryAgg =>
+                    activeView().colSummaries?.[col] ?? "none";
+                  const isNum = () => fld()?.widget === "number";
+                  const isCheck = () => fld()?.widget === "checkbox";
+                  const display = () => computeColSummary(col, agg());
+                  return (
+                    <td class="table-summary-cell">
+                      <div class="table-summary-wrap">
+                        <span
+                          class={
+                            agg() !== "none"
+                              ? "table-summary-val active"
+                              : "table-summary-val"
+                          }
+                        >
+                          {display() || "Calculate ▾"}
+                        </span>
+                        <select
+                          class="table-summary-select"
+                          title={`Summary for "${col}"`}
+                          value={agg()}
+                          onChange={(e) =>
+                            setColSummary(col, e.currentTarget.value as ColumnSummaryAgg)
+                          }
+                        >
+                          <option value="none">None</option>
+                          <option value="count">Count</option>
+                          <option value="filled">Filled</option>
+                          <option value="empty">Empty</option>
+                          <option value="pct_filled">% Filled</option>
+                          <option value="unique">Unique</option>
+                          <Show
+                            when={
+                              isNum() ||
+                              visibleNodes().some((n) => {
+                                const raw = String(n.props[col] ?? "").trim();
+                                return raw !== "" && !Number.isNaN(Number(raw.replace(/[$,%\s]/g, "")));
+                              })
+                            }
+                          >
+                            <option value="sum">Sum</option>
+                            <option value="avg">Average</option>
+                            <option value="min">Min</option>
+                            <option value="max">Max</option>
+                          </Show>
+                          <Show when={isCheck()}>
+                            <option value="checked">Checked</option>
+                            <option value="pct_checked">% Checked</option>
+                          </Show>
+                        </select>
+                      </div>
+                    </td>
+                  );
+                }}
+              </For>
+              <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+                <td class="table-summary-cell" />
+              </Show>
+            </tr>
+          </tfoot>
+        </Show>
+      </table>
+    </div>
+  );
+}

@@ -1,0 +1,185 @@
+import { Show } from "solid-js";
+import { notionColorForValue } from "../api";
+import { AddPropertyPopover } from "./AddPropertyPopover";
+import { BoardOptionPopover } from "./BoardOptionPopover";
+import { ColumnMenuPopover } from "./ColumnMenuPopover";
+import { OptionPickerPopover } from "./OptionPickerPopover";
+import { RowContextMenu } from "./RowContextMenu";
+import type { CollectionCtx } from "./context";
+
+// The floating popovers anchored to a cell or header: column menu, add
+// property, option picker, board group option and row context menu.
+export function CollectionPopovers(p: { ctx: CollectionCtx }) {
+  const {
+    props,
+    colMenu,
+    setColMenu,
+    addPropMenu,
+    setAddPropMenu,
+    optionPicker,
+    setOptionPicker,
+    boardOptMenu,
+    setBoardOptMenu,
+    rowMenu,
+    setRowMenu,
+    isSharedModelField,
+    poolNodes,
+    fieldByCol,
+    colorsForCol,
+    refocusCollection,
+    pasteIntoActiveView,
+    addNestedSort,
+    setPrimarySort,
+    toggleColumn,
+    existingChoicesListForCol,
+    currentOptionsForCol,
+    mutateSelectOptions,
+  } = p.ctx;
+
+  return (
+    <>
+      {/* Column Header Property Menu (Rename / Change Type & Options / Sort / Hide / Delete) */}
+      <Show when={colMenu()} keyed>
+        {(cm) => (
+          <ColumnMenuPopover
+            col={cm.col}
+            left={cm.left}
+            top={cm.top}
+            field={fieldByCol(cm.col)}
+            isSharedCol={isSharedModelField(cm.col)}
+            sharedModelName={props.sharedModelName}
+            existingChoices={existingChoicesListForCol(cm.col)}
+            colors={colorsForCol(cm.col)}
+            availableModels={props.availableModels}
+            poolNodes={poolNodes()}
+            onClose={() => setColMenu(null)}
+            onSaveFieldSpec={props.onSaveFieldSpec}
+            onRenameProperty={props.onRenameProperty}
+            onDeleteProperty={props.onDeleteProperty}
+            onEditSharedModel={props.onAddProperty}
+            onSetPrimarySort={setPrimarySort}
+            onAddNestedSort={addNestedSort}
+            onToggleColumn={toggleColumn}
+          />
+        )}
+      </Show>
+
+      {/* Notion-Style "+ Add Property" Popover with Full Type Picker & Colored Options */}
+      <Show when={addPropMenu()}>
+        {(am) => (
+          <AddPropertyPopover
+            left={am().left}
+            top={am().top}
+            availableModels={props.availableModels}
+            poolNodes={poolNodes()}
+            onClose={() => {
+              setAddPropMenu(null);
+              refocusCollection();
+            }}
+            onSubmit={(spec) => {
+              setAddPropMenu(null);
+              if (props.onSaveFieldSpec) {
+                props.onSaveFieldSpec(spec);
+              } else {
+                props.onAddProperty?.(spec.name);
+              }
+              refocusCollection();
+            }}
+          />
+        )}
+      </Show>
+
+      {/* Notion-Style Floating Select / Multi-Select Cell Picker (Search, Create, Rename, Color, Delete!) */}
+      <Show when={optionPicker()}>
+        {(op) => (
+          <OptionPickerPopover
+            left={op().left}
+            top={op().top}
+            col={op().col}
+            targetNode={poolNodes().find((n) => n.id === op().nodeId) ?? null}
+            field={fieldByCol(op().col)}
+            canMutateOpts={Boolean(props.onSaveFieldSpec) && !isSharedModelField(op().col)}
+            optInfo={currentOptionsForCol(op().col)}
+            onClose={() => {
+              setOptionPicker(null);
+              refocusCollection();
+            }}
+            onQuickPropChange={props.onQuickPropChange}
+            onMutateSelectOptions={mutateSelectOptions}
+          />
+        )}
+      </Show>
+
+      {/* Board Group Pill Quick Color / Rename / Delete Popover */}
+      <Show when={boardOptMenu()}>
+        {(bm) => (
+          <BoardOptionPopover
+            col={bm().col}
+            opt={bm().opt}
+            left={bm().left}
+            top={bm().top}
+            colors={colorsForCol(bm().col)}
+            onClose={() => setBoardOptMenu(null)}
+            onRename={(nextLabel) => {
+              const col = bm().col;
+              const opt = bm().opt;
+              mutateSelectOptions(col, (cur) => {
+                const nextColors = { ...cur.colors };
+                const prevCol = nextColors[opt] ?? notionColorForValue(opt);
+                delete nextColors[opt];
+                nextColors[nextLabel] = prevCol;
+                return {
+                  choices: cur.choices.map((c) => (c === opt ? nextLabel : c)),
+                  colors: nextColors,
+                  choiceRenames: { [opt]: nextLabel },
+                };
+              });
+              setBoardOptMenu(null);
+            }}
+            onChangeColor={(c) => {
+              const col = bm().col;
+              const opt = bm().opt;
+              mutateSelectOptions(col, (cur) => ({
+                choices: cur.choices,
+                colors: { ...cur.colors, [opt]: c },
+              }));
+            }}
+            onDelete={() => {
+              const col = bm().col;
+              const targetOpt = bm().opt;
+              mutateSelectOptions(col, (cur) => {
+                const nextColors = { ...cur.colors };
+                delete nextColors[targetOpt];
+                return {
+                  choices: cur.choices.filter((c) => c !== targetOpt),
+                  colors: nextColors,
+                };
+              });
+              setBoardOptMenu(null);
+            }}
+          />
+        )}
+      </Show>
+      {/* Right-Click Item Context Menu (Open in New Tab, Copy/Cut/Paste, Duplicate, Move, Delete) */}
+      <Show when={rowMenu()}>
+        {(rm) => (
+          <RowContextMenu
+            node={rm().node}
+            left={rm().left}
+            top={rm().top}
+            poolNodes={poolNodes()}
+            copiedItemCount={props.copiedItemCount}
+            onClose={() => setRowMenu(null)}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onCopyNodes={props.onCopyNodes}
+            onPaste={props.onPasteNodes ? () => void pasteIntoActiveView() : undefined}
+            onDuplicateNode={props.onDuplicateNode}
+            onMoveNode={props.onMoveNode}
+            onDeleteNode={props.onDeleteNode}
+          />
+        )}
+      </Show>
+    </>
+  );
+}
