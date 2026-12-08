@@ -72,6 +72,7 @@ import {
 } from "./markdownHelpers";
 import { renderMathHtml } from "./mathRender";
 import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "./vaultGraph";
+import { writeClipboardText } from "./clipboardText";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -266,7 +267,8 @@ class CodeFenceCapWidget extends WidgetType {
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        void navigator.clipboard?.writeText(this.codeText).then(() => {
+        void writeClipboardText(this.codeText).then((ok) => {
+          if (!ok) return;
           btn.textContent = "✓ Copied";
           btn.classList.add("copied");
           window.setTimeout(() => {
@@ -2756,7 +2758,8 @@ function CodeBlockPreview(props: { lang: string; code: string }) {
           title="Copy code block"
           onClick={(e) => {
             e.stopPropagation();
-            void navigator.clipboard?.writeText(props.code).then(() => {
+            void writeClipboardText(props.code).then((ok) => {
+              if (!ok) return;
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1400);
             });

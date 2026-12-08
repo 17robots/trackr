@@ -8,6 +8,7 @@ import type {
   AutomationStepKind,
   AutomationTriggerKind,
 } from "./automations";
+import { writeClipboardText } from "./clipboardText";
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
@@ -800,8 +801,9 @@ export function AutomationsTab(props: {
   }
 
   function copyText(text: string, msg: string) {
-    void navigator.clipboard?.writeText(text);
-    props.onNotify?.(msg);
+    void writeClipboardText(text).then((ok) => {
+      props.onNotify?.(ok ? msg : "Couldn't copy: the browser blocked clipboard access");
+    });
   }
 
   return (
@@ -1002,9 +1004,11 @@ export function IntakeFormView(props: {
   }
 
   function copyShareLink() {
-    void navigator.clipboard?.writeText(window.location.href);
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1800);
+    void writeClipboardText(window.location.href).then((ok) => {
+      if (!ok) return;
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    });
   }
 
   return (

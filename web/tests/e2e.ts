@@ -2183,6 +2183,45 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("22. Copy and paste an item inside a collection (Ctrl+C / Ctrl+V) duplicates it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Clip Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Clips"\nscope = "local"\ncollection_tag = "clips"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "Clip Source",
+        kind: "item",
+        parent_id: hub.id,
+        props: { _collection: "clips", status: "draft" },
+      });
+      const countTitled = async (title: string) => (await listNodes()).filter((n) => n.title === title).length;
+      const before = await countTitled("Clip Source");
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.base-wrap tbody tr')) break;
+          await sleep(100);
+        }
+        document.querySelector('.base-wrap tbody tr')?.click();
+        await sleep(120);
+        const target = document.activeElement || document.body;
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(150);
+        (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(800);
+        return { rows: document.querySelectorAll('.base-wrap tbody tr .editable-title-text').length };
+      })()`);
+      const after = await countTitled("Clip Source");
+      assert(after === before + 1, `Ctrl+C / Ctrl+V should duplicate the item: ${JSON.stringify({ before, after, ...res })}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
