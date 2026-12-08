@@ -7,6 +7,7 @@ import {
   type NotionColor,
   type TrackrNode,
 } from "./api";
+import { UNASSIGNED_GROUP } from "./collectionEngine";
 
 export interface ChartViewProps {
   nodes: TrackrNode[];
@@ -101,7 +102,7 @@ export function ChartView(props: ChartViewProps) {
   const buckets = (): ChartBucket[] => {
     const map = new Map<string, TrackrNode[]>();
     for (const n of props.nodes) {
-      const raw = props.labelOf(n, props.groupBy).trim() || "Unassigned";
+      const raw = props.labelOf(n, props.groupBy).trim() || UNASSIGNED_GROUP;
       const list = map.get(raw) ?? [];
       list.push(n);
       map.set(raw, list);
@@ -117,7 +118,9 @@ export function ChartView(props: ChartViewProps) {
               const computed = props.numberOf(n, props.valueField);
               if (computed !== undefined) return computed;
             }
-            return Number(n.props[props.valueField]);
+            // Blank values are skipped rather than counted as 0.
+            const raw = n.props[props.valueField];
+            return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : Number(raw);
           })
           .filter((x) => Number.isFinite(x));
         if (nums.length === 0) {

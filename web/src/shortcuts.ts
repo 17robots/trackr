@@ -80,3 +80,16 @@ export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
   if (scope === "collection-block") return COLLECTION_BLOCK_KEYS.has(key.toLowerCase());
   return true;
 }
+
+const KBD_FOCUSED_BLOCK =
+  ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]";
+
+/**
+ * The keyboard-focused canvas block in the active pane. With a split view both panes can
+ * hold a kbd-focused block; only the active pane's one should receive shortcuts.
+ */
+export function kbdFocusedBlockEl(): HTMLElement | null {
+  const pane = document.querySelector(".canvas-primary-pane.pane-active, .canvas-split-pane.pane-active");
+  const el = (pane ?? document).querySelector(KBD_FOCUSED_BLOCK);
+  return el instanceof HTMLElement ? el : null;
+}

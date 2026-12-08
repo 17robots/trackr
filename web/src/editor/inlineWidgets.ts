@@ -2,6 +2,7 @@ import { EditorView, WidgetType } from "@codemirror/view";
 import { resolveBlobUrl, type TrackrNode } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import {
+  followWikilink,
   parseWikilinkRef,
   toggleCalloutFoldLine,
   tokenizeInline,
@@ -161,6 +162,7 @@ export class WikilinkWidget extends WidgetType {
     const btn = document.createElement("span");
     btn.className = this.exists ? "cm-md-wikilink" : "cm-md-wikilink missing";
     btn.textContent = this.label;
+    btn.dataset.target = this.target;
     btn.title = this.exists
       ? `Click to open "${this.target}" · Ctrl/⌘-click for new tab · Alt-click to edit`
       : `Click to create "${this.target}" · Ctrl/⌘-click for new tab · Alt-click to edit`;
@@ -345,6 +347,7 @@ export function appendSafeInlineDom(
       btn.type = "button";
       btn.className = exists ? "md-wikilink" : "md-wikilink missing";
       btn.textContent = tok.label;
+      btn.dataset.target = tok.target;
       btn.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -352,11 +355,7 @@ export function appendSafeInlineDom(
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (!ref.page && ref.heading) {
-          opts.onJumpToHeading(ref.heading);
-        } else {
-          opts.onOpenWikilink(tok.target, e.ctrlKey || e.metaKey);
-        }
+        followWikilink(tok.target, e.ctrlKey || e.metaKey, opts.onOpenWikilink, opts.onJumpToHeading);
       });
       parent.appendChild(btn);
     } else if (tok.kind === "link" || tok.kind === "autolink") {

@@ -8,7 +8,7 @@ import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } fr
 import type { AutomationDef } from "../automations";
 import type { PaletteMode } from "../CommandPalette";
 import type { ContainerOutputDef } from "../integrations";
-import { componentOwnsKey, isTypingTarget, resolveShortcutScope } from "../shortcuts";
+import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
 import type { ContainerSettingsTab } from "../ContainerSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
 import type {
@@ -194,9 +194,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       }
       // Also support Alt+M on a keyboard-focused doc block on the canvas
-      const focusedEl = document.querySelector(
-        ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]",
-      );
+      const focusedEl = kbdFocusedBlockEl();
       if (focusedEl instanceof HTMLElement) {
         const bid = Number(focusedEl.dataset.blockId || 0);
         const blk = bid > 0 ? allBlocks().find((b) => b.id === bid && b.kind === "doc") : undefined;
@@ -422,7 +420,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const focusedBlockEl =
         activeEl?.closest("[data-block-id]") ??
-        document.querySelector(".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]");
+        kbdFocusedBlockEl();
       if (focusedBlockEl instanceof HTMLElement) {
         const bid = Number(focusedBlockEl.dataset.blockId || 0);
         const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;

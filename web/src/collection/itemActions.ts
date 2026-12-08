@@ -2,6 +2,7 @@ import type { PropValue, TrackrNode } from "../api";
 import { startNodeDrag } from "../dragTransfer";
 import type { CollectionState } from "./collectionState";
 import type { FocusActions } from "./focusActions";
+import { groupValueForColumn } from "../collectionEngine";
 
 // Actions on items: open, select, drag out, copy and paste.
 export function createItemActions(deps: CollectionState & FocusActions) {
@@ -50,8 +51,8 @@ export function createItemActions(deps: CollectionState & FocusActions) {
       const curId = focusedNodeId();
       if (curId !== null) {
         const colEntry = board().columns.find(([, items]) => items.some((x) => x.id === curId));
-        if (colEntry && colEntry[0] !== "Uncategorized") {
-          overrides = { [board().groupKey]: colEntry[0] };
+        if (colEntry) {
+          overrides = { [board().groupKey]: groupValueForColumn(colEntry[0]) };
         }
       }
     }

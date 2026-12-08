@@ -3,6 +3,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { EMBED_MARKER_RE } from "../docEmbeds";
 import {
   CALLOUT_HEAD_RE,
+  followWikilink,
   isMarkdownTableSeparator,
   parseCalloutHeader,
   parseTableAlignments,
@@ -92,7 +93,7 @@ class TransclusionWidget extends WidgetType {
     titleBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.opts.onOpenWikilink(this.target, e.ctrlKey || e.metaKey);
+      followWikilink(this.target, e.ctrlKey || e.metaKey, this.opts.onOpenWikilink, this.opts.onJumpToHeading);
     });
 
     const actions = document.createElement("div");
@@ -122,7 +123,7 @@ class TransclusionWidget extends WidgetType {
     openBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.opts.onOpenWikilink(this.target, e.ctrlKey || e.metaKey);
+      followWikilink(this.target, e.ctrlKey || e.metaKey, this.opts.onOpenWikilink, this.opts.onJumpToHeading);
     });
 
     actions.appendChild(editBtn);

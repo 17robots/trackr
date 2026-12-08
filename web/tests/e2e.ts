@@ -2128,6 +2128,96 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("24. Alt+arrow moves a board card into Unassigned and clears the grouped property", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Board Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const cardsBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Cards"\nscope = "local"\ncollection_tag = "cards"\nview = "board"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      })) as { id: number };
+      const boardView = { id: "v_cards", name: "Board", type: "board", filters: [], sortField: "title", sortDir: "asc", groupBy: "stage" };
+      await patchBlockConfig(hub.id, cardsBlk.id, { views_json: JSON.stringify([boardView]), active_view: boardView.id });
+      const card = (await post(`${wsPath}/nodes`, {
+        title: "Staged Card",
+        kind: "item",
+        parent_id: hub.id,
+        props: { _collection: "cards", stage: "todo" },
+      })) as { id: number };
+      await post(`${wsPath}/nodes`, {
+        title: "Loose Card",
+        kind: "item",
+        parent_id: hub.id,
+        props: { _collection: "cards" },
+      });
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const key = (k, extra = {}) => (document.activeElement || document.body).dispatchEvent(
+          new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+        for (let i = 0; i < 40 && document.querySelectorAll('.board-card').length < 2; i++) await sleep(100);
+        const heads = Array.from(document.querySelectorAll('.board-col-head')).map(h => h.textContent || '');
+        const todoIdx = heads.findIndex(h => h.includes('todo'));
+        const blankIdx = heads.findIndex(h => h.includes('Unassigned'));
+        document.querySelector('.base-wrap')?.focus();
+        await sleep(100);
+        // j focuses a card; plain arrows then step across columns to the "todo" card.
+        const toTodo = todoIdx > blankIdx ? 'ArrowRight' : 'ArrowLeft';
+        const focusedId = () => document.querySelector('.board-card.row-focused')?.getAttribute('data-item-id') ?? null;
+        key('j');
+        await sleep(120);
+        for (let i = 0; i < 3 && focusedId() !== '${card.id}'; i++) {
+          key(toTodo);
+          await sleep(120);
+        }
+        const focused = focusedId();
+        key(blankIdx < todoIdx ? 'ArrowLeft' : 'ArrowRight', { altKey: true });
+        await sleep(800);
+        return { heads, todoIdx, blankIdx, focused };
+      })()`);
+      const moved = (await listNodes()).find((n) => n.id === card.id);
+      const stage = moved?.props?.stage;
+      assert(
+        res.focused === String(card.id) && (stage === undefined || stage === ""),
+        `Moving the card into Unassigned should clear stage, not set it to "Unassigned": ${JSON.stringify({ stage, ...res })}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("25. Hovering an aliased [[Page|alias]] wikilink shows the target page's hover card", async () => {
+      await post(`${wsPath}/nodes`, {
+        title: "Hover Target",
+        kind: "doc",
+        parent_id: fixture.spaceId,
+        body_md: "Target body text",
+      });
+      const source = (await post(`${wsPath}/nodes`, {
+        title: "Hover Source",
+        kind: "doc",
+        parent_id: fixture.spaceId,
+        body_md: "First line\n\nSee [[Hover Target|the alias]] here.\n",
+      })) as { id: number };
+      await openPage(source.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let link = null;
+        for (let i = 0; i < 40 && !link; i++) {
+          link = Array.from(document.querySelectorAll('.cm-md-wikilink')).find(el => el.textContent?.includes('the alias')) ?? null;
+          if (!link) await sleep(100);
+        }
+        link?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        for (let i = 0; i < 20 && !document.querySelector('.wikilink-hover-card'); i++) await sleep(100);
+        return {
+          found: Boolean(link),
+          title: document.querySelector('.wikilink-hover-card .wikilink-hover-title')?.textContent ?? null,
+        };
+      })()`);
+      assert(res.found && res.title === "Hover Target", `Hover card should show Hover Target: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

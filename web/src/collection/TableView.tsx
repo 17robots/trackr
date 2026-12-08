@@ -10,7 +10,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isTypingTarget } from "../shortcuts";
-import { fieldValueOf, isStatusLikeCol, propTypeIcon } from "../collectionEngine";
+import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
 import { clearNodeDrag } from "../dragTransfer";
 import { summarizeColumn } from "./collectionHelpers";
 import type { CollectionCtx } from "./context";
@@ -475,7 +475,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       const grpCol = () => activeView().groupBy ?? "";
                       const grpColors = () => colorsForCol(grpCol());
                       const isPillGroup = () =>
-                        groupLabel !== "Unassigned" &&
+                        groupLabel !== UNASSIGNED_GROUP &&
                         isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
                       return (
                         <>
@@ -505,7 +505,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                                   })()}
                                 </Show>
                                 <span class="group-header-count">{groupNodes.length}</span>
-                                <Show when={props.onQuickCreate && groupLabel !== "Unassigned"}>
+                                <Show when={props.onQuickCreate && groupLabel !== UNASSIGNED_GROUP}>
                                   <button
                                     type="button"
                                     class="group-quick-add-btn"

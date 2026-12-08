@@ -173,7 +173,7 @@ import {
   sortNodesBySidebarOrder,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
-import { isTypingTarget } from "./shortcuts";
+import { isTypingTarget, kbdFocusedBlockEl } from "./shortcuts";
 import { todayIso } from "./dates";
 import {
   applyScale,
@@ -1848,10 +1848,8 @@ export function App() {
   }
 
   function kbdFocusedCollectionBlock(): ContainerBlock | null {
-    const el = document.querySelector(
-      ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]",
-    );
-    if (!(el instanceof HTMLElement)) return null;
+    const el = kbdFocusedBlockEl();
+    if (!el) return null;
     const bid = Number(el.dataset.blockId || 0);
     const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
     if (!blk) return null;
@@ -3614,7 +3612,7 @@ export function App() {
       onTogglePin: () => togglePin(host().id, host().title),
       onOpenNodeNewTab: openNodeInNewTab,
       onOpenBlockNewTab: openCollectionInNewTab,
-      onOpenDocTile: (blk: ContainerBlock, inNewTab?: boolean) => void openDocTileAsPage(blk, inNewTab),
+      onOpenDocTile: (blk: ContainerBlock, inNewTab: boolean) => void openDocTileAsPage(blk, inNewTab),
       onOpenWikilink: (t: string, inNewTab?: boolean) => void openWikilink(t, inNewTab),
       onQuickNewDoc: (secId?: number) => void instantCreateDoc(undefined, secId, host()),
       onQuickNewCanvas: (secId?: number) => void instantCreateCanvasDiagram(undefined, secId, host()),

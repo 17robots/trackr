@@ -1,4 +1,5 @@
 import type { BaseSortRule, ColumnSummaryAgg, TrackrNode } from "../api";
+import { UNASSIGNED_GROUP } from "../collectionEngine";
 
 // Pure helpers behind the collection views: sorting, grouping, column
 // summaries, pasted-list parsing and the virtual table window.
@@ -81,7 +82,7 @@ export function groupNodesByValue(
   }
   for (const n of nodes) {
     const val = valueOf(n).trim();
-    const key = val || "Unassigned";
+    const key = val || UNASSIGNED_GROUP;
     const list = buckets.get(key) ?? [];
     list.push(n);
     buckets.set(key, list);
@@ -89,8 +90,8 @@ export function groupNodesByValue(
   const entries = Array.from(buckets.entries()).filter(([, list]) => list.length > 0);
   if (!choices?.length) {
     entries.sort(([a], [b]) => {
-      if (a === "Unassigned") return 1;
-      if (b === "Unassigned") return -1;
+      if (a === UNASSIGNED_GROUP) return 1;
+      if (b === UNASSIGNED_GROUP) return -1;
       return a.localeCompare(b);
     });
   }
@@ -126,9 +127,12 @@ export function summarizeColumn(
     const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
     return `${pct}% ✓`;
   }
+  // Blank cells are skipped: Number("") is 0, which would drag Avg and Min down.
   const nums = vals
-    .map((v) => Number(v.replace(/[$,%\s]/g, "")))
-    .filter((n) => !Number.isNaN(n) && Number.isFinite(n));
+    .map((v) => v.replace(/[$,%\s]/g, ""))
+    .filter((v) => v !== "")
+    .map(Number)
+    .filter((n) => Number.isFinite(n));
   if (nums.length === 0) return "—";
   if (agg === "sum") {
     const s = nums.reduce((a, b) => a + b, 0);

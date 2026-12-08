@@ -1,5 +1,6 @@
 import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionCtx } from "./context";
+import { groupValueForColumn } from "../collectionEngine";
 
 // Keyboard handling for a collection (`.base-wrap` keydown, and window
 // keydown while the collection is keyboard-active): search, menus, view
@@ -510,7 +511,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           props.onQuickPropChange(
             focused,
             board().groupKey,
-            destColName === "Uncategorized" ? "" : destColName,
+            groupValueForColumn(destColName),
           );
           focusItemId(focused.id);
         }

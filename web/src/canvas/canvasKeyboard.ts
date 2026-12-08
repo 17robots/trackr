@@ -421,7 +421,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     }
     // n / a / i -> inline quick-add in the focused collection; Shift+N -> its Create modal
     if (!e.altKey && (low === "n" || low === "a" || low === "i")) {
-      const colRoot = document.querySelector(`[data-block-id="${curBlk.id}"] .base-wrap`);
+      // Scoped to this canvas: with a split view the same block can be open in both panes.
+      const scope: ParentNode = canvasRoot() ?? document;
+      const colRoot = scope.querySelector(`[data-block-id="${curBlk.id}"] .base-wrap`);
       if (colRoot instanceof HTMLElement) {
         e.preventDefault();
         e.stopPropagation();

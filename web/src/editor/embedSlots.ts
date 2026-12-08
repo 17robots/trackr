@@ -281,7 +281,11 @@ export function createEmbedSlots(
   }
 
   /** Level 1: Select/highlight the embedded collection/container card itself (Enter to dive in, j/k to skip past). */
-  function selectEmbedSlot(blockId: number) {
+  /**
+   * Focus an embed slot. `edge` is the side the user arrives from: a slot taller than the
+   * window is scrolled so that edge is visible rather than whichever edge is nearest.
+   */
+  function selectEmbedSlot(blockId: number, edge: "start" | "end" = "start") {
     const cmView = getView();
     intentionalEmbedExit = false;
     if (cmView) cmView.contentDOM.blur();
@@ -289,7 +293,8 @@ export function createEmbedSlots(
     const focusMountedSlot = () => {
       if (!slotEl.isConnected) return false;
       activeEmbedFocusTarget = slotEl;
-      slotEl.scrollIntoView({ block: "nearest" });
+      const tall = slotEl.getBoundingClientRect().height > window.innerHeight;
+      slotEl.scrollIntoView({ block: tall ? edge : "nearest" });
       slotEl.focus({ preventScroll: true });
       return true;
     };
@@ -300,7 +305,7 @@ export function createEmbedSlots(
     const pos = findEmbedLinePos(blockId);
     if (cmView && pos !== null) {
       cmView.dispatch({
-        effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 48 }),
+        effects: EditorView.scrollIntoView(pos, { y: edge, yMargin: 48 }),
       });
       cmView.requestMeasure({
         read: () => null,
@@ -362,8 +367,8 @@ export function createEmbedSlots(
     }
   }
 
-  function enterEmbedSlot(blockId: number, _edge: "start" | "end") {
-    selectEmbedSlot(blockId);
+  function enterEmbedSlot(blockId: number, edge: "start" | "end") {
+    selectEmbedSlot(blockId, edge);
   }
 
   function focusAroundEmbed(blockId: number, side: "above" | "below") {

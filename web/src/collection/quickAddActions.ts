@@ -3,6 +3,7 @@ import { todayIso } from "../dates";
 import { pastedListItems } from "./collectionHelpers";
 import type { CollectionState } from "./collectionState";
 import type { FocusActions } from "./focusActions";
+import { UNASSIGNED_GROUP } from "../collectionEngine";
 
 // Quick add: new items get props inferred from the view (field defaults,
 // filters, the focused group or calendar day); the inline quick-add row
@@ -80,7 +81,7 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
             }
           }
         }
-        if (gVal && gVal !== "Unassigned" && gVal !== "(Empty)") {
+        if (gVal && gVal !== UNASSIGNED_GROUP && gVal !== "(Empty)") {
           out[grpKey] =
             grpFld?.widget === "number" && !Number.isNaN(Number(gVal)) ? Number(gVal) : gVal;
         }
@@ -219,7 +220,7 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
   async function quickCreateInBoardCol(colName: string, title: string) {
     if (!title || !props.onQuickCreate) return;
     const initProps: Record<string, PropValue> = {};
-    if (board().isEditableProp && colName !== "Unassigned") {
+    if (board().isEditableProp && colName !== UNASSIGNED_GROUP) {
       initProps[board().groupKey] = colName;
     }
     await props.onQuickCreate(title, initProps);

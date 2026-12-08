@@ -5,6 +5,7 @@ import {
   extractFootnoteDefs,
   highlightCodeLine,
   parseMarkdownBlocks,
+  followWikilink,
   parseWikilinkRef,
   tokenizeInline,
   type FootnoteDef,
@@ -107,6 +108,7 @@ function InlineRich(props: {
             <button
               type="button"
               class={exists() ? "md-wikilink" : "md-wikilink missing"}
+              data-target={target}
               title={
                 exists()
                   ? `Open "${target}" (Ctrl/⌘-click for new tab)`
@@ -114,12 +116,7 @@ function InlineRich(props: {
               }
               onClick={(e) => {
                 e.stopPropagation();
-                const ref = parseWikilinkRef(target);
-                if (!ref.page && ref.heading) {
-                  props.onJumpToHeading?.(ref.heading);
-                } else {
-                  props.onOpenWikilink?.(target, e.ctrlKey || e.metaKey);
-                }
+                followWikilink(target, e.ctrlKey || e.metaKey, props.onOpenWikilink, props.onJumpToHeading);
               }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
@@ -407,7 +404,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                       type="button"
                       class="md-transclusion-title"
                       onClick={(e) =>
-                        props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
+                        followWikilink(blk.target, e.ctrlKey || e.metaKey, props.onOpenWikilink, props.onJumpToHeading)
                       }
                     >
                       ¶ {resolved.resolvedTitle}
@@ -417,7 +414,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                       class="ghost-tool"
                       title={`Open "${blk.target}"`}
                       onClick={(e) =>
-                        props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
+                        followWikilink(blk.target, e.ctrlKey || e.metaKey, props.onOpenWikilink, props.onJumpToHeading)
                       }
                     >
                       ↗

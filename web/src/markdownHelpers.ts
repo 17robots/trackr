@@ -322,6 +322,21 @@ export function parseWikilinkRef(rawTarget: string): { page: string; heading: st
   };
 }
 
+/**
+ * Follow a wikilink click. A same-page ref (`[[#Heading]]`, `![[#Heading]]`) jumps to the
+ * heading; anything else opens the target page.
+ */
+export function followWikilink(
+  target: string,
+  inNewTab: boolean,
+  open: ((target: string, inNewTab?: boolean) => void) | undefined,
+  jump: ((heading: string) => void) | undefined,
+): void {
+  const ref = parseWikilinkRef(target);
+  if (!ref.page && ref.heading) jump?.(ref.heading);
+  else open?.(target, inNewTab);
+}
+
 export function extractDocumentHeadings(md: string): HeadingItem[] {
   const lines = md.split(/\r?\n/);
   const out: HeadingItem[] = [];

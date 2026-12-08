@@ -174,26 +174,34 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     return false;
   }
 
-  function toggleBlockCollapsed(b: ContainerBlock) {
+  /** The current copy of a block: callers may hold an object from before a later commit. */
+  function freshBlock(b: ContainerBlock): ContainerBlock {
+    return props.allBlocks.find((x) => x.id === b.id) ?? b;
+  }
+
+  function toggleBlockCollapsed(stale: ContainerBlock) {
+    const b = freshBlock(stale);
     const nextCfg = parseFlatDcf(b.config_dcf);
     nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
   }
 
-  function toggleCollectionPageMode(b: ContainerBlock, toPage: boolean) {
+  function toggleCollectionPageMode(stale: ContainerBlock, toPage: boolean) {
+    const b = freshBlock(stale);
     const cfg = parseFlatDcf(b.config_dcf);
     cfg.display = toPage ? "page" : "";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
-  function toggleContainerInlineMode(b: ContainerBlock, toInline: boolean) {
+  function toggleContainerInlineMode(stale: ContainerBlock, toInline: boolean) {
+    const b = freshBlock(stale);
     const cfg = parseFlatDcf(b.config_dcf);
     cfg.inline = toInline ? "true" : "";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
   function updateBlockViews(b: ContainerBlock, nextViews: SavedBaseView[], nextActiveId: string) {
-    const fresh = props.allBlocks.find((x) => x.id === b.id) ?? b;
+    const fresh = freshBlock(b);
     const cfg = parseFlatDcf(fresh.config_dcf);
     const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
     cfg.views_json = JSON.stringify(nextViews);

@@ -250,6 +250,14 @@ export function matchesFilters(
   return true;
 }
 
+/** Board / group-by label for items with no value in the grouped property. */
+export const UNASSIGNED_GROUP = "Unassigned";
+
+/** The property value a card gets when it lands in a board column: empty for the Unassigned column. */
+export function groupValueForColumn(colName: string): string {
+  return colName === UNASSIGNED_GROUP ? "" : colName;
+}
+
 export function boardGrouping(
   nodes: TrackrNode[],
   modelForm?: ModelForm,
@@ -272,7 +280,7 @@ export function boardGrouping(
       bucket = containerNameOf(n, allNodes);
     } else {
       const raw = n.props[groupKey];
-      bucket = raw !== undefined && String(raw) !== "" ? String(raw) : "Unassigned";
+      bucket = raw !== undefined && String(raw) !== "" ? String(raw) : UNASSIGNED_GROUP;
     }
     const list = buckets.get(bucket) ?? [];
     list.push(n);

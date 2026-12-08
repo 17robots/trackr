@@ -359,10 +359,6 @@ export function createEditorKeymap(
         run: (view) => moveLinesVertically(view, -1),
       },
       {
-        key: "Alt-ArrowDown",
-        run: (view) => moveLinesVertically(view, 1),
-      },
-      {
         key: "Mod-Shift-d",
         run: (view) => duplicateLinesDown(view),
       },

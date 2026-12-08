@@ -1,7 +1,10 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { EditorView } from "@codemirror/view";
 import { getNodeTitleMap, type TrackrNode } from "../api";
+import { parseWikilinkRef } from "../markdownHelpers";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
+
+const WIKILINK_SELECTOR = ".cm-md-wikilink, .md-wikilink";
 
 /** Wikilink hover card state: hovering a link for 220ms shows its page. */
 export function createWikilinkHover(props: { readonly allNodes?: TrackrNode[] }) {
@@ -25,19 +28,11 @@ export function createWikilinkHover(props: { readonly allNodes?: TrackrNode[] })
   }
 
   function handleWrapMouseOver(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest?.(
-      ".cm-wikilink, .md-wikilink",
-    ) as HTMLElement | null;
+    const el = (e.target as HTMLElement | null)?.closest?.(WIKILINK_SELECTOR) as HTMLElement | null;
     if (!el || !props.allNodes) return;
-    const rawTarget = (
-      el.dataset.target ||
-      el.textContent ||
-      ""
-    )
-      .replace(/^\[\[|\]\]$/g, "")
-      .split("|")[0]
-      .trim()
-      .toLowerCase();
+    // Every wikilink renderer stores the raw target ("Page", "Page#Heading") in
+    // data-target; the visible text may be an alias.
+    const rawTarget = parseWikilinkRef(el.dataset.target ?? "").page.toLowerCase();
     if (!rawTarget) return;
     const found = getNodeTitleMap(props.allNodes).get(rawTarget);
     if (!found) return;
@@ -53,7 +48,7 @@ export function createWikilinkHover(props: { readonly allNodes?: TrackrNode[] })
   }
 
   function handleWrapMouseOut(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest?.(".cm-wikilink, .md-wikilink");
+    const el = (e.target as HTMLElement | null)?.closest?.(WIKILINK_SELECTOR);
     if (!el) return;
     if (hoverShowTimer !== undefined) {
       window.clearTimeout(hoverShowTimer);

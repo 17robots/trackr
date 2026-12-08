@@ -53,7 +53,7 @@ export interface GridCanvasProps {
   onOpenCollectionNode?: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenBlockNewTab?: (block: ContainerBlock) => void;
-  onOpenDocTile?: (block: ContainerBlock, inNewTab?: boolean) => void;
+  onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
   onQuickNewDoc?: (sectionId?: number) => void;
   onQuickNewCanvas?: (sectionId?: number) => void;
   onOpenContainerSettings?: () => void;

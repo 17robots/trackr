@@ -17,6 +17,7 @@ import {
   isMarkdownTableSeparator,
   listIndentLevel,
   parseCalloutHeader,
+  followWikilink,
   parseWikilinkRef,
   trimAutoLinkTrailing,
   type CalloutTone,
@@ -59,14 +60,8 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
     return getNodeTitleSet(opts.getAllNodes()).has(ref.page.toLowerCase());
   };
 
-  const openLinkOrHeading = (target: string, inNewTab?: boolean) => {
-    const ref = parseWikilinkRef(target);
-    if (!ref.page && ref.heading) {
-      opts.onJumpToHeading(ref.heading);
-      return;
-    }
-    opts.onOpenWikilink(target, inNewTab);
-  };
+  const openLinkOrHeading = (target: string, inNewTab?: boolean) =>
+    followWikilink(target, inNewTab ?? false, opts.onOpenWikilink, opts.onJumpToHeading);
 
   function buildDecorations(view: EditorView): DecorationSet {
     const decos: Range<Decoration>[] = [];

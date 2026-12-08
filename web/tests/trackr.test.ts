@@ -19,7 +19,7 @@ import {
   type Model,
   type TrackrNode,
 } from "../src/api";
-import { compileFilterScript, evaluateFormula } from "../src/formulas";
+import { compileFilterScript, evaluateFormula, evaluateRollup } from "../src/formulas";
 import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
@@ -32,7 +32,15 @@ import {
   parseMarkdownWithFrontmatter,
 } from "../src/vaultTransfer";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRecurrence";
-import { boardGrouping, collectColumns, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
+import {
+  boardGrouping,
+  collectColumns,
+  groupValueForColumn,
+  matchesFilters,
+  parseHttpUrl,
+  UNASSIGNED_GROUP,
+} from "../src/collectionEngine";
+import { followWikilink } from "../src/markdownHelpers";
 import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
 import {
   changedBlocks,
@@ -1955,9 +1963,10 @@ describe("Collection view helpers (collection/collectionHelpers)", () => {
     expect(sum("unique")).toBe("2 unique");
     expect(sum("sum")).toBe("Sum 1801");
     expect(sum("max")).toBe("Max 1200");
-    const filled = rows.filter((n) => prop(n, "cost") !== "");
-    expect(summarizeColumn(filled, "cost", "avg", (n) => prop(n, "cost"))).toBe("Avg 600.3");
-    expect(summarizeColumn(filled, "cost", "min", (n) => prop(n, "cost"))).toBe("Min 300.5");
+    // The blank cost is skipped, not counted as 0.
+    expect(sum("avg")).toBe("Avg 600.3");
+    expect(sum("min")).toBe("Min 300.5");
+    expect(summarizeColumn(rows.slice(2, 3), "cost", "min", (n) => prop(n, "cost"))).toBe("—");
     expect(sum("checked", "done")).toBe("2/4 ✓");
     expect(sum("pct_checked", "done")).toBe("50% ✓");
     expect(summarizeColumn(rows.slice(1, 2), "cost", "sum", (n) => prop(n, "cost"))).toBe("Sum 300.50");
@@ -1991,5 +2000,47 @@ describe("Collection view helpers (collection/collectionHelpers)", () => {
     const focused = virtualRowWindow(rows, 800, 0, 900);
     expect(focused.items.some((n) => n.id === 900)).toBe(true);
     expect(focused.items[0].id).toBe(880);
+  });
+});
+
+describe("Rollups skip blank values (formulas)", () => {
+  test("avg and min ignore linked items whose property is empty", () => {
+    const parent = makeNode({ id: 1, title: "Project", props: {} });
+    const linked = [
+      makeNode({ id: 2, title: "a", props: { project: "1", hours: "4" } }),
+      makeNode({ id: 3, title: "b", props: { project: "1", hours: "" } }),
+      makeNode({ id: 4, title: "c", props: { project: "1", hours: "8" } }),
+    ];
+    const all = [parent, ...linked];
+    expect(evaluateRollup(parent, { relation: "project", agg: "avg", prop: "hours" }, all).numeric).toBe(6);
+    expect(evaluateRollup(parent, { relation: "project", agg: "min", prop: "hours" }, all).numeric).toBe(4);
+    expect(evaluateRollup(parent, { relation: "project", agg: "sum", prop: "hours" }, all).numeric).toBe(12);
+  });
+});
+
+describe("Board Unassigned column (collectionEngine)", () => {
+  test("moving a card into Unassigned clears the property instead of writing the label", () => {
+    expect(groupValueForColumn(UNASSIGNED_GROUP)).toBe("");
+    expect(groupValueForColumn("todo")).toBe("todo");
+  });
+});
+
+describe("Following wikilinks (markdownHelpers)", () => {
+  const follow = (target: string, inNewTab = false) => {
+    const calls: string[] = [];
+    followWikilink(
+      target,
+      inNewTab,
+      (t, newTab) => calls.push(`open:${t}:${newTab}`),
+      (h) => calls.push(`jump:${h}`),
+    );
+    return calls;
+  };
+  test("a same-page #Heading ref jumps to the heading", () => {
+    expect(follow("#Setup")).toEqual(["jump:Setup"]);
+  });
+  test("a page ref (with or without a heading) opens the page", () => {
+    expect(follow("Notes")).toEqual(["open:Notes:false"]);
+    expect(follow("Notes#Setup", true)).toEqual(["open:Notes#Setup:true"]);
   });
 });

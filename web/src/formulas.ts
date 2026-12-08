@@ -572,7 +572,7 @@ const DONE_VALUES = new Set([
   "true",
 ]);
 
-function evaluateRollup(
+export function evaluateRollup(
   node: TrackrNode,
   spec: RollupSpec,
   allNodes: TrackrNode[],
@@ -618,8 +618,12 @@ function evaluateRollup(
   }
 
   const propKey = (spec.prop || "").trim();
+  // Blank values are skipped rather than counted as 0.
   const nums = linked
-    .map((item) => Number(item.props[propKey]))
+    .map((item) => {
+      const raw = item.props[propKey];
+      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : Number(raw);
+    })
     .filter((x) => Number.isFinite(x));
 
   if (nums.length === 0) {

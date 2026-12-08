@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { checklistStatsOf } from "../NodePageView";
 import { createKeySelector } from "../reactive";
+import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 
 export interface BoardViewProps {
   colNames: string[];
@@ -81,9 +82,11 @@ export function BoardView(props: BoardViewProps) {
           const canDrop = () =>
             props.canQuickPropChange &&
             props.isEditableProp &&
-            (props.choices.length === 0 || props.choices.includes(colName));
+            (props.choices.length === 0 ||
+              props.choices.includes(colName) ||
+              colName === UNASSIGNED_GROUP);
           const colColor = () => notionColorForValue(colName, props.groupColors);
-          const canEditThisOpt = () => colName !== "Uncategorized" && canEditLocalSelectGroup();
+          const canEditThisOpt = () => colName !== UNASSIGNED_GROUP && canEditLocalSelectGroup();
 
           return (
             <div
@@ -106,8 +109,9 @@ export function BoardView(props: BoardViewProps) {
                 if (!id || !props.onQuickPropChange || !props.isEditableProp) return;
                 const moved = props.nodes.find((x) => x.id === id);
                 if (!moved) return;
-                if (String(moved.props[props.groupKey] ?? "") === colName) return;
-                props.onQuickPropChange(moved, props.groupKey, colName);
+                const nextValue = groupValueForColumn(colName);
+                if (String(moved.props[props.groupKey] ?? "") === nextValue) return;
+                props.onQuickPropChange(moved, props.groupKey, nextValue);
               }}
             >
               <div class="board-col-head">
