@@ -1,0 +1,426 @@
+// The generate_report automation step: renders one of the workspace's saved
+// reports (container blocks of kind "output") and stores the file as an
+// attachment.
+//
+//   { "kind": "generate_report", "reportId": 12,
+//     "params": { "start": "{{input.start}}" },  // "" = the param's default
+//     "saveTo": "item" | "page" | "download", "pageId": 34,
+//     "filename": "{{today}}-hours" }            // optional; "" = the report's own
+//
+// Reports and their formula language live in the web app (outputStudio.ts),
+// so the server runs that TypeScript through bun: it writes everything the
+// renderer needs (nodes, blocks, models and their forms, params) to a private
+// temp file, runs `bun web/scripts/render-report.ts <file>` from the server's
+// working directory (the repo root, where web/dist is served from too) and
+// reads {ok, filename, mime, content, itemCount} or {ok: false, error} from
+// its stdout.
+//
+// Locking: the workspace lock is held only to read the workspace and to store
+// the file. While bun renders (up to ReportTimeout), only the thread running
+// the automation waits: for a run from the app that is one of the HTTP
+// server's two event workers (its other connections wait too, as they do for
+// a slow webhook step), for event and schedule triggers the automation worker.
+// Every other request keeps being served.
+//
+// Bun is found through TRACKR_BUN (used as is: when it names no program the
+// step fails), then PATH, then $HOME/.local/share/mise/installs/bun/latest/bin/bun.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/process"
+use "std/sync"
+use "std/time"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+pub const ReportScript: str = "web/scripts/render-report.ts"
+pub const ReportTimeout: i64 = 60 * time.Second
+// Attachments are served up to 16 MiB; the JSON around the content can double it.
+pub const ReportFileLimit: usize = 16 * mem.MiB
+pub const ReportOutputLimit: usize = 40 * mem.MiB
+// {{steps.N.text}} carries at most this much of a Markdown, CSV or JSON report.
+pub const ReportTextLimit: usize = 64 * mem.KiB
+
+// Tests point this at a stand-in program; empty means look bun up.
+report_bun_path: str
+
+// The file a generate_report step stored, for {{steps.N.file_url}} and the run log.
+pub struct FileView {
+  valid: bool,
+  id: i64,
+  url: str,
+  filename: str,
+  mime: str,
+  size: i64,
+  text: str,
+}
+
+struct BunLookup {
+  path: str,
+  problem: str,
+}
+
+fn find_bun(arena: *mem.Arena) BunLookup {
+  if report_bun_path.len > 0 {
+    if fs.is_executable(report_bun_path) { return BunLookup{ path: report_bun_path } }
+    return BunLookup{ problem: strings.format(arena, "bun was not found at {}", report_bun_path) }
+  }
+  env := bytes.trim(process.environment_or(arena, "TRACKR_BUN", ""))
+  if env.len > 0 {
+    if fs.is_executable(env) { return BunLookup{ path: env } }
+    return BunLookup{ problem: strings.format(arena, "TRACKR_BUN is {}, which is not a program", env) }
+  }
+  found: str = process.find_executable(arena, "bun") catch ""
+  if found.len > 0 { return BunLookup{ path: found } }
+  home := process.environment_or(arena, "HOME", "")
+  if home.len > 0 {
+    mise := strings.format(arena, "{}/.local/share/mise/installs/bun/latest/bin/bun", home)
+    if fs.is_executable(mise) { return BunLookup{ path: mise } }
+  }
+  return BunLookup{ problem: "bun was not found (set TRACKR_BUN, or put bun on the server's PATH)" }
+}
+
+// The child gets a small environment: what bun needs to start and the
+// time zone, so {{today}} in a report matches the server's.
+fn child_environment(arena: *mem.Arena) [][]const u8 {
+  names: [6]str = ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL"]
+  out := array.make<[]const u8>(arena)
+  for name in names {
+    value := process.environment(arena, name) catch { continue }
+    array.push(&out, strings.format(arena, "{}={}", name, value))
+  }
+  array.push(&out, "NO_COLOR=1")
+  return out.items
+}
+
+fn temp_dir(arena: *mem.Arena) str {
+  dir := bytes.trim(process.environment_or(arena, "TMPDIR", ""))
+  for dir.len > 1 && dir[dir.len - 1] == '/' { dir = dir[..dir.len - 1] }
+  if dir.len == 0 { return "/tmp" }
+  return dir
+}
+
+// Writes data to a new private temp file and returns its path, or "".
+fn write_temp_input(arena: *mem.Arena, data: []const u8) str {
+  dir := temp_dir(arena)
+  now := time.realtime_now()
+  for attempt in 0..8 {
+    path := strings.format(arena, "{}/trackr-report-{}-{}-{}-{}.json", dir, process.process_id(), now.seconds, now.nanoseconds, attempt)
+    file := fs.create_private(path) catch { continue }
+    ok := true
+    fs.write(&file, data) catch { ok = false }
+    fs.close(&file)
+    if ok { return path }
+    _ = fs.remove(path) catch {}
+    return ""
+  }
+  return ""
+}
+
+// The renderer's input: the report to render, the param values, every node
+// and block of the workspace, and each model with its form.
+fn report_input_json(arena: *mem.Arena, eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) []const u8!io.IoErr {
+  nodes := try query_collection(arena, eng, CollectionQuery{
+    workspace_id: workspace_id,
+    scope: .Global,
+    limit: NoLimit,
+  })
+  all_models := list_workspace_node_models(arena, eng, workspace_id) catch []
+  all_props := list_workspace_props(arena, eng, workspace_id) catch []
+  blocks := try list_all_blocks(arena, eng, workspace_id)
+  models := list_models(arena, eng, workspace_id) catch []
+  forms := array.make<ModelForm>(arena)
+  form_ok := array.make<bool>(arena)
+  for m in models {
+    form := describe_model_form_scoped(arena, eng, workspace_id, m.scope_node_id, m.name) catch {
+      array.push(&forms, ModelForm{})
+      array.push(&form_ok, false)
+      continue
+    }
+    array.push(&forms, form)
+    array.push(&form_ok, true)
+  }
+
+  size: usize = 16 * JsonMemberSize + json_text_size(filename) + json.encode(arena, params).len * 2
+  for n in nodes { size += node_json_size(n) }
+  for m in all_models { size += json_text_size(m.name) }
+  for p in all_props { size += prop_json_size(p) }
+  for b in blocks { size += block_json_size(b) }
+  for m in models { size += model_json_size(m) + JsonMemberSize }
+  for f in forms.items { size += model_form_json_size(f) }
+
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.field(&w, "reportId", report_id)
+  json.key(&w, "params")
+  json.raw(&w, json.encode(arena, params))
+  json.field(&w, "filename", filename)
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for n in nodes { write_node_preloaded(&w, n, all_models, all_props) }
+  json.array_end(&w)
+  json.key(&w, "blocks")
+  json.array_begin(&w)
+  for b in blocks { write_block(&w, b) }
+  json.array_end(&w)
+  json.key(&w, "models")
+  json.array_begin(&w)
+  for m in models { write_model(&w, m) }
+  json.array_end(&w)
+  json.key(&w, "forms")
+  json.array_begin(&w)
+  for i in 0..models.len {
+    if !form_ok.items[i] { continue }
+    json.object_begin(&w)
+    json.field(&w, "modelId", models[i].id)
+    json.key(&w, "form")
+    write_model_form(&w, forms.items[i])
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch { fail .InvalidInput }
+}
+
+pub struct RenderedReport {
+  ok: bool,
+  error: str,
+  filename: str,
+  mime: str,
+  content: str,
+  item_count: i64,
+}
+
+fn render_failed(msg: str) RenderedReport {
+  return RenderedReport{ ok: false, error: msg }
+}
+
+// The last line of a program's error output, shortened, for the run log.
+fn last_error_line(text: str) str {
+  t := bytes.trim(text)
+  cut := t.len
+  for cut > 0 {
+    nl := t.len
+    i := cut
+    for i > 0 {
+      i -= 1
+      if t[i] == '\n' {
+        nl = i
+        break
+      }
+    }
+    line := bytes.trim(t[nl + 1..cut])
+    if nl == t.len { line = bytes.trim(t[..cut]) }
+    if line.len > 0 {
+      if line.len > 300 { return line[..300] }
+      return line
+    }
+    if nl == t.len { break }
+    cut = nl
+  }
+  return ""
+}
+
+// Runs the renderer on input (already JSON). Never fails: problems come back
+// as ok false with a message for the run log.
+pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport {
+  bun := find_bun(arena)
+  if bun.path.len == 0 { return render_failed(bun.problem) }
+  if !fs.exists(ReportScript) {
+    return render_failed(strings.format(arena, "the report renderer ({}) is missing: run the server from the Trackr folder", ReportScript))
+  }
+  path := write_temp_input(arena, input)
+  if path.len == 0 { return render_failed("could not write the report's input file") }
+  defer {
+    _ = fs.remove(path) catch {}
+  }
+  args: [3][]const u8 = [bun.path, ReportScript, path]
+  captured := process.capture(arena, bun.path, args[..], process.Options{
+    environment: child_environment(arena),
+  }, process.CaptureOptions{
+    timeout: ReportTimeout,
+    output_limit: ReportOutputLimit,
+    error_limit: 64 * mem.KiB,
+  }) catch {
+    return render_failed(strings.format(arena, "could not start bun ({})", bun.path))
+  }
+  if captured.timed_out { return render_failed("rendering took longer than 60 seconds and was stopped") }
+  if captured.limit_reached { return render_failed("the report is too large (over 16 MiB)") }
+  doc := json.parse(arena, captured.output) catch {
+    detail := last_error_line(captured.errors)
+    if detail.len == 0 { detail = strings.format(arena, "exit code {}", captured.exit.code) }
+    return render_failed(strings.format(arena, "the renderer failed: {}", detail))
+  }
+  if !(json.get<bool>(doc, "ok") catch false) {
+    msg := json.get<str>(doc, "error") catch "unknown error"
+    return render_failed(strings.format(arena, "the renderer failed: {}", msg))
+  }
+  content := json.get<str>(doc, "content") catch ""
+  if content.len > ReportFileLimit { return render_failed("the report is too large (over 16 MiB)") }
+  return RenderedReport{
+    ok: true,
+    filename: json.get<str>(doc, "filename") catch "report.txt",
+    mime: json.get<str>(doc, "mime") catch "text/plain",
+    content: content,
+    item_count: json.get<i64>(doc, "itemCount") catch 0,
+  }
+}
+
+// Text a later step may insert: Markdown, CSV and JSON, cut at a UTF-8
+// boundary when longer than ReportTextLimit.
+fn report_text(arena: *mem.Arena, mime: str, content: str) str {
+  textual := bytes.starts_with(mime, "text/markdown") || bytes.starts_with(mime, "text/csv") || bytes.starts_with(mime, "application/json")
+  if !textual { return "" }
+  if content.len <= ReportTextLimit { return strings.clone(arena, content) }
+  end := ReportTextLimit
+  for end > 0 && (content[end] & 0xC0) == 0x80 { end -= 1 }
+  return strings.clone(arena, content[..end])
+}
+
+fn step_generate_report(r: *Runner, step: *const json.Value) {
+  report_id := json.get<i64>(step, "reportId") catch 0
+  if report_id <= 0 {
+    log_step(r, "generate_report", false, "No report chosen")
+    return
+  }
+
+  // Param values and the filename: templates, but never secrets, since a
+  // report is a file that gets shared.
+  filename_tpl := json.get<str>(step, "filename") catch ""
+  if has_secret_ref(filename_tpl) {
+    log_step(r, "generate_report", false, "The filename can't use {{secret...}}: report files may be shared")
+    return
+  }
+  keys := array.make<str>(r.arena)
+  values := array.make<str>(r.arena)
+  size: usize = 64
+  params := json.object_get(step, "params")
+  if json.is_object(params) {
+    ch := params.first
+    for ch != nil {
+      key := bytes.trim(ch.key)
+      raw := json_value_text(r.arena, ch)
+      if has_secret_ref(raw) {
+        log_step(r, "generate_report", false, strings.format(r.arena, "The value for \"{}\" can't use {{{{secret...}}}}: report files may be shared", key))
+        return
+      }
+      if key.len > 0 && bytes.trim(raw).len > 0 {
+        value := render_template(r.arena, raw, &r.scope, false)
+        array.push(&keys, key)
+        array.push(&values, value)
+        size += json_text_size(key) + json_text_size(value)
+      }
+      ch = ch.next
+    }
+  }
+  pw := json.writer(mem.push_bytes(r.arena, size))
+  json.object_begin(&pw)
+  for i in 0..keys.items.len { json.field(&pw, keys.items[i], values.items[i]) }
+  json.object_end(&pw)
+  param_values := json.parse(r.arena, json.finish(&pw) catch "{}") catch &json.Nil
+  filename := bytes.trim(render_template(r.arena, filename_tpl, &r.scope, false))
+
+  save_to := json.get<str>(step, "saveTo") catch "download"
+  target: i64 = 0
+  if bytes.equal(save_to, "item") {
+    if !r.scope.item.valid {
+      log_step(r, "generate_report", false, "No item to attach the file to: this run was not started by an item")
+      return
+    }
+    target = r.scope.item.id
+  } else if bytes.equal(save_to, "page") {
+    target = json.get<i64>(step, "pageId") catch 0
+    if target <= 0 {
+      log_step(r, "generate_report", false, "No page chosen to attach the file to")
+      return
+    }
+  }
+
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+
+  sync.lock(r.lock)
+  report_name := ""
+  blk := get_block(scratch, r.eng, r.req.workspace_id, report_id) catch { break ContainerBlock{} }
+  target_title := ""
+  target_ok := true
+  if target > 0 {
+    page := get_node(scratch, r.eng, r.req.workspace_id, target) catch {
+      target_ok = false
+      break Node{}
+    }
+    target_title = strings.clone(r.arena, page.title)
+  }
+  input: []const u8 = ""
+  if blk.id > 0 && bytes.equal(blk.kind, "output") && target_ok {
+    report_name = strings.clone(r.arena, report_block_name(scratch, blk))
+    input = report_input_json(scratch, r.eng, r.req.workspace_id, report_id, param_values, filename) catch ""
+  }
+  sync.unlock(r.lock)
+  if blk.id <= 0 || !bytes.equal(blk.kind, "output") {
+    log_step(r, "generate_report", false, "The report no longer exists")
+    return
+  }
+  if !target_ok {
+    log_step(r, "generate_report", false, "The page to attach the file to no longer exists")
+    return
+  }
+  if input.len == 0 {
+    log_step(r, "generate_report", false, strings.format(r.arena, "Could not read the workspace to render \"{}\"", report_name))
+    return
+  }
+
+  out := run_report_renderer(scratch, input)
+  if !out.ok {
+    log_step(r, "generate_report", false, strings.format(r.arena, "Could not render \"{}\": {}", report_name, out.error))
+    return
+  }
+  if out.content.len == 0 {
+    log_step(r, "generate_report", false, strings.format(r.arena, "\"{}\" rendered an empty file", report_name))
+    return
+  }
+
+  node := orm.none<i64>()
+  if target > 0 { node = orm.some<i64>(target) }
+  sync.lock(r.lock)
+  att := save_blob(r.arena, r.eng, r.req.workspace_id, node, out.filename, out.mime, out.content) catch {
+    msg := strings.format(r.arena, "Could not store {}: {}", out.filename, last_error(r.eng))
+    sync.unlock(r.lock)
+    log_step(r, "generate_report", false, msg)
+    return
+  }
+  sync.unlock(r.lock)
+
+  file := FileView{
+    valid: true,
+    id: att.id,
+    url: strings.format(r.arena, "/api/v1/blobs/{}?att={}", att.hash, att.id),
+    filename: att.filename,
+    mime: att.mime_type,
+    size: att.size_bytes,
+    text: report_text(r.arena, out.mime, out.content),
+  }
+  r.step_files.items[r.step_index] = file
+  entries := "entries"
+  if out.item_count == 1 { entries = "entry" }
+  where := "kept for download"
+  if target > 0 { where = strings.format(r.arena, "attached to \"{}\"", target_title) }
+  log_file_step(r, "generate_report", strings.format(r.arena, "Made {} from \"{}\" ({} {}), {}", att.filename, report_name, out.item_count, entries, where), file)
+}
+
+// A report block's name: its output_json name, else its title.
+fn report_block_name(arena: *mem.Arena, blk: ContainerBlock) str {
+  cfg := dcf.parse_value(arena, blk.config_dcf) catch { return "report" }
+  raw := dcf.text(dcf.get(cfg, "output_json"))
+  doc := json.parse(arena, raw) catch &json.Nil
+  name := bytes.trim(json.get<str>(doc, "name") catch "")
+  if name.len > 0 { return name }
+  title := bytes.trim(dcf.text(dcf.get(cfg, "title")))
+  if title.len > 0 { return title }
+  return "report"
+}

@@ -7,7 +7,7 @@
 //     "version": 2, "name": "...", "description": "...", "enabled": true,
 //     "trigger": { "kind": "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule", ... },
 //     "inputs": [ { "id": "name", "label": "Name", "type": "text", "choices": [], "required": false, "default": "" } ],
-//     "steps":  [ { "kind": "create_item" | "update_item" | "send_webhook" | "import_url" | "notify", ... } ]
+//     "steps":  [ { "kind": "create_item" | "update_item" | "send_webhook" | "import_url" | "notify" | "generate_report", ... } ]
 //   }
 //
 // Trigger fields:
@@ -24,13 +24,15 @@
 //     both the hook URL and the app's run route.
 //
 // Steps: create_item may set containerStep (1-based) to create the item inside
-// the container an earlier create_item step made.
+// the container an earlier create_item step made. generate_report renders a
+// saved report into an attachment; see core/report_step.dyn.
 //
 // Templates: every text field may use {{...}}:
 //   input.NAME, item.title / item.id / item.body / item.PROP (the item that
 //   triggered the run), created.title / created.id / created.PROP (the last
 //   item a step created), steps.N.title / steps.N.id / steps.N.PROP (the item
-//   step N created, 1-based), change.key / change.from / change.to
+//   step N created, 1-based; for a generate_report step steps.N.file_url /
+//   steps.N.filename / steps.N.text / steps.N.file_id), change.key / change.from / change.to
 //   (prop_changed), today (YYYY-MM-DD, local), now (ISO time), automation
 //   (its name). secret.NAME is filled in only in the url and headers of
 //   send_webhook and import_url steps; anywhere else it is left empty and the
@@ -471,6 +473,8 @@ pub struct TemplateScope {
   secrets: []SecretRow,
   // Items created by each step (index = step number - 1); invalid when that step created none.
   steps: []ItemView,
+  // Files made by each generate_report step, indexed the same way.
+  files: []FileView,
   // Only the url and headers of send_webhook / import_url set this.
   allow_secrets: bool,
 }
@@ -483,6 +487,14 @@ fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
   for p in item.props {
     if bytes.equal(p.key, field) { return p.val_text }
   }
+  return ""
+}
+
+fn file_field(arena: *mem.Arena, file: *const FileView, field: str) str {
+  if bytes.equal(field, "file_url") { return file.url }
+  if bytes.equal(field, "filename") { return file.filename }
+  if bytes.equal(field, "text") { return file.text }
+  if bytes.equal(field, "file_id") { return strings.format(arena, "{}", file.id) }
   return ""
 }
 
@@ -501,8 +513,12 @@ fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str
     dot := bytes.find_byte(rest, '.') catch rest.len
     if dot >= rest.len { return "" }
     n := parse.value<usize>(rest[..dot]) catch 0
+    field := rest[dot + 1..]
+    if n > 0 && n <= scope.files.len && scope.files[n - 1].valid {
+      return file_field(arena, &scope.files[n - 1], field)
+    }
     if n == 0 || n > scope.steps.len { return "" }
-    return item_field(arena, &scope.steps[n - 1], rest[dot + 1..])
+    return item_field(arena, &scope.steps[n - 1], field)
   }
   if bytes.starts_with(expr, "secret.") && scope.allow_secrets {
     name := expr[7..]
@@ -732,6 +748,8 @@ struct StepLog {
   kind: str,
   ok: bool,
   message: str,
+  // Set when the step stored a file (generate_report): the run history links it.
+  file: FileView,
 }
 
 struct Runner {
@@ -747,6 +765,7 @@ struct Runner {
   // The step running now (0-based) and the item each step created.
   step_index: usize,
   step_items: array.Array<ItemView>,
+  step_files: array.Array<FileView>,
   // Set when a template outside a URL or header named a secret.
   secret_blocked: bool,
 }
@@ -759,6 +778,11 @@ fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
   }
   array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: msg })
   if !ok { r.failed = true }
+}
+
+fn log_file_step(r: *Runner, kind: str, message: str, file: FileView) {
+  log_step(r, kind, true, message)
+  r.logs.items[r.logs.items.len - 1].file = file
 }
 
 // Renders a template where secrets are not allowed.
@@ -1155,7 +1179,7 @@ fn two(arena: *mem.Arena, v: u8) str {
 
 fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
   size: usize = 64
-  for l in logs { size += l.message.len * 2 + 64 }
+  for l in logs { size += l.message.len * 2 + l.file.url.len * 2 + l.file.filename.len * 6 + l.file.mime.len * 2 + 256 }
   w := json.writer(mem.push_bytes(arena, size))
   json.array_begin(&w)
   for l in logs {
@@ -1163,6 +1187,16 @@ fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
     json.field(&w, "kind", l.kind)
     json.field(&w, "ok", l.ok)
     json.field(&w, "message", l.message)
+    if l.file.valid {
+      json.key(&w, "file")
+      json.object_begin(&w)
+      json.field(&w, "id", l.file.id)
+      json.field(&w, "url", l.file.url)
+      json.field(&w, "filename", l.file.filename)
+      json.field(&w, "mime", l.file.mime)
+      json.field(&w, "size", l.file.size)
+      json.object_end(&w)
+    }
     json.object_end(&w)
   }
   json.array_end(&w)
@@ -1200,12 +1234,17 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
     logs: array.make<StepLog>(arena),
     notices: array.make<str>(arena),
     step_items: array.make<ItemView>(arena),
+    step_files: array.make<FileView>(arena),
   }
 
   steps := req.def.steps
   if json.is_array(steps) {
-    for _ in 0..json.count(steps) { array.push(&r.step_items, ItemView{}) }
+    for _ in 0..json.count(steps) {
+      array.push(&r.step_items, ItemView{})
+      array.push(&r.step_files, FileView{})
+    }
     r.scope.steps = r.step_items.items
+    r.scope.files = r.step_files.items
     for i in 0..json.count(steps) {
       if r.failed { break }
       r.step_index = i
@@ -1216,6 +1255,7 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
       else if bytes.equal(kind, "send_webhook") { step_send_webhook(&r, step) }
       else if bytes.equal(kind, "import_url") { step_import_url(&r, step) }
       else if bytes.equal(kind, "notify") { step_notify(&r, step) }
+      else if bytes.equal(kind, "generate_report") { step_generate_report(&r, step) }
       else { log_step(&r, kind, false, strings.format(arena, "Unknown step \"{}\"", kind)) }
     }
   }

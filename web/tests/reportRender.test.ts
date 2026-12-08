@@ -1,0 +1,167 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { ContainerBlock, FormField, Model, TrackrNode } from "../src/api";
+import { reportStepIssues, reportParamRows, type AutomationStep } from "../src/automations/model";
+import type { OutputDocSpec } from "../src/outputStudio";
+import { encodeOutputConfig, type ContainerOutputKind } from "../src/reports";
+import { renderReportInput, reportFilename, type ReportRenderInput } from "../src/reportRender";
+
+// The generate_report automation step: the server runs scripts/render-report.ts
+// through bun on a JSON input file; these cover that renderer and the step's
+// param mapping in the editor model.
+
+const node = (p: Partial<TrackrNode> & { id: number; title: string }): TrackrNode => ({
+  workspace_id: 1,
+  parent_id: 1,
+  kind: "item",
+  body_md: "",
+  view_mode: "grid",
+  updated_at: "2026-12-08T00:00:00Z",
+  models: [],
+  props: {},
+  ...p,
+});
+
+const formField = (name: string, doc: string): FormField => ({
+  name,
+  widget: "text",
+  dcf_type: "string",
+  format: "",
+  doc,
+  required: false,
+  default: "",
+  min: "",
+  max: "",
+  choices: [],
+});
+
+export const hoursSpec: OutputDocSpec = {
+  version: 2,
+  params: [{ id: "p1", key: "start", label: "Start", type: "date", defaultValue: "2026-01-01" }],
+  sources: [{ id: "s1", name: "work", collectionTag: "work", dateField: "day", startDateParam: "start" }],
+  style: { pageSize: "letter", orientation: "portrait", margins: "normal", theme: "clean", fontFamily: "sans", fontSize: 11, accentColor: "#000", currencySymbol: "$", showPageNumbers: false },
+  blocks: [
+    { id: "b1", kind: "text", markdown: "Hours since {{start}}" },
+    {
+      id: "b2",
+      kind: "table",
+      sourceId: "s1",
+      columns: [
+        { id: "c1", label: "Task", mode: "field", field: "title", format: "text", align: "left", summary: "none" },
+        { id: "c2", label: "Cost", mode: "field", field: "Cost", format: "number", align: "right", summary: "sum" },
+      ],
+    },
+  ],
+};
+
+function input(kind: ContainerOutputKind, over: Partial<ReportRenderInput> = {}): ReportRenderInput {
+  const report: ContainerBlock = {
+    id: 50,
+    workspace_id: 1,
+    container_id: 1,
+    kind: "output",
+    config_dcf: encodeOutputConfig({ name: "Hours", kind, docSpec: hoursSpec }),
+    x: 0,
+    y: 0,
+    w: 1,
+    h: 1,
+  };
+  const task: Model = { id: 7, workspace_id: 1, scope_node_id: null, name: "Task", schema_dcf: "", version: 1, updated_at: "" };
+  return {
+    reportId: 50,
+    params: {},
+    nodes: [
+      node({ id: 1, title: "Hub", kind: "container", parent_id: null }),
+      node({ id: 11, title: "Design", models: ["Task"], props: { _collection: "work", day: "2026-01-02", Hours: 4, Rate: 100 } }),
+      node({ id: 12, title: "Build", models: ["Task"], props: { _collection: "work", day: "2026-02-10", Hours: 2, Rate: 50 } }),
+      node({ id: 13, title: "Old", models: ["Task"], props: { _collection: "work", day: "2025-12-01", Hours: 9, Rate: 10 } }),
+      node({ id: 14, title: "Binned", models: ["Task"], props: { _collection: "work", day: "2026-03-01", Hours: 1, Rate: 1, _trashed: true } }),
+    ],
+    blocks: [report],
+    models: [task],
+    forms: [{ modelId: 7, form: { model: "Task", version: 1, fields: [formField("Cost", "@formula(Hours * Rate)")] } }],
+    ...over,
+  };
+}
+
+describe("[R] report rendering for automations", () => {
+  test("defaults, params, formula fields and trashed items render as in the app", () => {
+    const def = renderReportInput(input("markdown"));
+    expect(def.ok).toBe(true);
+    if (!def.ok) return;
+    expect(def.filename).toBe("hours.md");
+    expect(def.mime).toContain("text/markdown");
+    expect(def.content).toContain("Hours since 2026-01-01");
+    expect(def.content).toContain("Design");
+    expect(def.content).toContain("Build");
+    expect(def.content).not.toContain("Old");
+    expect(def.content).not.toContain("Binned");
+    expect(def.content).toContain("400");
+    expect(def.itemCount).toBe(2);
+
+    const later = renderReportInput(input("markdown", { params: { start: "2026-02-01" } }));
+    expect(later.ok && later.content.includes("Hours since 2026-02-01") && !later.content.includes("Design")).toBe(true);
+    expect(later.ok && later.itemCount).toBe(1);
+
+    // An empty value keeps the default.
+    const blank = renderReportInput(input("markdown", { params: { start: "  " } }));
+    expect(blank.ok && blank.content.includes("Hours since 2026-01-01")).toBe(true);
+  });
+
+  test("formats and filenames follow the report's kind; pdf reports become print-ready HTML", () => {
+    const csv = renderReportInput(input("csv", { filename: "hours-{{x}}" }));
+    expect(csv.ok && csv.filename).toBe("hours-{{x}}.csv");
+    expect(csv.ok && csv.content.split("\n")[0]).toBe("Task,Cost");
+    const pdf = renderReportInput(input("pdf"));
+    expect(pdf.ok && pdf.mime.startsWith("text/html") && pdf.filename === "hours.html").toBe(true);
+    expect(reportFilename("Q1 / Hours.csv", { filename: "hours.csv", ext: "csv" })).toBe("Q1 - Hours.csv");
+    expect(reportFilename("", { filename: "hours.csv", ext: "csv" })).toBe("hours.csv");
+  });
+
+  test("a deleted report or container is a clear error", () => {
+    expect(renderReportInput(input("markdown", { reportId: 99 }))).toEqual({ ok: false, error: "the report no longer exists" });
+    const orphan = input("markdown");
+    orphan.nodes = orphan.nodes.filter((n) => n.id !== 1);
+    expect(renderReportInput(orphan)).toEqual({ ok: false, error: "the report's container no longer exists" });
+  });
+
+  test("scripts/render-report.ts prints one JSON result and runs without a DOM", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trackr-render-"));
+    try {
+      const file = join(dir, "input.json");
+      writeFileSync(file, JSON.stringify(input("markdown", { params: { start: "2026-02-01" } })));
+      const script = resolve(import.meta.dir, "..", "scripts", "render-report.ts");
+      const ok = spawnSync(process.execPath, [script, file], { encoding: "utf8" });
+      expect(ok.status).toBe(0);
+      const out = JSON.parse(ok.stdout);
+      expect(out.ok).toBe(true);
+      expect(out.content).toContain("Hours since 2026-02-01");
+      const bad = spawnSync(process.execPath, [script, join(dir, "missing.json")], { encoding: "utf8" });
+      expect(bad.status).toBe(1);
+      expect(JSON.parse(bad.stdout).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the step editor maps report params and flags removed params, missing reports and secrets", () => {
+    const params = hoursSpec.params;
+    const step: AutomationStep = { kind: "generate_report", reportId: 50, params: { start: "{{input.start}}", gone: "x" }, saveTo: "download" };
+    expect(reportParamRows(params, step.params)).toEqual([
+      { key: "start", label: "Start", type: "date", defaultValue: "2026-01-01", template: "{{input.start}}", removed: false },
+      { key: "gone", label: "gone", type: "text", defaultValue: "", template: "x", removed: true },
+    ]);
+    const reports = [{ id: 50, name: "Hours", params }];
+    const none = { errors: [], warnings: [] };
+    expect(reportStepIssues(step, reports, false)).toEqual({ errors: [], warnings: ["the report has no param “gone” any more"] });
+    expect(reportStepIssues({ ...step, reportId: 51 }, reports, false)).toEqual({ errors: [], warnings: ["the report it renders was deleted"] });
+    expect(reportStepIssues({ kind: "generate_report", saveTo: "download" }, reports, false)).toEqual({ errors: ["choose a report"], warnings: [] });
+    expect(reportStepIssues({ ...step, params: { start: "{{secret.key}}" } }, reports, false).errors).toEqual(["report values can't use secrets (the file may be shared)"]);
+    expect(reportStepIssues({ ...step, params: {}, saveTo: "item" }, reports, false).errors).toEqual(["no item starts this run; attach the file to a page or keep it for download"]);
+    expect(reportStepIssues({ ...step, params: {}, saveTo: "item" }, reports, true)).toEqual(none);
+    expect(reportStepIssues({ ...step, params: {}, saveTo: "page" }, reports, true).errors).toEqual(["choose the page to attach the file to"]);
+  });
+});

@@ -91,44 +91,23 @@ pub fn encode_workspaces(arena: *mem.Arena, workspaces: []const core.Workspace) 
   return finish_or_fail(&w)
 }
 
-fn model_size(m: core.Model) usize {
-  return 8 * MemberSize + jsize(m.name) + jsize(m.schema_dcf) + jsize(m.updated_at)
-}
-
-fn write_model(w: *json.Writer, m: core.Model) {
-  json.object_begin(w)
-  json.field(w, "id", m.id)
-  json.field(w, "workspace_id", m.workspace_id)
-  if m.scope_node_id.valid {
-    json.field(w, "scope_node_id", m.scope_node_id.value)
-  } else {
-    json.key(w, "scope_node_id")
-    json.null(w)
-  }
-  json.field(w, "name", m.name)
-  json.field(w, "schema_dcf", m.schema_dcf)
-  json.field(w, "version", m.version)
-  json.field(w, "updated_at", m.updated_at)
-  json.object_end(w)
-}
-
 pub fn encode_model(arena: *mem.Arena, m: core.Model) []const u8 {
-  w := json.writer(mem.push_bytes(arena, model_size(m)))
-  write_model(&w, m)
+  w := json.writer(mem.push_bytes(arena, core.model_json_size(m)))
+  core.write_model(&w, m)
   return finish_or_fail(&w)
 }
 
 pub fn encode_models(arena: *mem.Arena, models: []const core.Model) []const u8 {
   size: usize = 2 * MemberSize
   for m in models {
-    size += model_size(m)
+    size += core.model_json_size(m)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
   json.key(&w, "models")
   json.array_begin(&w)
   for m in models {
-    write_model(&w, m)
+    core.write_model(&w, m)
   }
   json.array_end(&w)
   json.object_end(&w)
@@ -136,153 +115,24 @@ pub fn encode_models(arena: *mem.Arena, models: []const core.Model) []const u8 {
 }
 
 pub fn encode_model_form(arena: *mem.Arena, form: core.ModelForm) []const u8 {
-  size: usize = 4 * MemberSize + jsize(form.model_name)
-  for f in form.fields {
-    size += 12 * MemberSize + jsize(f.name) + jsize(f.widget) + jsize(f.relation_model) + jsize(f.dcf_type)
-    size += jsize(f.format) + jsize(f.doc) + jsize(f.default_text) + jsize(f.min_text) + jsize(f.max_text)
-    for c in f.choices {
-      size += jsize(c)
-    }
-  }
-  w := json.writer(mem.push_bytes(arena, size))
-  json.object_begin(&w)
-  json.field(&w, "model", form.model_name)
-  json.field(&w, "version", form.version)
-  json.key(&w, "fields")
-  json.array_begin(&w)
-  for f in form.fields {
-    json.object_begin(&w)
-    json.field(&w, "name", f.name)
-    json.field(&w, "widget", f.widget)
-    json.field(&w, "relation_model", f.relation_model)
-    json.field(&w, "dcf_type", f.dcf_type)
-    json.field(&w, "format", f.format)
-    json.field(&w, "doc", f.doc)
-    json.field(&w, "required", f.required)
-    json.field(&w, "default", f.default_text)
-    json.field(&w, "min", f.min_text)
-    json.field(&w, "max", f.max_text)
-    json.key(&w, "choices")
-    json.array_begin(&w)
-    for c in f.choices {
-      json.text(&w, c)
-    }
-    json.array_end(&w)
-    json.object_end(&w)
-  }
-  json.array_end(&w)
-  json.object_end(&w)
+  w := json.writer(mem.push_bytes(arena, core.model_form_json_size(form)))
+  core.write_model_form(&w, form)
   return finish_or_fail(&w)
-}
-
-fn lower_bound_models(rows: []const core.NodeModelRow, node_id: i64) usize {
-  lo: usize = 0
-  hi: usize = rows.len
-  for lo < hi {
-    mid := lo + (hi - lo) / 2
-    if rows[mid].node_id < node_id {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  return lo
-}
-
-fn lower_bound_props(rows: []const core.NodeProp, node_id: i64) usize {
-  lo: usize = 0
-  hi: usize = rows.len
-  for lo < hi {
-    mid := lo + (hi - lo) / 2
-    if rows[mid].node_id < node_id {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  return lo
-}
-
-fn write_prop_entry(w: *json.Writer, p: core.NodeProp) {
-  json.key(w, p.key)
-  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
-    json.boolean(w, p.val_bool.value != 0)
-  } else if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid {
-    json.float(w, p.val_num.value)
-  } else {
-    json.text(w, p.val_text)
-  }
-}
-
-fn node_size(n: core.Node) usize {
-  return 12 * MemberSize + jsize(n.kind) + jsize(n.title) + jsize(n.body_md) + jsize(n.view_mode) + jsize(n.updated_at)
-}
-
-fn prop_size(p: core.NodeProp) usize {
-  return MemberSize + jsize(p.key) + jsize(p.val_text)
-}
-
-fn write_node_head(w: *json.Writer, n: core.Node) {
-  json.field(w, "id", n.id)
-  json.field(w, "workspace_id", n.workspace_id)
-  json.key(w, "parent_id")
-  if n.parent_id.valid {
-    json.integer(w, n.parent_id.value)
-  } else {
-    json.null(w)
-  }
-  json.field(w, "kind", n.kind)
-  json.field(w, "title", n.title)
-  json.field(w, "body_md", n.body_md)
-  json.field(w, "view_mode", n.view_mode)
-  json.field(w, "updated_at", n.updated_at)
-}
-
-fn write_node_preloaded(
-  w: *json.Writer,
-  n: core.Node,
-  all_models: []const core.NodeModelRow,
-  all_props: []const core.NodeProp,
-) {
-  json.object_begin(w)
-  write_node_head(w, n)
-
-  // Attached models (binary search into bulk workspace slice)
-  json.key(w, "models")
-  json.array_begin(w)
-  mi := lower_bound_models(all_models, n.id)
-  for mi < all_models.len && all_models[mi].node_id == n.id {
-    json.text(w, all_models[mi].name)
-    mi += 1
-  }
-  json.array_end(w)
-
-  // Properties (binary search into bulk workspace slice)
-  json.key(w, "props")
-  json.object_begin(w)
-  pi := lower_bound_props(all_props, n.id)
-  for pi < all_props.len && all_props[pi].node_id == n.id {
-    write_prop_entry(w, all_props[pi])
-    pi += 1
-  }
-  json.object_end(w)
-
-  json.object_end(w)
 }
 
 pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []const u8 {
   mnames := core.list_node_models(arena, eng, n.id) catch []
   props := core.list_props(arena, eng, n.id) catch []
-  size := node_size(n)
+  size := core.node_json_size(n)
   for name in mnames {
     size += jsize(name)
   }
   for p in props {
-    size += prop_size(p)
+    size += core.prop_json_size(p)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
-  write_node_head(&w, n)
+  core.write_node_head(&w, n)
   json.key(&w, "models")
   json.array_begin(&w)
   for name in mnames {
@@ -292,7 +142,7 @@ pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []c
   json.key(&w, "props")
   json.object_begin(&w)
   for p in props {
-    write_prop_entry(&w, p)
+    core.write_prop_entry(&w, p)
   }
   json.object_end(&w)
   json.object_end(&w)
@@ -309,61 +159,43 @@ pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const c
 
   size: usize = 2 * MemberSize
   for n in nodes {
-    size += node_size(n)
+    size += core.node_json_size(n)
   }
   for m in all_models {
     size += jsize(m.name)
   }
   for p in all_props {
-    size += prop_size(p)
+    size += core.prop_json_size(p)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
   json.key(&w, "nodes")
   json.array_begin(&w)
   for n in nodes {
-    write_node_preloaded(&w, n, all_models, all_props)
+    core.write_node_preloaded(&w, n, all_models, all_props)
   }
   json.array_end(&w)
   json.object_end(&w)
   return finish_or_fail(&w)
 }
 
-fn block_size(b: core.ContainerBlock) usize {
-  return 10 * MemberSize + jsize(b.kind) + jsize(b.config_dcf)
-}
-
-fn write_block(w: *json.Writer, b: core.ContainerBlock) {
-  json.object_begin(w)
-  json.field(w, "id", b.id)
-  json.field(w, "workspace_id", b.workspace_id)
-  json.field(w, "container_id", b.container_id)
-  json.field(w, "kind", b.kind)
-  json.field(w, "config_dcf", b.config_dcf)
-  json.field(w, "x", b.x)
-  json.field(w, "y", b.y)
-  json.field(w, "w", b.w)
-  json.field(w, "h", b.h)
-  json.object_end(w)
-}
-
 pub fn encode_block(arena: *mem.Arena, b: core.ContainerBlock) []const u8 {
-  w := json.writer(mem.push_bytes(arena, block_size(b)))
-  write_block(&w, b)
+  w := json.writer(mem.push_bytes(arena, core.block_json_size(b)))
+  core.write_block(&w, b)
   return finish_or_fail(&w)
 }
 
 pub fn encode_blocks(arena: *mem.Arena, blocks: []const core.ContainerBlock) []const u8 {
   size: usize = 2 * MemberSize
   for b in blocks {
-    size += block_size(b)
+    size += core.block_json_size(b)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
   json.key(&w, "blocks")
   json.array_begin(&w)
   for b in blocks {
-    write_block(&w, b)
+    core.write_block(&w, b)
   }
   json.array_end(&w)
   json.object_end(&w)

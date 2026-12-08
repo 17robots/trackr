@@ -4,6 +4,7 @@
 // webhook Outputs and Integrations) into version-2 automations.
 
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock } from "../api";
+import type { OutputParamDef } from "../outputStudio";
 
 export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
@@ -42,7 +43,10 @@ export interface AutomationInput {
   default?: string;
 }
 
-export type StepKind = "create_item" | "update_item" | "send_webhook" | "import_url" | "notify";
+export type StepKind = "create_item" | "update_item" | "send_webhook" | "import_url" | "notify" | "generate_report";
+
+/** Where a generate_report step keeps the file: on the item that started the run, on a page, or attached to nothing. */
+export type ReportSaveTo = "item" | "page" | "download";
 
 export interface StepHeader {
   name: string;
@@ -77,6 +81,13 @@ export interface AutomationStep {
   titleField?: string;
   keyField?: string;
   limit?: number;
+  // generate_report: the report block, its param values ({{...}} templates;
+  // empty = the param's default), where the file goes and its name.
+  reportId?: number;
+  params?: Record<string, string>;
+  saveTo?: ReportSaveTo;
+  pageId?: number;
+  filename?: string;
 }
 
 export interface Automation {
@@ -113,12 +124,13 @@ export const STEP_META: Record<StepKind, { label: string; icon: string; hint: st
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
   import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates items." },
   notify: { label: "Show a notification", icon: "◉", hint: "Shows a message in Trackr and in the run history." },
+  generate_report: { label: "Generate a report", icon: "▤", hint: "Renders a saved report and keeps the file on an item, a page or for download." },
 };
 
 export const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 
 /** The {{...}} values available to a step, for the editor's help line. */
-export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, hasCreated: boolean): string[] {
+export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, hasCreated: boolean, hasReport = false): string[] {
   const vars: string[] = [];
   for (const inp of a.inputs) if (inp.id) vars.push(`input.${inp.id}`);
   if (a.trigger.kind === "webhook") vars.push("input.<any JSON field>");
@@ -127,6 +139,7 @@ export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, has
   }
   if (a.trigger.kind === "prop_changed") vars.push("change.from", "change.to");
   if (hasCreated) vars.push("created.title", "created.id", "steps.<n>.title");
+  if (hasReport) vars.push("steps.<n>.file_url", "steps.<n>.filename", "steps.<n>.text");
   vars.push("today", "now", "automation", "secret.<name>");
   return vars;
 }
@@ -214,6 +227,8 @@ export function blankStep(kind: StepKind): AutomationStep {
       };
     case "notify":
       return { kind, message: "" };
+    case "generate_report":
+      return { kind, params: {}, saveTo: "download" };
   }
 }
 
@@ -242,6 +257,60 @@ export function webhookPreset(preset: "slack" | "discord" | "generic"): Partial<
     };
   }
   return { preset, url: `{{secret.${preset}_url}}`, headers: [], message: "" };
+}
+
+/* --- Report steps --- */
+
+/** A report a generate_report step can render, as the editor lists it. */
+export interface ReportChoice {
+  id: number;
+  name: string;
+  params: OutputParamDef[];
+}
+
+/** One row of the report step's param table: the report's params, then values for params it no longer has. */
+export interface ReportParamRow {
+  key: string;
+  label: string;
+  type: string;
+  defaultValue: string;
+  template: string;
+  removed: boolean;
+}
+
+export function reportParamRows(params: OutputParamDef[], values: Record<string, string> = {}): ReportParamRow[] {
+  const rows: ReportParamRow[] = params.map((p) => ({
+    key: p.key,
+    label: p.label || p.key,
+    type: p.type,
+    defaultValue: p.defaultValue ?? "",
+    template: values[p.key] ?? "",
+    removed: false,
+  }));
+  const known = new Set(params.map((p) => p.key));
+  for (const [key, template] of Object.entries(values)) {
+    if (!known.has(key)) rows.push({ key, label: key, type: "text", defaultValue: "", template, removed: true });
+  }
+  return rows;
+}
+
+/**
+ * What is wrong with a generate_report step. Errors stop the save; warnings
+ * (the report or one of its params was removed since) are shown in the editor.
+ */
+export function reportStepIssues(step: AutomationStep, reports: ReportChoice[], itemTrigger: boolean): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (!step.reportId) errors.push("choose a report");
+  else {
+    const report = reports.find((r) => r.id === step.reportId);
+    if (!report) warnings.push("the report it renders was deleted");
+    else for (const row of reportParamRows(report.params, step.params)) if (row.removed) warnings.push(`the report has no param “${row.key}” any more`);
+  }
+  if (secretRefs(JSON.stringify([step.params ?? {}, step.filename ?? ""])).length > 0) errors.push("report values can't use secrets (the file may be shared)");
+  if (step.saveTo === "item" && !itemTrigger) errors.push("no item starts this run; attach the file to a page or keep it for download");
+  if (step.saveTo === "page" && !step.pageId) errors.push("choose the page to attach the file to");
+  return { errors, warnings };
 }
 
 /* --- Human-readable summaries --- */

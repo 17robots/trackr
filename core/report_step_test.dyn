@@ -1,0 +1,228 @@
+// Tests for the generate_report automation step. A stand-in "bun" (a shell
+// script) keeps most of them independent of bun; the last one runs the real
+// renderer when bun is installed.
+
+use "core/bytes"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/process"
+use "std/sync"
+use "std/testing"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+struct ReportBlockCfg {
+  title: str,
+  output_json: str,
+}
+
+const fake_output: str = "{\"ok\":true,\"filename\":\"hours.md\",\"mime\":\"text/markdown;charset=utf-8\",\"ext\":\"md\",\"content\":\"# Hours\\n\\n| Task |\\n\",\"itemCount\":2}"
+
+// A stand-in bun that keeps a copy of its input file and prints fake_output.
+fn write_fake_bun(arena: *mem.Arena, dir: str) str {
+  path := strings.format(arena, "{}/bun", dir)
+  script := strings.format(arena, "#!/bin/sh\ncp \"$2\" \"{}/input.json\"\nprintf '%s\\n' '{}'\n", dir, fake_output)
+  _ = fs.remove(path) catch {}
+  file := fs.create_private_executable(path) catch {
+    testing.expect(false, "could not create the fake bun")
+    return ""
+  }
+  fs.write(&file, script) catch { testing.expect(false, "could not write the fake bun") }
+  fs.close(&file)
+  return path
+}
+
+fn fresh_dir(arena: *mem.Arena, name: str) str {
+  dir := strings.format(arena, "/tmp/trackr_report_test_{}_{}", name, process.process_id())
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  fs.make_directory_all(dir) catch { testing.expect(false, "could not make the test dir") }
+  return dir
+}
+
+fn add_report(arena: *mem.Arena, eng: *Engine, ws: i64, container: i64, output_json: str) ContainerBlock {
+  cfg := dcf.encode(arena, ReportBlockCfg{ title: "Hours", output_json: output_json }) catch ""
+  return upsert_block(arena, eng, UpsertBlock{
+    workspace_id: ws,
+    container_id: container,
+    kind: "output",
+    config_dcf: cfg,
+  }, "test") catch {
+    testing.expect(false, "upsert report block failed")
+    break ContainerBlock{}
+  }
+}
+
+struct ReportFixture {
+  eng: *Engine,
+  ws: i64,
+  hub: i64,
+  page: i64,
+  report: i64,
+}
+
+fn report_fixture(arena: *mem.Arena, output_json: str) ReportFixture!io.IoErr {
+  eng := try open_memory(arena)
+  ws := try ensure_workspace(arena, eng, "rep", "Reports")
+  hub := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" })
+  page := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Doc, title: "Timesheets", actor: "test" })
+  blk := add_report(arena, eng, ws.id, hub.id, output_json)
+  return ReportFixture{ eng: eng, ws: ws.id, hub: hub.id, page: page.id, report: blk.id }
+}
+
+fn run_steps(arena: *mem.Arena, fx: *const ReportFixture, lock: *sync.Mutex, steps_json: str, inputs_json: str, item_id: i64) AutomationRun {
+  text := strings.format(arena, "{{\"version\": 2, \"name\": \"Report run\", \"enabled\": true, \"trigger\": {{\"kind\": \"manual\"}}, \"steps\": {}}}", steps_json)
+  blk := add_automation(arena, fx.eng, fx.ws, fx.hub, text)
+  def := parse_automation(arena, blk) catch {
+    testing.expect(false, "parse_automation failed")
+    return AutomationRun{}
+  }
+  inputs := json.parse(arena, inputs_json) catch &json.Nil
+  return run_automation(arena, fx.eng, lock, RunRequest{
+    workspace_id: fx.ws,
+    def: def,
+    trigger_kind: "manual",
+    item_id: item_id,
+    inputs: inputs,
+  })
+}
+
+fn test_report_step_fills_params_and_stores_the_file() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := fresh_dir(arena, "params")
+  report_bun_path = write_fake_bun(arena, dir)
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"markdown\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  lock := sync.mutex()
+
+  steps := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\", \"end\": \"\", \"who\": \"{{{{automation}}}}\"}}, \"saveTo\": \"page\", \"pageId\": {}, \"filename\": \"hours-{{{{input.start}}}}\"}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.filename}}}}|{{{{steps.1.text}}}}|{{{{steps.1.file_url}}}}\"}}]", fx.report, fx.page)
+  run := run_steps(arena, &fx, &lock, steps, "{\"start\": \"2026-01-05\"}", 0)
+  testing.expect(bytes.equal(run.status, "ok"), strings.format(arena, "report run ok: {}", run.steps_json))
+
+  // What the renderer was given: filled params (empty ones left to the report), the filename, the workspace.
+  sent: str = fs.read_all(arena, strings.format(arena, "{}/input.json", dir), 16 * mem.MiB) catch ""
+  doc := json.parse(arena, sent) catch &json.Nil
+  testing.expect((json.get<i64>(doc, "reportId") catch 0) == fx.report, "input names the report")
+  params := json.object_get(doc, "params")
+  testing.expect(bytes.equal(json.get<str>(params, "start") catch "", "2026-01-05"), "param filled from an input")
+  testing.expect(bytes.equal(json.get<str>(params, "who") catch "", "Report run"), "param filled from {{automation}}")
+  testing.expect(json.kind(json.object_get(params, "end")) == .Missing, "empty param left to the report's default")
+  testing.expect(bytes.equal(json.get<str>(doc, "filename") catch "", "hours-2026-01-05"), "filename template filled")
+  testing.expect(json.count(json.object_get(doc, "nodes")) == 2 && json.count(json.object_get(doc, "blocks")) == 2, "input carries the workspace's nodes and blocks")
+
+  // The file is an attachment on the page, linked from the run log, and later steps can use it.
+  atts := list_attachments(arena, fx.eng, fx.ws, orm.some<i64>(fx.page)) catch []
+  testing.expect(atts.len == 1 && bytes.equal(atts[0].filename, "hours.md") && bytes.equal(atts[0].mime_type, "text/markdown"), "file attached to the page")
+  if atts.len == 1 {
+    url := strings.format(arena, "/api/v1/blobs/{}?att={}", atts[0].hash, atts[0].id)
+    logs := json.parse(arena, run.steps_json) catch &json.Nil
+    file := json.object_get(json.at(logs, 0), "file")
+    testing.expect(bytes.equal(json.get<str>(file, "url") catch "", url) && bytes.equal(json.get<str>(file, "filename") catch "", "hours.md"), "run log links the file")
+    testing.expect(bytes.equal(run.summary, strings.format(arena, "hours.md|# Hours\n\n| Task |\n|{}", url)), strings.format(arena, "later steps see the file: {}", run.summary))
+  }
+  _ = fs.remove_tree_in(arena, dir) catch {}
+}
+
+fn test_report_step_download_only_and_item_targets() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := fresh_dir(arena, "targets")
+  report_bun_path = write_fake_bun(arena, dir)
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"markdown\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  lock := sync.mutex()
+
+  dl := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report), "{}", 0)
+  testing.expect(bytes.equal(dl.status, "ok") && bytes.contains(dl.summary, "kept for download"), strings.format(arena, "download-only run: {}", dl.steps_json))
+  all := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
+  testing.expect(all.len == 1 && !all[0].node_id.valid, "download-only file is attached to no page")
+
+  no_item := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"item\"}}]", fx.report), "{}", 0)
+  testing.expect(bytes.equal(no_item.status, "error") && bytes.contains(no_item.summary, "not started by an item"), "item target needs an item")
+
+  on_item := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"item\"}}]", fx.report), "{}", fx.page)
+  testing.expect(bytes.equal(on_item.status, "ok") && bytes.contains(on_item.summary, "attached to \"Timesheets\""), strings.format(arena, "item target: {}", on_item.summary))
+
+  gone := run_steps(arena, &fx, &lock, "[{\"kind\": \"generate_report\", \"reportId\": 999999, \"saveTo\": \"download\"}]", "{}", 0)
+  testing.expect(bytes.equal(gone.status, "error") && bytes.contains(gone.summary, "no longer exists"), "a deleted report fails clearly")
+  _ = fs.remove_tree_in(arena, dir) catch {}
+}
+
+fn test_report_step_refuses_secrets() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := fresh_dir(arena, "secrets")
+  report_bun_path = write_fake_bun(arena, dir)
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"markdown\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  set_secret(arena, fx.eng, fx.ws, "key", "s3cret") catch { testing.expect(false, "set_secret failed") }
+  lock := sync.mutex()
+
+  in_param := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{secret.key}}}}\"}}}}]", fx.report), "{}", 0)
+  testing.expect(bytes.equal(in_param.status, "error") && bytes.contains(in_param.summary, "can't use {{secret"), strings.format(arena, "secret in a param refused: {}", in_param.summary))
+  in_name := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"filename\": \"{{{{ secret.key }}}}\"}}]", fx.report), "{}", 0)
+  testing.expect(bytes.equal(in_name.status, "error") && bytes.contains(in_name.summary, "filename can't use"), "secret in the filename refused")
+  testing.expect(!fs.exists(strings.format(arena, "{}/input.json", dir)), "the renderer never ran")
+  testing.expect(!bytes.contains(in_param.steps_json, "s3cret") && !bytes.contains(in_name.steps_json, "s3cret"), "the secret never reaches the log")
+  _ = fs.remove_tree_in(arena, dir) catch {}
+}
+
+fn test_report_step_fails_clearly_without_bun() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  report_bun_path = "/nonexistent/trackr-test/bun"
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"markdown\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  lock := sync.mutex()
+  run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}}}, {{\"kind\": \"notify\", \"message\": \"after\"}}]", fx.report), "{}", 0)
+  testing.expect(bytes.equal(run.status, "error"), "run fails without bun")
+  testing.expect(bytes.equal(run.summary, "Could not render \"Hours\": bun was not found at /nonexistent/trackr-test/bun"), strings.format(arena, "clear message: {}", run.summary))
+  testing.expect(!bytes.contains(run.steps_json, "after"), "later steps do not run")
+  all := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
+  testing.expect(all.len == 0, "nothing stored")
+}
+
+// The real renderer, when bun is installed: a Markdown report with a date param.
+fn test_report_step_renders_with_bun() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  if find_bun(arena).path.len == 0 { return }
+  spec := "{\"version\":2,\"params\":[{\"id\":\"p1\",\"key\":\"start\",\"label\":\"Start\",\"type\":\"date\",\"defaultValue\":\"2026-01-01\"}],\"sources\":[{\"id\":\"s1\",\"name\":\"work\",\"collectionTag\":\"work\",\"dateField\":\"day\",\"startDateParam\":\"start\"}],\"style\":{\"pageSize\":\"letter\",\"orientation\":\"portrait\",\"margins\":\"normal\",\"theme\":\"clean\",\"fontFamily\":\"sans\",\"fontSize\":11,\"accentColor\":\"#000\",\"currencySymbol\":\"$\",\"showPageNumbers\":false},\"blocks\":[{\"id\":\"b1\",\"kind\":\"text\",\"markdown\":\"Hours since {{start}}\"},{\"id\":\"b2\",\"kind\":\"items\",\"sourceId\":\"s1\",\"fields\":\"\",\"showBody\":false,\"layout\":\"sections\"}]}"
+  fx := report_fixture(arena, strings.format(arena, "{{\"name\": \"Hours\", \"kind\": \"markdown\", \"docSpec\": {}}}", spec)) catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  early: [2]PropInput = [
+    PropInput{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
+    PropInput{ key: "day", val_type: .String, val_text: "2026-01-02", val_dcf: "2026-01-02" },
+  ]
+  late: [2]PropInput = [
+    PropInput{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
+    PropInput{ key: "day", val_type: .String, val_text: "2026-03-02", val_dcf: "2026-03-02" },
+  ]
+  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), kind: .Item, title: "January task", props: early[..], actor: "test" }) catch { break Node{} }
+  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), kind: .Item, title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
+  lock := sync.mutex()
+  run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
+  testing.expect(bytes.equal(run.status, "ok"), strings.format(arena, "real render ok: {}", run.steps_json))
+  testing.expect(bytes.contains(run.summary, "Hours since 2026-02-01") && bytes.contains(run.summary, "March task") && !bytes.contains(run.summary, "January task"), strings.format(arena, "param reached the report: {}", run.summary))
+}

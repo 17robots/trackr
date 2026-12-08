@@ -1,0 +1,191 @@
+// JSON writers for nodes, blocks, models and model forms. The HTTP API
+// (server/json.dyn) and the report step (core/report_step.dyn) share them, so
+// the report renderer reads exactly what the web app reads.
+
+use "core/bytes"
+use json "heap/encoding/json"
+
+// Worst-case encoded size of a JSON string: every byte escaped as \u00XX,
+// plus quotes and a separator.
+pub fn json_text_size(s: str) usize {
+  return s.len * 6 + 4
+}
+
+// Room for one member's key, separators and a number or literal value.
+pub const JsonMemberSize: usize = 64
+
+fn lower_bound_models(rows: []const NodeModelRow, node_id: i64) usize {
+  lo: usize = 0
+  hi: usize = rows.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if rows[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+fn lower_bound_props(rows: []const NodeProp, node_id: i64) usize {
+  lo: usize = 0
+  hi: usize = rows.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if rows[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+pub fn write_prop_entry(w: *json.Writer, p: NodeProp) {
+  json.key(w, p.key)
+  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+    json.boolean(w, p.val_bool.value != 0)
+  } else if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid {
+    json.float(w, p.val_num.value)
+  } else {
+    json.text(w, p.val_text)
+  }
+}
+
+pub fn node_json_size(n: Node) usize {
+  return 12 * JsonMemberSize + json_text_size(n.kind) + json_text_size(n.title) + json_text_size(n.body_md) + json_text_size(n.view_mode) + json_text_size(n.updated_at)
+}
+
+pub fn prop_json_size(p: NodeProp) usize {
+  return JsonMemberSize + json_text_size(p.key) + json_text_size(p.val_text)
+}
+
+pub fn write_node_head(w: *json.Writer, n: Node) {
+  json.field(w, "id", n.id)
+  json.field(w, "workspace_id", n.workspace_id)
+  json.key(w, "parent_id")
+  if n.parent_id.valid {
+    json.integer(w, n.parent_id.value)
+  } else {
+    json.null(w)
+  }
+  json.field(w, "kind", n.kind)
+  json.field(w, "title", n.title)
+  json.field(w, "body_md", n.body_md)
+  json.field(w, "view_mode", n.view_mode)
+  json.field(w, "updated_at", n.updated_at)
+}
+
+// One node with its models and props, found by binary search in the
+// workspace-wide rows (sorted by node_id).
+pub fn write_node_preloaded(
+  w: *json.Writer,
+  n: Node,
+  all_models: []const NodeModelRow,
+  all_props: []const NodeProp,
+) {
+  json.object_begin(w)
+  write_node_head(w, n)
+
+  json.key(w, "models")
+  json.array_begin(w)
+  mi := lower_bound_models(all_models, n.id)
+  for mi < all_models.len && all_models[mi].node_id == n.id {
+    json.text(w, all_models[mi].name)
+    mi += 1
+  }
+  json.array_end(w)
+
+  json.key(w, "props")
+  json.object_begin(w)
+  pi := lower_bound_props(all_props, n.id)
+  for pi < all_props.len && all_props[pi].node_id == n.id {
+    write_prop_entry(w, all_props[pi])
+    pi += 1
+  }
+  json.object_end(w)
+
+  json.object_end(w)
+}
+
+pub fn block_json_size(b: ContainerBlock) usize {
+  return 10 * JsonMemberSize + json_text_size(b.kind) + json_text_size(b.config_dcf)
+}
+
+pub fn write_block(w: *json.Writer, b: ContainerBlock) {
+  json.object_begin(w)
+  json.field(w, "id", b.id)
+  json.field(w, "workspace_id", b.workspace_id)
+  json.field(w, "container_id", b.container_id)
+  json.field(w, "kind", b.kind)
+  json.field(w, "config_dcf", b.config_dcf)
+  json.field(w, "x", b.x)
+  json.field(w, "y", b.y)
+  json.field(w, "w", b.w)
+  json.field(w, "h", b.h)
+  json.object_end(w)
+}
+
+pub fn model_json_size(m: Model) usize {
+  return 8 * JsonMemberSize + json_text_size(m.name) + json_text_size(m.schema_dcf) + json_text_size(m.updated_at)
+}
+
+pub fn write_model(w: *json.Writer, m: Model) {
+  json.object_begin(w)
+  json.field(w, "id", m.id)
+  json.field(w, "workspace_id", m.workspace_id)
+  if m.scope_node_id.valid {
+    json.field(w, "scope_node_id", m.scope_node_id.value)
+  } else {
+    json.key(w, "scope_node_id")
+    json.null(w)
+  }
+  json.field(w, "name", m.name)
+  json.field(w, "schema_dcf", m.schema_dcf)
+  json.field(w, "version", m.version)
+  json.field(w, "updated_at", m.updated_at)
+  json.object_end(w)
+}
+
+pub fn model_form_json_size(form: ModelForm) usize {
+  size: usize = 4 * JsonMemberSize + json_text_size(form.model_name)
+  for f in form.fields {
+    size += 12 * JsonMemberSize + json_text_size(f.name) + json_text_size(f.widget) + json_text_size(f.relation_model) + json_text_size(f.dcf_type)
+    size += json_text_size(f.format) + json_text_size(f.doc) + json_text_size(f.default_text) + json_text_size(f.min_text) + json_text_size(f.max_text)
+    for c in f.choices {
+      size += json_text_size(c)
+    }
+  }
+  return size
+}
+
+pub fn write_model_form(w: *json.Writer, form: ModelForm) {
+  json.object_begin(w)
+  json.field(w, "model", form.model_name)
+  json.field(w, "version", form.version)
+  json.key(w, "fields")
+  json.array_begin(w)
+  for f in form.fields {
+    json.object_begin(w)
+    json.field(w, "name", f.name)
+    json.field(w, "widget", f.widget)
+    json.field(w, "relation_model", f.relation_model)
+    json.field(w, "dcf_type", f.dcf_type)
+    json.field(w, "format", f.format)
+    json.field(w, "doc", f.doc)
+    json.field(w, "required", f.required)
+    json.field(w, "default", f.default_text)
+    json.field(w, "min", f.min_text)
+    json.field(w, "max", f.max_text)
+    json.key(w, "choices")
+    json.array_begin(w)
+    for c in f.choices {
+      json.text(w, c)
+    }
+    json.array_end(w)
+    json.object_end(w)
+  }
+  json.array_end(w)
+  json.object_end(w)
+}
