@@ -19,7 +19,6 @@ import {
 } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import { isImageMime, type Attachment } from "./api";
 import { EMBED_MARKER_RE } from "./docEmbeds";
 import {
   computeSelectionWrap,
@@ -38,6 +37,7 @@ import { BacklinksPanel, DocOutline, UnlinkedMentionsPanel } from "./editor/DocP
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
 import { makeEmbedBlockExtension } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
+import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
 import { createEditorKeymap } from "./editor/keymap";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
@@ -160,13 +160,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const [fileInputAccept, setFileInputAccept] = createSignal<string>("*/*");
   let fileInputEl: HTMLInputElement | undefined;
   let pendingUploadRange: { from: number; to: number } | null = null;
-
-  function formatAttachmentMarkdown(att: Attachment): string {
-    const safeLabel = att.filename.replace(/[\[\]]/g, "");
-    return isImageMime(att.mime_type, att.filename)
-      ? `![${safeLabel}](${att.url})`
-      : `[${safeLabel}](${att.url})`;
-  }
 
   async function uploadAndInsertFiles(
     files: File[],
@@ -594,18 +587,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
     };
     let pendingVimG = 0;
-    const findWikilinkAtPos = (doc: EditorState["doc"], pos: number): string | null => {
-      const line = doc.lineAt(pos);
-      const offset = pos - line.from;
-      const re = /\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(line.text)) !== null) {
-        if (offset >= m.index && offset <= m.index + m[0].length) {
-          return m[1].trim();
-        }
-      }
-      return null;
-    };
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
       if (e.altKey) return;
