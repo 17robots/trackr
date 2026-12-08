@@ -180,7 +180,7 @@ async function capture(outPath: string, dbSource: string, distDir: string) {
           id: `snap_${type}`, name: type, type, filters: [], sortField: "title", sortDir: "asc",
           groupBy: groupField, dateField, startDateField: dateField, chartGroupBy: groupField,
         };
-        const next = { ...cfg, views_json: JSON.stringify([view]), active_view: view.id };
+        const next: Record<string, string> = { ...cfg, views_json: JSON.stringify([view]), active_view: view.id };
         delete next.collapsed;
         await api("POST", `${wsPath}/containers/${col.container_id}/blocks`, {
           id: col.id, kind: col.kind, config_dcf: encodeFlatDcf(next),

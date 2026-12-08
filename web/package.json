@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "bun test --conditions=browser",
-    "test:e2e": "bun tests/e2e.ts"
+    "test:e2e": "bun tests/e2e.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
+    "@types/bun": "^1.4.5",
     "typescript": "^5.9.0",
     "vite": "^8.0.0"
   }

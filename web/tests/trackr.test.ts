@@ -21,7 +21,7 @@ import {
   type SavedBaseView,
   type TrackrNode,
 } from "../src/api";
-import { compileFilterScript, evaluateExpr, evaluateFormula, evaluateRollup, type ExprEnv } from "../src/formulas";
+import { compileFilterScript, evaluateExpr, evaluateFormula, evaluateRollup, type ExprEnv, type FormulaVal } from "../src/formulas";
 import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
@@ -218,7 +218,7 @@ describe("DCF parsing & collection resolution", () => {
     );
     const specs = parseCollectionFields(cfg);
     expect(specs.length).toBe(2);
-    const form = mergeCollectionForm(undefined, specs, "Logs");
+    const form = mergeCollectionForm(undefined, specs, "Logs")!;
     expect(form.fields.map((f) => f.name)).toEqual(["Hours", "Due"]);
     const views = parseSavedViews(cfg, "table");
     expect(views.length).toBeGreaterThanOrEqual(1);
@@ -245,7 +245,7 @@ describe("Formulas & filter scripts", () => {
     const a = makeNode({ id: 1, title: "Alpha", props: { score: 90, status: "active" } });
     const b = makeNode({ id: 2, title: "Beta", props: { score: 40, status: "archived" } });
     const compiled = compileFilterScript('score >= 80 && status == "active"');
-    expect(compiled.error).toBeUndefined();
+    if (!compiled.ok) throw new Error(compiled.error);
     const ctx = {
       allNodes: [a, b],
       resolveField: (node: TrackrNode, name: string) =>
@@ -268,9 +268,10 @@ describe("Output Studio math & expression engine", () => {
   test("evalOutputExpr computes chained totals", () => {
     const res = evalOutputExpr("round(subtotal * (1 + tax_rate), 2)", {
       vars: { subtotal: 250, tax_rate: 0.08 },
-      tables: {},
+      sourcesByName: {},
+      currencySymbol: "$",
     });
-    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
     expect(res.value).toBe(270);
   });
 });
@@ -596,7 +597,7 @@ affiliations:
     const col = hub.embeddedCollections![0];
     expect(col.views.map((v) => v.name)).toEqual(["All Articles", "Timeline", "Places"]);
     expect(col.views[1].filterScript).toBe('year != ""');
-    expect(col.views[2].boardGroupBy).toBe("subtype");
+    expect(col.views[2].groupBy).toBe("subtype");
     expect(col.items.length).toBe(1);
     expect(col.items[0].props.affiliations).toBe("[[Plo Thait]], [[House Arbessan]]");
     expect(col.items[0].props.year).toBe(7000);
@@ -1119,11 +1120,11 @@ describe("Lexically Scoped Models (resolveModelsForScope)", () => {
     );
 
     const models: Model[] = [
-      { id: 1, workspace_id: 1, scope_node_id: null, name: "character", schema_dcf: "role?: string" },
-      { id: 2, workspace_id: 1, scope_node_id: null, name: "note_meta", schema_dcf: "tag?: string" },
-      { id: 3, workspace_id: 1, scope_node_id: 100, name: "character", schema_dcf: "hp: i64\nclass: string" },
-      { id: 4, workspace_id: 1, scope_node_id: 100, name: "spell", schema_dcf: "level: i64" },
-      { id: 5, workspace_id: 1, scope_node_id: 200, name: "character", schema_dcf: "cyberware: string" },
+      { id: 1, workspace_id: 1, scope_node_id: null, name: "character", schema_dcf: "role?: string", version: 1, updated_at: "" },
+      { id: 2, workspace_id: 1, scope_node_id: null, name: "note_meta", schema_dcf: "tag?: string", version: 1, updated_at: "" },
+      { id: 3, workspace_id: 1, scope_node_id: 100, name: "character", schema_dcf: "hp: i64\nclass: string", version: 1, updated_at: "" },
+      { id: 4, workspace_id: 1, scope_node_id: 100, name: "spell", schema_dcf: "level: i64", version: 1, updated_at: "" },
+      { id: 5, workspace_id: 1, scope_node_id: 200, name: "character", schema_dcf: "cyberware: string", version: 1, updated_at: "" },
     ];
 
     // Inside hubA's child doc: sees hubA's "character" (id 3), hubA's "spell" (id 4), and global "note_meta" (id 2), NOT hubB's "character"
@@ -1308,7 +1309,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
 
   test("orderCommandsWithMru pins last-used command at index 0 with Recent group & Last used badge", async () => {
     const { orderCommandsWithMru } = await import("../src/paletteHelpers");
-    const cmds = [
+    const cmds: { id: string; group: string; badge?: string }[] = [
       { id: "cmd:a", group: "Create" },
       { id: "cmd:b", group: "Actions" },
       { id: "cmd:c", group: "Appearance" },
@@ -2379,7 +2380,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
   const env = { vars: { subtotal: 250, tax_rate: 8, client: "Acme" }, sourcesByName: { work, notes }, currencySymbol: "$" };
 
   // What the Studio's own evaluator returned for these before it moved into formulas.ts.
-  const oldReportResults: [string, unknown][] = [
+  const oldReportResults: [string, FormulaVal][] = [
     ['sum("work", "Hours * Rate")', 1180],
     ['avg("work", "Hours")', 5.25],
     ['count("work")', 3],

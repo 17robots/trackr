@@ -28,7 +28,7 @@ test-e2e: build-all
 
 # Run backend + frontend unit + browser E2E tests
 test-all: test
-    cd web && ./node_modules/.bin/tsc --noEmit && bun run test
+    cd web && bun run typecheck && bun run test
     just test-e2e
 
 # Build optimized release binary

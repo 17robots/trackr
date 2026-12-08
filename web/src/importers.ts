@@ -351,7 +351,7 @@ function parseObsidianBaseViews(
       sortDir: primarySort.dir,
       ...(rv.sort.length > 1 ? { sorts: rv.sort } : {}),
       ...(hiddenCols.length > 0 ? { hiddenCols } : {}),
-      ...(rv.groupBy ? { boardGroupBy: rv.groupBy } : {}),
+      ...(rv.groupBy ? { groupBy: rv.groupBy } : {}),
     };
   });
 }
