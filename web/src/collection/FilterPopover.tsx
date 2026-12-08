@@ -1,0 +1,402 @@
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type { BaseFilter, SavedBaseView, TrackrNode } from "../api";
+import { isZeroArgFilterOp, makeViewId } from "../collectionEngine";
+import { compileFilterScript, filtersToScript, type FormulaVal } from "../formulas";
+
+export interface FilterPopoverProps {
+  activeView: SavedBaseView;
+  filterTab: "rules" | "script";
+  filterableFields: string[];
+  allColumns: string[];
+  nodes: TrackrNode[];
+  poolNodes: TrackrNode[];
+  resolveScriptField: (node: TrackrNode, name: string, pool: TrackrNode[]) => FormulaVal;
+  onSetFilterTab: (tab: "rules" | "script") => void;
+  onPatchActiveView: (patch: Partial<SavedBaseView>) => void;
+  onClose: () => void;
+}
+
+export function FilterPopover(props: FilterPopoverProps) {
+  const [draftField, setDraftField] = createSignal(
+    props.allColumns.length > 0 ? props.allColumns[0] : "title",
+  );
+  const [draftOp, setDraftOp] = createSignal<BaseFilter["op"]>("contains");
+  const [draftVal, setDraftVal] = createSignal("");
+  const [filterScriptDraft, setFilterScriptDraft] = createSignal<string | null>(null);
+  let filterScriptEl: HTMLTextAreaElement | undefined;
+  let filterScriptTimer: number | undefined;
+
+  onCleanup(() => {
+    if (filterScriptTimer !== undefined) window.clearTimeout(filterScriptTimer);
+  });
+
+  const activeFilterScriptText = () => (props.activeView.filterScript ?? "").trim();
+  const liveFilterScriptText = () =>
+    filterScriptDraft() !== null ? filterScriptDraft()! : (props.activeView.filterScript ?? "");
+
+  const compiledDraftScript = createMemo(() => compileFilterScript(liveFilterScriptText()));
+
+  const draftScriptMatchCount = createMemo(() => {
+    const compiled = compiledDraftScript();
+    if (!compiled.ok) return null;
+    if (compiled.empty) return props.nodes.length;
+    const pool = props.poolNodes;
+    let count = 0;
+    for (const n of props.nodes) {
+      if (
+        compiled.test(n, {
+          allNodes: pool,
+          resolveField: (nd, name) => props.resolveScriptField(nd, name, pool),
+        })
+      ) {
+        count++;
+      }
+    }
+    return count;
+  });
+
+  function addFilter(ev: SubmitEvent) {
+    ev.preventDefault();
+    const zeroArg = isZeroArgFilterOp(draftOp());
+    if (!zeroArg && !draftVal().trim()) return;
+    const nextFilter: BaseFilter = {
+      id: makeViewId(),
+      field: draftField(),
+      op: draftOp(),
+      value: zeroArg ? "" : draftVal().trim(),
+    };
+    props.onPatchActiveView({ filters: [...props.activeView.filters, nextFilter] });
+    setDraftVal("");
+  }
+
+  function removeFilter(id: string) {
+    props.onPatchActiveView({
+      filters: props.activeView.filters.filter((f) => f.id !== id),
+    });
+  }
+
+  function applyFilterScript(raw: string) {
+    if (filterScriptTimer !== undefined) {
+      window.clearTimeout(filterScriptTimer);
+      filterScriptTimer = undefined;
+    }
+    const trimmed = raw.trim();
+    const compiled = compileFilterScript(trimmed);
+    if (!compiled.ok) return false;
+    props.onPatchActiveView({ filterScript: trimmed || undefined });
+    setFilterScriptDraft(null);
+    return true;
+  }
+
+  function clearFilterScript() {
+    if (filterScriptTimer !== undefined) {
+      window.clearTimeout(filterScriptTimer);
+      filterScriptTimer = undefined;
+    }
+    setFilterScriptDraft(null);
+    props.onPatchActiveView({ filterScript: undefined });
+  }
+
+  function insertIntoFilterScript(snippet: string) {
+    const cur = liveFilterScriptText();
+    if (filterScriptEl) {
+      const start = filterScriptEl.selectionStart ?? cur.length;
+      const end = filterScriptEl.selectionEnd ?? cur.length;
+      const prefix = start > 0 && !/[\s(]$/.test(cur.slice(0, start)) ? " " : "";
+      const next = cur.slice(0, start) + prefix + snippet + cur.slice(end);
+      setFilterScriptDraft(next);
+      const caret = start + prefix.length + snippet.length;
+      queueMicrotask(() => {
+        filterScriptEl?.focus();
+        filterScriptEl?.setSelectionRange(caret, caret);
+      });
+    } else {
+      const sep = cur.trim() && !/(&&|\|\||and|or|\()$/i.test(cur.trim()) ? " && " : "";
+      setFilterScriptDraft(cur + sep + snippet);
+    }
+  }
+
+  return (
+    <div
+      class="base-popover filter-popover"
+      style="right: 0; min-width: 380px; max-width: 440px"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onClose();
+        }
+      }}
+    >
+      <div class="popover-head-row">
+        <div class="popover-label" style="margin: 0">
+          Filter · {props.activeView.name}
+        </div>
+        <div class="segmented filter-mode-tabs">
+          <button
+            type="button"
+            class={props.filterTab === "rules" ? "active" : ""}
+            onClick={() => props.onSetFilterTab("rules")}
+          >
+            Rules
+            <Show when={props.activeView.filters.length > 0}>
+              <span class="filter-tab-count">{props.activeView.filters.length}</span>
+            </Show>
+          </button>
+          <button
+            type="button"
+            class={props.filterTab === "script" ? "active" : ""}
+            onClick={() => {
+              props.onSetFilterTab("script");
+              queueMicrotask(() => filterScriptEl?.focus());
+            }}
+          >
+            ƒ Script
+            <Show when={activeFilterScriptText().length > 0}>
+              <span class="filter-tab-dot" />
+            </Show>
+          </button>
+        </div>
+      </div>
+
+      <Show
+        when={props.filterTab === "script"}
+        fallback={
+          <>
+            <Show when={props.activeView.filters.length > 0}>
+              <div class="popover-list" style="margin-top: 8px; margin-bottom: 6px">
+                <For each={props.activeView.filters}>
+                  {(f) => (
+                    <div class="popover-filter-row">
+                      <span class="muted">{f.field}</span>
+                      <span class="muted">{f.op.replace("_", " ")}</span>
+                      <strong>{f.value}</strong>
+                      <button
+                        type="button"
+                        class="filter-x"
+                        style="margin-left: auto"
+                        onClick={() => removeFilter(f.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <form class="popover-filter-form" style="margin-top: 8px" onSubmit={addFilter}>
+              <select
+                class="input compact"
+                value={draftField()}
+                onChange={(e) => setDraftField(e.currentTarget.value)}
+              >
+                <For each={props.filterableFields}>{(f) => <option value={f}>{f}</option>}</For>
+              </select>
+              <select
+                class="input compact"
+                value={draftOp()}
+                onChange={(e) => setDraftOp(e.currentTarget.value as BaseFilter["op"])}
+              >
+                <option value="is">is</option>
+                <option value="is_not">is not</option>
+                <option value="contains">contains</option>
+                <option value="gt">&gt;</option>
+                <option value="lt">&lt;</option>
+                <option value="is_today">is today</option>
+                <option value="is_overdue">is overdue</option>
+                <option value="this_week">this week</option>
+                <option value="is_empty">is empty</option>
+                <option value="is_not_empty">is not empty</option>
+              </select>
+              <Show when={!isZeroArgFilterOp(draftOp())}>
+                <input
+                  class="input compact"
+                  style="flex: 1; min-width: 96px"
+                  autofocus
+                  value={draftVal()}
+                  onInput={(e) => setDraftVal(e.currentTarget.value)}
+                  placeholder="value..."
+                />
+              </Show>
+              <button type="submit" class="btn primary compact">
+                Add
+              </button>
+            </form>
+
+            <Show when={props.activeView.filters.length > 0}>
+              <div class="filter-rules-footer">
+                <button
+                  type="button"
+                  class="link-btn"
+                  style="font-size: 11.5px"
+                  title="Convert visual rules into an editable filter script"
+                  onClick={() => {
+                    const generated = filtersToScript(props.activeView.filters);
+                    const existing = activeFilterScriptText();
+                    const combined =
+                      existing && generated
+                        ? `(${existing}) && (${generated})`
+                        : generated || existing;
+                    props.onPatchActiveView({ filters: [], filterScript: combined || undefined });
+                    setFilterScriptDraft(combined);
+                    props.onSetFilterTab("script");
+                    queueMicrotask(() => filterScriptEl?.focus());
+                  }}
+                >
+                  Convert rules to Script →
+                </button>
+                <button
+                  type="button"
+                  class="link-btn"
+                  style="font-size: 11.5px"
+                  onClick={() => props.onPatchActiveView({ filters: [] })}
+                >
+                  Clear rules
+                </button>
+              </div>
+            </Show>
+          </>
+        }
+      >
+        <div class="filter-script-box">
+          <textarea
+            ref={(el) => {
+              filterScriptEl = el;
+              queueMicrotask(() => el.focus());
+              requestAnimationFrame(() => el.focus());
+            }}
+            class="input filter-script-input"
+            rows={3}
+            spellcheck={false}
+            value={liveFilterScriptText()}
+            placeholder={`status != "Done" && (priority == "High" || is_overdue(due))`}
+            onInput={(e) => {
+              const val = e.currentTarget.value;
+              setFilterScriptDraft(val);
+              if (filterScriptTimer !== undefined) {
+                window.clearTimeout(filterScriptTimer);
+              }
+              filterScriptTimer = window.setTimeout(() => {
+                const res = compileFilterScript(val);
+                if (res.ok) {
+                  props.onPatchActiveView({ filterScript: val.trim() || undefined });
+                }
+              }, 300);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (filterScriptTimer !== undefined) {
+                  window.clearTimeout(filterScriptTimer);
+                }
+                if (applyFilterScript(liveFilterScriptText())) {
+                  props.onClose();
+                }
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                props.onClose();
+              }
+            }}
+          />
+
+          <div class="filter-script-status">
+            <Show
+              when={compiledDraftScript().ok}
+              fallback={
+                <span class="filter-script-err">
+                  ✕{" "}
+                  {!compiledDraftScript().ok
+                    ? (compiledDraftScript() as { ok: false; error: string }).error
+                    : ""}
+                </span>
+              }
+            >
+              <span class="filter-script-ok">
+                ✓ Matches {draftScriptMatchCount() ?? props.nodes.length} of{" "}
+                {props.nodes.length}
+              </span>
+            </Show>
+            <div class="row" style="gap: 4px">
+              <Show when={liveFilterScriptText().trim().length > 0}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => clearFilterScript()}
+                >
+                  Clear
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="btn primary compact"
+                disabled={!compiledDraftScript().ok}
+                onClick={() => {
+                  if (applyFilterScript(liveFilterScriptText())) {
+                    props.onClose();
+                  }
+                }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+
+          <div class="filter-script-chips">
+            <span class="filter-chips-label">Fields:</span>
+            <For each={["title", "body", ...props.allColumns]}>
+              {(col) => {
+                const token = /^[A-Za-z_][A-Za-z0-9_]*$/.test(col)
+                  ? col
+                  : `prop(${JSON.stringify(col)})`;
+                return (
+                  <button
+                    type="button"
+                    class="filter-chip"
+                    title={`Insert ${token}`}
+                    onClick={() => insertIntoFilterScript(token)}
+                  >
+                    {col}
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+
+          <div class="filter-script-chips">
+            <span class="filter-chips-label">Snippets:</span>
+            <For
+              each={[
+                { label: "contains()", code: `contains(title, "")` },
+                { label: "in()", code: `in(status, "Todo", "Doing")` },
+                { label: "is_overdue()", code: `is_overdue(due)` },
+                { label: "days_until()", code: `days_until(due) <= 7` },
+                { label: "matches()", code: `matches(title, "^Q[1-4]")` },
+                { label: "has_tag()", code: `has_tag("urgent")` },
+                { label: "empty()", code: `!empty(status)` },
+              ]}
+            >
+              {(sn) => (
+                <button
+                  type="button"
+                  class="filter-chip snippet"
+                  title={`Insert ${sn.code}`}
+                  onClick={() => insertIntoFilterScript(sn.code)}
+                >
+                  {sn.label}
+                </button>
+              )}
+            </For>
+          </div>
+
+          <div class="popover-footer-hint">
+            <span>&& || ! · and or not · == != &gt; &lt;</span>
+            <span>⌘↵ done · Esc</span>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}

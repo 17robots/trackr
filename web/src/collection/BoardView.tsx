@@ -1,0 +1,345 @@
+import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import {
+  isMultiSelectField,
+  notionColorForValue,
+  type FormField,
+  type NotionColor,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
+import { checklistStatsOf } from "../NodePageView";
+import { createKeySelector } from "../reactive";
+
+export interface BoardViewProps {
+  colNames: string[];
+  colMap: Map<string, TrackrNode[]>;
+  groupKey: string;
+  isEditableProp: boolean;
+  choices: string[];
+  cardCols: string[];
+  nodes: TrackrNode[];
+  addLabel?: string;
+  groupField: FormField | undefined;
+  groupColors: Record<string, NotionColor> | undefined;
+  canEditGroupOptions: boolean;
+  canQuickPropChange: boolean;
+  canQuickCreate: boolean;
+  quickAddCol: string | null;
+  isRowFocused: (id: number) => boolean;
+  isCellFocused: (key: string) => boolean;
+  onSetQuickAddCol: (col: string | null) => void;
+  onQuickPropChange?: (node: TrackrNode, key: string, value: PropValue) => void;
+  onQuickCreateInCol: (colName: string, title: string) => Promise<void> | void;
+  onOpenBoardOptionMenu: (col: string, opt: string, left: number, top: number) => void;
+  onAddBoardGroup: (groupKey: string, label: string) => void;
+  onFocusRow: (id: number) => void;
+  onFocusCell: (id: number, colIdx: number) => void;
+  onOpenNodeWithEvent: (node: TrackrNode, e: MouseEvent) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenRowContextMenu: (node: TrackrNode, e: MouseEvent) => void;
+  onStartItemDrag?: (node: TrackrNode, e: DragEvent) => void;
+  onEndItemDrag?: () => void;
+  onRefocusCollection: () => void;
+  renderEditableTitle: (node: TrackrNode) => SolidElement;
+  renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
+}
+
+export function BoardView(props: BoardViewProps) {
+  const [draggingNodeId, setDraggingNodeId] = createSignal<number | null>(null);
+  const [dragOverCol, setDragOverCol] = createSignal<string | null>(null);
+  const [quickAddColText, setQuickAddColText] = createSignal("");
+  const [addingBoardGroup, setAddingBoardGroup] = createSignal(false);
+  const [newBoardGroupText, setNewBoardGroupText] = createSignal("");
+
+  const isNodeDragging = createKeySelector(draggingNodeId);
+  const isColDragOver = createKeySelector(dragOverCol);
+  const isQuickAddingCol = createKeySelector(() => props.quickAddCol);
+
+  const canEditLocalSelectGroup = () => {
+    const fld = props.groupField;
+    return (
+      props.canEditGroupOptions &&
+      Boolean(fld && (fld.widget === "select" || isMultiSelectField(fld)))
+    );
+  };
+
+  async function submitQuickAdd(ev: SubmitEvent, colName: string) {
+    ev.preventDefault();
+    const t = quickAddColText().trim();
+    if (!t || !props.canQuickCreate) return;
+    setQuickAddColText("");
+    props.onSetQuickAddCol(null);
+    await props.onQuickCreateInCol(colName, t);
+  }
+
+  return (
+    <div class="board-view">
+      {/* Keyed by primitive colName so editing/moving a card NEVER remounts board columns */}
+      <For each={props.colNames}>
+        {(colName) => {
+          const items = () => props.colMap.get(colName) ?? [];
+          const canDrop = () =>
+            props.canQuickPropChange &&
+            props.isEditableProp &&
+            (props.choices.length === 0 || props.choices.includes(colName));
+          const colColor = () => notionColorForValue(colName, props.groupColors);
+          const canEditThisOpt = () => colName !== "Uncategorized" && canEditLocalSelectGroup();
+
+          return (
+            <div
+              class={isColDragOver(colName) ? "board-col drag-over" : "board-col"}
+              onDragOver={(e) => {
+                if (!canDrop()) return;
+                e.preventDefault();
+                if (dragOverCol() !== colName) setDragOverCol(colName);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDragOverCol(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverCol(null);
+                const rawId =
+                  e.dataTransfer?.getData("text/plain") || String(draggingNodeId() ?? "");
+                const id = Number(rawId);
+                setDraggingNodeId(null);
+                if (!id || !props.onQuickPropChange || !props.isEditableProp) return;
+                const moved = props.nodes.find((x) => x.id === id);
+                if (!moved) return;
+                if (String(moved.props[props.groupKey] ?? "") === colName) return;
+                props.onQuickPropChange(moved, props.groupKey, colName);
+              }}
+            >
+              <div class="board-col-head">
+                <Show
+                  when={canEditThisOpt()}
+                  fallback={
+                    <span class={`npill npill-${colColor()}`}>
+                      <span class={`status-mini-dot ndot-${colColor()}`} />
+                      <span>{colName}</span>
+                    </span>
+                  }
+                >
+                  <button
+                    type="button"
+                    class={`npill npill-${colColor()} clickable board-col-pill-btn`}
+                    title={`Click to recolor, rename, or delete "${colName}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      props.onOpenBoardOptionMenu(
+                        props.groupKey,
+                        colName,
+                        Math.max(12, Math.min(rect.left, window.innerWidth - 255)),
+                        Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 230)),
+                      );
+                    }}
+                  >
+                    <span class={`status-mini-dot ndot-${colColor()}`} />
+                    <span>{colName}</span>
+                  </button>
+                </Show>
+                <span class="base-count">{items().length}</span>
+              </div>
+
+              <For each={items()}>
+                {(n) => (
+                  <div
+                    data-item-id={n.id}
+                    class={[
+                      "board-card",
+                      isNodeDragging(n.id) ? "dragging" : "",
+                      props.isRowFocused(n.id) ? "row-focused" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    draggable="true"
+                    onDragStart={(e) => {
+                      const t = e.target instanceof HTMLElement ? e.target : null;
+                      if (t && (t.isContentEditable || t.closest("input, textarea, select"))) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDraggingNodeId(n.id);
+                      if (props.onStartItemDrag) {
+                        props.onStartItemDrag(n, e);
+                      } else {
+                        e.dataTransfer?.setData("text/plain", String(n.id));
+                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggingNodeId(null);
+                      setDragOverCol(null);
+                      props.onEndItemDrag?.();
+                    }}
+                    onClick={(e) => {
+                      props.onFocusRow(n.id);
+                      props.onOpenNodeWithEvent(n, e);
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1 && props.onOpenNodeNewTab) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(n);
+                      }
+                    }}
+                    onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
+                  >
+                    <div
+                      data-col-idx={0}
+                      class={
+                        props.isCellFocused(`${n.id}:0`)
+                          ? "board-card-title cell-focused"
+                          : "board-card-title"
+                      }
+                    >
+                      {props.renderEditableTitle(n)}
+                    </div>
+                    <div class="card-props-wrap">
+                      <For each={props.cardCols}>
+                        {(col, idx) => (
+                          <span
+                            data-col-idx={idx() + 1}
+                            class={
+                              props.isCellFocused(`${n.id}:${idx() + 1}`)
+                                ? "list-chip-slot cell-focused"
+                                : "list-chip-slot"
+                            }
+                            onClick={() => props.onFocusCell(n.id, idx() + 1)}
+                          >
+                            {props.renderEditablePropChip(n, col, true)}
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                    {(() => {
+                      const stats = checklistStatsOf(n.body_md);
+                      const hasNotes = n.body_md.trim().length > 0;
+                      if (!hasNotes && stats.total === 0) return null;
+                      const allDone = stats.total > 0 && stats.done === stats.total;
+                      return (
+                        <div class="trello-card-badges">
+                          <Show when={hasNotes}>
+                            <span class="trello-badge" title="Has notes">
+                              ≡
+                            </span>
+                          </Show>
+                          <Show when={stats.total > 0}>
+                            <span
+                              class={allDone ? "trello-badge done" : "trello-badge"}
+                              title={`${stats.done} of ${stats.total} checklist items done`}
+                            >
+                              ✓ {stats.done}/{stats.total}
+                            </span>
+                          </Show>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </For>
+
+              {/* Quick-Add directly inside this Board column */}
+              <Show when={props.canQuickCreate}>
+                <Show
+                  when={isQuickAddingCol(colName)}
+                  fallback={
+                    <button
+                      type="button"
+                      class="board-add-btn"
+                      onClick={() => {
+                        props.onSetQuickAddCol(colName);
+                        setQuickAddColText("");
+                      }}
+                    >
+                      + Add {props.addLabel || "item"}
+                    </button>
+                  }
+                >
+                  <form
+                    class="board-quick-form"
+                    onSubmit={(e) => void submitQuickAdd(e, colName)}
+                  >
+                    <input
+                      class="input compact"
+                      autofocus
+                      value={quickAddColText()}
+                      onInput={(e) => setQuickAddColText(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          props.onSetQuickAddCol(null);
+                          e.currentTarget.blur();
+                          props.onRefocusCollection();
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!quickAddColText().trim()) props.onSetQuickAddCol(null);
+                      }}
+                      placeholder={`New in ${colName}...`}
+                    />
+                  </form>
+                </Show>
+              </Show>
+            </div>
+          );
+        }}
+      </For>
+
+      {/* Quick "+ Add group" column on Board when grouped by a local Select property */}
+      <Show when={canEditLocalSelectGroup()}>
+        <div class="board-col board-add-group-col">
+          <Show
+            when={addingBoardGroup()}
+            fallback={
+              <button
+                type="button"
+                class="board-add-btn"
+                onClick={() => {
+                  setAddingBoardGroup(true);
+                  setNewBoardGroupText("");
+                }}
+              >
+                + Add group
+              </button>
+            }
+          >
+            <form
+              class="board-quick-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = newBoardGroupText().trim().replace(/,/g, "");
+                if (!clean) {
+                  setAddingBoardGroup(false);
+                  return;
+                }
+                props.onAddBoardGroup(props.groupKey, clean);
+                setNewBoardGroupText("");
+                setAddingBoardGroup(false);
+              }}
+            >
+              <input
+                class="input compact"
+                ref={(el) => queueMicrotask(() => el.focus())}
+                value={newBoardGroupText()}
+                onInput={(e) => setNewBoardGroupText(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setAddingBoardGroup(false);
+                  }
+                }}
+                onBlur={() => {
+                  if (!newBoardGroupText().trim()) setAddingBoardGroup(false);
+                }}
+                placeholder="New group name..."
+              />
+            </form>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}

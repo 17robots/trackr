@@ -1,0 +1,113 @@
+// SQLite 3 driver adapter for dyn-orm, backed by vendor/sqlite.
+// Works out of the box with ":memory:" or any file path.
+
+use "core/io"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use sq "vendor/sqlite"
+use orm "../orm"
+
+struct Conn {
+  db: sq.Database,
+}
+
+fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
+  for i in 0..params.len {
+    idx := i + 1
+    case params[i] {
+      .Null => { try sq.bind_null(stmt, idx) }
+      .Int(v) => { try sq.bind_i64(stmt, idx, v) }
+      .Float(v) => { try sq.bind_f64(stmt, idx, v) }
+      .Bool(v) => {
+        n: i64 = 0
+        if v { n = 1 }
+        try sq.bind_i64(stmt, idx, n)
+      }
+      .Text(v) => { try sq.bind_text(stmt, idx, v) }
+      .Blob(v) => { try sq.bind_blob(stmt, idx, v) }
+    }
+  }
+}
+
+fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const orm.Value) i64!io.IoErr {
+  conn := #cast(*Conn, ctx)
+  // Support multi-statement DDL scripts when there are no bound parameters.
+  if params.len == 0 {
+    buf := mem.push_bytes(arena, sql_text.len + 1)
+    try sq.execute(conn.db, sql_text, buf)
+    return 0
+  }
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return 0 }
+  defer sq.finalize(&prep.statement)
+  try bind_orm_params(&prep.statement, params)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+  }
+  return 1
+}
+
+fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr {
+  conn := #cast(*Conn, ctx)
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return orm.ResultSet{} }
+  defer sq.finalize(&prep.statement)
+  try bind_orm_params(&prep.statement, params)
+
+  ncols := sq.column_count(&prep.statement)
+  rows := array.make<orm.Row>(arena)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    cells := mem.push_array<orm.Value>(arena, ncols)
+    for c in 0..ncols {
+      col := try sq.column(&prep.statement, c)
+      case col.kind {
+        .Null => { cells[c] = .Null }
+        .Integer => { cells[c] = .Int(col.integer) }
+        .Float => { cells[c] = .Float(col.real) }
+        .Text => { cells[c] = .Text(strings.clone(arena, col.bytes)) }
+        .Blob => { cells[c] = .Blob(strings.clone(arena, col.bytes)) }
+      }
+    }
+    array.push(&rows, orm.Row{ cells: cells })
+  }
+  return orm.ResultSet{ rows: rows.items }
+}
+
+fn sqlite_close(ctx: rawptr) {
+  conn := #cast(*Conn, ctx)
+  sq.close(conn.db)
+  conn.db = nil
+}
+
+// Opens a SQLite database (":memory:" or file path) and returns an orm.Db.
+pub fn open(arena: *mem.Arena, path: str) orm.Db!io.IoErr {
+  buf := mem.push_bytes(arena, path.len + 1)
+  raw_db := try sq.open(path, buf)
+  conn := mem.push<Conn>(arena)
+  conn.* = Conn{ db: raw_db }
+  return orm.Db{
+    dialect: .Sqlite,
+    ctx: #cast(rawptr, conn),
+    exec_fn: sqlite_exec,
+    query_fn: sqlite_query,
+    close_fn: sqlite_close,
+  }
+}
+
+// Wraps an already-opened vendor/sqlite Database handle as an orm.Db.
+pub fn wrap(arena: *mem.Arena, raw_db: sq.Database) orm.Db {
+  conn := mem.push<Conn>(arena)
+  conn.* = Conn{ db: raw_db }
+  return orm.Db{
+    dialect: .Sqlite,
+    ctx: #cast(rawptr, conn),
+    exec_fn: sqlite_exec,
+    query_fn: sqlite_query,
+    close_fn: sqlite_close,
+  }
+}

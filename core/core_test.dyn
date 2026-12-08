@@ -1,0 +1,847 @@
+// Unit tests for Trackr Core against in-memory SQLite.
+
+use "core/bytes"
+use "heap/mem"
+use "std/fs"
+use "std/testing"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+fn test_workspace_models_nodes_and_collections() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "personal", "Personal OS") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  testing.expect(bytes.equal(ws.slug, "personal"), "workspace slug")
+
+  // Register Strapi-like DCF Models (stored as schema_dcf)
+  project_model := upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "project",
+    schema_dcf: "status: active | paused | done = active",
+  }) catch {
+    testing.expect(false, "upsert project model failed")
+    return
+  }
+  testing.expect(project_model.version == 1, "initial model version")
+
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "task",
+    schema_dcf: "status: todo | in_progress | done = todo\npriority: low | high = low",
+  }) catch {
+    testing.expect(false, "upsert task model failed")
+    return
+  }
+
+  // Create root Projects container
+  projects := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Container,
+    title: "Projects",
+    view_mode: "grid",
+  }) catch {
+    testing.expect(false, "create projects container failed")
+    return
+  }
+
+  // Create two sub-containers conforming to `project` model (Collection of Containers!)
+  alpha := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(projects.id),
+    kind: .Container,
+    title: "Alpha",
+    models: ["project"],
+    props: [
+      PropInput{ key: "status", val_type: .String, val_text: "active" },
+      PropInput{ key: "codename", val_type: .String, val_text: "starlight" }, // ad-hoc field!
+    ],
+  }) catch {
+    testing.expect(false, "create alpha container failed")
+    return
+  }
+
+  beta := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(projects.id),
+    kind: .Container,
+    title: "Beta",
+    models: ["project"],
+    props: [
+      PropInput{ key: "status", val_type: .String, val_text: "paused" },
+    ],
+  }) catch {
+    testing.expect(false, "create beta container failed")
+    return
+  }
+
+  // Create tasks inside BOTH Alpha and Beta (with Markdown body + ad-hoc field)
+  t1 := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(alpha.id),
+    kind: .Doc,
+    title: "Ship v0.1",
+    body_md: "# Ship v0.1\n\nBuild the core.",
+    models: ["task"],
+    props: [
+      PropInput{ key: "status", val_type: .String, val_text: "in_progress" },
+      PropInput{ key: "priority", val_type: .String, val_text: "high" },
+      PropInput{ key: "mood", val_type: .String, val_text: "hyped" },
+    ],
+  }) catch {
+    testing.expect(false, "create task 1 failed")
+    return
+  }
+
+  _ = create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(beta.id),
+    kind: .Item,
+    title: "Write docs",
+    models: ["task"],
+    props: [
+      PropInput{ key: "status", val_type: .String, val_text: "todo" },
+      PropInput{ key: "priority", val_type: .String, val_text: "low" },
+    ],
+  }) catch {
+    testing.expect(false, "create task 2 failed")
+    return
+  }
+
+  // 1. Local collection query: only Alpha's tasks
+  alpha_tasks := query_collection(arena, eng, CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Local,
+    container_id: orm.some<i64>(alpha.id),
+    model: orm.some<str>("task"),
+  }) catch {
+    testing.expect(false, "local query failed")
+    return
+  }
+  testing.expect(alpha_tasks.len == 1, "local query returns 1 task in Alpha")
+  testing.expect(alpha_tasks[0].id == t1.id, "local query matched Ship v0.1")
+
+  // 2. Global collection query (Obsidian Bases style): all tasks across workspace
+  all_tasks := query_collection(arena, eng, CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Global,
+    model: orm.some<str>("task"),
+  }) catch {
+    testing.expect(false, "global query failed")
+    return
+  }
+  testing.expect(all_tasks.len == 2, "global query returns both tasks across containers")
+
+  // 3. Global collection filtered by ad-hoc custom property (`mood = hyped`)
+  hyped_tasks := query_collection(arena, eng, CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Global,
+    model: orm.some<str>("task"),
+    prop_key: orm.some<str>("mood"),
+    prop_eq: orm.some<str>("hyped"),
+  }) catch {
+    testing.expect(false, "ad-hoc prop query failed")
+    return
+  }
+  testing.expect(hyped_tasks.len == 1, "ad-hoc prop filter returns 1 task")
+
+  // 4. Collection of Containers query (all Containers with model = project)
+  project_containers := query_collection(arena, eng, CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Global,
+    kind: orm.some<NodeKind>(.Container),
+    model: orm.some<str>("project"),
+  }) catch {
+    testing.expect(false, "collection of containers query failed")
+    return
+  }
+  testing.expect(project_containers.len == 2, "found both project containers")
+
+  // 5. Snap-to-grid Container Blocks
+  blk := upsert_block(arena, eng, UpsertBlock{
+    workspace_id: ws.id,
+    container_id: alpha.id,
+    kind: "collection",
+    config_dcf: "scope = local\nmodel = task\nview = board",
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+  }, "test") catch {
+    testing.expect(false, "upsert_block failed")
+    return
+  }
+  testing.expect(blk.w == 8 && blk.h == 6, "block dimensions saved")
+
+  blocks := list_blocks(arena, eng, ws.id, alpha.id) catch {
+    testing.expect(false, "list_blocks failed")
+    return
+  }
+  testing.expect(blocks.len == 1, "listed 1 block")
+
+  // 6. Events log captured every mutation
+  events := list_events(arena, eng, ws.id, 0, 50) catch {
+    testing.expect(false, "list_events failed")
+    return
+  }
+  testing.expect(events.len == 6, "events_log recorded 5 nodes + 1 block")
+}
+
+fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "dcf-test", "DCF Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  // 1. Base model with doc comments, one_of choices, defaults, built-in date format, bool
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "task",
+    schema_dcf: "/// Workflow status\nstatus: todo | in_progress | done = todo\npriority: low | medium | high = medium\ndue?: string format date\narchived: bool = false",
+  }) catch {
+    testing.expect(false, "upsert task model failed")
+    return
+  }
+
+  // 2. Derived model using DCF 0.5 `extend task` + typed `@relation(project)` resolved from DB!
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "sprint_task",
+    schema_dcf: "extend task\n/// Story points\npoints: u8 = 3 min 1 max 21\n/// @relation(project) Owning project\nproject?: i64",
+  }) catch {
+    testing.expect(false, "upsert sprint_task model with extend failed")
+    return
+  }
+
+  // 3. Invalid DCF schema is rejected with a diagnostic
+  bad_schema_failed := false
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "broken",
+    schema_dcf: "status: [unclosed",
+  }) catch {
+    bad_schema_failed = true
+    break Model{}
+  }
+  testing.expect(bad_schema_failed, "invalid DCF schema rejected")
+  testing.expect(last_error(eng).len > 0, "DCF error message populated")
+
+  // 4. Omitting defaulted fields auto-injects defaults, while preserving ad-hoc fields!
+  node := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Doc,
+    title: "Implement DCF 0.5",
+    models: ["sprint_task"],
+    props: [
+      PropInput{ key: "due", val_type: .String, val_text: "2026-12-15" },
+      PropInput{ key: "mood", val_type: .String, val_text: "hyped" }, // ad-hoc!
+    ],
+  }) catch {
+    testing.expect(false, "create sprint_task node failed")
+    return
+  }
+
+  props := list_props(arena, eng, node.id) catch {
+    testing.expect(false, "list_props failed")
+    return
+  }
+  found_status := false
+  found_points := false
+  found_mood := false
+  for p in props {
+    if bytes.equal(p.key, "status") && bytes.equal(p.val_text, "todo") { found_status = true }
+    if bytes.equal(p.key, "points") && bytes.equal(p.val_text, "3") { found_points = true }
+    if bytes.equal(p.key, "mood") && bytes.equal(p.val_text, "hyped") { found_mood = true }
+  }
+  testing.expect(found_status, "default status=todo injected by DCF resolve")
+  testing.expect(found_points, "default points=3 from extended model injected")
+  testing.expect(found_mood, "ad-hoc custom field mood=hyped preserved")
+
+  // 5. Invalid choice or invalid date format is rejected by DCF!
+  bad_choice_failed := false
+  _ = create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Bad priority",
+    models: ["task"],
+    props: [
+      PropInput{ key: "priority", val_type: .String, val_text: "super_ultra" },
+    ],
+  }) catch {
+    bad_choice_failed = true
+    break Node{}
+  }
+  testing.expect(bad_choice_failed, "invalid one_of choice rejected")
+
+  bad_date_failed := false
+  _ = create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Bad date",
+    models: ["task"],
+    props: [
+      PropInput{ key: "due", val_type: .String, val_text: "not-a-date" },
+    ],
+  }) catch {
+    bad_date_failed = true
+    break Node{}
+  }
+  testing.expect(bad_date_failed, "invalid format date rejected")
+
+  // 6. Auto-generated Form Descriptor maps DCF rules to UI widgets
+  form := describe_model_form(arena, eng, ws.id, "sprint_task") catch {
+    testing.expect(false, "describe_model_form failed")
+    return
+  }
+  testing.expect(form.fields.len == 6, "sprint_task inherits 4 fields + adds 2 = 6 fields")
+  saw_select := false
+  saw_date := false
+  saw_checkbox := false
+  saw_number := false
+  saw_relation := false
+  for f in form.fields {
+    if bytes.equal(f.name, "status") && bytes.equal(f.widget, "select") && f.choices.len == 3 { saw_select = true }
+    if bytes.equal(f.name, "due") && bytes.equal(f.widget, "date") { saw_date = true }
+    if bytes.equal(f.name, "archived") && bytes.equal(f.widget, "checkbox") { saw_checkbox = true }
+    if bytes.equal(f.name, "points") && bytes.equal(f.widget, "number") && bytes.equal(f.min_text, "1") { saw_number = true }
+    if bytes.equal(f.name, "project") && bytes.equal(f.widget, "relation") && bytes.equal(f.relation_model, "project") && bytes.equal(f.doc, "Owning project") { saw_relation = true }
+  }
+  testing.expect(saw_select, "one_of mapped to select widget with 3 choices")
+  testing.expect(saw_date, "format date mapped to date widget")
+  testing.expect(saw_checkbox, "bool mapped to checkbox widget")
+  testing.expect(saw_number, "u8 min 1 mapped to number widget")
+  testing.expect(saw_relation, "@relation(project) mapped to relation widget")
+
+  // 7. Single-file workspace.dcf blueprint export parses cleanly back through DCF 0.5!
+  bp := export_blueprint_dcf(arena, eng, ws.id) catch {
+    testing.expect(false, "export_blueprint_dcf failed")
+    return
+  }
+  parsed_bp := dcf.parse_value(arena, bp) catch {
+    testing.expect(false, "exported workspace.dcf blueprint failed to parse as valid DCF")
+    return
+  }
+  ws_tbl := dcf.get(parsed_bp, "workspace")
+  testing.expect(bytes.equal(dcf.text(dcf.get(ws_tbl, "slug")), "dcf-test"), "blueprint workspace slug round-tripped")
+
+  // 8. Two-way plain-file folder sync (export -> edit .md + add external .md -> import)
+  sync_dir := "/tmp/trackr_sync_test_dir"
+  _ = fs.remove_tree_in(arena, sync_dir) catch {}
+  defer { _ = fs.remove_tree_in(arena, sync_dir) catch {} }
+
+  exp := export_workspace_dir(arena, eng, ws.id, sync_dir) catch {
+    testing.expect(false, "export_workspace_dir failed")
+    return
+  }
+  testing.expect(exp.models_synced == 2, "exported both task and sprint_task models")
+  testing.expect(exp.nodes_exported >= 1, "exported node markdown file")
+
+  // Add a brand-new external Markdown file (as if written in Obsidian/VS Code)
+  _ = fs.write_all(
+    "/tmp/trackr_sync_test_dir/External Note.md",
+    "---\nkind: doc\n---\n# Written Outside Trackr\n",
+  ) catch {
+    testing.expect(false, "write external md failed")
+    return
+  }
+
+  imp := import_workspace_dir(arena, eng, ws.id, sync_dir) catch {
+    testing.expect(false, "import_workspace_dir failed")
+    return
+  }
+  testing.expect(imp.models_synced == 2, "re-imported both models")
+  testing.expect(imp.nodes_updated >= 1, "updated existing node by frontmatter id")
+  testing.expect(imp.nodes_created >= 1, "created newly added external markdown doc")
+}
+
+pub fn test_bulk_reads_search_settings_and_batch_delete() {
+  arena := mem.arena_alloc(4 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_sqlite(arena, ":memory:") catch {
+    testing.expect(false, "open_sqlite failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "perf", "Perf Vault") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  // 1. Workspace settings_dcf persistence
+  ws_updated := update_workspace_settings(arena, eng, ws.id, "pinned: 1,2\ndefault_page_template: tpl_1") catch {
+    testing.expect(false, "update_workspace_settings failed")
+    return
+  }
+  testing.expect(bytes.contains(ws_updated.settings_dcf, "pinned: 1,2"), "settings_dcf saved")
+
+  // 2. Bulk workspace props & models queries (N+1 elimination)
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "Event",
+    schema_dcf: "date?: string\nlocation?: string\n",
+  }) catch {
+    testing.expect(false, "upsert_model failed")
+    return
+  }
+  m1: [1]str = ["Event"]
+  p1: [2]PropInput = [
+    PropInput{ key: "date", val_type: .String, val_text: "2026-12-15", val_dcf: "2026-12-15" },
+    PropInput{ key: "location", val_type: .String, val_text: "Zurich Lab", val_dcf: "Zurich Lab" },
+  ]
+  n1 := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Robotics Review",
+    body_md: "Discuss inverse kinematics",
+    models: m1[..],
+    props: p1[..],
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create n1 failed")
+    return
+  }
+  n2 := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Dentist Appointment",
+    body_md: "Downtown clinic",
+    models: m1[..],
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create n2 failed")
+    return
+  }
+
+  all_props := list_workspace_props(arena, eng, ws.id) catch {
+    testing.expect(false, "list_workspace_props failed")
+    return
+  }
+  testing.expect(all_props.len == 2, "bulk props returned 2 props")
+
+  all_models := list_workspace_node_models(arena, eng, ws.id) catch {
+    testing.expect(false, "list_workspace_node_models failed")
+    return
+  }
+  testing.expect(all_models.len == 2, "bulk node_models returned 2 links")
+
+  // 3. Search across title, body, and props
+  s_title := search_nodes(arena, eng, ws.id, "Robotics", 20) catch []
+  testing.expect(s_title.len == 1 && s_title[0].id == n1.id, "search matched title")
+  s_body := search_nodes(arena, eng, ws.id, "kinematics", 20) catch []
+  testing.expect(s_body.len == 1 && s_body[0].id == n1.id, "search matched body_md")
+  s_prop := search_nodes(arena, eng, ws.id, "Zurich", 20) catch []
+  testing.expect(s_prop.len == 1 && s_prop[0].id == n1.id, "search matched prop val_text")
+
+  // 4. Transactional batch delete
+  del_ids: [2]i64 = [n1.id, n2.id]
+  deleted := batch_delete_nodes(arena, eng, ws.id, del_ids[..], "test") catch 0
+  testing.expect(deleted == 2, "batch_delete_nodes deleted 2 nodes")
+
+  rem := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, limit: 100 }) catch []
+  testing.expect(rem.len == 0, "all nodes removed after batch delete")
+}
+
+pub fn test_dcf06_unions_and_rest_rules() {
+  arena := mem.arena_alloc(4 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_sqlite(arena, ":memory:") catch {
+    testing.expect(false, "open_sqlite failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "dcf06", "DCF 0.6 Vault") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  // DCF 0.6 (v0.9.1): general type unions + open-table rest rules (`...: TYPE`)
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "flex",
+    schema_dcf: "target: string min 1 | i64\n...: string min 1\n",
+  }) catch {
+    testing.expect(false, "DCF 0.6 schema with general union + rest rule failed to compile")
+    return
+  }
+
+  models_arr: [1]str = ["flex"]
+
+  // Valid union (i64) + valid rest prop (non-empty string) + internal `_collection` key preserved
+  good_props: [3]PropInput = [
+    PropInput{ key: "target", val_type: .Int, val_text: "42", val_num: orm.some<f64>(42.0), val_dcf: "42" },
+    PropInput{ key: "custom_note", val_type: .String, val_text: "hello", val_dcf: "hello" },
+    PropInput{ key: "_collection", val_type: .String, val_text: "col_1", val_dcf: "col_1" },
+  ]
+  n := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Union Item",
+    models: models_arr[..],
+    props: good_props[..],
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create_node failed for valid DCF 0.6 union + rest rule")
+    return
+  }
+  testing.expect(n.id > 0, "created DCF 0.6 node")
+
+  // Invalid rest prop (empty string violates `...: string min 1`) must be rejected
+  bad_props: [2]PropInput = [
+    PropInput{ key: "target", val_type: .String, val_text: "ok", val_dcf: "ok" },
+    PropInput{ key: "custom_note", val_type: .String, val_text: "", val_dcf: "" },
+  ]
+  rejected := false
+  _ = create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Bad Rest Item",
+    models: models_arr[..],
+    props: bad_props[..],
+    actor: "test",
+  }) catch {
+    rejected = true
+    break Node{}
+  }
+  testing.expect(rejected, "DCF 0.6 rest rule rejected empty string")
+}
+
+pub fn test_blobs_upload_dedup_list_and_gc() {
+  arena := mem.arena_alloc(4 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_sqlite(arena, ":memory:") catch {
+    testing.expect(false, "open_sqlite failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "blobs", "Blobs Vault") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  n := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Doc,
+    title: "Diagram Note",
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create_node failed")
+    return
+  }
+
+  payload := "PNG-FAKE-BYTES-12345"
+  att1 := save_blob(arena, eng, ws.id, orm.some<i64>(n.id), "arch.png", "", payload) catch {
+    testing.expect(false, "save_blob 1 failed")
+    return
+  }
+  testing.expect(is_valid_blob_hash(att1.hash), "valid 64-char sha256 hash")
+  testing.expect(bytes.equal(att1.mime_type, "image/png"), "inferred image/png from filename")
+  testing.expect(att1.size_bytes == #cast(i64, payload.len), "recorded byte size")
+
+  // Upload same bytes again -> deduplicated on disk, 2 attachment rows
+  att2 := save_blob(arena, eng, ws.id, orm.some<i64>(n.id), "copy.png", "image/png", payload) catch {
+    testing.expect(false, "save_blob 2 failed")
+    return
+  }
+  testing.expect(bytes.equal(att1.hash, att2.hash), "same content produces identical sha256 hash")
+
+  list := list_attachments(arena, eng, ws.id, orm.some<i64>(n.id)) catch []
+  testing.expect(list.len == 2, "list_attachments returned both attachments")
+
+  fpath := blob_file_path(arena, eng, att1.hash) catch ""
+  testing.expect(fs.exists(fpath), "blob file exists on disk")
+
+  // Delete first attachment -> blob file MUST remain because att2 still references it
+  _ = delete_attachment(arena, eng, ws.id, att1.id) catch {
+    testing.expect(false, "delete att1 failed")
+    return
+  }
+  testing.expect(fs.exists(fpath), "blob preserved while still referenced")
+
+  // Delete second attachment -> blob file is garbage-collected
+  _ = delete_attachment(arena, eng, ws.id, att2.id) catch {
+    testing.expect(false, "delete att2 failed")
+    return
+  }
+  testing.expect(!fs.exists(fpath), "blob garbage-collected after last reference removed")
+
+  // Path traversal hashes must be rejected
+  testing.expect(!is_valid_blob_hash("../etc/passwd"), "rejects path traversal hash")
+}
+
+pub fn test_reparent_nodes_and_move_blocks() {
+  arena := mem.arena_alloc(2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "reparent", "Reparent Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  c1 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Worlds", actor: "test" }) catch {
+    testing.expect(false, "create c1 failed")
+    return
+  }
+  c2 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Campaigns", actor: "test" }) catch {
+    testing.expect(false, "create c2 failed")
+    return
+  }
+  c3 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Sub", parent_id: orm.some<i64>(c1.id), actor: "test" }) catch {
+    testing.expect(false, "create c3 failed")
+    return
+  }
+
+  // Move c2 inside c1
+  moved := update_node(arena, eng, UpdateNode{
+    workspace_id: ws.id,
+    id: c2.id,
+    set_parent: true,
+    parent_id: orm.some<i64>(c1.id),
+    actor: "test",
+  }) catch {
+    testing.expect(false, "reparent c2 into c1 failed")
+    return
+  }
+  testing.expect(moved.parent_id.valid && moved.parent_id.value == c1.id, "c2 parent_id updated to c1")
+
+  // Cycle rejected: moving c1 inside its own child c3 must fail
+  cycle_failed := false
+  _ = update_node(arena, eng, UpdateNode{
+    workspace_id: ws.id,
+    id: c1.id,
+    set_parent: true,
+    parent_id: orm.some<i64>(c3.id),
+    actor: "test",
+  }) catch {
+    cycle_failed = true
+    break Node{}
+  }
+  testing.expect(cycle_failed, "moving container inside its own descendant rejected")
+
+  // Move c2 back to root (parent_id = NULL)
+  to_root := update_node(arena, eng, UpdateNode{
+    workspace_id: ws.id,
+    id: c2.id,
+    set_parent: true,
+    parent_id: orm.none<i64>(),
+    actor: "test",
+  }) catch {
+    testing.expect(false, "reparent c2 to root failed")
+    return
+  }
+  testing.expect(!to_root.parent_id.valid, "c2 moved back to top-level root")
+
+  // Move collection block from c1 to c2 in-place preserving block.id
+  blk := upsert_block(arena, eng, UpsertBlock{
+    workspace_id: ws.id,
+    container_id: c1.id,
+    kind: "collection",
+    config_dcf: "title: Items\ncollection_tag: items_1",
+    x: 0,
+    y: 0,
+    w: 12,
+    h: 5,
+  }, "test") catch {
+    testing.expect(false, "create block failed")
+    return
+  }
+
+  moved_blk := upsert_block(arena, eng, UpsertBlock{
+    id: blk.id,
+    workspace_id: ws.id,
+    container_id: c2.id,
+    kind: "collection",
+    config_dcf: blk.config_dcf,
+    x: 0,
+    y: 0,
+    w: 12,
+    h: 5,
+  }, "test") catch {
+    testing.expect(false, "move block failed")
+    return
+  }
+  testing.expect(moved_blk.id == blk.id, "block id preserved across move")
+  testing.expect(moved_blk.container_id == c2.id, "block container_id updated to c2")
+}
+
+pub fn test_scoped_models_and_delete_prop() {
+  arena := mem.arena_alloc(2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "scoped", "Scoped Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+
+  hub_a := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Fantasy World", actor: "test" }) catch {
+    testing.expect(false, "create hub_a failed")
+    return
+  }
+  hub_b := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Sci-Fi World", actor: "test" }) catch {
+    testing.expect(false, "create hub_b failed")
+    return
+  }
+
+  // Two separate hubs can both define a model named "character" with different schemas!
+  m_a := upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    scope_node_id: orm.some<i64>(hub_a.id),
+    name: "character",
+    schema_dcf: "race: string = \"Human\"\n",
+  }) catch {
+    testing.expect(false, "upsert scoped model A failed")
+    return
+  }
+  m_b := upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    scope_node_id: orm.some<i64>(hub_b.id),
+    name: "character",
+    schema_dcf: "species: string = \"Android\"\n",
+  }) catch {
+    testing.expect(false, "upsert scoped model B failed")
+    return
+  }
+  testing.expect(m_a.id != m_b.id, "two scoped models with same name have distinct ids")
+  testing.expect(m_a.scope_node_id.valid && m_a.scope_node_id.value == hub_a.id, "m_a scoped to hub_a")
+  testing.expect(m_b.scope_node_id.valid && m_b.scope_node_id.value == hub_b.id, "m_b scoped to hub_b")
+
+  // Child nodes under hub_a vs hub_b automatically resolve their own hub's "character" defaults!
+  c_a := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(hub_a.id),
+    kind: .Item,
+    title: "Alden",
+    models: ["character"],
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create child in hub_a failed")
+    return
+  }
+  c_b := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(hub_b.id),
+    kind: .Item,
+    title: "Unit-7",
+    models: ["character"],
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create child in hub_b failed")
+    return
+  }
+
+  props_a := list_props(arena, eng, c_a.id) catch []
+  props_b := list_props(arena, eng, c_b.id) catch []
+  has_race := false
+  for p in props_a {
+    if bytes.equal(p.key, "race") && bytes.equal(p.val_text, "Human") { has_race = true }
+  }
+  has_species := false
+  for p in props_b {
+    if bytes.equal(p.key, "species") && bytes.equal(p.val_text, "Android") { has_species = true }
+  }
+  testing.expect(has_race, "hub_a child inherited Fantasy character default")
+  testing.expect(has_species, "hub_b child inherited Sci-Fi character default")
+
+  // delete_prop genuinely removes the property row from SQLite
+  delete_prop(arena, eng, ws.id, c_a.id, "race", "test") catch {
+    testing.expect(false, "delete_prop failed")
+    return
+  }
+  props_a_after := list_props(arena, eng, c_a.id) catch []
+  still_has_race := false
+  for p in props_a_after {
+    if bytes.equal(p.key, "race") { still_has_race = true }
+  }
+  testing.expect(!still_has_race, "delete_prop removed race row completely")
+}
+
+pub fn test_backups_and_bm25_fts_search() {
+  arena := mem.arena_alloc(2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  db_path := "/tmp/trackr_core_backup_test.trackr"
+  bk_dir := "/tmp/trackr_core_backup_test.trackr.backups"
+  _ = fs.remove(db_path) catch {}
+  _ = fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
+  _ = fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
+  _ = fs.remove_tree_in(arena, bk_dir) catch {}
+  defer {
+    _ = fs.remove(db_path) catch {}
+    _ = fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
+    _ = fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
+    _ = fs.remove_tree_in(arena, bk_dir) catch {}
+  }
+
+  eng := open_sqlite(arena, db_path) catch {
+    testing.expect(false, "open_sqlite failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "bk", "Backup Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  _ = create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Doc,
+    title: "Godshards",
+    body_md: "Godshards power biological circuits across Erganhelm.",
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create_node failed")
+    return
+  }
+
+  // FTS5 BM25 search returns matching node
+  hits := search_nodes(arena, eng, ws.id, "biological circuits", 10) catch []
+  testing.expect(hits.len == 1 && bytes.equal(hits[0].title, "Godshards"), "FTS5 BM25 search found Godshards")
+
+  // Backup snapshot creates a standalone readable SQLite file
+  bk := create_backup(arena, eng, 5) catch {
+    testing.expect(false, "create_backup failed")
+    return
+  }
+  testing.expect(fs.exists(bk.path) && bk.size_bytes > 0, "backup snapshot file exists and is non-empty")
+
+  listed := list_backups(arena, eng) catch []
+  testing.expect(listed.len == 1, "list_backups reports created snapshot")
+
+  // ensure_daily_backup skips when today's snapshot already exists
+  testing.expect(!ensure_daily_backup(arena, eng, 5), "ensure_daily_backup is idempotent for same day")
+}

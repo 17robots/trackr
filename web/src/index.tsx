@@ -1,0 +1,121 @@
+import { render } from "@solidjs/web";
+import { App } from "./App";
+import "./styles.css";
+
+function markNoPasswordManager(el: Element) {
+  const tag = el.tagName;
+  if (tag === "FORM") {
+    if (!el.hasAttribute("autocomplete")) el.setAttribute("autocomplete", "off");
+    if (!el.hasAttribute("data-bwignore")) el.setAttribute("data-bwignore", "true");
+    if (!el.hasAttribute("data-1p-ignore")) el.setAttribute("data-1p-ignore", "true");
+    if (!el.hasAttribute("data-lpignore")) el.setAttribute("data-lpignore", "true");
+    return;
+  }
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    if (tag === "INPUT") {
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (type === "checkbox" || type === "radio" || type === "hidden" || type === "file") {
+        return;
+      }
+    }
+    if (!el.hasAttribute("autocomplete")) el.setAttribute("autocomplete", "off");
+    if (!el.hasAttribute("data-1p-ignore")) el.setAttribute("data-1p-ignore", "true");
+    if (!el.hasAttribute("data-lpignore")) el.setAttribute("data-lpignore", "true");
+    if (!el.hasAttribute("data-bwignore")) el.setAttribute("data-bwignore", "true");
+    if (!el.hasAttribute("data-protonpass-ignore")) {
+      el.setAttribute("data-protonpass-ignore", "true");
+    }
+    if (!el.hasAttribute("data-form-type")) el.setAttribute("data-form-type", "other");
+  }
+}
+
+function applyNoPasswordManagerTree(node: Node) {
+  if (node instanceof Element) {
+    markNoPasswordManager(node);
+    if (node.childElementCount === 0) return;
+    const descendants = node.querySelectorAll("form, input, textarea, select");
+    for (let i = 0; i < descendants.length; i += 1) {
+      markNoPasswordManager(descendants[i]);
+    }
+  } else if (node instanceof DocumentFragment) {
+    const descendants = node.querySelectorAll("form, input, textarea, select");
+    for (let i = 0; i < descendants.length; i += 1) {
+      markNoPasswordManager(descendants[i]);
+    }
+  }
+}
+
+function installPreInsertionNoPasswordManagerHooks() {
+  const win = window as unknown as { __trackrNoPwHooksInstalled?: boolean };
+  if (win.__trackrNoPwHooksInstalled) return;
+  win.__trackrNoPwHooksInstalled = true;
+
+  // Stamp SolidJS template roots once before their first clone/import so every
+  // cloned <input>/<textarea>/<select>/<form> ALREADY has data-bwignore BEFORE
+  // it is ever inserted into the DOM (beating extension document_start observers!).
+  const stampedTemplates = new WeakSet<Node>();
+
+  const origCloneNode = Node.prototype.cloneNode;
+  Node.prototype.cloneNode = function (deep?: boolean) {
+    if (deep && (this.nodeType === 1 || this.nodeType === 11) && !stampedTemplates.has(this)) {
+      stampedTemplates.add(this);
+      applyNoPasswordManagerTree(this);
+    }
+    return origCloneNode.call(this, deep);
+  };
+
+  const origImportNode = Document.prototype.importNode;
+  Document.prototype.importNode = function <T extends Node>(node: T, deep?: boolean): T {
+    if (deep && (node.nodeType === 1 || node.nodeType === 11) && !stampedTemplates.has(node)) {
+      stampedTemplates.add(node);
+      applyNoPasswordManagerTree(node);
+    }
+    return origImportNode.call(this, node, deep) as T;
+  };
+
+  const origCreateElement = Document.prototype.createElement;
+  Document.prototype.createElement = function (
+    this: Document,
+    tagName: string,
+    options?: ElementCreationOptions,
+  ): HTMLElement {
+    const el = origCreateElement.call(this, tagName, options);
+    const low = tagName.toLowerCase();
+    if (low === "input" || low === "textarea" || low === "select" || low === "form") {
+      markNoPasswordManager(el);
+    }
+    return el;
+  } as typeof Document.prototype.createElement;
+}
+
+function suppressPasswordManagers(rootEl: HTMLElement) {
+  installPreInsertionNoPasswordManagerHooks();
+  applyNoPasswordManagerTree(rootEl);
+
+  const observer = new MutationObserver((mutations) => {
+    for (let j = 0; j < mutations.length; j += 1) {
+      const added = mutations[j].addedNodes;
+      for (let i = 0; i < added.length; i += 1) {
+        const n = added[i];
+        if (n instanceof Element) {
+          applyNoPasswordManagerTree(n);
+        }
+      }
+    }
+  });
+  observer.observe(rootEl, { childList: true, subtree: true });
+
+  rootEl.addEventListener(
+    "focusin",
+    (e) => {
+      if (e.target instanceof Element) markNoPasswordManager(e.target);
+    },
+    true,
+  );
+}
+
+const root = document.getElementById("root");
+if (root) {
+  suppressPasswordManagers(root);
+  render(() => <App />, root);
+}

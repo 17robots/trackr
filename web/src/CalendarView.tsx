@@ -1,0 +1,1100 @@
+import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import {
+  formatDateRangeValue,
+  notionColorForValue,
+  parseDateRange,
+  type NotionColor,
+  type PropValue,
+  type TrackrNode,
+} from "./api";
+import {
+  hasActiveTextSelection,
+  hasOpenOverlayBackdrop,
+  isInsidePopover,
+  isModKey,
+  isTypingTarget,
+} from "./shortcuts";
+import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
+import { createKeySelector } from "./reactive";
+
+export interface CalendarViewProps {
+  nodes: TrackrNode[];
+  persistKey?: string;
+  dateField: string;
+  endDateField?: string;
+  dateFieldOptions?: string[];
+  onChangeDateField?: (field: string) => void;
+  statusField?: string;
+  statusColors?: Record<string, NotionColor>;
+  visibleCols?: string[];
+  renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
+  addLabel?: string;
+  keyboardActive?: boolean;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onAddNew?: (initialProps?: Record<string, PropValue>) => void;
+  onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
+  onDeleteNode?: (node: TrackrNode) => void;
+  onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
+  onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
+  copiedItemCount?: number;
+  onFocusDateChange?: (iso: string | null) => void;
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function toIsoDate(year: number, month0: number, day: number): string {
+  return `${year}-${pad2(month0 + 1)}-${pad2(day)}`;
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): { iso: string; year: number; month: number } {
+  const parts = iso.split("-").map(Number);
+  const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
+  return {
+    iso: toIsoDate(d.getFullYear(), d.getMonth(), d.getDate()),
+    year: d.getFullYear(),
+    month: d.getMonth(),
+  };
+}
+
+function formatShortIso(iso: string): string {
+  const parts = iso.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return iso;
+  return `${SHORT_MONTHS[parts[1] - 1] ?? ""} ${parts[2]}`;
+}
+
+interface CalendarFocusMemory {
+  year: number;
+  month: number;
+  focusedDate: string | null;
+  focusedEventId: number | null;
+  shouldRestoreFocus: boolean;
+}
+
+const calendarFocusCache = new Map<string, CalendarFocusMemory>();
+
+function diffIsoDays(aIso: string, bIso: string): number {
+  const pa = aIso.split("-").map(Number);
+  const pb = bIso.split("-").map(Number);
+  const utcA = Date.UTC(pa[0], pa[1] - 1, pa[2]);
+  const utcB = Date.UTC(pb[0], pb[1] - 1, pb[2]);
+  return Math.round((utcA - utcB) / 86_400_000);
+}
+
+function extractDateKey(node: TrackrNode, field: string): string | null {
+  if (field === "updated_at") {
+    const m = (node.updated_at || "").trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : null;
+  }
+  return parseDateRange(node.props[field])?.start ?? null;
+}
+
+function extractDateSpan(
+  node: TrackrNode,
+  dateField: string,
+  endField: string,
+): { start: string; end: string } | null {
+  if (dateField === "updated_at") {
+    const start = extractDateKey(node, dateField);
+    if (!start) return null;
+    const end = endField ? (extractDateKey(node, endField) ?? "") : "";
+    return { start, end: end > start ? end : "" };
+  }
+  const inline = parseDateRange(node.props[dateField]);
+  if (!inline) return null;
+  const end = inline.end || (endField ? (extractDateKey(node, endField) ?? "") : "");
+  return { start: inline.start, end: end > inline.start ? end : "" };
+}
+
+export function CalendarView(props: CalendarViewProps) {
+  const now = new Date();
+  const todayIso = toIsoDate(now.getFullYear(), now.getMonth(), now.getDate());
+  const cacheKey = () => props.persistKey || props.dateField;
+  const initialMem = calendarFocusCache.get(cacheKey());
+
+  const [viewYear, setViewYear] = createSignal(initialMem?.year ?? now.getFullYear());
+  const [viewMonth, setViewMonth] = createSignal(initialMem?.month ?? now.getMonth());
+  const [draggingId, setDraggingId] = createSignal<number | null>(null);
+  const [dragOverDate, setDragOverDate] = createSignal<string | null>(null);
+  const [addingDate, setAddingDate] = createSignal<string | null>(null);
+  const [addDraft, setAddDraft] = createSignal("");
+  const [showUnscheduled, setShowUnscheduled] = createSignal(false);
+  const [focusedDate, setFocusedDateSignal] = createSignal<string | null>(
+    initialMem?.focusedDate ?? null,
+  );
+  const [focusedEventId, setFocusedEventId] = createSignal<number | null>(
+    initialMem?.focusedEventId ?? null,
+  );
+  let calRootEl: HTMLDivElement | undefined;
+
+  function setFocusedDate(iso: string | null) {
+    setFocusedDateSignal(iso);
+    props.onFocusDateChange?.(iso);
+  }
+
+  function persistMemory(shouldRestoreFocus?: boolean) {
+    const key = cacheKey();
+    const prev = calendarFocusCache.get(key);
+    calendarFocusCache.set(key, {
+      year: viewYear(),
+      month: viewMonth(),
+      focusedDate: focusedDate(),
+      focusedEventId: focusedEventId(),
+      shouldRestoreFocus:
+        shouldRestoreFocus !== undefined ? shouldRestoreFocus : (prev?.shouldRestoreFocus ?? false),
+    });
+  }
+
+  createEffect(
+    () => [viewYear(), viewMonth(), focusedDate(), focusedEventId()] as const,
+    () => {
+      persistMemory();
+    },
+  );
+
+  function openCalendarNode(node: TrackrNode, inNewTab = false) {
+    persistMemory(true);
+    if (inNewTab && props.onOpenNodeNewTab) {
+      props.onOpenNodeNewTab(node);
+    } else {
+      props.onOpenNode(node);
+    }
+  }
+
+  function rescheduleNodeToDate(node: TrackrNode, targetIso: string) {
+    if (!canReschedule()) return;
+    const endField =
+      props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
+    const inline = parseDateRange(node.props[props.dateField]);
+    const oldStart = inline?.start ?? extractDateKey(node, props.dateField);
+    if (oldStart === targetIso) return;
+    const deltaDays = oldStart ? diffIsoDays(targetIso, oldStart) : 0;
+    if (inline?.end) {
+      const nextEnd = shiftIsoDate(inline.end, deltaDays).iso;
+      props.onQuickPropChange?.(node, props.dateField, formatDateRangeValue(targetIso, nextEnd));
+      return;
+    }
+    props.onQuickPropChange?.(node, props.dateField, targetIso);
+    if (endField && deltaDays !== 0) {
+      const sepEnd = extractDateKey(node, endField);
+      if (sepEnd) {
+        const nextEnd = shiftIsoDate(sepEnd, deltaDays).iso;
+        props.onQuickPropChange?.(node, endField, nextEnd);
+      }
+    }
+  }
+
+  // O(1) keyed selectors so arrowing across days or dragging updates 2 cells instead of all 42
+  const isDayFocusedKey = createKeySelector(focusedDate);
+  const isDayDragOverKey = createKeySelector(dragOverDate);
+  const isEventDraggingKey = createKeySelector(draggingId);
+  const isEventFocusedKey = createKeySelector(() =>
+    focusedDate() && focusedEventId() !== null ? `${focusedDate()}:${focusedEventId()}` : "",
+  );
+
+  function restoreWrapFocus() {
+    const wrap = calRootEl?.closest(".base-wrap");
+    if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+  }
+
+  function scrollFocusedIntoView(iso: string, eventId: number | null) {
+    queueMicrotask(() => {
+      if (!calRootEl) return;
+      const target =
+        eventId !== null
+          ? calRootEl.querySelector(`[data-cal-event-id="${eventId}"]`)
+          : calRootEl.querySelector(`[data-cal-date="${iso}"]`);
+      if (target instanceof HTMLElement) {
+        target.scrollIntoView({ block: "nearest", behavior: "instant" });
+      }
+    });
+  }
+
+  const canReschedule = () =>
+    Boolean(props.onQuickPropChange) && props.dateField !== "updated_at";
+
+  function datePropsFor(iso: string | null): Record<string, PropValue> | undefined {
+    if (!iso || props.dateField === "updated_at") return undefined;
+    return { [props.dateField]: iso };
+  }
+
+  const cells = createMemo(() => {
+    const y = viewYear();
+    const m = viewMonth();
+    const firstDow = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const prevMonthDays = new Date(y, m, 0).getDate();
+
+    const list: { iso: string; day: number; inMonth: boolean }[] = [];
+
+    const py = m === 0 ? y - 1 : y;
+    const pm = m === 0 ? 11 : m - 1;
+    for (let i = firstDow - 1; i >= 0; i--) {
+      const d = prevMonthDays - i;
+      list.push({ iso: toIsoDate(py, pm, d), day: d, inMonth: false });
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      list.push({ iso: toIsoDate(y, m, d), day: d, inMonth: true });
+    }
+
+    const ny = m === 11 ? y + 1 : y;
+    const nm = m === 11 ? 0 : m + 1;
+    let nextDay = 1;
+    while (list.length % 7 !== 0) {
+      list.push({ iso: toIsoDate(ny, nm, nextDay), day: nextDay, inMonth: false });
+      nextDay += 1;
+    }
+
+    return list;
+  });
+
+  const nodesByDate = createMemo(() => {
+    const map = new Map<string, TrackrNode[]>();
+    const spanMeta = new Map<string, "start" | "mid" | "end">();
+    const recurringKeys = new Set<string>();
+    const unscheduled: TrackrNode[] = [];
+    const endField = props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
+    const gridCells = cells();
+    const rangeStart = gridCells[0]?.iso ?? "";
+    const rangeEnd = gridCells[gridCells.length - 1]?.iso ?? "";
+    for (const n of props.nodes) {
+      const span = extractDateSpan(n, props.dateField, endField);
+      if (!span) {
+        unscheduled.push(n);
+      } else {
+        const key = span.start;
+        const endKey = span.end || null;
+        if (endKey && endKey > key) {
+          // Multi-day event spanning across calendar cells (capped cleanly at 31 days)
+          const p0 = key.split("-").map(Number);
+          const p1 = endKey.split("-").map(Number);
+          const d0 = new Date(p0[0], p0[1] - 1, p0[2]);
+          const d1 = new Date(p1[0], p1[1] - 1, p1[2]);
+          const diffDays = Math.min(31, Math.round((d1.getTime() - d0.getTime()) / 86400000));
+          for (let off = 0; off <= diffDays; off += 1) {
+            const cur = shiftIsoDate(key, off).iso;
+            const list = map.get(cur) ?? [];
+            list.push(n);
+            map.set(cur, list);
+            spanMeta.set(`${n.id}:${cur}`, off === 0 ? "start" : off === diffDays ? "end" : "mid");
+          }
+        } else {
+          const list = map.get(key) ?? [];
+          list.push(n);
+          map.set(key, list);
+        }
+
+        // Project recurring occurrences within the visible calendar month
+        const recRule = detectRecurrenceRule(n);
+        if (recRule && rangeStart && rangeEnd) {
+          const projected = expandRecurrenceInRange(key, recRule, rangeStart, rangeEnd);
+          for (const occIso of projected) {
+            const list = map.get(occIso) ?? [];
+            if (!list.some((x) => x.id === n.id)) {
+              list.push(n);
+              map.set(occIso, list);
+              recurringKeys.add(`${n.id}:${occIso}`);
+            }
+          }
+        }
+      }
+    }
+    return { map, spanMeta, recurringKeys, unscheduled };
+  });
+
+  function getSelectedEventOnDay(iso: string): TrackrNode | null {
+    const evId = focusedEventId();
+    if (evId === null) return null;
+    const dayItems = nodesByDate().map.get(iso) ?? [];
+    return dayItems.find((n) => n.id === evId) ?? null;
+  }
+
+  function focusInitialDay(): string {
+    const inCurrentMonth =
+      viewYear() === now.getFullYear() && viewMonth() === now.getMonth();
+    const targetIso = inCurrentMonth ? todayIso : toIsoDate(viewYear(), viewMonth(), 1);
+    setFocusedEventId(null);
+    setFocusedDate(targetIso);
+    scrollFocusedIntoView(targetIso, null);
+    return targetIso;
+  }
+
+  function stepFocusedDay(deltaDays: number) {
+    const cur = focusedDate();
+    if (!cur) {
+      focusInitialDay();
+      return;
+    }
+    const next = shiftIsoDate(cur, deltaDays);
+    setFocusedEventId(null);
+    setFocusedDate(next.iso);
+    setViewYear(next.year);
+    setViewMonth(next.month);
+    scrollFocusedIntoView(next.iso, null);
+  }
+
+  function openInlineAddOnDay(iso: string) {
+    setFocusedDate(iso);
+    setFocusedEventId(null);
+    const parts = iso.split("-").map(Number);
+    if (parts.length === 3 && !parts.some(Number.isNaN)) {
+      setViewYear(parts[0]);
+      setViewMonth(parts[1] - 1);
+    }
+    if (props.onQuickCreate && props.dateField !== "updated_at") {
+      setAddingDate(iso);
+      setAddDraft("");
+      scrollFocusedIntoView(iso, null);
+      return;
+    }
+    props.onAddNew?.(datePropsFor(iso));
+  }
+
+  function handleCalendarKey(e: KeyboardEvent) {
+    const activeInWrap = Boolean(
+      calRootEl?.closest(".base-wrap")?.contains(document.activeElement),
+    );
+    if (!props.keyboardActive && !activeInWrap) return;
+    if (isTypingTarget(e.target)) return;
+    if (isInsidePopover(e.target) && e.key !== "Escape") return;
+    const mod = isModKey(e);
+    if (hasOpenOverlayBackdrop()) return;
+
+    const curIso = focusedDate();
+    const dayItems = curIso ? (nodesByDate().map.get(curIso) ?? []) : [];
+    const selEvent = curIso ? getSelectedEventOnDay(curIso) : null;
+
+    // Alt + Arrows on a selected event -> reschedule that event directly!
+    if (e.altKey && !mod && curIso && selEvent && canReschedule()) {
+      const delta =
+        e.key === "ArrowLeft"
+          ? -1
+          : e.key === "ArrowRight"
+            ? 1
+            : e.key === "ArrowUp"
+              ? -7
+              : e.key === "ArrowDown"
+                ? 7
+                : 0;
+      if (delta !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = shiftIsoDate(curIso, delta);
+        rescheduleNodeToDate(selEvent, next.iso);
+        setFocusedDate(next.iso);
+        setViewYear(next.year);
+        setViewMonth(next.month);
+        setFocusedEventId(selEvent.id);
+        scrollFocusedIntoView(next.iso, selEvent.id);
+        return;
+      }
+    }
+    if (e.altKey) return;
+
+    // Ctrl/⌘+Enter -> open selected event (or first event on day) in a new tab (or current tab)
+    if (mod && e.key === "Enter" && !e.shiftKey) {
+      const target = selEvent ?? dayItems[0] ?? null;
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        openCalendarNode(target, true);
+      }
+      return;
+    }
+
+    // Ctrl/⌘+C / Ctrl/⌘+X / Ctrl/⌘+V -> Copy, Cut, Paste events on focused day (pre-fills focused date!)
+    if (mod && !e.shiftKey) {
+      const modLow = e.key.toLowerCase();
+      if ((modLow === "c" || modLow === "x") && props.onCopyNodes) {
+        if (!hasActiveTextSelection()) {
+          const targets =
+            selEvent
+              ? [selEvent]
+              : modLow === "c"
+                ? dayItems
+                : dayItems.length === 1
+                  ? dayItems
+                  : [];
+          if (targets.length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onCopyNodes(targets, modLow === "x" ? "cut" : "copy");
+            return;
+          }
+        }
+      }
+      if (modLow === "v" && props.onPasteNodes && (props.copiedItemCount ?? 0) > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void props.onPasteNodes(datePropsFor(curIso)).then((created) => {
+          if (created.length > 0 && curIso) {
+            setFocusedDate(curIso);
+            setFocusedEventId(created[0].id);
+            scrollFocusedIntoView(curIso, created[0].id);
+          }
+        });
+        return;
+      }
+    }
+    if (mod) return;
+
+    const low = e.key.toLowerCase();
+
+    // Add new item on focused day:
+    // - n / a / i: inline quick-add on the focused day with `dateField` automatically set
+    // - Shift+N: full New Entry modal / default template with `dateField` pre-selected to the focused day!
+    if (low === "n" || low === "a" || low === "i") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        if (props.onAddNew) {
+          props.onAddNew(datePropsFor(curIso));
+        } else {
+          openInlineAddOnDay(curIso ?? todayIso);
+        }
+      } else {
+        openInlineAddOnDay(curIso ?? todayIso);
+      }
+      return;
+    }
+
+    // Month & year switching:
+    // - Prev/Next month: [ / ], < / >, PageUp / PageDown, Shift+← / Shift+→, Shift+H / Shift+L
+    // - Prev/Next year:  { / }, Shift+PageUp / Shift+PageDown
+    if (
+      (e.key === "[" && !e.shiftKey) ||
+      e.key === "<" ||
+      (e.key === "PageUp" && !e.shiftKey) ||
+      (e.shiftKey && (e.key === "ArrowLeft" || low === "h"))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      prevMonth();
+      return;
+    }
+    if (
+      (e.key === "]" && !e.shiftKey) ||
+      e.key === ">" ||
+      (e.key === "PageDown" && !e.shiftKey) ||
+      (e.shiftKey && (e.key === "ArrowRight" || low === "l"))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      nextMonth();
+      return;
+    }
+    if (e.key === "{" || (e.key === "PageUp" && e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftMonth(-12);
+      return;
+    }
+    if (e.key === "}" || (e.key === "PageDown" && e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftMonth(12);
+      return;
+    }
+
+    // Jump to Today
+    if (low === "t" && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      goToday();
+      setFocusedEventId(null);
+      setFocusedDate(todayIso);
+      scrollFocusedIntoView(todayIso, null);
+      return;
+    }
+
+    // Escape: unwind selected event -> focused day -> allow parent collection to blur
+    if (e.key === "Escape") {
+      if (selEvent !== null || focusedEventId() !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocusedEventId(null);
+        return;
+      }
+      if (curIso !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocusedDate(null);
+        return;
+      }
+      return;
+    }
+
+    // Event-level navigation when an event on the focused day is selected
+    if (curIso && selEvent) {
+      const idx = dayItems.findIndex((n) => n.id === selEvent.id);
+      if (e.key === "ArrowDown" || low === "j" || (e.key === "Tab" && !e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextIdx = (idx + 1) % dayItems.length;
+        const nextEv = dayItems[nextIdx];
+        if (nextEv) {
+          setFocusedEventId(nextEv.id);
+          scrollFocusedIntoView(curIso, nextEv.id);
+        }
+        return;
+      }
+      if (e.key === "ArrowUp" || low === "k" || (e.key === "Tab" && e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const prevIdx = (idx - 1 + dayItems.length) % dayItems.length;
+        const prevEv = dayItems[prevIdx];
+        if (prevEv) {
+          setFocusedEventId(prevEv.id);
+          scrollFocusedIntoView(curIso, prevEv.id);
+        }
+        return;
+      }
+      if (e.key === "ArrowRight" || low === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepFocusedDay(1);
+        return;
+      }
+      if (e.key === "ArrowLeft" || low === "h") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepFocusedDay(-1);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === " ") && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        openCalendarNode(selEvent, false);
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && props.onDeleteNode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const fallback = dayItems[idx + 1]?.id ?? dayItems[idx - 1]?.id ?? null;
+        props.onDeleteNode(selEvent);
+        setFocusedEventId(fallback);
+        return;
+      }
+    }
+
+    // Day-level grid navigation
+    if (e.key === "ArrowRight" || low === "l") {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFocusedDay(1);
+      return;
+    }
+    if (e.key === "ArrowLeft" || low === "h") {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFocusedDay(-1);
+      return;
+    }
+    if (e.key === "ArrowDown" || low === "j") {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFocusedDay(7);
+      return;
+    }
+    if (e.key === "ArrowUp" || low === "k") {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFocusedDay(-7);
+      return;
+    }
+
+    // If no day is focused yet and user presses Enter, simply select the initial day so arrows work immediately
+    if (!curIso) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusInitialDay();
+      }
+      return;
+    }
+
+    // Tab on a focused day with events -> enter event selection!
+    if (e.key === "Tab" && dayItems.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      const target = e.shiftKey ? dayItems[dayItems.length - 1] : dayItems[0];
+      setFocusedEventId(target.id);
+      scrollFocusedIntoView(curIso, target.id);
+      return;
+    }
+
+    // Enter or Space on a focused day:
+    // - If the day has events, focus the first event so you can arrow through & open with Enter!
+    // - If the day is empty, start adding a new event on that day!
+    if ((e.key === "Enter" || e.key === " ") && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (dayItems.length > 0) {
+        setFocusedEventId(dayItems[0].id);
+        scrollFocusedIntoView(curIso, dayItems[0].id);
+      } else {
+        openInlineAddOnDay(curIso);
+      }
+      return;
+    }
+
+    if (e.key === "Delete" && props.onDeleteNode && dayItems.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onDeleteNode(dayItems[0]);
+    }
+  }
+
+  function restoreFocusIfRemembered() {
+    const mem = calendarFocusCache.get(cacheKey());
+    if (!mem?.shouldRestoreFocus) return;
+    calendarFocusCache.set(cacheKey(), { ...mem, shouldRestoreFocus: false });
+    if (mem.focusedDate) {
+      setFocusedDate(mem.focusedDate);
+    } else if (!focusedDate()) {
+      focusInitialDay();
+    }
+    const targetIso = mem.focusedDate ?? focusedDate();
+    const targetEv = mem.focusedEventId ?? focusedEventId();
+    queueMicrotask(() => {
+      restoreWrapFocus();
+      if (targetIso) scrollFocusedIntoView(targetIso, targetEv);
+    });
+    requestAnimationFrame(() => {
+      restoreWrapFocus();
+    });
+  }
+
+  onSettled(() => {
+    const wrap = calRootEl?.closest(".base-wrap");
+    const onEnterCalendar = () => {
+      const cur = focusedDate();
+      if (!cur) {
+        focusInitialDay();
+      } else {
+        scrollFocusedIntoView(cur, focusedEventId());
+      }
+    };
+    const onRestoreFocus = () => restoreFocusIfRemembered();
+
+    window.addEventListener("keydown", handleCalendarKey);
+    window.addEventListener("trackr:restore-calendar-focus", onRestoreFocus);
+    wrap?.addEventListener("trackr:enter-calendar", onEnterCalendar);
+
+    // If we just navigated Back from an opened page/item, restore focus right away!
+    restoreFocusIfRemembered();
+
+    return () => {
+      window.removeEventListener("keydown", handleCalendarKey);
+      window.removeEventListener("trackr:restore-calendar-focus", onRestoreFocus);
+      wrap?.removeEventListener("trackr:enter-calendar", onEnterCalendar);
+      props.onFocusDateChange?.(null);
+    };
+  });
+
+  function shiftMonth(deltaMonths: number) {
+    const base = new Date(viewYear(), viewMonth() + deltaMonths, 1);
+    const nextY = base.getFullYear();
+    const nextM = base.getMonth();
+    setViewYear(nextY);
+    setViewMonth(nextM);
+    setFocusedEventId(null);
+    const cur = focusedDate();
+    if (cur) {
+      const parts = cur.split("-").map(Number);
+      const maxDay = new Date(nextY, nextM + 1, 0).getDate();
+      const clampedDay = Math.min(parts[2] || 1, maxDay);
+      const nextIso = toIsoDate(nextY, nextM, clampedDay);
+      setFocusedDate(nextIso);
+      scrollFocusedIntoView(nextIso, null);
+    }
+  }
+
+  function prevMonth() {
+    shiftMonth(-1);
+  }
+
+  function nextMonth() {
+    shiftMonth(1);
+  }
+
+  function goToday() {
+    const d = new Date();
+    setViewYear(d.getFullYear());
+    setViewMonth(d.getMonth());
+  }
+
+  function colorForNode(n: TrackrNode) {
+    const sf = props.statusField;
+    if (sf && n.props[sf] !== undefined) {
+      return notionColorForValue(String(n.props[sf]), props.statusColors);
+    }
+    if (n.props.status !== undefined) {
+      return notionColorForValue(String(n.props.status), props.statusColors);
+    }
+    if (n.props.priority !== undefined) return notionColorForValue(String(n.props.priority));
+    return notionColorForValue(n.models[0] ?? n.kind);
+  }
+
+  async function submitDayAdd(ev: SubmitEvent, iso: string) {
+    ev.preventDefault();
+    const t = addDraft().trim();
+    if (!t || !props.onQuickCreate) return;
+    setAddDraft("");
+    setAddingDate(null);
+    const initProps = datePropsFor(iso) ?? {};
+    await props.onQuickCreate(t, initProps);
+    setFocusedDate(iso);
+    restoreWrapFocus();
+  }
+
+  const focusStateAttr = () => {
+    const curIso = focusedDate();
+    if (!curIso) return "";
+    if (getSelectedEventOnDay(curIso) !== null) return "event";
+    return "day";
+  };
+
+  const focusHintText = () => {
+    const curIso = focusedDate();
+    if (!curIso) return "";
+    const label = formatShortIso(curIso);
+    const sel = getSelectedEventOnDay(curIso);
+    if (sel) {
+      return `${label} · ↑↓ event · ↵ open${canReschedule() ? " · Alt+←→ move" : ""} · N add · Esc day`;
+    }
+    const count = (nodesByDate().map.get(curIso) ?? []).length;
+    if (count > 0) {
+      return `${label} (${count}) · ↵ select · N add · ⇧N modal · [ ] month`;
+    }
+    return `${label} · N add · ⇧N modal · [ ] month`;
+  };
+
+  return (
+    <div ref={calRootEl} class="calendar-view" data-cal-focus={focusStateAttr()}>
+      {/* Month Controls */}
+      <div class="calendar-bar">
+        <div class="row" style="gap: 8px; flex-wrap: wrap">
+          <strong class="calendar-month-title">
+            {MONTHS[viewMonth()]} {viewYear()}
+          </strong>
+          <Show
+            when={props.onChangeDateField && (props.dateFieldOptions?.length ?? 0) > 0}
+            fallback={<span class="subtle-tag">by {props.dateField}</span>}
+          >
+            <label class="calendar-field-wrap" title="Date property used for calendar placement & new events">
+              <span class="muted">by</span>
+              <select
+                class="calendar-field-select"
+                value={props.dateField}
+                onPointerDown={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  props.onChangeDateField?.(e.currentTarget.value);
+                  restoreWrapFocus();
+                }}
+              >
+                <For each={props.dateFieldOptions ?? []}>
+                  {(c) => <option value={c}>{c}</option>}
+                </For>
+                <option value="updated_at">updated_at</option>
+              </select>
+            </label>
+          </Show>
+          <Show when={focusHintText()}>
+            <span class="calendar-kbd-hint">{focusHintText()}</span>
+          </Show>
+        </div>
+        <div class="row" style="gap: 4px">
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={prevMonth}
+            title="Previous month ([ · PageUp · Shift+←)"
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={() => {
+              goToday();
+              setFocusedEventId(null);
+              setFocusedDate(todayIso);
+            }}
+            title="Jump to today (T)"
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={nextMonth}
+            title="Next month (] · PageDown · Shift+→)"
+          >
+            ›
+          </button>
+        </div>
+      </div>
+
+      {/* Weekday Header */}
+      <div class="calendar-weekdays">
+        <For each={WEEKDAYS}>{(wd) => <div class="calendar-weekday">{wd}</div>}</For>
+      </div>
+
+      {/* Days Grid */}
+      <div class="calendar-grid">
+        <For each={cells()}>
+          {(cell) => {
+            const items = () => nodesByDate().map.get(cell.iso) ?? [];
+            const isToday = () => cell.iso === todayIso;
+            const isOver = () => isDayDragOverKey(cell.iso);
+            const isDayFocused = () => isDayFocusedKey(cell.iso);
+
+            return (
+              <div
+                data-cal-date={cell.iso}
+                class={[
+                  "calendar-cell",
+                  cell.inMonth ? "" : "outside",
+                  isToday() ? "today" : "",
+                  isOver() ? "drag-over" : "",
+                  isDayFocused() ? "cell-focused" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                onClick={() => {
+                  setFocusedDate(cell.iso);
+                  setFocusedEventId(null);
+                }}
+                onDragOver={(e) => {
+                  if (!canReschedule()) return;
+                  e.preventDefault();
+                  if (dragOverDate() !== cell.iso) setDragOverDate(cell.iso);
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) setDragOverDate(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverDate(null);
+                  const rawId =
+                    e.dataTransfer?.getData("text/plain") || String(draggingId() ?? "");
+                  const id = Number(rawId);
+                  setDraggingId(null);
+                  if (!id || !canReschedule()) return;
+                  const node = props.nodes.find((x) => x.id === id);
+                  if (!node) return;
+                  rescheduleNodeToDate(node, cell.iso);
+                }}
+              >
+                <div class="calendar-cell-head">
+                  <span class={isToday() ? "calendar-day-num today" : "calendar-day-num"}>
+                    {cell.day}
+                  </span>
+                  <Show when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}>
+                    <button
+                      type="button"
+                      class="calendar-day-add"
+                      title={`Add ${props.addLabel || "item"} on ${cell.iso} (N · Shift+click for modal)`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocusedDate(cell.iso);
+                        setFocusedEventId(null);
+                        if (e.shiftKey && props.onAddNew) {
+                          props.onAddNew(datePropsFor(cell.iso));
+                        } else {
+                          openInlineAddOnDay(cell.iso);
+                        }
+                      }}
+                    >
+                      +
+                    </button>
+                  </Show>
+                </div>
+
+                <div class="calendar-cell-items">
+                  <For each={items()}>
+                    {(n) => {
+                      const col = () => colorForNode(n);
+                      const isEvFocused = () => isEventFocusedKey(`${cell.iso}:${n.id}`);
+                      const spanPos = () => nodesByDate().spanMeta.get(`${n.id}:${cell.iso}`);
+                      const isRecOcc = () => nodesByDate().recurringKeys.has(`${n.id}:${cell.iso}`);
+                      return (
+                        <button
+                          type="button"
+                          data-cal-event-id={n.id}
+                          class={`calendar-event npill-${col()}${isEventDraggingKey(n.id) ? " dragging" : ""}${isEvFocused() ? " event-focused" : ""}${spanPos() ? ` span-${spanPos()}` : ""}${isRecOcc() ? " recurring-occ" : ""}`}
+                          draggable={canReschedule() && !isRecOcc() ? "true" : "false"}
+                          onDragStart={(e) => {
+                            setDraggingId(n.id);
+                            e.dataTransfer?.setData("text/plain", String(n.id));
+                            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                          }}
+                          onDragEnd={() => {
+                            setDraggingId(null);
+                            setDragOverDate(null);
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFocusedDate(cell.iso);
+                            setFocusedEventId(n.id);
+                            openCalendarNode(n, e.metaKey || e.ctrlKey);
+                          }}
+                          onAuxClick={(e) => {
+                            if (e.button !== 1 || !props.onOpenNodeNewTab) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            openCalendarNode(n, true);
+                          }}
+                          title={`${n.title} · click or ↵ to open`}
+                        >
+                          <div class="calendar-event-head">
+                            <span class={`status-mini-dot ndot-${col()}`} />
+                            <Show when={isRecOcc()}>
+                              <span class="calendar-rec-glyph" title="Recurring occurrence">↻</span>
+                            </Show>
+                            <span class="calendar-event-title">{n.title}</span>
+                          </div>
+                          <Show
+                            when={
+                              props.renderPropBadge &&
+                              (props.visibleCols?.length ?? 0) > 0
+                            }
+                          >
+                            <div class="calendar-event-props">
+                              <For each={props.visibleCols ?? []}>
+                                {(propCol) => props.renderPropBadge!(n, propCol)}
+                              </For>
+                            </div>
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+
+                  <Show when={addingDate() === cell.iso}>
+                    <form
+                      onClick={(e) => e.stopPropagation()}
+                      onSubmit={(e) => void submitDayAdd(e, cell.iso)}
+                    >
+                      <input
+                        ref={(el) => {
+                          queueMicrotask(() => el.focus());
+                        }}
+                        class="inline-cell-input"
+                        value={addDraft()}
+                        onInput={(e) => setAddDraft(e.currentTarget.value)}
+                        onBlur={() => {
+                          if (!addDraft().trim()) setAddingDate(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setAddingDate(null);
+                            setAddDraft("");
+                            e.currentTarget.blur();
+                            restoreWrapFocus();
+                            return;
+                          }
+                          if (e.key === "Enter" && e.shiftKey && props.onAddNew) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setAddingDate(null);
+                            setAddDraft("");
+                            props.onAddNew(datePropsFor(cell.iso));
+                          }
+                        }}
+                        placeholder={`New ${props.addLabel || "event"}...`}
+                      />
+                    </form>
+                  </Show>
+                </div>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+
+      {/* Unscheduled Drawer (drag onto any day to schedule!) */}
+      <Show when={nodesByDate().unscheduled.length > 0}>
+        <div class="calendar-unscheduled">
+          <button
+            type="button"
+            class="backlinks-toggle"
+            onClick={() => setShowUnscheduled(!showUnscheduled())}
+          >
+            <span>{showUnscheduled() ? "▾" : "▸"}</span>
+            <span>
+              Unscheduled ({nodesByDate().unscheduled.length})
+              {canReschedule() ? " · drag onto any day to schedule" : ""}
+            </span>
+          </button>
+          <Show when={showUnscheduled()}>
+            <div class="backlinks-list">
+              <For each={nodesByDate().unscheduled}>
+                {(n) => {
+                  const col = () => colorForNode(n);
+                  return (
+                    <button
+                      type="button"
+                      class={`npill npill-${col()}`}
+                      draggable={canReschedule() ? "true" : "false"}
+                      onDragStart={(e) => {
+                        setDraggingId(n.id);
+                        e.dataTransfer?.setData("text/plain", String(n.id));
+                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                      }}
+                      onDragEnd={() => {
+                        setDraggingId(null);
+                        setDragOverDate(null);
+                      }}
+                      onClick={() => props.onOpenNode(n)}
+                    >
+                      <span class={`status-mini-dot ndot-${col()}`} />
+                      <span>{n.title}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}

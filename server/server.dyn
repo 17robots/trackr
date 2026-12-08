@@ -1,0 +1,1259 @@
+// Trackr HTTP Server (thin transport layer wrapping core/).
+// Exposes versioned /api/v1 endpoints with CORS for local, self-hosted,
+// desktop WebView, and mobile clients.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/fs"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
+use "std/sync"
+use "std/thread/posix"
+use core "../core"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+pub const Version: str = "0.1.0-dev"
+
+struct ServerApp {
+  engine: *core.Engine,
+  lock: sync.Mutex,
+}
+
+routes: [32]http.Route<ServerApp> = [
+  http.get("/", handle_root),
+  http.get("/api/v1/meta", handle_meta),
+  http.get("/api/v1/backups", handle_list_backups),
+  http.post("/api/v1/backups", handle_create_backup),
+  http.get("/api/v1/workspaces", handle_list_workspaces),
+  http.post("/api/v1/workspaces", handle_create_workspace),
+  http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
+  http.delete("/api/v1/workspaces/:ws", handle_delete_workspace),
+  http.get("/api/v1/workspaces/:ws/models", handle_list_models),
+  http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
+  http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
+  http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
+  http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
+  http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
+  http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
+  http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
+  http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
+  http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
+  http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
+  http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
+  http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
+  http.post("/api/v1/workspaces/:ws/query", handle_query),
+  http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
+  http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
+  http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
+  http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
+  http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
+  http.get("/api/v1/workspaces/:ws/events", handle_list_events),
+  http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
+  http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
+  http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
+  http.get("/api/v1/blobs/:hash", handle_get_blob),
+]
+
+fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
+  headers: [4]http.Header = [
+    http.Header{ name: "Cache-Control", value: "no-store" },
+    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
+    http.Header{ name: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, X-Trackr-Actor" },
+  ]
+  try http.respond(res, body, http.ResponseOptions{
+    status: status,
+    content_type: "application/json",
+    headers: headers[..],
+  })
+}
+
+fn static_mime_for_path(path: str) str {
+  if bytes.ends_with(path, ".html") { return "text/html; charset=utf-8" }
+  if bytes.ends_with(path, ".js") || bytes.ends_with(path, ".mjs") {
+    return "application/javascript; charset=utf-8"
+  }
+  if bytes.ends_with(path, ".css") { return "text/css; charset=utf-8" }
+  if bytes.ends_with(path, ".webmanifest") { return "application/manifest+json; charset=utf-8" }
+  if bytes.ends_with(path, ".json") { return "application/json; charset=utf-8" }
+  if bytes.ends_with(path, ".svg") { return "image/svg+xml" }
+  if bytes.ends_with(path, ".png") { return "image/png" }
+  if bytes.ends_with(path, ".jpg") || bytes.ends_with(path, ".jpeg") { return "image/jpeg" }
+  if bytes.ends_with(path, ".webp") { return "image/webp" }
+  if bytes.ends_with(path, ".ico") { return "image/x-icon" }
+  if bytes.ends_with(path, ".woff2") { return "font/woff2" }
+  if bytes.ends_with(path, ".woff") { return "font/woff" }
+  return "application/octet-stream"
+}
+
+fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool !io.IoErr {
+  if !fs.exists(fpath) { return false }
+  info := fs.metadata(fpath) catch { return false }
+  if (info.mode & 0xF000) != 0x8000 { return false }
+  max_bytes: usize = 16 * mem.MiB
+  fsize := #cast(usize, info.size)
+  if fsize > max_bytes { return false }
+  file_arena := mem.arena_alloc(fsize + 64 * mem.KiB)
+  defer mem.arena_release(file_arena)
+  data := fs.read_all(file_arena, fpath, max_bytes) catch { return false }
+  mime := static_mime_for_path(fpath)
+  cache: str = "no-cache"
+  if immutable { cache = "public, max-age=31536000, immutable" }
+  headers: [2]http.Header = [
+    http.Header{ name: "Cache-Control", value: cache },
+    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+  ]
+  try http.respond(res, data, http.ResponseOptions{
+    status: 200,
+    content_type: mime,
+    headers: headers[..],
+  })
+  return true
+}
+
+fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if bytes.equal(req.method, "OPTIONS") {
+    try send_json(res, 204, "")
+    return
+  }
+  arena := evented.arena(res)
+  _ = app
+  // Serve built frontend assets from web/dist for non-API GET requests (single-binary local serving!)
+  if bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
+    p := req.path
+    if !bytes.contains(p, "..") && !bytes.contains(p, "\\") && !bytes.contains(p, "\x00") {
+      fpath := strings.format(arena, "web/dist{}", p)
+      is_asset := bytes.starts_with(p, "/assets/")
+      if try try_serve_static_file(res, fpath, is_asset) {
+        return
+      }
+      // SPA fallback to web/dist/index.html for client-side routes without a file extension
+      if !bytes.contains(p, ".") {
+        if try try_serve_static_file(res, "web/dist/index.html", false) {
+          return
+        }
+      }
+    }
+  }
+  try send_json(res, 404, encode_error(arena, "not found"))
+}
+
+fn hex_nibble(c: u8) u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return (c - 'a') + 10 }
+  if c >= 'A' && c <= 'F' { return (c - 'A') + 10 }
+  return 255
+}
+
+fn decode_url_segment(arena: *mem.Arena, raw: str) str {
+  if !bytes.contains(raw, "%") { return raw }
+  b := strings.make_builder(arena, raw.len)
+  i: usize = 0
+  for i < raw.len {
+    if raw[i] == '%' && i + 2 < raw.len {
+      hi := hex_nibble(raw[i + 1])
+      lo := hex_nibble(raw[i + 2])
+      if hi < 16 && lo < 16 {
+        strings.push_byte(&b, hi * 16 + lo)
+        i += 3
+        continue
+      }
+    }
+    strings.push_byte(&b, raw[i])
+    i += 1
+  }
+  return strings.bytes(&b)
+}
+
+fn parse_id_param(req: *const http.Request, name: str) i64!io.IoErr {
+  raw := http.param(req, name) catch { fail .InvalidInput }
+  val := parse.value<i64>(raw) catch { fail .InvalidInput }
+  if val <= 0 { fail .InvalidInput }
+  return val
+}
+
+fn request_actor(req: *const http.Request) str {
+  hdr := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Actor") catch "")
+  if hdr.len == 0 || hdr.len > 48 { return "api" }
+  return hdr
+}
+
+fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if try try_serve_static_file(res, "web/dist/index.html", false) {
+    return
+  }
+  try handle_meta(res, req, app)
+}
+
+fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  arena := evented.arena(res)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  workspaces := core.list_workspaces(arena, app.engine) catch []
+  try send_json(res, 200, encode_meta(arena, Version, workspaces))
+}
+
+fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  arena := evented.arena(res)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  list := core.list_backups(arena, app.engine) catch []
+  try send_json(res, 200, encode_backups(arena, core.backups_dir(app.engine), list))
+}
+
+fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  arena := evented.arena(res)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  info := core.create_backup(arena, app.engine, 7) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to create backup" }
+    try send_json(res, 500, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 201, encode_backup(arena, info))
+}
+
+fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  arena := evented.arena(res)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  workspaces := core.list_workspaces(arena, app.engine) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list workspaces"))
+    return
+  }
+  try send_json(res, 200, encode_workspaces(arena, workspaces))
+}
+
+fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  name := json.get<str>(doc, "name") catch ""
+  slug := json.get<str>(doc, "slug") catch ""
+  if bytes.trim(name).len == 0 {
+    try send_json(res, 400, encode_error(arena, "workspace name is required"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  ws := core.create_workspace(arena, app.engine, name, slug) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to create workspace" }
+    try send_json(res, 422, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 201, encode_workspace(arena, ws))
+}
+
+fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  name_val := json.object_get(doc, "name")
+  settings_val := json.object_get(doc, "settings_dcf")
+  has_name := json.is_string(name_val)
+  has_settings := json.is_string(settings_val)
+  if !has_name && !has_settings {
+    try send_json(res, 400, encode_error(arena, "name or settings_dcf is required"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  ws: core.Workspace = core.Workspace{}
+  if has_name {
+    name := json.get<str>(doc, "name") catch ""
+    if bytes.trim(name).len == 0 {
+      try send_json(res, 400, encode_error(arena, "workspace name is required"))
+      return
+    }
+    ws = core.rename_workspace(arena, app.engine, ws_id, name) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "workspace not found" }
+      try send_json(res, 404, encode_error(arena, msg))
+      return
+    }
+  }
+  if has_settings {
+    settings_dcf := json.get<str>(doc, "settings_dcf") catch ""
+    ws = core.update_workspace_settings(arena, app.engine, ws_id, settings_dcf) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "workspace not found" }
+      try send_json(res, 404, encode_error(arena, msg))
+      return
+    }
+  }
+  try send_json(res, 200, encode_workspace(arena, ws))
+}
+
+fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_workspace(arena, app.engine, ws_id) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to delete workspace" }
+    try send_json(res, 422, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn handle_list_models(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  models := core.list_models(arena, app.engine, ws_id) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list models"))
+    return
+  }
+  try send_json(res, 200, encode_models(arena, models))
+}
+
+fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  name := json.get<str>(doc, "name") catch ""
+  schema_dcf := json.get<str>(doc, "schema_dcf") catch ""
+  scope_node_id := orm.none<i64>()
+  scope_v := json.object_get(doc, "scope_node_id")
+  if scope_v != nil && json.is_number(scope_v) {
+    sid := json.as<i64>(scope_v) catch 0
+    if sid > 0 { scope_node_id = orm.some<i64>(sid) }
+  }
+  if bytes.trim(name).len == 0 {
+    try send_json(res, 400, encode_error(arena, "name is required"))
+    return
+  }
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  model := core.upsert_model(arena, app.engine, core.CreateModel{
+    workspace_id: ws_id,
+    scope_node_id: scope_node_id,
+    name: name,
+    schema_dcf: schema_dcf,
+  }) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to upsert model" }
+    try send_json(res, 422, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 200, encode_model(arena, model))
+}
+
+fn parse_scope_query(arena: *mem.Arena, req: *const http.Request) orm.Null<i64> {
+  sbuf := mem.push_bytes(arena, 64)
+  sstr := http.query_or(req, "scope_node_id", sbuf, "") catch ""
+  if sstr.len == 0 { return orm.none<i64>() }
+  sid := parse.value<i64>(sstr) catch 0
+  if sid > 0 { return orm.some<i64>(sid) }
+  return orm.none<i64>()
+}
+
+fn handle_model_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  raw_name := http.param(req, "name") catch ""
+  name := decode_url_segment(arena, raw_name)
+  if name.len == 0 {
+    try send_json(res, 400, encode_error(arena, "model name required"))
+    return
+  }
+  scope_id := parse_scope_query(arena, req)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  form := core.describe_model_form_scoped(arena, app.engine, ws_id, scope_id, name) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "model not found" }
+    try send_json(res, 404, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 200, encode_model_form(arena, form))
+}
+
+fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  model_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid model id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_model_by_id(arena, app.engine, ws_id, model_id) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "model not found" }
+    try send_json(res, 404, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  raw_name := http.param(req, "name") catch ""
+  name := decode_url_segment(arena, raw_name)
+  if name.len == 0 {
+    try send_json(res, 400, encode_error(arena, "model name required"))
+    return
+  }
+  scope_id := parse_scope_query(arena, req)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  if scope_id.valid {
+    core.delete_model_scoped(arena, app.engine, ws_id, scope_id, name) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "model not found" }
+      try send_json(res, 404, encode_error(arena, msg))
+      return
+    }
+  } else {
+    core.delete_model(arena, app.engine, ws_id, name) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "model not found" }
+      try send_json(res, 404, encode_error(arena, msg))
+      return
+    }
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  bp := core.export_blueprint_dcf(arena, app.engine, ws_id) catch {
+    try send_json(res, 404, encode_error(arena, "workspace not found"))
+    return
+  }
+  headers: [2]http.Header = [
+    http.Header{ name: "Cache-Control", value: "no-store" },
+    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+  ]
+  try http.respond(res, bp, http.ResponseOptions{
+    status: 200,
+    content_type: "text/plain; charset=utf-8",
+    headers: headers[..],
+  })
+}
+
+fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  nodes := core.query_collection(arena, app.engine, core.CollectionQuery{
+    workspace_id: ws_id,
+    scope: .Global,
+    limit: 5000,
+  }) catch {
+    try send_json(res, 500, encode_error(arena, "failed to query nodes"))
+    return
+  }
+  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+}
+
+fn handle_create_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  title := json.get<str>(doc, "title") catch ""
+  if bytes.trim(title).len == 0 {
+    try send_json(res, 400, encode_error(arena, "title is required"))
+    return
+  }
+  kind_str := json.get<str>(doc, "kind") catch "item"
+  body_md := json.get<str>(doc, "body_md") catch ""
+  view_mode := json.get<str>(doc, "view_mode") catch "grid"
+
+  parent_id := orm.none<i64>()
+  parent_val := json.object_get(doc, "parent_id")
+  if json.is_number(parent_val) {
+    pid := json.as<i64>(parent_val) catch 0
+    if pid > 0 { parent_id = orm.some<i64>(pid) }
+  }
+
+  models := parse_str_array(arena, doc, "models")
+  props := parse_props_object(arena, doc, "props")
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  node := core.create_node(arena, app.engine, core.CreateNode{
+    workspace_id: ws_id,
+    parent_id: parent_id,
+    kind: core.parse_node_kind(kind_str),
+    title: title,
+    body_md: body_md,
+    view_mode: view_mode,
+    models: models,
+    props: props,
+    actor: request_actor(req),
+  }) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to create node" }
+    try send_json(res, 422, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 201, encode_node(arena, app.engine, node))
+}
+
+fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  node := core.get_node(arena, app.engine, ws_id, node_id) catch {
+    try send_json(res, 404, encode_error(arena, "node not found"))
+    return
+  }
+  try send_json(res, 200, encode_node(arena, app.engine, node))
+}
+
+fn handle_update_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+
+  upd := core.UpdateNode{
+    workspace_id: ws_id,
+    id: node_id,
+    actor: request_actor(req),
+  }
+  title_v := json.object_get(doc, "title")
+  if json.is_string(title_v) { upd.title = orm.some<str>(title_v.text) }
+  body_v := json.object_get(doc, "body_md")
+  if json.is_string(body_v) { upd.body_md = orm.some<str>(body_v.text) }
+  view_v := json.object_get(doc, "view_mode")
+  if json.is_string(view_v) { upd.view_mode = orm.some<str>(view_v.text) }
+  parent_v := json.object_get(doc, "parent_id")
+  if parent_v != nil {
+    if json.is_number(parent_v) {
+      pid := json.as<i64>(parent_v) catch 0
+      upd.set_parent = true
+      if pid > 0 {
+        upd.parent_id = orm.some<i64>(pid)
+      } else {
+        upd.parent_id = orm.none<i64>()
+      }
+    } else if json.kind(parent_v) == .Null {
+      upd.set_parent = true
+      upd.parent_id = orm.none<i64>()
+    }
+  }
+
+  props := parse_props_object(arena, doc, "props")
+  null_prop_keys := parse_null_prop_keys(arena, doc, "props")
+  models_v := json.object_get(doc, "models")
+  has_models := json.is_array(models_v)
+  next_models := parse_str_array(arena, doc, "models")
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  node := core.update_node(arena, app.engine, upd) catch {
+    msg := core.last_error(app.engine)
+    if msg.len > 0 {
+      try send_json(res, 422, encode_error(arena, msg))
+    } else {
+      try send_json(res, 404, encode_error(arena, "node not found"))
+    }
+    return
+  }
+  if has_models {
+    core.set_node_models(arena, app.engine, ws_id, node_id, next_models) catch {
+      try send_json(res, 422, encode_error(arena, "unknown model"))
+      return
+    }
+  }
+  for k in null_prop_keys {
+    core.delete_prop(arena, app.engine, ws_id, node_id, k, request_actor(req)) catch {}
+  }
+  for p in props {
+    core.set_prop(arena, app.engine, ws_id, node_id, p, request_actor(req)) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "invalid property" }
+      try send_json(res, 422, encode_error(arena, msg))
+      return
+    }
+  }
+  try send_json(res, 200, encode_node(arena, app.engine, node))
+}
+
+fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_node(arena, app.engine, ws_id, node_id, request_actor(req)) catch {
+    try send_json(res, 404, encode_error(arena, "node not found"))
+    return
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+
+  q := core.CollectionQuery{
+    workspace_id: ws_id,
+    scope: .Global,
+    limit: 200,
+  }
+  scope_v := json.object_get(doc, "scope")
+  if json.is_string(scope_v) && bytes.equal(scope_v.text, "local") {
+    q.scope = .Local
+  }
+  cid_v := json.object_get(doc, "container_id")
+  if json.is_number(cid_v) {
+    cid := json.as<i64>(cid_v) catch 0
+    if cid > 0 { q.container_id = orm.some<i64>(cid) }
+  }
+  kind_v := json.object_get(doc, "kind")
+  if json.is_string(kind_v) {
+    q.kind = orm.some<core.NodeKind>(core.parse_node_kind(kind_v.text))
+  }
+  model_v := json.object_get(doc, "model")
+  if json.is_string(model_v) && model_v.text.len > 0 {
+    q.model = orm.some<str>(model_v.text)
+  }
+  pk_v := json.object_get(doc, "prop_key")
+  if json.is_string(pk_v) && pk_v.text.len > 0 {
+    q.prop_key = orm.some<str>(pk_v.text)
+  }
+  pe_v := json.object_get(doc, "prop_eq")
+  if json.is_string(pe_v) {
+    q.prop_eq = orm.some<str>(pe_v.text)
+  }
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  nodes := core.query_collection(arena, app.engine, q) catch {
+    try send_json(res, 500, encode_error(arena, "query failed"))
+    return
+  }
+  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+}
+
+fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  blocks := core.list_all_blocks(arena, app.engine, ws_id) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list blocks"))
+    return
+  }
+  try send_json(res, 200, encode_blocks(arena, blocks))
+}
+
+fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  cid := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid container id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  blocks := core.list_blocks(arena, app.engine, ws_id, cid) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list blocks"))
+    return
+  }
+  try send_json(res, 200, encode_blocks(arena, blocks))
+}
+
+fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  cid := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid container id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  kind := json.get<str>(doc, "kind") catch "collection"
+  config_dcf := json.get<str>(doc, "config_dcf") catch ""
+  id := json.get<i64>(doc, "id") catch 0
+  x := json.get<i64>(doc, "x") catch 0
+  y := json.get<i64>(doc, "y") catch 0
+  w := json.get<i64>(doc, "w") catch 6
+  h := json.get<i64>(doc, "h") catch 4
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  blk := core.upsert_block(arena, app.engine, core.UpsertBlock{
+    id: id,
+    workspace_id: ws_id,
+    container_id: cid,
+    kind: kind,
+    config_dcf: config_dcf,
+    x: x,
+    y: y,
+    w: w,
+    h: h,
+  }, request_actor(req)) catch {
+    try send_json(res, 400, encode_error(arena, "failed to upsert block"))
+    return
+  }
+  try send_json(res, 200, encode_block(arena, blk))
+}
+
+fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  cid := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid container id"))
+    return
+  }
+  bid := parse_id_param(req, "bid") catch {
+    try send_json(res, 400, encode_error(arena, "invalid block id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_block(arena, app.engine, ws_id, cid, bid, "api") catch {
+    try send_json(res, 500, encode_error(arena, "failed to delete block"))
+    return
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn expand_hook_tpl(arena: *mem.Arena, tpl: str, payload: *const json.Value) str {
+  if !bytes.contains(tpl, "{{") { return tpl }
+  b := strings.make_builder(arena, tpl.len + 32)
+  i: usize = 0
+  for i < tpl.len {
+    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
+      j := i + 2
+      found := false
+      for j + 1 < tpl.len {
+        if tpl[j] == '}' && tpl[j + 1] == '}' {
+          found = true
+          break
+        }
+        j += 1
+      }
+      if found {
+        expr := bytes.trim(tpl[i + 2..j])
+        if bytes.starts_with(expr, "input.") {
+          key := expr[6..]
+          v := json.object_get(payload, key)
+          if json.is_string(v) || json.is_number(v) {
+            strings.push(&b, v.text)
+          } else if json.is_bool(v) {
+            if v.boolean { strings.push(&b, "true") } else { strings.push(&b, "false") }
+          }
+        }
+        i = j + 2
+        continue
+      }
+    }
+    strings.push_byte(&b, tpl[i])
+    i += 1
+  }
+  return strings.bytes(&b)
+}
+
+fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  hook_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid hook id"))
+    return
+  }
+
+  payload := json.parse(arena, req.body) catch {
+    break json.parse(arena, "{}") catch nil
+  }
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+
+  blk := core.get_block(arena, app.engine, ws_id, hook_id) catch {
+    try send_json(res, 404, encode_error(arena, "automation hook not found"))
+    return
+  }
+  if !bytes.equal(blk.kind, "automation") {
+    try send_json(res, 404, encode_error(arena, "block is not an automation"))
+    return
+  }
+
+  cfg_val := dcf.parse_value(arena, blk.config_dcf) catch {
+    try send_json(res, 500, encode_error(arena, "invalid automation config"))
+    return
+  }
+  auto_raw := dcf.text(dcf.get(cfg_val, "automation_json"))
+  auto_doc := json.parse(arena, auto_raw) catch {
+    try send_json(res, 500, encode_error(arena, "invalid automation_json"))
+    return
+  }
+
+  auto_name := json.get<str>(auto_doc, "name") catch "Automation"
+  steps := json.object_get(auto_doc, "steps")
+  created_ids := array.make<i64>(arena)
+  last_container := orm.some<i64>(blk.container_id)
+
+  if json.is_array(steps) {
+    nsteps := json.count(steps)
+    for si in 0..nsteps {
+      step := json.at(steps, si)
+      skind := json.get<str>(step, "kind") catch ""
+      if bytes.equal(skind, "create_container") {
+        raw_t := json.get<str>(step, "title") catch "New Container"
+        title := expand_hook_tpl(arena, raw_t, payload)
+        if bytes.trim(title).len == 0 { title = "New Container" }
+        cid := json.get<i64>(step, "containerId") catch 0
+        pid := last_container
+        if cid > 0 { pid = orm.some<i64>(cid) }
+        cnode := core.create_node(arena, app.engine, core.CreateNode{
+          workspace_id: ws_id,
+          parent_id: pid,
+          kind: .Container,
+          title: title,
+          actor: "webhook",
+        }) catch { continue }
+        array.push(&created_ids, cnode.id)
+        last_container = orm.some<i64>(cnode.id)
+      } else if bytes.equal(skind, "create_item") {
+        raw_t := json.get<str>(step, "title") catch "Webhook Item"
+        title := expand_hook_tpl(arena, raw_t, payload)
+        if bytes.trim(title).len == 0 { title = "Webhook Item" }
+        raw_b := json.get<str>(step, "body") catch ""
+        body := expand_hook_tpl(arena, raw_b, payload)
+        nk := json.get<str>(step, "nodeKind") catch "item"
+        mname := json.get<str>(step, "model") catch ""
+        cid := json.get<i64>(step, "containerId") catch 0
+        pid := last_container
+        if cid > 0 { pid = orm.some<i64>(cid) }
+
+        models := array.make<str>(arena)
+        if mname.len > 0 { array.push(&models, mname) }
+
+        props := array.make<core.PropInput>(arena)
+        pobj := json.object_get(step, "props")
+        if json.is_object(pobj) {
+          ch := pobj.first
+          for ch != nil {
+            if json.is_string(ch) {
+              val_s := expand_hook_tpl(arena, ch.text, payload)
+              if val_s.len > 0 {
+                array.push(&props, core.PropInput{
+                  key: ch.key,
+                  val_type: .String,
+                  val_text: val_s,
+                  val_dcf: val_s,
+                })
+              }
+            }
+            ch = ch.next
+          }
+        }
+
+        created := core.create_node(arena, app.engine, core.CreateNode{
+          workspace_id: ws_id,
+          parent_id: pid,
+          kind: core.parse_node_kind(nk),
+          title: title,
+          body_md: body,
+          models: models.items,
+          props: props.items,
+          actor: "webhook",
+        }) catch { continue }
+        array.push(&created_ids, created.id)
+      }
+    }
+  }
+
+  w := json.writer(mem.push_bytes(arena, 8 * mem.KiB))
+  json.object_begin(&w)
+  json.field(&w, "ok", true)
+  json.field(&w, "automation", auto_name)
+  json.key(&w, "created_ids")
+  json.array_begin(&w)
+  for id in created_ids.items {
+    json.integer(&w, id)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  out := json.finish(&w) catch "{\"ok\":true}"
+  try send_json(res, 200, out)
+}
+
+fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  ids_val := json.object_get(doc, "ids")
+  if !json.is_array(ids_val) {
+    try send_json(res, 400, encode_error(arena, "ids array is required"))
+    return
+  }
+  ids := array.make<i64>(arena)
+  n := json.count(ids_val)
+  for i in 0..n {
+    item := json.at(ids_val, i)
+    if json.is_number(item) {
+      nid := json.as<i64>(item) catch 0
+      if nid > 0 { array.push(&ids, nid) }
+    }
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  deleted := core.batch_delete_nodes(arena, app.engine, ws_id, ids.items, "api") catch {
+    try send_json(res, 500, encode_error(arena, "batch delete failed"))
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "deleted", deleted)
+  json.object_end(&w)
+  out := json.finish(&w) catch "{\"deleted\":0}"
+  try send_json(res, 200, out)
+}
+
+fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  qbuf := mem.push_bytes(arena, 1024)
+  q := http.query_or(req, "q", qbuf, "") catch ""
+  lbuf := mem.push_bytes(arena, 64)
+  lstr := http.query_or(req, "limit", lbuf, "50") catch "50"
+  limit := parse.value<i64>(lstr) catch 50
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  nodes := core.search_nodes(arena, app.engine, ws_id, q, limit) catch {
+    try send_json(res, 500, encode_error(arena, "search failed"))
+    return
+  }
+  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+}
+
+fn handle_list_events(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sbuf := mem.push_bytes(arena, 64)
+  sstr := http.query_or(req, "since", sbuf, "0") catch "0"
+  since_seq := parse.value<i64>(sstr) catch 0
+  if since_seq < 0 { since_seq = 0 }
+  lbuf := mem.push_bytes(arena, 64)
+  lstr := http.query_or(req, "limit", lbuf, "100") catch "100"
+  limit := parse.value<i64>(lstr) catch 100
+  if limit <= 0 || limit > 500 { limit = 100 }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  events := core.list_events(arena, app.engine, ws_id, since_seq, limit) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list events"))
+    return
+  }
+  try send_json(res, 200, encode_events(arena, events))
+}
+
+fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  if req.body.len == 0 {
+    try send_json(res, 400, encode_error(arena, "empty file upload"))
+    return
+  }
+  fbuf := mem.push_bytes(arena, 512)
+  raw_fname := http.query_or(req, "filename", fbuf, "file") catch "file"
+  fname := decode_url_segment(arena, raw_fname)
+
+  nbuf := mem.push_bytes(arena, 64)
+  nstr := http.query_or(req, "node_id", nbuf, "") catch ""
+  node_opt: orm.Null<i64> = orm.none<i64>()
+  if nstr.len > 0 {
+    nid := parse.value<i64>(nstr) catch 0
+    if nid > 0 { node_opt = orm.some<i64>(nid) }
+  }
+
+  header_ct := http.header(req.raw[..req.header_length], "Content-Type") catch ""
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  att := core.save_blob(arena, app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to save attachment" }
+    try send_json(res, 400, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 201, encode_attachment(arena, att))
+}
+
+fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  nbuf := mem.push_bytes(arena, 64)
+  nstr := http.query_or(req, "node_id", nbuf, "") catch ""
+  node_opt: orm.Null<i64> = orm.none<i64>()
+  if nstr.len > 0 {
+    nid := parse.value<i64>(nstr) catch 0
+    if nid > 0 { node_opt = orm.some<i64>(nid) }
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  list := core.list_attachments(arena, app.engine, ws_id, node_opt) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list attachments"))
+    return
+  }
+  try send_json(res, 200, encode_attachments(arena, list))
+}
+
+fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  att_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid attachment id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_attachment(arena, app.engine, ws_id, att_id) catch {
+    try send_json(res, 404, encode_error(arena, "attachment not found"))
+    return
+  }
+  try send_json(res, 200, "{\"deleted\":true}")
+}
+
+fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  hash := http.param(req, "hash") catch {
+    try send_json(res, 400, encode_error(arena, "missing hash"))
+    return
+  }
+  if !core.is_valid_blob_hash(hash) {
+    try send_json(res, 400, encode_error(arena, "invalid blob hash"))
+    return
+  }
+
+  mime: str = "application/octet-stream"
+  fname: str = hash
+  fpath: str = ""
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    fpath = core.blob_file_path(arena, app.engine, hash) catch ""
+    meta := core.get_blob_meta_by_hash(arena, app.engine, hash) catch { break core.Attachment{} }
+    if meta.mime_type.len > 0 { mime = meta.mime_type }
+    if meta.filename.len > 0 { fname = meta.filename }
+  }
+  if fpath.len == 0 || !fs.exists(fpath) {
+    try send_json(res, 404, encode_error(arena, "blob not found"))
+    return
+  }
+
+  info := fs.metadata(fpath) catch {
+    try send_json(res, 404, encode_error(arena, "blob not found"))
+    return
+  }
+  max_bytes: usize = 16 * mem.MiB
+  fsize := #cast(usize, info.size)
+  if fsize > max_bytes {
+    try send_json(res, 413, encode_error(arena, "blob exceeds size limit"))
+    return
+  }
+
+  // Dedicated temporary arena so multi-MB files don't exhaust the 1 MiB worker request arena
+  file_arena := mem.arena_alloc(fsize + 64 * mem.KiB)
+  defer mem.arena_release(file_arena)
+  data := fs.read_all(file_arena, fpath, max_bytes) catch {
+    try send_json(res, 500, encode_error(arena, "failed to read blob"))
+    return
+  }
+
+  disp := strings.format(arena, "inline; filename=\"{}\"", core.sanitize_blob_filename(arena, fname))
+  // Sandbox SVG/HTML payloads so uploaded files can never execute scripts on Trackr's origin
+  if bytes.equal(mime, "image/svg+xml") || bytes.equal(mime, "text/html") {
+    headers: [5]http.Header = [
+      http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      http.Header{ name: "Content-Disposition", value: disp },
+      http.Header{ name: "Content-Security-Policy", value: "sandbox" },
+      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+      http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+    ]
+    try http.respond(res, data, http.ResponseOptions{
+      status: 200,
+      content_type: mime,
+      headers: headers[..],
+    })
+    return
+  }
+
+  headers: [4]http.Header = [
+    http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" },
+    http.Header{ name: "Content-Disposition", value: disp },
+    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+  ]
+  try http.respond(res, data, http.ResponseOptions{
+    status: 200,
+    content_type: mime,
+    headers: headers[..],
+  })
+}
+
+fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<ServerApp>) !io.IoErr {
+  if bytes.equal(req.method, "OPTIONS") {
+    try send_json(res, 204, "")
+    return
+  }
+  try http.dispatch(table, res, req)
+}
+
+pub fn serve_http(engine: *core.Engine, port: u16) !io.IoErr {
+  app := ServerApp{ engine: engine }
+  spawner := posix.spawner()
+  router := http.router(routes[..], &app)
+  router.fallback = handle_fallback
+
+  config := evented.default_config()
+  config.spawner = &spawner
+  config.connections_per_worker = 32
+  config.request_arena_size = 32 * mem.MiB
+  config.send_size = 64 * mem.KiB
+  config.upload_size = 16 * mem.MiB
+  config.upload_count = 4
+  config.overflow_send_size = 32 * mem.MiB
+  config.overflow_send_count = 4
+
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  // Automatic daily snapshot on server startup (keeps latest 7 snapshots in <db>.backups/)
+  if core.ensure_daily_backup(arena, engine, 7) {
+    console.println("created daily backup snapshot in {}", core.backups_dir(engine))
+  }
+
+  console.println("trackr server listening on http://127.0.0.1:{}", port)
+  if router.failed { fail router.failure }
+  try evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, port), config, cors_dispatch, &router)
+}

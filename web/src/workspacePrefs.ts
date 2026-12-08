@@ -1,0 +1,296 @@
+import type { VaultConnection } from "./api";
+
+export const VAULTS_STORAGE_KEY = "trackr.vaults.v1";
+export const LAST_SESSION_KEY = "trackr.lastSession.v1";
+export const THEME_STORAGE_KEY = "trackr.theme.v2";
+export const SCALE_STORAGE_KEY = "trackr.scale.v1";
+export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
+export const TABS_STORAGE_KEY = "trackr.tabs.v1";
+
+export type ContainerTab = "layout" | "base" | "automations" | "settings" | "graph" | "health" | "empty";
+
+export interface WorkspaceTab {
+  id: string;
+  containerId: number;
+  containerTab: ContainerTab;
+  expandedBlockId: number | null;
+  openNodeId: number | null;
+  browseBaseModel: string;
+  graphFocusNodeId?: number | null;
+}
+
+export function makeTabId(): string {
+  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function loadSavedSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+export type ThemeId = "notion" | "notion-light" | "graphite" | "nordic" | "rosepine" | "paper";
+export type ScaleId = "compact" | "comfortable" | "spacious";
+
+export const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[] = [
+  { id: "notion", label: "Notion Dark", bg: "#191919", accent: "#2383e2" },
+  { id: "notion-light", label: "Notion Light", bg: "#ffffff", accent: "#2383e2" },
+  { id: "graphite", label: "Graphite", bg: "#1b1a18", accent: "#e09f5a" },
+  { id: "nordic", label: "Nordic", bg: "#161c20", accent: "#5ec99a" },
+  { id: "rosepine", label: "Rose Pine", bg: "#1f1c2c", accent: "#e09aa8" },
+  { id: "paper", label: "Warm Paper", bg: "#f6f4ef", accent: "#c8683a" },
+];
+
+export function loadSavedTheme(): ThemeId {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (
+      raw === "notion" ||
+      raw === "notion-light" ||
+      raw === "graphite" ||
+      raw === "nordic" ||
+      raw === "rosepine" ||
+      raw === "paper"
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return "notion";
+}
+
+export function applyTheme(t: ThemeId) {
+  document.documentElement.dataset.theme = t;
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, t);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSavedScale(): ScaleId {
+  try {
+    const raw = localStorage.getItem(SCALE_STORAGE_KEY);
+    if (raw === "compact" || raw === "comfortable" || raw === "spacious") return raw;
+  } catch {
+    // ignore
+  }
+  return "comfortable";
+}
+
+export function applyScale(s: ScaleId) {
+  document.documentElement.dataset.scale = s;
+  try {
+    localStorage.setItem(SCALE_STORAGE_KEY, s);
+  } catch {
+    // ignore
+  }
+}
+
+export function normalizeVaultUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export interface LastSession {
+  url: string;
+  workspaceId?: number;
+  containerId?: number;
+}
+
+export function loadLastSession(): LastSession | null {
+  try {
+    const raw = localStorage.getItem(LAST_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastSession>;
+    if (typeof parsed.url === "string" && parsed.url.trim()) {
+      return {
+        url: normalizeVaultUrl(parsed.url),
+        workspaceId: typeof parsed.workspaceId === "number" ? parsed.workspaceId : undefined,
+        containerId: typeof parsed.containerId === "number" ? parsed.containerId : undefined,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveLastSession(patch: Partial<LastSession>) {
+  try {
+    const prev = loadLastSession() ?? { url: "" };
+    const next: LastSession = { ...prev, ...patch };
+    if (next.url) {
+      localStorage.setItem(LAST_SESSION_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadSavedVaults(): VaultConnection[] {
+  try {
+    const raw = localStorage.getItem(VAULTS_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as VaultConnection[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [{ label: "Local Vault", url: "http://127.0.0.1:7331" }];
+}
+
+export function parseFormHash(): number | null {
+  const m = window.location.hash.match(/^#form=(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
+export interface SavedTabsState {
+  url: string;
+  workspaceId: number;
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  splitTabId: string | null;
+  splitRatio: number;
+}
+
+const VALID_CONTAINER_TABS = new Set<ContainerTab>([
+  "layout",
+  "base",
+  "automations",
+  "settings",
+  "graph",
+  "health",
+  "empty",
+]);
+
+export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsState | null {
+  try {
+    const raw = localStorage.getItem(TABS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedTabsState>;
+    if (
+      !parsed ||
+      typeof parsed.url !== "string" ||
+      normalizeVaultUrl(parsed.url) !== normalizeVaultUrl(url) ||
+      parsed.workspaceId !== workspaceId ||
+      !Array.isArray(parsed.tabs) ||
+      parsed.tabs.length === 0
+    ) {
+      return null;
+    }
+    const cleanTabs: WorkspaceTab[] = [];
+    const seenIds = new Set<string>();
+    for (const t of parsed.tabs) {
+      if (!t || typeof t.id !== "string" || !t.id || seenIds.has(t.id)) continue;
+      if (typeof t.containerId !== "number") continue;
+      seenIds.add(t.id);
+      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab)
+        ? t.containerTab
+        : "layout";
+      cleanTabs.push({
+        id: t.id,
+        containerId: t.containerId,
+        containerTab: tabKind,
+        expandedBlockId: typeof t.expandedBlockId === "number" ? t.expandedBlockId : null,
+        openNodeId: typeof t.openNodeId === "number" ? t.openNodeId : null,
+        browseBaseModel: typeof t.browseBaseModel === "string" ? t.browseBaseModel : "",
+        graphFocusNodeId: typeof t.graphFocusNodeId === "number" ? t.graphFocusNodeId : null,
+      });
+    }
+    if (cleanTabs.length === 0) return null;
+    const activeTabId =
+      typeof parsed.activeTabId === "string" && seenIds.has(parsed.activeTabId)
+        ? parsed.activeTabId
+        : cleanTabs[0].id;
+    const splitTabId =
+      typeof parsed.splitTabId === "string" &&
+      seenIds.has(parsed.splitTabId) &&
+      parsed.splitTabId !== activeTabId
+        ? parsed.splitTabId
+        : null;
+    const splitRatio =
+      typeof parsed.splitRatio === "number" && parsed.splitRatio >= 25 && parsed.splitRatio <= 75
+        ? parsed.splitRatio
+        : 50;
+    return {
+      url: normalizeVaultUrl(url),
+      workspaceId,
+      tabs: cleanTabs,
+      activeTabId,
+      splitTabId,
+      splitRatio,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveTabsState(state: SavedTabsState): void {
+  try {
+    if (!state.url || state.tabs.length === 0) return;
+    localStorage.setItem(
+      TABS_STORAGE_KEY,
+      JSON.stringify({
+        ...state,
+        url: normalizeVaultUrl(state.url),
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function reconcileSavedTabs(
+  saved: SavedTabsState,
+  validNodeIds: Set<number>,
+  validBlockIds: Set<number>,
+  fallbackContainerId: number,
+): { tabs: WorkspaceTab[]; activeTabId: string; splitTabId: string | null; splitRatio: number } | null {
+  const repaired: WorkspaceTab[] = [];
+  for (const t of saved.tabs) {
+    const cid = validNodeIds.has(t.containerId) ? t.containerId : fallbackContainerId;
+    const openNodeId =
+      t.openNodeId !== null && validNodeIds.has(t.openNodeId) ? t.openNodeId : null;
+    const expandedBlockId =
+      t.expandedBlockId !== null && validBlockIds.has(t.expandedBlockId) ? t.expandedBlockId : null;
+    const graphFocusNodeId =
+      t.graphFocusNodeId != null && validNodeIds.has(t.graphFocusNodeId) ? t.graphFocusNodeId : null;
+    // If a tab specifically pointed to a deleted page (and wasn't a blank/graph/health tab), skip it unless it's the only one
+    if (
+      t.openNodeId !== null &&
+      openNodeId === null &&
+      t.containerTab === "layout" &&
+      saved.tabs.length > 1
+    ) {
+      continue;
+    }
+    repaired.push({
+      ...t,
+      containerId: cid,
+      openNodeId,
+      expandedBlockId,
+      graphFocusNodeId,
+    });
+  }
+  if (repaired.length === 0) return null;
+  const ids = new Set(repaired.map((t) => t.id));
+  const splitTabId =
+    saved.splitTabId && ids.has(saved.splitTabId) && repaired.length > 1 ? saved.splitTabId : null;
+  const prim = splitTabId ? repaired.filter((t) => t.id !== splitTabId) : repaired;
+  if (prim.length === 0) return null;
+  const activeTabId =
+    ids.has(saved.activeTabId) && saved.activeTabId !== splitTabId ? saved.activeTabId : prim[0].id;
+  return {
+    tabs: repaired,
+    activeTabId,
+    splitTabId,
+    splitRatio: saved.splitRatio,
+  };
+}
+

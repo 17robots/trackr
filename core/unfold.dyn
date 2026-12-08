@@ -1,0 +1,88 @@
+// Unfold / Blueprint export: materializes a Trackr workspace from SQLite
+// into a clean, canonical DCF blueprint (`workspace.dcf`) using DCF 0.6.
+
+use "core/io"
+use "heap/mem"
+use "heap/strings"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+fn dcf_str_lit(arena: *mem.Arena, text: str) str {
+  v := dcf.Value{ kind: .String, text: text }
+  s := dcf.format_value(arena, &v)
+  if s.len > 0 && s[s.len - 1] == '\n' { return s[..s.len - 1] }
+  return s
+}
+
+pub fn export_blueprint_dcf(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) str!io.IoErr {
+  ws := try orm.one_sql<Workspace>(
+    arena,
+    &eng.db,
+    "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
+    workspace_id,
+  )
+  models := try list_models(arena, eng, workspace_id)
+  nodes := try query_collection(arena, eng, CollectionQuery{
+    workspace_id: workspace_id,
+    scope: .Global,
+    limit: 10000,
+  })
+
+  b := strings.make_builder(arena, 4096)
+  strings.push(&b, "// Trackr workspace blueprint (DCF 0.6)\n")
+  strings.push(&b, "workspace {\n")
+  strings.push_format(&b, "  slug = {}\n", dcf_str_lit(arena, ws.slug))
+  strings.push_format(&b, "  name = {}\n", dcf_str_lit(arena, ws.name))
+  strings.push(&b, "}\n")
+
+  if models.len > 0 {
+    strings.push(&b, "\nmodels {\n")
+    for m in models {
+      strings.push_format(&b, "  {} = {}\n", m.name, dcf_str_lit(arena, m.schema_dcf))
+    }
+    strings.push(&b, "}\n")
+  }
+
+  if nodes.len > 0 {
+    strings.push(&b, "\nnodes = [\n")
+    for n in nodes {
+      strings.push(&b, "  {\n")
+      strings.push_format(&b, "    id = {}\n", n.id)
+      if n.parent_id.valid {
+        strings.push_format(&b, "    parent_id = {}\n", n.parent_id.value)
+      }
+      strings.push_format(&b, "    kind = {}\n", n.kind)
+      strings.push_format(&b, "    title = {}\n", dcf_str_lit(arena, n.title))
+      strings.push_format(&b, "    view_mode = {}\n", n.view_mode)
+
+      mnames := list_node_models(arena, eng, n.id) catch []
+      if mnames.len > 0 {
+        strings.push(&b, "    models = [")
+        for i in 0..mnames.len {
+          if i != 0 { strings.push(&b, ", ") }
+          strings.push(&b, dcf_str_lit(arena, mnames[i]))
+        }
+        strings.push(&b, "]\n")
+      }
+
+      props := list_props(arena, eng, n.id) catch []
+      if props.len > 0 {
+        strings.push(&b, "    props {\n")
+        for p in props {
+          val_out := p.val_dcf
+          if val_out.len == 0 { val_out = dcf_str_lit(arena, p.val_text) }
+          strings.push_format(&b, "      {} = {}\n", p.key, val_out)
+        }
+        strings.push(&b, "    }\n")
+      }
+
+      if n.body_md.len > 0 {
+        strings.push_format(&b, "    body_md = {}\n", dcf_str_lit(arena, n.body_md))
+      }
+      strings.push(&b, "  }\n")
+    }
+    strings.push(&b, "]\n")
+  }
+
+  return strings.bytes(&b)
+}

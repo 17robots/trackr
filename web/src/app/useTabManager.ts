@@ -1,0 +1,570 @@
+import { createEffect, createSignal } from "solid-js";
+import {
+  makeTabId,
+  saveTabsState,
+  type ContainerTab,
+  type WorkspaceTab,
+} from "../workspacePrefs";
+
+export interface UseTabManagerDeps {
+  getFallbackContainerId: () => number;
+  getPersistContext: () => { connected: boolean; workspaceId: number; url: string };
+  onClearOverlays?: () => void;
+}
+
+export function createTabManager(deps: UseTabManagerDeps) {
+  const [tabs, setTabs] = createSignal<WorkspaceTab[]>([]);
+  const [activeTabId, setActiveTabId] = createSignal<string>("");
+  const [splitTabId, setSplitTabId] = createSignal<string | null>(null);
+  const [splitRatio, setSplitRatio] = createSignal<number>(50);
+  const [splitResizing, setSplitResizing] = createSignal(false);
+  const [activePane, setActivePane] = createSignal<"primary" | "split">("primary");
+  const [newTabPickerOpen, setNewTabPickerOpen] = createSignal(false);
+  const [splitPickerOpen, setSplitPickerOpen] = createSignal(false);
+  const [closedTabs, setClosedTabs] = createSignal<Omit<WorkspaceTab, "id">[]>([]);
+
+  function pushClosedTab(tab: WorkspaceTab | undefined) {
+    if (!tab || tab.containerTab === "empty") return;
+    const { id: _id, ...snapshot } = tab;
+    setClosedTabs([snapshot, ...closedTabs()].slice(0, 15));
+  }
+
+  const canReopenClosedTab = () => closedTabs().length > 0;
+
+  const activeTab = (): WorkspaceTab | null => {
+    const list = tabs();
+    if (list.length === 0) return null;
+    return list.find((t) => t.id === activeTabId()) ?? list[0];
+  };
+
+  const activeContainerId = (): number | null => activeTab()?.containerId ?? null;
+  const containerTab = (): ContainerTab => activeTab()?.containerTab ?? "layout";
+  const expandedBlockId = (): number | null => activeTab()?.expandedBlockId ?? null;
+  const openNodeId = (): number | null => activeTab()?.openNodeId ?? null;
+  const browseBaseModel = (): string => activeTab()?.browseBaseModel ?? "";
+
+  function primaryTabs(): WorkspaceTab[] {
+    const sid = splitTabId();
+    return sid ? tabs().filter((t) => t.id !== sid) : tabs();
+  }
+
+  function patchTabById(tabId: string, patch: Partial<Omit<WorkspaceTab, "id">>) {
+    setTabs(tabs().map((t) => (t.id === tabId ? { ...t, ...patch } : t)));
+  }
+
+  function patchActiveTab(patch: Partial<Omit<WorkspaceTab, "id">>) {
+    const cur = activeTab();
+    if (!cur) return;
+    patchTabById(cur.id, patch);
+  }
+
+  function focusedTab(): WorkspaceTab | null {
+    const sid = splitTabId();
+    if (sid && activePane() === "split") {
+      return tabs().find((t) => t.id === sid) ?? activeTab();
+    }
+    return activeTab();
+  }
+
+  function patchFocusedPaneTab(patch: Partial<Omit<WorkspaceTab, "id">>) {
+    const ft = focusedTab();
+    if (!ft) return;
+    patchTabById(ft.id, patch);
+  }
+
+  function setActiveContainerId(cid: number | null) {
+    if (cid === null) {
+      setTabs([]);
+      setActiveTabId("");
+      return;
+    }
+    const cur = activeTab();
+    if (!cur) {
+      const id = makeTabId();
+      setTabs([
+        {
+          id,
+          containerId: cid,
+          containerTab: "layout",
+          expandedBlockId: null,
+          openNodeId: null,
+          browseBaseModel: "",
+        },
+      ]);
+      setActiveTabId(id);
+    } else {
+      patchActiveTab({ containerId: cid });
+    }
+  }
+
+  function setContainerTab(next: ContainerTab) {
+    patchActiveTab({ containerTab: next, openNodeId: null });
+  }
+
+  function setExpandedBlockId(next: number | null) {
+    patchActiveTab({ expandedBlockId: next });
+  }
+
+  function setOpenNodeId(next: number | null) {
+    patchActiveTab({ openNodeId: next });
+  }
+
+  function setBrowseBaseModel(next: string) {
+    patchActiveTab({ browseBaseModel: next });
+  }
+
+  function activateTab(tabId: string) {
+    const target = tabs().find((t) => t.id === tabId);
+    if (!target) return;
+    const prevActive = activeTabId();
+    if (splitTabId() === target.id && prevActive && prevActive !== target.id) {
+      setSplitTabId(prevActive);
+    }
+    setActiveTabId(target.id);
+  }
+
+  function openInNewTab(opts: {
+    containerId: number;
+    containerTab?: ContainerTab;
+    expandedBlockId?: number | null;
+    openNodeId?: number | null;
+    browseBaseModel?: string;
+    graphFocusNodeId?: number | null;
+  }) {
+    const id = makeTabId();
+    const next: WorkspaceTab = {
+      id,
+      containerId: opts.containerId,
+      containerTab: opts.containerTab ?? "layout",
+      expandedBlockId: opts.expandedBlockId ?? null,
+      openNodeId: opts.openNodeId ?? null,
+      browseBaseModel: opts.browseBaseModel ?? "",
+      graphFocusNodeId: opts.graphFocusNodeId ?? null,
+    };
+    setTabs((prev) => [...prev, next]);
+    setActiveTabId(id);
+    setNewTabPickerOpen(false);
+  }
+
+  function openBlankTab() {
+    const fallbackCid = activeContainerId() ?? deps.getFallbackContainerId();
+    deps.onClearOverlays?.();
+    openInNewTab({
+      containerId: fallbackCid,
+      containerTab: "empty",
+      expandedBlockId: null,
+      openNodeId: null,
+    });
+  }
+
+  function openTargetInSplit(spec: Omit<WorkspaceTab, "id">, _replaceCurrentSplit = false) {
+    const curId = activeTabId();
+    const sid = splitTabId();
+    if (sid && sid !== curId) {
+      setTabs(tabs().map((t) => (t.id === sid ? { ...t, ...spec } : t)));
+    } else {
+      const id = makeTabId();
+      setTabs([...tabs(), { id, ...spec }]);
+      setSplitTabId(id);
+    }
+    setActivePane("split");
+    setNewTabPickerOpen(false);
+    setSplitPickerOpen(false);
+  }
+
+  function closeSplitPane() {
+    const sid = splitTabId();
+    const closingSplit = sid ? tabs().find((t) => t.id === sid) : undefined;
+    pushClosedTab(closingSplit);
+    setSplitTabId(null);
+    setSplitPickerOpen(false);
+    setActivePane("primary");
+    if (sid && tabs().length > 1) {
+      setTabs(tabs().filter((t) => t.id !== sid));
+    }
+  }
+
+  function closeTab(tabId: string) {
+    const sid = splitTabId();
+    if (sid && tabId === sid) {
+      closeSplitPane();
+      return;
+    }
+    const prim = primaryTabs();
+    const idx = prim.findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    pushClosedTab(prim[idx]);
+    deps.onClearOverlays?.();
+    if (prim.length <= 1) {
+      const fallbackCid = prim[0]?.containerId ?? deps.getFallbackContainerId();
+      const blankId = makeTabId();
+      const blankTab: WorkspaceTab = {
+        id: blankId,
+        containerId: fallbackCid,
+        containerTab: "empty",
+        expandedBlockId: null,
+        openNodeId: null,
+        browseBaseModel: "",
+      };
+      const splitObj = sid ? tabs().find((t) => t.id === sid) : undefined;
+      setTabs(splitObj ? [blankTab, splitObj] : [blankTab]);
+      setActiveTabId(blankId);
+      return;
+    }
+    const remaining = tabs().filter((t) => t.id !== tabId);
+    const remainingPrim = prim.filter((t) => t.id !== tabId);
+    setTabs(remaining);
+    if (activeTabId() === tabId) {
+      const fallback = remainingPrim[Math.min(idx, remainingPrim.length - 1)];
+      if (fallback) setActiveTabId(fallback.id);
+    }
+  }
+
+  function reopenClosedTab(): boolean {
+    const stack = closedTabs();
+    if (stack.length === 0) return false;
+    const [restored, ...rest] = stack;
+    setClosedTabs(rest);
+    deps.onClearOverlays?.();
+    const cur = activeTab();
+    if (cur && cur.containerTab === "empty") {
+      patchTabById(cur.id, restored);
+      setActivePane("primary");
+      return true;
+    }
+    const id = makeTabId();
+    setTabs([...tabs(), { id, ...restored }]);
+    setActiveTabId(id);
+    setActivePane("primary");
+    return true;
+  }
+
+  function activatePrimaryTabByIndex(index: number): boolean {
+    const list = primaryTabs();
+    if (list.length === 0) return false;
+    const target = index >= 8 ? list[list.length - 1] : list[index];
+    if (!target) return false;
+    setActivePane("primary");
+    activateTab(target.id);
+    return true;
+  }
+
+  function reorderPrimaryTab(sourceTabId: string, targetTabId: string) {
+    if (!sourceTabId || !targetTabId || sourceTabId === targetTabId) return;
+    const list = [...tabs()];
+    const fromIdx = list.findIndex((t) => t.id === sourceTabId);
+    const toIdx = list.findIndex((t) => t.id === targetTabId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    setTabs(list);
+  }
+
+  function duplicateTab(tabId: string) {
+    const src = tabs().find((t) => t.id === tabId);
+    if (!src) return;
+    const { id: _id, ...spec } = src;
+    const newId = makeTabId();
+    const list = [...tabs()];
+    const idx = list.findIndex((t) => t.id === tabId);
+    list.splice(idx + 1, 0, { id: newId, ...spec });
+    setTabs(list);
+    setActiveTabId(newId);
+    setActivePane("primary");
+  }
+
+  function closeOtherTabs(keepTabId: string) {
+    const sid = splitTabId();
+    const keep = tabs().find((t) => t.id === keepTabId);
+    if (!keep) return;
+    for (const t of primaryTabs()) {
+      if (t.id !== keepTabId) pushClosedTab(t);
+    }
+    const splitObj = sid && sid !== keepTabId ? tabs().find((t) => t.id === sid) : undefined;
+    setTabs(splitObj ? [keep, splitObj] : [keep]);
+    setActiveTabId(keepTabId);
+    setActivePane("primary");
+  }
+
+  function closeTabsToRight(tabId: string) {
+    const prim = primaryTabs();
+    const idx = prim.findIndex((t) => t.id === tabId);
+    if (idx < 0 || idx >= prim.length - 1) return;
+    const toCloseIds = new Set(prim.slice(idx + 1).map((t) => t.id));
+    for (const t of prim.slice(idx + 1)) pushClosedTab(t);
+    const remaining = tabs().filter((t) => !toCloseIds.has(t.id));
+    setTabs(remaining);
+    if (toCloseIds.has(activeTabId())) {
+      setActiveTabId(tabId);
+    }
+  }
+
+  function stepOpenTab(delta: -1 | 1) {
+    const list = primaryTabs();
+    if (list.length <= 1) return;
+    const idx = list.findIndex((t) => t.id === activeTabId());
+    const next = list[(idx + delta + list.length) % list.length];
+    if (next) {
+      setActivePane("primary");
+      activateTab(next.id);
+    }
+  }
+
+  function swapSplitPanes() {
+    const sid = splitTabId();
+    const aid = activeTabId();
+    if (!sid || !aid || sid === aid) return;
+    setActiveTabId(sid);
+    setSplitTabId(aid);
+  }
+
+  function promoteSplitToMain() {
+    const sid = splitTabId();
+    if (!sid) return;
+    setSplitTabId(null);
+    setSplitPickerOpen(false);
+    setActivePane("primary");
+    setActiveTabId(sid);
+  }
+
+  function toggleActivePaneFocus() {
+    if (!splitTabId()) return;
+    const next: "primary" | "split" = activePane() === "primary" ? "split" : "primary";
+    setActivePane(next);
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    queueMicrotask(() => {
+      if (typeof document === "undefined") return;
+      const pane = document.querySelector(
+        next === "split" ? ".canvas-split-pane" : ".canvas-primary-pane",
+      );
+      if (pane instanceof HTMLElement) {
+        pane.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function toggleSplitView(targetTabId?: string) {
+    const cur = activeTab();
+    if (!cur) return;
+    if (targetTabId) {
+      if (splitTabId() === targetTabId) {
+        closeSplitPane();
+      } else if (targetTabId !== cur.id) {
+        const oldSid = splitTabId();
+        setSplitTabId(targetTabId);
+        setSplitPickerOpen(false);
+        setActivePane("split");
+        if (oldSid && oldSid !== targetTabId && oldSid !== cur.id) {
+          setTabs(tabs().filter((t) => t.id !== oldSid));
+        }
+      }
+      return;
+    }
+    if (splitTabId()) {
+      closeSplitPane();
+      return;
+    }
+    const id = makeTabId();
+    const blankSplit: WorkspaceTab = {
+      id,
+      containerId: cur.containerId,
+      containerTab: "empty",
+      expandedBlockId: null,
+      openNodeId: null,
+      browseBaseModel: "",
+    };
+    setTabs([...tabs(), blankSplit]);
+    setSplitTabId(id);
+    setSplitPickerOpen(false);
+    setActivePane("split");
+  }
+
+  function startSplitResize(e: PointerEvent) {
+    e.preventDefault();
+    const host = (e.currentTarget as HTMLElement | null)?.closest(".canvas-split-host");
+    if (!(host instanceof HTMLElement)) return;
+    const rect = host.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    setSplitResizing(true);
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitRatio(Math.round(Math.max(25, Math.min(75, pct)) * 10) / 10);
+    };
+    const onUp = () => {
+      setSplitResizing(false);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function openGraphView(
+    focusNodeId: number | null,
+    opts?: { inNewTab?: boolean; inSplit?: boolean },
+  ) {
+    const curCid = activeContainerId() ?? deps.getFallbackContainerId();
+    if (curCid === 0) return;
+    if (opts?.inSplit) {
+      if (containerTab() === "graph") {
+        patchActiveTab({ containerTab: "layout" });
+      }
+      openTargetInSplit(
+        {
+          containerId: curCid,
+          containerTab: "graph",
+          expandedBlockId: null,
+          openNodeId: null,
+          browseBaseModel: "",
+          graphFocusNodeId: focusNodeId,
+        },
+        true,
+      );
+      return;
+    }
+    if (opts?.inNewTab) {
+      if (containerTab() === "graph") {
+        patchActiveTab({ containerTab: "layout" });
+      }
+      openInNewTab({
+        containerId: curCid,
+        containerTab: "graph",
+        graphFocusNodeId: focusNodeId,
+      });
+      return;
+    }
+    patchFocusedPaneTab({
+      containerTab: "graph",
+      graphFocusNodeId: focusNodeId,
+      expandedBlockId: null,
+    });
+  }
+
+  function closeGraphView() {
+    patchFocusedPaneTab({ containerTab: "layout" });
+  }
+
+  function openVaultHealthView(opts?: { inNewTab?: boolean; inSplit?: boolean }) {
+    const curCid = focusedTab()?.containerId ?? activeContainerId() ?? deps.getFallbackContainerId();
+    if (opts?.inSplit) {
+      if (containerTab() === "health") {
+        patchActiveTab({ containerTab: "layout" });
+      }
+      openTargetInSplit(
+        {
+          containerId: curCid,
+          containerTab: "health",
+          expandedBlockId: null,
+          openNodeId: null,
+          browseBaseModel: "",
+        },
+        true,
+      );
+      return;
+    }
+    if (opts?.inNewTab) {
+      if (containerTab() === "health") {
+        patchActiveTab({ containerTab: "layout" });
+      }
+      openInNewTab({
+        containerId: curCid,
+        containerTab: "health",
+      });
+      return;
+    }
+    patchFocusedPaneTab({
+      containerTab: "health",
+      expandedBlockId: null,
+    });
+  }
+
+  function closeVaultHealthView() {
+    patchFocusedPaneTab({ containerTab: "layout" });
+  }
+
+  createEffect(
+    () => {
+      const ctx = deps.getPersistContext();
+      return [ctx.connected, ctx.workspaceId, ctx.url, tabs(), activeTabId(), splitTabId(), splitRatio()] as const;
+    },
+    ([isConn, wsId, url, tabList, actId, spId, ratio]) => {
+      if (!isConn || !wsId || !url || tabList.length === 0) return;
+      saveTabsState({
+        url,
+        workspaceId: wsId,
+        tabs: tabList,
+        activeTabId: actId,
+        splitTabId: spId,
+        splitRatio: ratio,
+      });
+    },
+  );
+
+  return {
+    tabs,
+    setTabs,
+    activeTabId,
+    setActiveTabId,
+    splitTabId,
+    setSplitTabId,
+    splitRatio,
+    setSplitRatio,
+    splitResizing,
+    activePane,
+    setActivePane,
+    newTabPickerOpen,
+    setNewTabPickerOpen,
+    splitPickerOpen,
+    setSplitPickerOpen,
+    activeTab,
+    activeContainerId,
+    containerTab,
+    expandedBlockId,
+    openNodeId,
+    browseBaseModel,
+    primaryTabs,
+    focusedTab,
+    patchTabById,
+    patchActiveTab,
+    patchFocusedPaneTab,
+    setActiveContainerId,
+    setContainerTab,
+    setExpandedBlockId,
+    setOpenNodeId,
+    setBrowseBaseModel,
+    activateTab,
+    openInNewTab,
+    openBlankTab,
+    openTargetInSplit,
+    closeSplitPane,
+    closeTab,
+    canReopenClosedTab,
+    reopenClosedTab,
+    activatePrimaryTabByIndex,
+    reorderPrimaryTab,
+    duplicateTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    stepOpenTab,
+    swapSplitPanes,
+    promoteSplitToMain,
+    toggleActivePaneFocus,
+    toggleSplitView,
+    startSplitResize,
+    openGraphView,
+    closeGraphView,
+    openVaultHealthView,
+    closeVaultHealthView,
+  };
+}

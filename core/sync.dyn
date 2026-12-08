@@ -1,0 +1,401 @@
+// Two-way plain-file folder sync: projects a Trackr workspace into an
+// Obsidian-compatible folder of Markdown (.md) + DCF (.schema.dcf / .dcf)
+// files, and imports external edits or newly added files back into SQLite.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use orm "../deps/dyn_orm/orm"
+
+pub struct SyncReport {
+  models_synced: i64,
+  nodes_exported: i64,
+  nodes_updated: i64,
+  nodes_created: i64,
+}
+
+fn sanitize_filename(arena: *mem.Arena, raw: str) str {
+  trimmed := bytes.trim(raw)
+  if trimmed.len == 0 { return "Untitled" }
+  b := strings.make_builder(arena, trimmed.len + 4)
+  for i in 0..trimmed.len {
+    c := trimmed[i]
+    if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+      strings.push_byte(&b, '-')
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  out := bytes.trim(strings.bytes(&b))
+  if out.len == 0 { return "Untitled" }
+  return out
+}
+
+fn container_rel_path(arena: *mem.Arena, nodes: []const Node, container_id: i64) str {
+  parts := array.make<str>(arena)
+  cur_id := container_id
+  guard: i32 = 0
+  for cur_id > 0 && guard < 16 {
+    found := false
+    for n in nodes {
+      if n.id == cur_id {
+        array.push(&parts, sanitize_filename(arena, n.title))
+        if n.parent_id.valid {
+          cur_id = n.parent_id.value
+        } else {
+          cur_id = 0
+        }
+        found = true
+        break
+      }
+    }
+    if !found { break }
+    guard += 1
+  }
+  b := strings.make_builder(arena, 128)
+  wrote_any := false
+  i := parts.items.len
+  for i > 0 {
+    i -= 1
+    if wrote_any { strings.push_byte(&b, '/') }
+    strings.push(&b, parts.items[i])
+    wrote_any = true
+  }
+  return strings.bytes(&b)
+}
+
+fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
+  b := strings.make_builder(arena, 512)
+  strings.push(&b, "---\n")
+  strings.push_format(&b, "id: {}\n", n.id)
+  strings.push_format(&b, "kind: {}\n", n.kind)
+  strings.push_format(&b, "title: {}\n", n.title)
+
+  mnames := list_node_models(arena, eng, n.id) catch []
+  if mnames.len > 0 {
+    strings.push(&b, "models: ")
+    for i in 0..mnames.len {
+      if i != 0 { strings.push(&b, ", ") }
+      strings.push(&b, mnames[i])
+    }
+    strings.push(&b, "\n")
+  }
+
+  props := list_props(arena, eng, n.id) catch []
+  for p in props {
+    strings.push_format(&b, "{}: {}\n", p.key, p.val_text)
+  }
+
+  strings.push(&b, "---\n")
+  if n.body_md.len > 0 {
+    strings.push(&b, n.body_md)
+    if n.body_md[n.body_md.len - 1] != '\n' {
+      strings.push(&b, "\n")
+    }
+  }
+  return strings.bytes(&b)
+}
+
+pub fn export_workspace_dir(
+  arena: *mem.Arena,
+  eng: *const Engine,
+  workspace_id: i64,
+  dir_path: str,
+) SyncReport!io.IoErr {
+  try fs.make_directory_all(dir_path)
+  models_dir := strings.format(arena, "{}/models", dir_path)
+  try fs.make_directory_all(models_dir)
+
+  report := SyncReport{}
+
+  // 1. Export workspace.dcf blueprint
+  bp := try export_blueprint_dcf(arena, eng, workspace_id)
+  try fs.write_all(strings.format(arena, "{}/workspace.dcf", dir_path), bp)
+
+  // 2. Export DCF 0.6 Model schemas as models/<name>.schema.dcf
+  models := try list_models(arena, eng, workspace_id)
+  for m in models {
+    mpath := strings.format(arena, "{}/{}.schema.dcf", models_dir, sanitize_filename(arena, m.name))
+    try fs.write_all(mpath, m.schema_dcf)
+    report.models_synced += 1
+  }
+
+  // 3. Export Containers as directories + _container.dcf
+  nodes := try query_collection(arena, eng, CollectionQuery{
+    workspace_id: workspace_id,
+    scope: .Global,
+    limit: 10000,
+  })
+
+  for n in nodes {
+    if bytes.equal(n.kind, "container") {
+      rel := container_rel_path(arena, nodes, n.id)
+      cdir := strings.format(arena, "{}/{}", dir_path, rel)
+      try fs.make_directory_all(cdir)
+      cb := strings.make_builder(arena, 256)
+      strings.push_format(&cb, "id = {}\n", n.id)
+      strings.push_format(&cb, "title = {}\n", dcf_str_lit(arena, n.title))
+      strings.push_format(&cb, "view_mode = {}\n", n.view_mode)
+      try fs.write_all(strings.format(arena, "{}/_container.dcf", cdir), strings.bytes(&cb))
+      report.nodes_exported += 1
+    }
+  }
+
+  // 4. Export Docs & Items as plain .md files inside their parent Container folder
+  for n in nodes {
+    if bytes.equal(n.kind, "container") { continue }
+    target_dir := dir_path
+    if n.parent_id.valid {
+      rel := container_rel_path(arena, nodes, n.parent_id.value)
+      if rel.len > 0 {
+        target_dir = strings.format(arena, "{}/{}", dir_path, rel)
+        try fs.make_directory_all(target_dir)
+      }
+    }
+    fname := strings.format(arena, "{}/{}.md", target_dir, sanitize_filename(arena, n.title))
+    md := format_node_markdown(arena, eng, n)
+    try fs.write_all(fname, md)
+    report.nodes_exported += 1
+  }
+
+  return report
+}
+
+fn parse_prop_value(key: str, raw_val: str) PropInput {
+  v := bytes.trim(raw_val)
+  if bytes.equal(v, "true") {
+    return PropInput{ key: key, val_type: .Bool, val_text: "true", val_bool: orm.some<bool>(true), val_dcf: "true" }
+  }
+  if bytes.equal(v, "false") {
+    return PropInput{ key: key, val_type: .Bool, val_text: "false", val_bool: orm.some<bool>(false), val_dcf: "false" }
+  }
+  parsed_num := parse.value<i64>(v) catch {
+    return PropInput{ key: key, val_type: .String, val_text: v }
+  }
+  return PropInput{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_num)), val_dcf: v }
+}
+
+fn import_markdown_file(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  parent_container_id: orm.Null<i64>,
+  fallback_title: str,
+  content: str,
+  report: *SyncReport,
+) !io.IoErr {
+  node_id: i64 = 0
+  kind_str: str = "doc"
+  title := fallback_title
+  body := content
+  models := array.make<str>(arena)
+  props := array.make<PropInput>(arena)
+
+  if bytes.starts_with(content, "---\n") {
+    rest := content[4..]
+    end_idx: usize = 0
+    found_end := false
+    i: usize = 0
+    for i < rest.len {
+      // Match "\n---\n" or leading "---\n"
+      if i == 0 && bytes.starts_with(rest, "---\n") {
+        end_idx = 0
+        found_end = true
+        break
+      }
+      if rest[i] == '\n' && i + 4 < rest.len && rest[i + 1] == '-' && rest[i + 2] == '-' && rest[i + 3] == '-' && rest[i + 4] == '\n' {
+        end_idx = i
+        found_end = true
+        break
+      }
+      i += 1
+    }
+
+    if found_end {
+      fm := rest[..end_idx]
+      body_start := end_idx + 5
+      if end_idx == 0 && bytes.starts_with(rest, "---\n") {
+        body_start = 4
+      }
+      if body_start <= rest.len {
+        body = rest[body_start..]
+      } else {
+        body = ""
+      }
+
+      // Parse frontmatter lines: key: value
+      pos: usize = 0
+      for pos < fm.len {
+        nl := pos
+        for nl < fm.len && fm[nl] != '\n' { nl += 1 }
+        line := bytes.trim(fm[pos..nl])
+        pos = nl + 1
+        if line.len == 0 { continue }
+
+        colon: usize = 0
+        has_colon := false
+        for j in 0..line.len {
+          if line[j] == ':' {
+            colon = j
+            has_colon = true
+            break
+          }
+        }
+        if !has_colon || colon == 0 { continue }
+
+        k := bytes.trim(line[..colon])
+        v := bytes.trim(line[colon + 1..])
+
+        if bytes.equal(k, "id") {
+          node_id = parse.value<i64>(v) catch 0
+        } else if bytes.equal(k, "kind") {
+          kind_str = v
+        } else if bytes.equal(k, "title") {
+          if v.len > 0 { title = v }
+        } else if bytes.equal(k, "models") {
+          // Split comma-separated model names
+          mp: usize = 0
+          for mp < v.len {
+            cm := mp
+            for cm < v.len && v[cm] != ',' { cm += 1 }
+            mname := bytes.trim(v[mp..cm])
+            if mname.len > 0 { array.push(&models, mname) }
+            mp = cm + 1
+          }
+        } else if k.len > 0 {
+          array.push(&props, parse_prop_value(k, v))
+        }
+      }
+    }
+  }
+
+  // Update existing node by ID if it exists, otherwise create a new node!
+  if node_id > 0 {
+    _ = get_node(arena, eng, workspace_id, node_id) catch {
+      node_id = 0
+      break Node{}
+    }
+  }
+
+  if node_id > 0 {
+    _ = try update_node(arena, eng, UpdateNode{
+      workspace_id: workspace_id,
+      id: node_id,
+      title: orm.some<str>(title),
+      body_md: orm.some<str>(body),
+      actor: "sync",
+    })
+    for p in props.items {
+      _ = set_prop(arena, eng, workspace_id, node_id, p, "sync") catch {}
+    }
+    report.nodes_updated += 1
+  } else {
+    _ = try create_node(arena, eng, CreateNode{
+      workspace_id: workspace_id,
+      parent_id: parent_container_id,
+      kind: parse_node_kind(kind_str),
+      title: title,
+      body_md: body,
+      models: models.items,
+      props: props.items,
+      actor: "sync",
+    })
+    report.nodes_created += 1
+  }
+}
+
+fn ensure_container_by_title(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  title: str,
+  report: *SyncReport,
+) Node!io.IoErr {
+  all := try query_collection(arena, eng, CollectionQuery{
+    workspace_id: workspace_id,
+    scope: .Global,
+    kind: orm.some<NodeKind>(.Container),
+    limit: 5000,
+  })
+  for n in all {
+    same_parent := (!parent_id.valid && !n.parent_id.valid) ||
+      (parent_id.valid && n.parent_id.valid && parent_id.value == n.parent_id.value)
+    if same_parent && bytes.equal(n.title, title) {
+      return n
+    }
+  }
+  created := try create_node(arena, eng, CreateNode{
+    workspace_id: workspace_id,
+    parent_id: parent_id,
+    kind: .Container,
+    title: title,
+    actor: "sync",
+  })
+  report.nodes_created += 1
+  return created
+}
+
+fn walk_import_dir(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  dir_path: str,
+  parent_container_id: orm.Null<i64>,
+  is_root: bool,
+  report: *SyncReport,
+) !io.IoErr {
+  entries := try fs.list(arena, dir_path)
+  for entry in entries {
+    name := entry.name
+    if name.len == 0 || name[0] == '.' { continue }
+    if is_root && bytes.equal(name, "models") { continue }
+    full := strings.format(arena, "{}/{}", dir_path, name)
+    info := fs.metadata(full) catch { continue }
+
+    if fs.is_directory(info) {
+      cont := try ensure_container_by_title(arena, eng, workspace_id, parent_container_id, name, report)
+      try walk_import_dir(arena, eng, workspace_id, full, orm.some<i64>(cont.id), false, report)
+    } else if bytes.ends_with(name, ".md") {
+      raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }
+      stem := name[..name.len - 3]
+      try import_markdown_file(arena, eng, workspace_id, parent_container_id, stem, raw, report)
+    }
+  }
+}
+
+pub fn import_workspace_dir(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  dir_path: str,
+) SyncReport!io.IoErr {
+  report := SyncReport{}
+
+  // 1. Import models/*.schema.dcf first so node validation sees updated schemas
+  models_dir := strings.format(arena, "{}/models", dir_path)
+  if fs.exists(models_dir) {
+    mentries := fs.list(arena, models_dir) catch []
+    for e in mentries {
+      if bytes.ends_with(e.name, ".schema.dcf") {
+        mname := e.name[..e.name.len - 11]
+        mpath := strings.format(arena, "{}/{}", models_dir, e.name)
+        src := fs.read_all(arena, mpath, 1 * mem.MiB) catch { continue }
+        _ = upsert_model(arena, eng, CreateModel{
+          workspace_id: workspace_id,
+          name: mname,
+          schema_dcf: src,
+        }) catch { continue }
+        report.models_synced += 1
+      }
+    }
+  }
+
+  // 2. Recursively import containers & Markdown files
+  try walk_import_dir(arena, eng, workspace_id, dir_path, orm.none<i64>(), true, &report)
+  return report
+}

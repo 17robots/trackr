@@ -1,0 +1,910 @@
+import { createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import {
+  formatDateRangeValue,
+  notionColorForValue,
+  parseDateRange,
+  type NotionColor,
+  type PropValue,
+  type TimelineZoom,
+  type TrackrNode,
+} from "./api";
+import { isTypingTarget } from "./shortcuts";
+
+export interface TimelineViewProps {
+  nodes: TrackrNode[];
+  startDateField: string;
+  endDateField: string;
+  zoom: TimelineZoom;
+  onChangeZoom: (z: TimelineZoom) => void;
+  statusField?: string;
+  statusColors?: Record<string, NotionColor>;
+  visibleCols?: string[];
+  renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
+  keyboardActive?: boolean;
+  onOpenNode: (node: TrackrNode) => void;
+  onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onDeleteNode?: (node: TrackrNode) => void;
+}
+
+const DAY_MS = 86_400_000;
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function dateToIso(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function parseIsoDay(raw: string | undefined): Date | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function addDays(d: Date, delta: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta);
+}
+
+function diffDays(a: Date, b: Date): number {
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcA - utcB) / DAY_MS);
+}
+
+function nodeDate(node: TrackrNode, field: string): Date | null {
+  if (!field) return null;
+  if (field === "updated_at") return parseIsoDay(node.updated_at);
+  const v = node.props[field];
+  return v !== undefined ? parseIsoDay(String(v)) : null;
+}
+
+export function TimelineView(props: TimelineViewProps) {
+  const today = new Date();
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  // Anchor is the leftmost visible day
+  const [anchorDate, setAnchorDate] = createSignal<Date>(addDays(todayMidnight, -3));
+  const [showUnscheduled, setShowUnscheduled] = createSignal(false);
+  const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
+  let tlRootEl: HTMLDivElement | undefined;
+  let pendingChronoG = 0;
+  const [dragPreview, setDragPreview] = createSignal<{
+    nodeId: number;
+    deltaStart: number;
+    deltaEnd: number;
+  } | null>(null);
+
+  function handleTimelineKey(e: KeyboardEvent) {
+    const activeInWrap = Boolean(
+      tlRootEl?.closest(".base-wrap")?.contains(document.activeElement),
+    );
+    if (!props.keyboardActive && !activeInWrap) return;
+    const t = e.target as HTMLElement | null;
+    if (isTypingTarget(t)) {
+      return;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+
+    if (isNumericMode()) {
+      const entries = numericData().entries;
+      const low = e.key.toLowerCase();
+      const curId = focusedNodeId();
+      const curIdx = curId !== null ? entries.findIndex((x) => x.node.id === curId) : -1;
+      const curItem = curIdx >= 0 ? entries[curIdx] : null;
+      const focusChrono = (nodeId: number) => {
+        setFocusedNodeId(nodeId);
+        queueMicrotask(() => {
+          tlRootEl
+            ?.querySelector(`[data-chrono-id="${nodeId}"]`)
+            ?.scrollIntoView({ block: "nearest" });
+        });
+      };
+      if (!mod && !e.altKey && e.key === "g" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - pendingChronoG < 600) {
+          pendingChronoG = 0;
+          if (entries[0]) focusChrono(entries[0].node.id);
+        } else {
+          pendingChronoG = Date.now();
+        }
+        return;
+      }
+      pendingChronoG = 0;
+      if (!mod && !e.altKey && e.key === "G" && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const last = entries[entries.length - 1];
+        if (last) focusChrono(last.node.id);
+        return;
+      }
+      if (!mod && !e.altKey && (e.key === "ArrowDown" || low === "j")) {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = entries[curIdx < 0 ? 0 : Math.min(curIdx + 1, entries.length - 1)];
+        if (next) focusChrono(next.node.id);
+        return;
+      }
+      if (!mod && !e.altKey && (e.key === "ArrowUp" || low === "k")) {
+        e.preventDefault();
+        e.stopPropagation();
+        const prev = entries[curIdx <= 0 ? 0 : curIdx - 1];
+        if (prev) focusChrono(prev.node.id);
+        return;
+      }
+      if (e.key === "Enter" && curItem) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenNode(curItem.node);
+        return;
+      }
+      return;
+    }
+
+    const list = partitioned().scheduled;
+    const low = e.key.toLowerCase();
+    const curId = focusedNodeId();
+    const curIdx = curId !== null ? list.findIndex((x) => x.node.id === curId) : -1;
+    const curItem = curIdx >= 0 ? list[curIdx] : null;
+
+    if (mod && e.key === "Enter" && !e.shiftKey && !e.altKey) {
+      if (curItem) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenNode(curItem.node);
+      }
+      return;
+    }
+    if (mod) return;
+
+    if (e.altKey && curItem && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (canEditStart()) {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.key === "ArrowLeft" ? -1 : 1;
+        props.onQuickPropChange?.(
+          curItem.node,
+          props.startDateField,
+          dateToIso(addDays(curItem.start, delta)),
+        );
+        if (canEditEnd() && nodeDate(curItem.node, props.endDateField)) {
+          props.onQuickPropChange?.(
+            curItem.node,
+            props.endDateField,
+            dateToIso(addDays(curItem.end, delta)),
+          );
+        }
+      }
+      return;
+    }
+    if (e.altKey) return;
+
+    if (e.key === "ArrowDown" || low === "j") {
+      if (list.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const next = list[curIdx < 0 ? 0 : Math.min(curIdx + 1, list.length - 1)];
+      if (next) setFocusedNodeId(next.node.id);
+      return;
+    }
+    if (e.key === "ArrowUp" || low === "k") {
+      if (list.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = list[curIdx <= 0 ? 0 : curIdx - 1];
+      if (prev) setFocusedNodeId(prev.node.id);
+      return;
+    }
+    if (e.key === "ArrowLeft" || low === "h") {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftRange(-1);
+      return;
+    }
+    if (e.key === "ArrowRight" || low === "l") {
+      e.preventDefault();
+      e.stopPropagation();
+      shiftRange(1);
+      return;
+    }
+    if (low === "t") {
+      e.preventDefault();
+      e.stopPropagation();
+      setAnchorDate(addDays(todayMidnight, -3));
+      return;
+    }
+    if (e.key === "Escape" && curId !== null) {
+      setFocusedNodeId(null);
+      return;
+    }
+    if (curItem && (e.key === "Enter" || e.key === " ") && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onOpenNode(curItem.node);
+      return;
+    }
+    if (curItem && e.key === "Delete" && props.onDeleteNode) {
+      e.preventDefault();
+      e.stopPropagation();
+      const fallback = list[curIdx + 1]?.node.id ?? list[curIdx - 1]?.node.id ?? null;
+      props.onDeleteNode(curItem.node);
+      setFocusedNodeId(fallback);
+    }
+  }
+  onSettled(() => {
+    window.addEventListener("keydown", handleTimelineKey);
+    return () => window.removeEventListener("keydown", handleTimelineKey);
+  });
+
+  const totalDays = () => (props.zoom === "week" ? 14 : props.zoom === "quarter" ? 84 : 35);
+  const colPx = () => (props.zoom === "week" ? 68 : props.zoom === "quarter" ? 16 : 36);
+
+  const canEditStart = () =>
+    Boolean(props.onQuickPropChange) &&
+    Boolean(props.startDateField) &&
+    props.startDateField !== "updated_at";
+  const hasSeparateEndField = () =>
+    Boolean(props.onQuickPropChange) &&
+    Boolean(props.endDateField) &&
+    props.endDateField !== "updated_at" &&
+    props.endDateField !== props.startDateField;
+  const canEditEnd = () => hasSeparateEndField() || canEditStart();
+
+  const days = () => {
+    const start = anchorDate();
+    const count = totalDays();
+    const out: { date: Date; iso: string; day: number; label: string; isMonthStart: boolean; isWeekend: boolean; isToday: boolean }[] = [];
+    for (let i = 0; i < count; i++) {
+      const d = addDays(start, i);
+      const dow = d.getDay();
+      out.push({
+        date: d,
+        iso: dateToIso(d),
+        day: d.getDate(),
+        label:
+          d.getDate() === 1 || i === 0
+            ? `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}`
+            : String(d.getDate()),
+        isMonthStart: d.getDate() === 1,
+        isWeekend: dow === 0 || dow === 6,
+        isToday: diffDays(d, todayMidnight) === 0,
+      });
+    }
+    return out;
+  };
+
+  const todayOffsetPx = () => {
+    const off = diffDays(todayMidnight, anchorDate());
+    if (off < 0 || off >= totalDays()) return null;
+    return off * colPx() + Math.round(colPx() / 2);
+  };
+
+  const partitioned = () => {
+    const scheduled: { node: TrackrNode; start: Date; end: Date }[] = [];
+    const unscheduled: TrackrNode[] = [];
+
+    for (const n of props.nodes) {
+      const inlineRange =
+        props.startDateField !== "updated_at"
+          ? parseDateRange(n.props[props.startDateField])
+          : null;
+      const s = inlineRange ? parseIsoDay(inlineRange.start) : nodeDate(n, props.startDateField);
+      const inlineEnd = inlineRange?.end ? parseIsoDay(inlineRange.end) : null;
+      const sepEnd = props.endDateField ? nodeDate(n, props.endDateField) : null;
+      const e = inlineEnd ?? sepEnd;
+      if (!s && !e) {
+        unscheduled.push(n);
+        continue;
+      }
+      const start = s ?? e!;
+      const end = e && diffDays(e, start) >= 0 ? e : addDays(start, 2);
+      scheduled.push({ node: n, start, end });
+    }
+
+    scheduled.sort((a, b) => diffDays(a.start, b.start));
+    return { scheduled, unscheduled };
+  };
+
+  function colorForNode(n: TrackrNode): NotionColor {
+    const sf = props.statusField;
+    if (sf && n.props[sf] !== undefined) {
+      return notionColorForValue(String(n.props[sf]), props.statusColors);
+    }
+    if (n.props.status !== undefined) {
+      return notionColorForValue(String(n.props.status), props.statusColors);
+    }
+    return notionColorForValue(n.models[0] ?? n.kind);
+  }
+
+  function shiftRange(step: -1 | 1) {
+    const delta = props.zoom === "week" ? 7 : props.zoom === "quarter" ? 28 : 14;
+    setAnchorDate(addDays(anchorDate(), delta * step));
+  }
+
+  function startBarDrag(
+    ev: PointerEvent,
+    item: { node: TrackrNode; start: Date; end: Date },
+    mode: "move" | "resize-end",
+  ) {
+    if (mode === "move" && !canEditStart()) return;
+    if (mode === "resize-end" && !canEditEnd()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const startX = ev.clientX;
+    const stepPx = colPx();
+    setDragPreview({ nodeId: item.node.id, deltaStart: 0, deltaEnd: 0 });
+
+    const onMove = (e: PointerEvent) => {
+      const deltaDays = Math.round((e.clientX - startX) / stepPx);
+      if (mode === "move") {
+        setDragPreview({ nodeId: item.node.id, deltaStart: deltaDays, deltaEnd: deltaDays });
+      } else {
+        const minDelta = -diffDays(item.end, item.start);
+        setDragPreview({
+          nodeId: item.node.id,
+          deltaStart: 0,
+          deltaEnd: Math.max(minDelta, deltaDays),
+        });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const final = dragPreview();
+      setDragPreview(null);
+      if (!final) return;
+
+      if (mode === "move" && final.deltaStart !== 0) {
+        const newStart = dateToIso(addDays(item.start, final.deltaStart));
+        const inlineRange = parseDateRange(item.node.props[props.startDateField]);
+        if (inlineRange?.end) {
+          const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+          props.onQuickPropChange?.(
+            item.node,
+            props.startDateField,
+            formatDateRangeValue(newStart, newEnd),
+          );
+        } else {
+          props.onQuickPropChange?.(item.node, props.startDateField, newStart);
+          if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
+            const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+            props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
+          }
+        }
+      } else if (mode === "resize-end" && final.deltaEnd !== 0) {
+        const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+        const inlineRange = parseDateRange(item.node.props[props.startDateField]);
+        if (hasSeparateEndField() && !inlineRange?.end) {
+          props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
+        } else {
+          props.onQuickPropChange?.(
+            item.node,
+            props.startDateField,
+            formatDateRangeValue(dateToIso(item.start), newEnd),
+          );
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  const numericAxisField = createMemo(() => {
+    const sf = props.startDateField;
+    if (sf && sf !== "updated_at") {
+      const hasNumeric = props.nodes.some((n) => {
+        const v = n.props[sf];
+        if (v === undefined || v === null || v === "" || typeof v === "boolean") return false;
+        const s = String(v).trim();
+        return !/^\d{4}-\d{2}-\d{2}/.test(s) && Number.isFinite(Number(s));
+      });
+      if (hasNumeric) return sf;
+    }
+    for (const candidate of ["year", "wy", "era_year", "age", "order"]) {
+      const hasNumeric = props.nodes.some((n) => {
+        const v = n.props[candidate];
+        return v !== undefined && v !== null && v !== "" && typeof v !== "boolean" && Number.isFinite(Number(v));
+      });
+      if (hasNumeric) return candidate;
+    }
+    return null;
+  });
+
+  const numericData = createMemo(() => {
+    const field = numericAxisField();
+    if (!field) {
+      return {
+        field: "",
+        entries: [] as { node: TrackrNode; start: number; end: number | null }[],
+        unscheduled: props.nodes,
+        min: 0,
+        max: 1,
+        groups: [] as [number, { node: TrackrNode; start: number; end: number | null }[]][],
+      };
+    }
+    const entries: { node: TrackrNode; start: number; end: number | null }[] = [];
+    const unscheduled: TrackrNode[] = [];
+    for (const n of props.nodes) {
+      const raw = n.props[field];
+      if (raw === undefined || raw === null || raw === "" || typeof raw === "boolean") {
+        unscheduled.push(n);
+        continue;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num)) {
+        unscheduled.push(n);
+        continue;
+      }
+      const rawEnd = n.props["end-year"] ?? n.props.end_year;
+      const endNum =
+        rawEnd !== undefined && rawEnd !== null && rawEnd !== "" && typeof rawEnd !== "boolean"
+          ? Number(rawEnd)
+          : NaN;
+      entries.push({ node: n, start: num, end: Number.isFinite(endNum) ? endNum : null });
+    }
+    entries.sort((a, b) => a.start - b.start || a.node.title.localeCompare(b.node.title));
+    const min = entries.length > 0 ? entries[0].start : 0;
+    const max = entries.length > 0 ? entries[entries.length - 1].start : 1;
+    const byYear = new Map<number, { node: TrackrNode; start: number; end: number | null }[]>();
+    for (const e of entries) {
+      if (!byYear.has(e.start)) byYear.set(e.start, []);
+      byYear.get(e.start)!.push(e);
+    }
+    return {
+      field,
+      entries,
+      unscheduled,
+      min,
+      max,
+      groups: Array.from(byYear.entries()),
+    };
+  });
+
+  const isNumericMode = createMemo(() => {
+    const nd = numericData();
+    if (nd.entries.length === 0) return false;
+    if (props.startDateField === nd.field) return true;
+    return partitioned().scheduled.length === 0;
+  });
+
+  const [chronoTypeFilter, setChronoTypeFilter] = createSignal<string>("all");
+
+  const chronoTypes = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of numericData().entries) {
+      const t = String(e.node.props.type ?? "").trim().toLowerCase() || "other";
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  });
+
+  const filteredChronoGroups = createMemo(() => {
+    const tf = chronoTypeFilter();
+    if (tf === "all") return numericData().groups;
+    return numericData()
+      .groups.map(
+        ([yr, list]) =>
+          [
+            yr,
+            list.filter(
+              (e) => (String(e.node.props.type ?? "").trim().toLowerCase() || "other") === tf,
+            ),
+          ] as [number, typeof list],
+      )
+      .filter(([, list]) => list.length > 0);
+  });
+
+  const rangeTitle = () => {
+    const s = anchorDate();
+    const e = addDays(s, totalDays() - 1);
+    if (s.getMonth() === e.getMonth() && s.getFullYear() === e.getFullYear()) {
+      return `${SHORT_MONTHS[s.getMonth()]} ${s.getFullYear()}`;
+    }
+    return `${SHORT_MONTHS[s.getMonth()]} – ${SHORT_MONTHS[e.getMonth()]} ${e.getFullYear()}`;
+  };
+
+  return (
+    <div ref={tlRootEl} class="timeline-view">
+      <Show
+        when={!isNumericMode()}
+        fallback={
+          <div class="chrono-view">
+            <div class="calendar-bar">
+              <div class="row" style="gap: 8px; flex-wrap: wrap">
+                <strong class="calendar-month-title">
+                  Year {numericData().min} → Year {numericData().max}
+                </strong>
+                <span class="subtle-tag">
+                  {numericData().entries.length} milestones · {numericData().field}
+                </span>
+              </div>
+              <div class="row" style="gap: 4px; flex-wrap: wrap">
+                <button
+                  type="button"
+                  class={chronoTypeFilter() === "all" ? "chrono-filter-pill active" : "chrono-filter-pill"}
+                  onClick={() => setChronoTypeFilter("all")}
+                >
+                  All ({numericData().entries.length})
+                </button>
+                <For each={chronoTypes()}>
+                  {([tName, cnt]) => (
+                    <button
+                      type="button"
+                      class={chronoTypeFilter() === tName ? "chrono-filter-pill active" : "chrono-filter-pill"}
+                      onClick={() => setChronoTypeFilter(tName)}
+                    >
+                      {tName} ({cnt})
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+
+            {/* Interactive Proportional Era Ruler */}
+            <div class="chrono-ruler">
+              <div class="chrono-ruler-track">
+                <For each={filteredChronoGroups()}>
+                  {([yr, items]) => {
+                    const span = Math.max(1, numericData().max - numericData().min);
+                    const pct = ((yr - numericData().min) / span) * 100;
+                    const c = colorForNode(items[0].node);
+                    return (
+                      <button
+                        type="button"
+                        class={`chrono-ruler-dot tl-bar-${c}`}
+                        style={`left: ${Math.max(1, Math.min(99, pct))}%`}
+                        title={`Year ${yr}: ${items.map((x) => x.node.title).join(", ")}`}
+                        onClick={() => {
+                          const target = tlRootEl?.querySelector(`[data-chrono-year="${yr}"]`);
+                          if (target instanceof HTMLElement) {
+                            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                          }
+                          setFocusedNodeId(items[0].node.id);
+                        }}
+                      />
+                    );
+                  }}
+                </For>
+              </div>
+              <div class="chrono-ruler-labels">
+                <span>Year {numericData().min}</span>
+                <span>Year {Math.round((numericData().min + numericData().max) / 2)}</span>
+                <span>Year {numericData().max}</span>
+              </div>
+            </div>
+
+            {/* Chronological Milestone Stream */}
+            <div class="chrono-stream">
+              <For each={filteredChronoGroups()}>
+                {([yr, items]) => (
+                  <div class="chrono-year-group" data-chrono-year={yr}>
+                    <div class="chrono-year-marker">
+                      <span class="chrono-year-badge">WY {yr}</span>
+                      <span class="chrono-year-line" />
+                    </div>
+                    <div class="chrono-year-cards">
+                      <For each={items}>
+                        {(item) => {
+                          const c = () => colorForNode(item.node);
+                          const isFocused = () => focusedNodeId() === item.node.id;
+                          return (
+                            <button
+                              type="button"
+                              data-chrono-id={item.node.id}
+                              class={isFocused() ? "chrono-card row-focused" : "chrono-card"}
+                              onClick={() => {
+                                setFocusedNodeId(item.node.id);
+                                props.onOpenNode(item.node);
+                              }}
+                            >
+                              <span class={`chrono-card-dot ndot-${c()}`} />
+                              <span class="chrono-card-title">{item.node.title}</span>
+                              <Show when={item.end !== null}>
+                                <span class="subtle-tag">
+                                  WY {item.start}–{item.end}
+                                </span>
+                              </Show>
+                              <Show when={item.node.props.type}>
+                                <span class="subtle-tag">{String(item.node.props.type)}</span>
+                              </Show>
+                              <Show when={item.node.props.subtype}>
+                                <span class="muted" style="font-size: 11px">
+                                  {String(item.node.props.subtype)}
+                                </span>
+                              </Show>
+                              <Show when={item.node.props.creators}>
+                                <span class="muted chrono-card-extra">
+                                  {String(item.node.props.creators).replace(/\[\[|\]\]/g, "")}
+                                </span>
+                              </Show>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+
+            <Show when={numericData().unscheduled.length > 0}>
+              <div class="calendar-unscheduled">
+                <button
+                  type="button"
+                  class="backlinks-toggle"
+                  onClick={() => setShowUnscheduled(!showUnscheduled())}
+                >
+                  <span>{showUnscheduled() ? "▾" : "▸"}</span>
+                  <span>Undated ({numericData().unscheduled.length})</span>
+                </button>
+                <Show when={showUnscheduled()}>
+                  <div class="backlinks-list">
+                    <For each={numericData().unscheduled.slice(0, 60)}>
+                      {(n) => (
+                        <button
+                          type="button"
+                          class="backlink-chip"
+                          onClick={() => props.onOpenNode(n)}
+                        >
+                          {n.title}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        }
+      >
+      {/* Timeline Controls */}
+      <div class="calendar-bar">
+        <div class="row" style="gap: 8px">
+          <strong class="calendar-month-title">{rangeTitle()}</strong>
+          <span class="subtle-tag">
+            {props.startDateField}
+            {props.endDateField && props.endDateField !== props.startDateField
+              ? ` → ${props.endDateField}`
+              : ""}
+          </span>
+        </div>
+
+        <div class="row" style="gap: 8px">
+          <div class="segmented">
+            <button
+              type="button"
+              class={props.zoom === "week" ? "active" : ""}
+              onClick={() => props.onChangeZoom("week")}
+            >
+              Week
+            </button>
+            <button
+              type="button"
+              class={props.zoom === "month" ? "active" : ""}
+              onClick={() => props.onChangeZoom("month")}
+            >
+              Month
+            </button>
+            <button
+              type="button"
+              class={props.zoom === "quarter" ? "active" : ""}
+              onClick={() => props.onChangeZoom("quarter")}
+            >
+              Quarter
+            </button>
+          </div>
+          <div class="row" style="gap: 2px">
+            <button type="button" class="ghost-tool" onClick={() => shiftRange(-1)}>
+              ‹
+            </button>
+            <button
+              type="button"
+              class="ghost-tool"
+              onClick={() => setAnchorDate(addDays(todayMidnight, -3))}
+            >
+              Today
+            </button>
+            <button type="button" class="ghost-tool" onClick={() => shiftRange(1)}>
+              ›
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Gantt Grid */}
+      <div class="timeline-scroll">
+        <div
+          class="timeline-canvas"
+          style={{ "--tl-days": String(totalDays()), "--tl-col": `${colPx()}px` }}
+        >
+          {/* Header Row */}
+          <div class="timeline-row timeline-header-row">
+            <div class="timeline-label-col">Item</div>
+            <div class="timeline-track-col">
+              <For each={days()}>
+                {(d, idx) => (
+                  <div
+                    class={[
+                      "timeline-day-cell",
+                      d.isWeekend ? "weekend" : "",
+                      d.isToday ? "today" : "",
+                      d.isMonthStart ? "month-start" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                  >
+                    <Show when={props.zoom !== "quarter" || d.isMonthStart || idx() % 7 === 0}>
+                      <span>{d.label}</span>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+
+          {/* Item Rows */}
+          <Show
+            when={partitioned().scheduled.length > 0}
+            fallback={
+              <div class="base-empty" style="padding: 28px 12px">
+                No scheduled items yet. Add a date to items or schedule them below.
+              </div>
+            }
+          >
+            <div class="timeline-rows-wrap">
+              <Show when={todayOffsetPx() !== null}>
+                <div
+                  class="timeline-today-line"
+                  style={{ left: `calc(210px + ${todayOffsetPx()!}px)` }}
+                />
+              </Show>
+
+              <For each={partitioned().scheduled}>
+                {(item) => {
+                  const preview = () =>
+                    dragPreview()?.nodeId === item.node.id ? dragPreview() : null;
+                  const effStart = () =>
+                    preview() ? addDays(item.start, preview()!.deltaStart) : item.start;
+                  const effEnd = () =>
+                    preview() ? addDays(item.end, preview()!.deltaEnd) : item.end;
+
+                  const leftPx = () => diffDays(effStart(), anchorDate()) * colPx();
+                  const spanDays = () => Math.max(1, diffDays(effEnd(), effStart()) + 1);
+                  const widthPx = () => Math.max(colPx() - 4, spanDays() * colPx() - 4);
+                  const color = () => colorForNode(item.node);
+
+                  return (
+                    <div
+                      class={
+                        focusedNodeId() === item.node.id
+                          ? "timeline-row row-focused"
+                          : "timeline-row"
+                      }
+                      onClick={() => setFocusedNodeId(item.node.id)}
+                    >
+                      <button
+                        type="button"
+                        class="timeline-label-col timeline-item-btn"
+                        onClick={() => props.onOpenNode(item.node)}
+                        title={item.node.title}
+                      >
+                        <div class="timeline-label-head">
+                          <span class={`status-mini-dot ndot-${color()}`} />
+                          <span class="editable-title-text">{item.node.title}</span>
+                        </div>
+                        <Show
+                          when={
+                            props.renderPropBadge &&
+                            (props.visibleCols?.length ?? 0) > 0
+                          }
+                        >
+                          <div class="timeline-label-props">
+                            <For each={props.visibleCols ?? []}>
+                              {(propCol) => props.renderPropBadge!(item.node, propCol)}
+                            </For>
+                          </div>
+                        </Show>
+                      </button>
+
+                      <div class="timeline-track-col">
+                        <div
+                          class={`timeline-bar npill-${color()} ${preview() ? "dragging" : ""}`}
+                          style={{
+                            left: `${leftPx() + 2}px`,
+                            width: `${widthPx()}px`,
+                          }}
+                          title={`${item.node.title} (${dateToIso(effStart())} → ${dateToIso(effEnd())})`}
+                          onPointerDown={(e) => {
+                            if (canEditStart()) startBarDrag(e, item, "move");
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!preview()) props.onOpenNode(item.node);
+                          }}
+                        >
+                          <span class="timeline-bar-label">{item.node.title}</span>
+                          <Show when={canEditEnd()}>
+                            <div
+                              class="timeline-bar-handle"
+                              title="Drag to resize end date"
+                              onPointerDown={(e) => startBarDrag(e, item, "resize-end")}
+                            />
+                          </Show>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </div>
+
+      {/* Unscheduled Drawer */}
+      <Show when={partitioned().unscheduled.length > 0}>
+        <div class="calendar-unscheduled">
+          <button
+            type="button"
+            class="backlinks-toggle"
+            onClick={() => setShowUnscheduled(!showUnscheduled())}
+          >
+            <span>{showUnscheduled() ? "▾" : "▸"}</span>
+            <span>Unscheduled ({partitioned().unscheduled.length})</span>
+          </button>
+          <Show when={showUnscheduled()}>
+            <div class="backlinks-list">
+              <For each={partitioned().unscheduled}>
+                {(n) => (
+                  <div class="unscheduled-chip">
+                    <button
+                      type="button"
+                      class="popover-ghost"
+                      onClick={() => props.onOpenNode(n)}
+                    >
+                      {n.title}
+                    </button>
+                    <Show when={canEditStart()}>
+                      <button
+                        type="button"
+                        class="base-add-btn"
+                        style="height: 24px; padding: 0 8px; font-size: 11px"
+                        onClick={() =>
+                          props.onQuickPropChange?.(n, props.startDateField, dateToIso(todayMidnight))
+                        }
+                      >
+                        + Today
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
+      </Show>
+    </div>
+  );
+}

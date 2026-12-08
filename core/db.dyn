@@ -1,0 +1,103 @@
+// Database bootstrap and versioned migrations via dyn-orm.
+
+use "core/io"
+use "heap/mem"
+use orm "../deps/dyn_orm/orm"
+
+pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  if db.dialect == .Sqlite {
+    _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = ON")
+    _ = try orm.exec_sql(arena, db, "PRAGMA journal_mode = WAL")
+    _ = try orm.exec_sql(arena, db, "PRAGMA synchronous = NORMAL")
+    _ = try orm.exec_sql(arena, db, "PRAGMA busy_timeout = 5000")
+    _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -16000")
+    _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
+  }
+  migrations: [1]orm.Migration = [
+    orm.Migration{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
+  ]
+  _ = try orm.migrate(arena, db, migrations[..])
+
+  // Content-addressed file/image attachment metadata (idempotent for existing vaults).
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, hash TEXT NOT NULL, filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(workspace_id, node_id)") catch 0
+  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(hash)") catch 0
+
+  // Lexically scoped Models: add nullable `scope_node_id` to `models` and replace the old
+  // workspace-only UNIQUE(workspace_id, name) constraint with partial unique indexes so two
+  // separate Hubs/Nodes can each define their own same-named model without colliding.
+  if db.dialect == .Sqlite {
+    has_scope_col := true
+    _ = orm.exec_sql(arena, db, "SELECT scope_node_id FROM models LIMIT 1") catch {
+      has_scope_col = false
+      break 0
+    }
+    if !has_scope_col {
+      _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = OFF")
+      _ = try orm.exec_sql(
+        arena,
+        db,
+        "CREATE TABLE IF NOT EXISTS models_v2 (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, scope_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE, name TEXT NOT NULL, schema_dcf TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL)",
+      )
+      _ = try orm.exec_sql(
+        arena,
+        db,
+        "INSERT INTO models_v2 (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) SELECT id, workspace_id, NULL, name, schema_dcf, version, updated_at FROM models",
+      )
+      _ = try orm.exec_sql(arena, db, "DROP TABLE models")
+      _ = try orm.exec_sql(arena, db, "ALTER TABLE models_v2 RENAME TO models")
+      _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = ON")
+    }
+    _ = orm.exec_sql(
+      arena,
+      db,
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_global_name ON models(workspace_id, name) WHERE scope_node_id IS NULL",
+    ) catch 0
+    _ = orm.exec_sql(
+      arena,
+      db,
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_scoped_name ON models(workspace_id, scope_node_id, name) WHERE scope_node_id IS NOT NULL",
+    ) catch 0
+    _ = orm.exec_sql(
+      arena,
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_models_scope_node ON models(workspace_id, scope_node_id)",
+    ) catch 0
+  }
+
+  // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
+  // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
+  if db.dialect == .Sqlite {
+    fts_ok := true
+    _ = orm.exec_sql(
+      arena,
+      db,
+      "CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(title, body_md, content='nodes', content_rowid='id')",
+    ) catch {
+      fts_ok = false
+      break 0
+    }
+    if fts_ok {
+      _ = orm.exec_sql(
+        arena,
+        db,
+        "CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
+      ) catch 0
+      _ = orm.exec_sql(
+        arena,
+        db,
+        "CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); END",
+      ) catch 0
+      _ = orm.exec_sql(
+        arena,
+        db,
+        "CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
+      ) catch 0
+      _ = orm.exec_sql(arena, db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
+    }
+  }
+}

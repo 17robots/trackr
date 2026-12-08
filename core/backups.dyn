@@ -1,0 +1,157 @@
+// Automated SQLite snapshot backups (`<db_path>.backups/snapshot-YYYYMMDD-HHMMSS.trackr`).
+// Uses SQLite `VACUUM INTO` for atomic, WAL-safe, consistent standalone copies
+// without locking readers, and automatically prunes older snapshots.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/time"
+use orm "../deps/dyn_orm/orm"
+
+pub struct BackupInfo {
+  filename: str,
+  path: str,
+  size_bytes: i64,
+  created_at: str,
+}
+
+fn format_two(arena: *mem.Arena, n: i64) str {
+  if n < 10 { return strings.format(arena, "0{}", n) }
+  return strings.format(arena, "{}", n)
+}
+
+fn backup_date_prefix(arena: *mem.Arena) str {
+  dt := time.date_time(time.realtime_now(), 0)
+  return strings.format(
+    arena,
+    "snapshot-{}{}{}-",
+    dt.year,
+    format_two(arena, #cast(i64, dt.month)),
+    format_two(arena, #cast(i64, dt.day)),
+  )
+}
+
+fn backup_timestamp_name(arena: *mem.Arena) str {
+  dt := time.date_time(time.realtime_now(), 0)
+  return strings.format(
+    arena,
+    "snapshot-{}{}{}-{}{}{}.trackr",
+    dt.year,
+    format_two(arena, #cast(i64, dt.month)),
+    format_two(arena, #cast(i64, dt.day)),
+    format_two(arena, #cast(i64, dt.hour)),
+    format_two(arena, #cast(i64, dt.minute)),
+    format_two(arena, #cast(i64, dt.second)),
+  )
+}
+
+fn sql_escape_single(arena: *mem.Arena, s: str) str {
+  b := strings.make_builder(arena, s.len + 8)
+  for i in 0..s.len {
+    if s[i] == '\'' {
+      strings.push(&b, "''")
+    } else {
+      strings.push_byte(&b, s[i])
+    }
+  }
+  return strings.bytes(&b)
+}
+
+fn compare_desc(a: str, b: str) bool {
+  min_len := a.len
+  if b.len < min_len { min_len = b.len }
+  for i in 0..min_len {
+    if a[i] != b[i] { return a[i] > b[i] }
+  }
+  return a.len > b.len
+}
+
+pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr {
+  bdir := backups_dir(eng)
+  if bdir.len == 0 || !fs.exists(bdir) { return [] }
+  entries := fs.list(arena, bdir) catch { return [] }
+  out := array.make<BackupInfo>(arena)
+  for entry in entries {
+    name := entry.name
+    if !bytes.starts_with(name, "snapshot-") || !bytes.ends_with(name, ".trackr") {
+      continue
+    }
+    full := strings.format(arena, "{}/{}", bdir, name)
+    info := fs.metadata(full) catch { continue }
+    if !fs.is_file(info) { continue }
+    dt := time.date_time(time.Instant{ seconds: info.modified_seconds, nanoseconds: info.modified_nanoseconds }, 0)
+    ts := time.format_iso8601(arena, &dt)
+    array.push(&out, BackupInfo{
+      filename: name,
+      path: full,
+      size_bytes: #cast(i64, info.size),
+      created_at: ts,
+    })
+  }
+  // Insertion sort newest-first by filename (YYYYMMDD-HHMMSS sorts lexicographically!)
+  items := array.slice(&out)
+  i: usize = 1
+  for i < items.len {
+    key := items[i]
+    j := i
+    for j > 0 && compare_desc(key.filename, items[j - 1].filename) {
+      items[j] = items[j - 1]
+      j = j - 1
+    }
+    items[j] = key
+    i = i + 1
+  }
+  return items
+}
+
+pub fn create_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) BackupInfo!io.IoErr {
+  bdir := backups_dir(eng)
+  if bdir.len == 0 {
+    set_last_error(eng, "backups unavailable for in-memory database")
+    fail io.IoErr.InvalidInput
+  }
+  try fs.make_directory_all(bdir)
+  fname := backup_timestamp_name(arena)
+  dest := strings.format(arena, "{}/{}", bdir, fname)
+  // Avoid collision if called twice in the same second
+  if fs.exists(dest) {
+    _ = fs.remove(dest) catch {}
+  }
+  sql := strings.format(arena, "VACUUM INTO '{}'", sql_escape_single(arena, dest))
+  _ = try orm.exec_sql(arena, &eng.db, sql)
+  info := try fs.metadata(dest)
+
+  // Prune old snapshots beyond max_keep
+  if max_keep > 0 {
+    existing := list_backups(arena, eng) catch []
+    if existing.len > max_keep {
+      k: usize = max_keep
+      for k < existing.len {
+        _ = fs.remove(existing[k].path) catch {}
+        k = k + 1
+      }
+    }
+  }
+
+  return BackupInfo{
+    filename: fname,
+    path: dest,
+    size_bytes: #cast(i64, info.size),
+    created_at: now_iso(arena),
+  }
+}
+
+pub fn ensure_daily_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) bool {
+  bdir := backups_dir(eng)
+  if bdir.len == 0 { return false }
+  prefix := backup_date_prefix(arena)
+  existing := list_backups(arena, eng) catch []
+  for b in existing {
+    if bytes.starts_with(b.filename, prefix) { return false }
+  }
+  _ = create_backup(arena, eng, max_keep) catch { return false }
+  return true
+}

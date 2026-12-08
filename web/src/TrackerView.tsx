@@ -1,0 +1,427 @@
+import { createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import type { PropValue, TrackrNode } from "./api";
+import { isTypingTarget } from "./shortcuts";
+
+export interface TrackerViewProps {
+  nodes: TrackrNode[];
+  visibleCols?: string[];
+  renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
+  addLabel?: string;
+  keyboardActive?: boolean;
+  onOpenNode: (node: TrackrNode) => void;
+  onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
+  onDeleteNode?: (node: TrackrNode) => void;
+}
+
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function toIsoDate(d: Date): string {
+  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function addDays(d: Date, delta: number): Date {
+  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  copy.setDate(copy.getDate() + delta);
+  return copy;
+}
+
+function parseCompletedDates(node: TrackrNode): Set<string> {
+  const raw = node.props.completed_dates;
+  const out = new Set<string>();
+  if (typeof raw !== "string" || !raw.trim()) return out;
+  for (const part of raw.split(",")) {
+    const clean = part.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) out.add(clean);
+  }
+  return out;
+}
+
+function computeStreak(dates: Set<string>, today: Date): number {
+  let cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  // If not checked off yet today, start counting from yesterday so active streaks stay visible!
+  if (!dates.has(toIsoDate(cursor))) {
+    cursor = addDays(cursor, -1);
+  }
+  let streak = 0;
+  while (dates.has(toIsoDate(cursor))) {
+    streak++;
+    cursor = addDays(cursor, -1);
+    if (streak > 3650) break;
+  }
+  return streak;
+}
+
+export function TrackerView(props: TrackerViewProps) {
+  const [weekOffset, setWeekOffset] = createSignal(0);
+  const [quickTitle, setQuickTitle] = createSignal("");
+  const [focusedRowIdx, setFocusedRowIdx] = createSignal<number>(-1);
+  const [focusedColIdx, setFocusedColIdx] = createSignal<number>(7); // 0 = Item title, 1..7 = days (7 = today/rightmost)
+  let trackerRootEl: HTMLDivElement | undefined;
+
+  function handleTrackerKey(e: KeyboardEvent) {
+    const activeInWrap = Boolean(
+      trackerRootEl?.closest(".base-wrap")?.contains(document.activeElement),
+    );
+    if (!props.keyboardActive && !activeInWrap) return;
+    if (isTypingTarget(e.target)) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.altKey) return;
+    if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+    if (props.nodes.length === 0) return;
+
+    const curRow = focusedRowIdx();
+    const curCol = focusedColIdx();
+
+    if (mod && e.key === "Enter" && !e.shiftKey) {
+      if (curRow >= 0 && curRow < props.nodes.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenNode(props.nodes[curRow]);
+      }
+      return;
+    }
+    if (mod) return;
+
+    const low = e.key.toLowerCase();
+
+    if (e.key === "ArrowDown" || low === "j") {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocusedRowIdx(curRow < 0 ? 0 : Math.min(curRow + 1, props.nodes.length - 1));
+      return;
+    }
+    if (e.key === "ArrowUp" || low === "k") {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocusedRowIdx(curRow <= 0 ? 0 : curRow - 1);
+      return;
+    }
+    if (e.key === "ArrowLeft" || low === "h") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (curRow < 0) setFocusedRowIdx(0);
+      if (curCol > 0) {
+        setFocusedColIdx(curCol - 1);
+      } else {
+        setWeekOffset(weekOffset() - 1);
+        setFocusedColIdx(7);
+      }
+      return;
+    }
+    if (e.key === "ArrowRight" || low === "l") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (curRow < 0) setFocusedRowIdx(0);
+      if (curCol < 7) {
+        setFocusedColIdx(curCol + 1);
+      } else if (weekOffset() < 0) {
+        setWeekOffset(Math.min(0, weekOffset() + 1));
+        setFocusedColIdx(1);
+      }
+      return;
+    }
+    if (e.key === "Escape" && curRow >= 0) {
+      setFocusedRowIdx(-1);
+      return;
+    }
+    if (curRow < 0 || curRow >= props.nodes.length) return;
+    const node = props.nodes[curRow];
+    if ((e.key === " " || e.key === "Enter") && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (curCol === 0) {
+        props.onOpenNode(node);
+      } else {
+        const d = days()[curCol - 1];
+        if (d) toggleDate(node, d.iso);
+      }
+    } else if (e.key === "Delete" && props.onDeleteNode) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onDeleteNode(node);
+      setFocusedRowIdx(Math.min(curRow, Math.max(0, props.nodes.length - 2)));
+    }
+  }
+  onSettled(() => {
+    window.addEventListener("keydown", handleTrackerKey);
+    return () => window.removeEventListener("keydown", handleTrackerKey);
+  });
+
+  const today = () => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  };
+  const todayIso = () => toIsoDate(today());
+
+  const days = () => {
+    const end = addDays(today(), weekOffset() * 7);
+    const out: { iso: string; weekday: string; dayNum: number; isToday: boolean }[] = [];
+    for (let i = -6; i <= 0; i++) {
+      const d = addDays(end, i);
+      const iso = toIsoDate(d);
+      out.push({
+        iso,
+        weekday: WEEKDAY_SHORT[d.getDay()],
+        dayNum: d.getDate(),
+        isToday: iso === todayIso(),
+      });
+    }
+    return out;
+  };
+
+  function toggleDate(node: TrackrNode, iso: string) {
+    if (!props.onQuickPropChange) return;
+    const set = parseCompletedDates(node);
+    if (set.has(iso)) set.delete(iso);
+    else set.add(iso);
+    const serialized = Array.from(set).sort().join(",");
+    props.onQuickPropChange(node, "completed_dates", serialized);
+  }
+
+  async function submitQuick(ev: SubmitEvent) {
+    ev.preventDefault();
+    const t = quickTitle().trim();
+    if (!t || !props.onQuickCreate) return;
+    setQuickTitle("");
+    await props.onQuickCreate(t);
+  }
+
+  const rangeLabel = () => {
+    const list = days();
+    if (list.length === 0) return "";
+    return `${list[0].iso.slice(5)} → ${list[list.length - 1].iso.slice(5)}`;
+  };
+
+  return (
+    <div ref={trackerRootEl} class="tracker-view">
+      <div class="tracker-bar">
+        <div class="row" style="gap: 6px">
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={() => setWeekOffset(weekOffset() - 1)}
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={() => setWeekOffset(0)}
+          >
+            Last 7 Days
+          </button>
+          <button
+            type="button"
+            class="ghost-tool"
+            disabled={weekOffset() >= 0}
+            onClick={() => setWeekOffset(Math.min(0, weekOffset() + 1))}
+          >
+            →
+          </button>
+          <span class="muted" style="font-size: 12px; margin-left: 4px">
+            {rangeLabel()}
+          </span>
+        </div>
+        <span class="muted" style="font-size: 12px">
+          Click any day cell to toggle check-in
+        </span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table tracker-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <Show when={props.renderPropCell}>
+                <For each={props.visibleCols ?? []}>
+                  {(col) => <th class="tracker-prop-th">{col}</th>}
+                </For>
+              </Show>
+              <For each={days()}>
+                {(d) => (
+                  <th class={d.isToday ? "tracker-day-th today" : "tracker-day-th"}>
+                    <div class="tracker-day-wk">{d.weekday}</div>
+                    <div class="tracker-day-num">{d.dayNum}</div>
+                  </th>
+                )}
+              </For>
+              <th class="tracker-stat-th">Streak</th>
+              <th class="tracker-stat-th">7d</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.nodes}>
+              {(node, rIdx) => {
+                const doneSet = () => parseCompletedDates(node);
+                const doneToday = () => doneSet().has(todayIso());
+                const streak = () => computeStreak(doneSet(), today());
+                const weekHits = () => days().filter((d) => doneSet().has(d.iso)).length;
+                const weekPct = () => Math.round((weekHits() / 7) * 100);
+                const icon = () =>
+                  typeof node.props.icon === "string" && node.props.icon.trim()
+                    ? node.props.icon.trim()
+                    : "";
+                const isRowFocused = () => focusedRowIdx() === rIdx();
+
+                return (
+                  <tr class={isRowFocused() ? "row-focused" : undefined}>
+                    <td
+                      class={
+                        isRowFocused() && focusedColIdx() === 0
+                          ? "tracker-name-cell cell-focused"
+                          : "tracker-name-cell"
+                      }
+                      onClick={() => {
+                        setFocusedRowIdx(rIdx());
+                        setFocusedColIdx(0);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        class={doneToday() ? "tracker-today-btn done" : "tracker-today-btn"}
+                        title={doneToday() ? "Completed today — click to undo" : "Check off for today"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleDate(node, todayIso());
+                        }}
+                      >
+                        {doneToday() ? "✓" : ""}
+                      </button>
+                      <button
+                        type="button"
+                        class="tracker-title-btn"
+                        onClick={() => props.onOpenNode(node)}
+                      >
+                        <Show when={icon()}>
+                          <span style="margin-right: 5px">{icon()}</span>
+                        </Show>
+                        <span>{node.title}</span>
+                      </button>
+                      <Show when={props.onDeleteNode}>
+                        <button
+                          type="button"
+                          class="inline-rename-btn danger-hover"
+                          title="Delete item"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onDeleteNode?.(node);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </Show>
+                    </td>
+
+                    <Show when={props.renderPropCell}>
+                      <For each={props.visibleCols ?? []}>
+                        {(col) => (
+                          <td class="tracker-prop-td">
+                            {props.renderPropCell!(node, col)}
+                          </td>
+                        )}
+                      </For>
+                    </Show>
+
+                    <For each={days()}>
+                      {(d, dIdx) => {
+                        const checked = () => doneSet().has(d.iso);
+                        const isCellFocused = () =>
+                          isRowFocused() && focusedColIdx() === dIdx() + 1;
+                        return (
+                          <td
+                            class={[
+                              "tracker-cell",
+                              d.isToday ? "today" : "",
+                              isCellFocused() ? "cell-focused" : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                          >
+                            <button
+                              type="button"
+                              class={checked() ? "tracker-dot checked" : "tracker-dot"}
+                              title={`${node.title} · ${d.iso}`}
+                              onClick={() => {
+                                setFocusedRowIdx(rIdx());
+                                setFocusedColIdx(dIdx() + 1);
+                                toggleDate(node, d.iso);
+                              }}
+                            >
+                              {checked() ? "✓" : ""}
+                            </button>
+                          </td>
+                        );
+                      }}
+                    </For>
+
+                    <td class="tracker-stat-td">
+                      <Show
+                        when={streak() > 0}
+                        fallback={<span class="muted">—</span>}
+                      >
+                        <span class="npill npill-orange">{streak()}d</span>
+                      </Show>
+                    </td>
+
+                    <td class="tracker-stat-td">
+                      <div class="rollup-progress" style="min-width: 78px">
+                        <span class="rollup-bar-track" style="width: 44px">
+                          <span class="rollup-bar-fill" style={{ width: `${weekPct()}%` }} />
+                        </span>
+                        <span class="rollup-pct">{weekHits()}/7</span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              }}
+            </For>
+
+            <Show when={props.nodes.length === 0 && !props.onQuickCreate}>
+              <tr>
+                <td
+                  colspan={10 + (props.renderPropCell ? (props.visibleCols?.length ?? 0) : 0)}
+                  class="base-empty"
+                >
+                  No tracked items yet.
+                </td>
+              </tr>
+            </Show>
+
+            <Show when={props.onQuickCreate}>
+              <tr class="table-quick-add-row">
+                <td colspan={10 + (props.renderPropCell ? (props.visibleCols?.length ?? 0) : 0)}>
+                  <form class="inline-quick-add" onSubmit={(e) => void submitQuick(e)}>
+                    <span class="muted">+</span>
+                    <input
+                      value={quickTitle()}
+                      onInput={(e) => setQuickTitle(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.currentTarget.blur();
+                          const wrap = trackerRootEl?.closest(".base-wrap");
+                          if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+                        } else if (e.key === "ArrowUp" && !e.currentTarget.value) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.currentTarget.blur();
+                          if (props.nodes.length > 0) setFocusedRowIdx(props.nodes.length - 1);
+                          const wrap = trackerRootEl?.closest(".base-wrap");
+                          if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+                        }
+                      }}
+                      placeholder={`New ${props.addLabel || "tracked item"}... (Enter to add · Esc to exit)`}
+                    />
+                  </form>
+                </td>
+              </tr>
+            </Show>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,503 @@
+// JSON encoding & decoding helpers for Trackr /api/v1.
+
+use "core/bytes"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+
+pub const JsonBufSize: usize = 256 * mem.KiB
+
+pub fn encode_error(arena: *mem.Arena, msg: str) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 2048))
+  json.object_begin(&w)
+  json.field(&w, "error", msg)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"error\":\"encoding failed\"}"
+}
+
+pub fn encode_meta(arena: *mem.Arena, version: str, workspaces: []const core.Workspace) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 16 * mem.KiB))
+  json.object_begin(&w)
+  json.field(&w, "name", "trackr")
+  json.field(&w, "version", version)
+  json.field(&w, "protocol", "v1")
+  json.field(&w, "auth", "local")
+  json.key(&w, "workspaces")
+  json.array_begin(&w)
+  for ws in workspaces {
+    write_workspace(&w, ws)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+fn write_workspace(w: *json.Writer, ws: core.Workspace) {
+  json.object_begin(w)
+  json.field(w, "id", ws.id)
+  json.field(w, "slug", ws.slug)
+  json.field(w, "name", ws.name)
+  json.field(w, "settings_dcf", ws.settings_dcf)
+  json.field(w, "created_at", ws.created_at)
+  json.object_end(w)
+}
+
+pub fn encode_workspace(arena: *mem.Arena, ws: core.Workspace) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 4 * mem.KiB))
+  write_workspace(&w, ws)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_workspaces(arena: *mem.Arena, workspaces: []const core.Workspace) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 16 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "workspaces")
+  json.array_begin(&w)
+  for ws in workspaces {
+    write_workspace(&w, ws)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+fn write_model(w: *json.Writer, m: core.Model) {
+  json.object_begin(w)
+  json.field(w, "id", m.id)
+  json.field(w, "workspace_id", m.workspace_id)
+  if m.scope_node_id.valid {
+    json.field(w, "scope_node_id", m.scope_node_id.value)
+  } else {
+    json.key(w, "scope_node_id")
+    json.null(w)
+  }
+  json.field(w, "name", m.name)
+  json.field(w, "schema_dcf", m.schema_dcf)
+  json.field(w, "version", m.version)
+  json.field(w, "updated_at", m.updated_at)
+  json.object_end(w)
+}
+
+pub fn encode_model(arena: *mem.Arena, m: core.Model) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 32 * mem.KiB))
+  write_model(&w, m)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_models(arena: *mem.Arena, models: []const core.Model) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 64 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "models")
+  json.array_begin(&w)
+  for m in models {
+    write_model(&w, m)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_model_form(arena: *mem.Arena, form: core.ModelForm) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 64 * mem.KiB))
+  json.object_begin(&w)
+  json.field(&w, "model", form.model_name)
+  json.field(&w, "version", form.version)
+  json.key(&w, "fields")
+  json.array_begin(&w)
+  for f in form.fields {
+    json.object_begin(&w)
+    json.field(&w, "name", f.name)
+    json.field(&w, "widget", f.widget)
+    json.field(&w, "relation_model", f.relation_model)
+    json.field(&w, "dcf_type", f.dcf_type)
+    json.field(&w, "format", f.format)
+    json.field(&w, "doc", f.doc)
+    json.field(&w, "required", f.required)
+    json.field(&w, "default", f.default_text)
+    json.field(&w, "min", f.min_text)
+    json.field(&w, "max", f.max_text)
+    json.key(&w, "choices")
+    json.array_begin(&w)
+    for c in f.choices {
+      json.text(&w, c)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+fn write_node(arena: *mem.Arena, eng: *const core.Engine, w: *json.Writer, n: core.Node) {
+  json.object_begin(w)
+  json.field(w, "id", n.id)
+  json.field(w, "workspace_id", n.workspace_id)
+  json.key(w, "parent_id")
+  if n.parent_id.valid {
+    json.integer(w, n.parent_id.value)
+  } else {
+    json.null(w)
+  }
+  json.field(w, "kind", n.kind)
+  json.field(w, "title", n.title)
+  json.field(w, "body_md", n.body_md)
+  json.field(w, "view_mode", n.view_mode)
+  json.field(w, "updated_at", n.updated_at)
+
+  // Attached models
+  json.key(w, "models")
+  json.array_begin(w)
+  mnames := core.list_node_models(arena, eng, n.id) catch []
+  for name in mnames {
+    json.text(w, name)
+  }
+  json.array_end(w)
+
+  // Properties (both model-typed and ad-hoc custom fields)
+  json.key(w, "props")
+  json.object_begin(w)
+  props := core.list_props(arena, eng, n.id) catch []
+  for p in props {
+    json.key(w, p.key)
+    if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+      json.boolean(w, p.val_bool.value != 0)
+    } else if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid {
+      json.float(w, p.val_num.value)
+    } else {
+      json.text(w, p.val_text)
+    }
+  }
+  json.object_end(w)
+
+  json.object_end(w)
+}
+
+fn lower_bound_models(rows: []const core.NodeModelRow, node_id: i64) usize {
+  lo: usize = 0
+  hi: usize = rows.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if rows[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+fn lower_bound_props(rows: []const core.NodeProp, node_id: i64) usize {
+  lo: usize = 0
+  hi: usize = rows.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if rows[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+fn write_prop_entry(w: *json.Writer, p: core.NodeProp) {
+  json.key(w, p.key)
+  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+    json.boolean(w, p.val_bool.value != 0)
+  } else if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid {
+    json.float(w, p.val_num.value)
+  } else {
+    json.text(w, p.val_text)
+  }
+}
+
+fn write_node_preloaded(
+  w: *json.Writer,
+  n: core.Node,
+  all_models: []const core.NodeModelRow,
+  all_props: []const core.NodeProp,
+) {
+  json.object_begin(w)
+  json.field(w, "id", n.id)
+  json.field(w, "workspace_id", n.workspace_id)
+  json.key(w, "parent_id")
+  if n.parent_id.valid {
+    json.integer(w, n.parent_id.value)
+  } else {
+    json.null(w)
+  }
+  json.field(w, "kind", n.kind)
+  json.field(w, "title", n.title)
+  json.field(w, "body_md", n.body_md)
+  json.field(w, "view_mode", n.view_mode)
+  json.field(w, "updated_at", n.updated_at)
+
+  // Attached models (binary search into bulk workspace slice)
+  json.key(w, "models")
+  json.array_begin(w)
+  mi := lower_bound_models(all_models, n.id)
+  for mi < all_models.len && all_models[mi].node_id == n.id {
+    json.text(w, all_models[mi].name)
+    mi += 1
+  }
+  json.array_end(w)
+
+  // Properties (binary search into bulk workspace slice)
+  json.key(w, "props")
+  json.object_begin(w)
+  pi := lower_bound_props(all_props, n.id)
+  for pi < all_props.len && all_props[pi].node_id == n.id {
+    write_prop_entry(w, all_props[pi])
+    pi += 1
+  }
+  json.object_end(w)
+
+  json.object_end(w)
+}
+
+pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []const u8 {
+  buf_size: usize = 64 * mem.KiB + n.body_md.len * 2 + n.title.len * 2
+  w := json.writer(mem.push_bytes(arena, buf_size))
+  write_node(arena, eng, &w, n)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) []const u8 {
+  if nodes.len == 0 {
+    return "{\"nodes\":[]}"
+  }
+  ws_id := nodes[0].workspace_id
+  all_models := core.list_workspace_node_models(arena, eng, ws_id) catch []
+  all_props := core.list_workspace_props(arena, eng, ws_id) catch []
+
+  total_text: usize = 0
+  for n in nodes {
+    total_text += n.title.len + n.body_md.len
+  }
+  for p in all_props {
+    total_text += p.key.len + p.val_text.len
+  }
+  buf_size: usize = 64 * mem.KiB + nodes.len * 512 + all_props.len * 96 + all_models.len * 48 + total_text * 2
+  w := json.writer(mem.push_bytes(arena, buf_size))
+  json.object_begin(&w)
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for n in nodes {
+    write_node_preloaded(&w, n, all_models, all_props)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"nodes\":[]}"
+}
+
+fn write_block(w: *json.Writer, b: core.ContainerBlock) {
+  json.object_begin(w)
+  json.field(w, "id", b.id)
+  json.field(w, "workspace_id", b.workspace_id)
+  json.field(w, "container_id", b.container_id)
+  json.field(w, "kind", b.kind)
+  json.field(w, "config_dcf", b.config_dcf)
+  json.field(w, "x", b.x)
+  json.field(w, "y", b.y)
+  json.field(w, "w", b.w)
+  json.field(w, "h", b.h)
+  json.object_end(w)
+}
+
+pub fn encode_block(arena: *mem.Arena, b: core.ContainerBlock) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 16 * mem.KiB))
+  write_block(&w, b)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_blocks(arena: *mem.Arena, blocks: []const core.ContainerBlock) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 64 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "blocks")
+  json.array_begin(&w)
+  for b in blocks {
+    write_block(&w, b)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_events(arena: *mem.Arena, events: []const core.EventRecord) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 64 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "events")
+  json.array_begin(&w)
+  for e in events {
+    json.object_begin(&w)
+    json.field(&w, "seq", e.seq)
+    json.field(&w, "workspace_id", e.workspace_id)
+    json.field(&w, "event_type", e.event_type)
+    json.key(&w, "node_id")
+    if e.node_id.valid {
+      json.integer(&w, e.node_id.value)
+    } else {
+      json.null(&w)
+    }
+    json.field(&w, "actor", e.actor)
+    json.field(&w, "created_at", e.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+// Extracts an array of strings from a JSON field named `key`.
+pub fn parse_str_array(arena: *mem.Arena, obj: *const json.Value, key: str) []const str {
+  arr := json.object_get(obj, key)
+  if !json.is_array(arr) { return [] }
+  n := json.count(arr)
+  out := array.make<str>(arena)
+  for i in 0..n {
+    item := json.at(arr, i)
+    if json.is_string(item) {
+      array.push(&out, item.text)
+    }
+  }
+  return out.items
+}
+
+// Extracts an object of typed/ad-hoc properties from a JSON field named `props`.
+pub fn parse_props_object(arena: *mem.Arena, obj: *const json.Value, key: str) []const core.PropInput {
+  props_val := json.object_get(obj, key)
+  if !json.is_object(props_val) { return [] }
+  out := array.make<core.PropInput>(arena)
+  child := props_val.first
+  for child != nil {
+    case json.kind(child) {
+      .String => {
+        array.push(&out, core.PropInput{
+          key: child.key,
+          val_type: .String,
+          val_text: child.text,
+          val_dcf: child.text,
+        })
+      }
+      .Bool => {
+        txt: str = "false"
+        if child.boolean { txt = "true" }
+        array.push(&out, core.PropInput{
+          key: child.key,
+          val_type: .Bool,
+          val_text: txt,
+          val_bool: orm.some<bool>(child.boolean),
+          val_dcf: txt,
+        })
+      }
+      .Number => {
+        num := json.as<f64>(child) catch 0.0
+        array.push(&out, core.PropInput{
+          key: child.key,
+          val_type: .Float,
+          val_text: child.text,
+          val_num: orm.some<f64>(num),
+          val_dcf: child.text,
+        })
+      }
+      _ => {}
+    }
+    child = child.next
+  }
+  return out.items
+}
+
+// Extracts property keys explicitly set to JSON `null` so PATCH can DELETE them from SQLite.
+pub fn parse_null_prop_keys(arena: *mem.Arena, obj: *const json.Value, key: str) []const str {
+  props_val := json.object_get(obj, key)
+  if !json.is_object(props_val) { return [] }
+  out := array.make<str>(arena)
+  child := props_val.first
+  for child != nil {
+    if json.kind(child) == .Null && child.key.len > 0 {
+      array.push(&out, child.key)
+    }
+    child = child.next
+  }
+  return out.items
+}
+
+fn write_attachment(arena: *mem.Arena, w: *json.Writer, a: core.Attachment) {
+  url := strings.format(arena, "/api/v1/blobs/{}", a.hash)
+  json.object_begin(w)
+  json.field(w, "id", a.id)
+  json.field(w, "workspace_id", a.workspace_id)
+  if a.node_id.valid {
+    json.field(w, "node_id", a.node_id.value)
+  } else {
+    json.key(w, "node_id")
+    json.null(w)
+  }
+  json.field(w, "hash", a.hash)
+  json.field(w, "filename", a.filename)
+  json.field(w, "mime_type", a.mime_type)
+  json.field(w, "size_bytes", a.size_bytes)
+  json.field(w, "url", url)
+  json.field(w, "created_at", a.created_at)
+  json.object_end(w)
+}
+
+pub fn encode_attachment(arena: *mem.Arena, a: core.Attachment) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 8 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "attachment")
+  write_attachment(arena, &w, a)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_attachments(arena: *mem.Arena, list: []const core.Attachment) []const u8 {
+  buf_size: usize = 8 * mem.KiB + list.len * 512
+  w := json.writer(mem.push_bytes(arena, buf_size))
+  json.object_begin(&w)
+  json.key(&w, "attachments")
+  json.array_begin(&w)
+  for a in list {
+    write_attachment(arena, &w, a)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"attachments\":[]}"
+}
+
+fn write_backup(w: *json.Writer, b: core.BackupInfo) {
+  json.object_begin(w)
+  json.field(w, "filename", b.filename)
+  json.field(w, "path", b.path)
+  json.field(w, "size_bytes", b.size_bytes)
+  json.field(w, "created_at", b.created_at)
+  json.object_end(w)
+}
+
+pub fn encode_backup(arena: *mem.Arena, b: core.BackupInfo) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 8 * mem.KiB))
+  json.object_begin(&w)
+  json.key(&w, "backup")
+  write_backup(&w, b)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
+pub fn encode_backups(arena: *mem.Arena, dir: str, list: []const core.BackupInfo) []const u8 {
+  buf_size: usize = 8 * mem.KiB + list.len * 512
+  w := json.writer(mem.push_bytes(arena, buf_size))
+  json.object_begin(&w)
+  json.field(&w, "directory", dir)
+  json.key(&w, "backups")
+  json.array_begin(&w)
+  for b in list {
+    write_backup(&w, b)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"backups\":[]}"
+}

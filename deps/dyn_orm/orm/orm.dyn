@@ -1,0 +1,446 @@
+// dyn-orm: SQL-first, option-struct ORM and query builder for Dyn.
+// Zero hidden allocation, dialect-aware SQL compilation (SQLite, PostgreSQL,
+// MySQL, DuckDB), and #typeof(T) reflection for scanning, inserts, and DDL.
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+
+pub enum Dialect {
+  Sqlite,
+  Postgres,
+  Mysql,
+  Duckdb,
+}
+
+// Nullable SQL column wrapper. When scanning a SQL NULL, valid is false and
+// value is zeroed; when inserting/updating, valid == false binds SQL NULL.
+pub struct Null<T> {
+  value: T,
+  valid: bool,
+}
+
+pub fn some<T>(v: T) Null<T> {
+  return Null<T>{ value: v, valid: true }
+}
+
+pub fn none<T>() Null<T> {
+  return Null<T>{}
+}
+
+pub enum Value {
+  Null,
+  Int(i64),
+  Float(f64),
+  Bool(bool),
+  Text(str),
+  Blob([]const u8),
+}
+
+// Converts a Dyn scalar (integers, floats, bool, str/[]const u8, Value) into
+// a bound SQL Value.
+pub fn val(v: any) Value {
+  case v {
+    Value(x) => { return x }
+    i64(x) => { return .Int(x) }
+    i32(x) => { return .Int(x) }
+    i16(x) => { return .Int(x) }
+    i8(x) => { return .Int(x) }
+    isize(x) => { return .Int(x) }
+    u64(x) => { return .Int(#cast(i64, x)) }
+    u32(x) => { return .Int(x) }
+    u16(x) => { return .Int(x) }
+    u8(x) => { return .Int(x) }
+    usize(x) => { return .Int(#cast(i64, x)) }
+    f64(x) => { return .Float(x) }
+    f32(x) => { return .Float(x) }
+    bool(x) => { return .Bool(x) }
+    []const u8(x) => { return .Text(x) }
+    []u8(x) => { return .Text(x) }
+    _ => { return .Null }
+  }
+}
+
+// A column reference (or aggregate/raw projection). Table qualification is
+// automatic whenever table is non-empty.
+pub struct Col {
+  table: str,
+  name: str,
+  alias: str,
+  raw: str,
+}
+
+pub fn col(table: str, name: str) Col {
+  return Col{ table: table, name: name }
+}
+
+pub fn col_as(table: str, name: str, alias: str) Col {
+  return Col{ table: table, name: name, alias: alias }
+}
+
+pub fn raw_col(expr: str) Col {
+  return Col{ raw: expr }
+}
+
+pub fn raw_col_as(expr: str, alias: str) Col {
+  return Col{ raw: expr, alias: alias }
+}
+
+pub fn count_all() Col {
+  return Col{ raw: "COUNT(*)" }
+}
+
+pub fn count_col(arena: *mem.Arena, c: Col) Col {
+  if c.table.len != 0 {
+    return Col{ raw: strings.format(arena, "COUNT({}.{})", c.table, c.name) }
+  }
+  return Col{ raw: strings.format(arena, "COUNT({})", c.name) }
+}
+
+pub fn sum_col(arena: *mem.Arena, c: Col) Col {
+  if c.table.len != 0 {
+    return Col{ raw: strings.format(arena, "SUM({}.{})", c.table, c.name) }
+  }
+  return Col{ raw: strings.format(arena, "SUM({})", c.name) }
+}
+
+// A parameterized SQL expression (WHERE, ON, HAVING). Placeholders use `{}`
+// and are rewritten safely to `?` or `$1, $2, ...` at compile time.
+pub struct Expr {
+  sql: str,
+  params: []const Value,
+}
+
+fn col_ref(arena: *mem.Arena, c: Col) str {
+  if c.raw.len != 0 { return c.raw }
+  if c.table.len != 0 {
+    return strings.format(arena, "{}.{}", c.table, c.name)
+  }
+  return c.name
+}
+
+fn cmp_expr(arena: *mem.Arena, c: Col, op: str, v: Value) Expr {
+  p := mem.push_array<Value>(arena, 1)
+  p[0] = v
+  return Expr{
+    sql: strings.format(arena, "{} {} {}", col_ref(arena, c), op, "{}"),
+    params: p,
+  }
+}
+
+pub fn eq(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "=", val(v)) }
+pub fn ne(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "!=", val(v)) }
+pub fn lt(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "<", val(v)) }
+pub fn lte(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "<=", val(v)) }
+pub fn gt(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, ">", val(v)) }
+pub fn gte(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, ">=", val(v)) }
+pub fn like(arena: *mem.Arena, c: Col, pattern: str) Expr { return cmp_expr(arena, c, "LIKE", .Text(pattern)) }
+
+pub fn is_null(arena: *mem.Arena, c: Col) Expr {
+  return Expr{ sql: strings.format(arena, "{} IS NULL", col_ref(arena, c)) }
+}
+
+pub fn is_not_null(arena: *mem.Arena, c: Col) Expr {
+  return Expr{ sql: strings.format(arena, "{} IS NOT NULL", col_ref(arena, c)) }
+}
+
+// Column-to-column equality for JOIN ON clauses (e.g. orm.on(arena, Posts.user_id, Users.id)).
+pub fn on(arena: *mem.Arena, left: Col, right: Col) Expr {
+  return Expr{
+    sql: strings.format(arena, "{} = {}", col_ref(arena, left), col_ref(arena, right)),
+  }
+}
+
+pub fn in_ints(arena: *mem.Arena, c: Col, values: []const i64) Expr {
+  if values.len == 0 {
+    return Expr{ sql: "1 = 0" }
+  }
+  params := mem.push_array<Value>(arena, values.len)
+  b := strings.make_builder(arena, 64)
+  strings.push(&b, col_ref(arena, c))
+  strings.push(&b, " IN (")
+  for i in 0..values.len {
+    if i != 0 { strings.push(&b, ", ") }
+    strings.push(&b, "{}")
+    params[i] = .Int(values[i])
+  }
+  strings.push_byte(&b, ')')
+  return Expr{ sql: strings.bytes(&b), params: params }
+}
+
+pub fn in_texts(arena: *mem.Arena, c: Col, values: []const str) Expr {
+  if values.len == 0 {
+    return Expr{ sql: "1 = 0" }
+  }
+  params := mem.push_array<Value>(arena, values.len)
+  b := strings.make_builder(arena, 64)
+  strings.push(&b, col_ref(arena, c))
+  strings.push(&b, " IN (")
+  for i in 0..values.len {
+    if i != 0 { strings.push(&b, ", ") }
+    strings.push(&b, "{}")
+    params[i] = .Text(values[i])
+  }
+  strings.push_byte(&b, ')')
+  return Expr{ sql: strings.bytes(&b), params: params }
+}
+
+pub fn sql(arena: *mem.Arena, template: str, args: ...any) Expr {
+  params := mem.push_array<Value>(arena, args.len)
+  for i in 0..args.len {
+    params[i] = val(args[i])
+  }
+  return Expr{ sql: template, params: params }
+}
+
+fn combine_exprs(arena: *mem.Arena, op: str, exprs: []const Expr) Expr {
+  total_params: usize = 0
+  non_empty: usize = 0
+  for e in exprs {
+    if e.sql.len == 0 { continue }
+    non_empty += 1
+    total_params += e.params.len
+  }
+  if non_empty == 0 { return Expr{} }
+  params := mem.push_array<Value>(arena, total_params)
+  pidx: usize = 0
+  b := strings.make_builder(arena, 64)
+  written: usize = 0
+  for e in exprs {
+    if e.sql.len == 0 { continue }
+    if written != 0 {
+      strings.push(&b, op)
+    }
+    if non_empty > 1 { strings.push_byte(&b, '(') }
+    strings.push(&b, e.sql)
+    if non_empty > 1 { strings.push_byte(&b, ')') }
+    for p in e.params {
+      params[pidx] = p
+      pidx += 1
+    }
+    written += 1
+  }
+  return Expr{ sql: strings.bytes(&b), params: params }
+}
+
+pub fn and_expr(arena: *mem.Arena, a: Expr, b: Expr) Expr {
+  return combine_exprs(arena, " AND ", [a, b])
+}
+
+pub fn and_all(arena: *mem.Arena, exprs: []const Expr) Expr {
+  return combine_exprs(arena, " AND ", exprs)
+}
+
+pub fn or_expr(arena: *mem.Arena, a: Expr, b: Expr) Expr {
+  return combine_exprs(arena, " OR ", [a, b])
+}
+
+pub fn or_all(arena: *mem.Arena, exprs: []const Expr) Expr {
+  return combine_exprs(arena, " OR ", exprs)
+}
+
+pub fn not_expr(arena: *mem.Arena, e: Expr) Expr {
+  if e.sql.len == 0 { return Expr{} }
+  return Expr{
+    sql: strings.format(arena, "NOT ({})", e.sql),
+    params: e.params,
+  }
+}
+
+pub enum JoinKind {
+  Inner,
+  Left,
+  Right,
+  Full,
+}
+
+// Option struct for a JOIN clause. Zero value of kind is .Inner.
+pub struct Join {
+  kind: JoinKind,
+  table: str,
+  alias: str,
+  on: Expr,
+}
+
+pub fn inner(table: str, cond: Expr) Join {
+  return Join{ kind: .Inner, table: table, on: cond }
+}
+
+pub fn left(table: str, cond: Expr) Join {
+  return Join{ kind: .Left, table: table, on: cond }
+}
+
+// Option struct for ORDER BY. Zero value of desc is false (ASC).
+pub struct Order {
+  col: Col,
+  desc: bool,
+  raw: str,
+}
+
+pub fn asc(c: Col) Order { return Order{ col: c, desc: false } }
+pub fn desc(c: Col) Order { return Order{ col: c, desc: true } }
+
+// Column assignment for UPDATE.
+pub struct Assign {
+  col: Col,
+  value: Value,
+}
+
+pub fn set(c: Col, v: any) Assign {
+  return Assign{ col: c, value: val(v) }
+}
+
+// Option struct for SELECT queries (orm.find<T>, orm.one<T>, orm.count).
+pub struct Q {
+  from: str,
+  select: []const Col,
+  joins: []const Join,
+  where: Expr,
+  group: []const Col,
+  having: Expr,
+  order: []const Order,
+  limit: usize,
+  offset: usize,
+  unique: bool,
+}
+
+// Option struct for UPDATE queries.
+pub struct Update {
+  table: str,
+  set: []const Assign,
+  where: Expr,
+}
+
+// Option struct for DELETE queries.
+pub struct Delete {
+  table: str,
+  where: Expr,
+}
+
+// Column override for DDL generation (CREATE TABLE).
+pub struct ColumnDef {
+  name: str,
+  sql_type: str,
+  primary_key: bool,
+  auto_increment: bool,
+  unique: bool,
+  not_null: bool,
+  default_sql: str,
+  references: str,
+}
+
+// Option struct for CREATE TABLE DDL generation.
+pub struct Table {
+  name: str,
+  columns: []const ColumnDef,
+  if_not_exists: bool,
+}
+
+// One versioned SQL migration (works cleanly with #load("001_init.sql")).
+pub struct Migration {
+  version: i64,
+  name: str,
+  sql: str,
+}
+
+// Compiled dialect-specific SQL string + bound parameter list.
+pub struct Compiled {
+  sql: str,
+  params: []const Value,
+}
+
+// Result of batched 1-to-many eager loading (orm.find_many_with).
+pub struct WithMany<P, C> {
+  parent: P,
+  children: []C,
+}
+
+// Formats a Value as text (used by drivers that bind text parameters).
+pub fn value_to_text(arena: *mem.Arena, v: Value) str {
+  case v {
+    .Null => { return "" }
+    .Int(x) => { return strings.format(arena, "{}", x) }
+    .Float(x) => { return strings.format(arena, "{}", x) }
+    .Bool(x) => {
+      if x { return "true" }
+      return "false"
+    }
+    .Text(x) => { return x }
+    .Blob(x) => { return x }
+  }
+}
+
+// Appends a dialect-specific placeholder (`?` or `$1, $2, ...`).
+fn append_placeholder(b: *strings.Builder, dialect: Dialect, index: usize) {
+  case dialect {
+    .Sqlite => { strings.push_byte(b, '?') }
+    .Mysql => { strings.push_byte(b, '?') }
+    .Postgres => { strings.push_format(b, "${}", index) }
+    .Duckdb => { strings.push_format(b, "${}", index) }
+  }
+}
+
+fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str) {
+  if dialect == .Mysql {
+    strings.push_byte(b, '`')
+    for ch in ident {
+      if ch == '`' { strings.push(b, "``") } else { strings.push_byte(b, ch) }
+    }
+    strings.push_byte(b, '`')
+  } else {
+    strings.push_byte(b, '"')
+    for ch in ident {
+      if ch == '"' { strings.push(b, "\"\"") } else { strings.push_byte(b, ch) }
+    }
+    strings.push_byte(b, '"')
+  }
+}
+
+fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: bool) {
+  if c.raw.len != 0 {
+    strings.push(b, c.raw)
+  } else {
+    if c.table.len != 0 {
+      append_ident(b, dialect, c.table)
+      strings.push_byte(b, '.')
+    }
+    append_ident(b, dialect, c.name)
+  }
+  if with_alias && c.alias.len != 0 {
+    strings.push(b, " AS ")
+    append_ident(b, dialect, c.alias)
+  }
+}
+
+// Appends an Expr whose `{}` placeholders are rewritten for dialect, pushing
+// its bound values into params.
+fn append_expr_sql(b: *strings.Builder, params: *array.Array<Value>, dialect: Dialect, e: Expr) {
+  s := e.sql
+  pidx: usize = 0
+  in_quote := false
+  i: usize = 0
+  for i < s.len {
+    ch := s[i]
+    if ch == '\'' {
+      in_quote = !in_quote
+      strings.push_byte(b, ch)
+      i += 1
+      continue
+    }
+    if !in_quote && ch == '{' && i + 1 < s.len && s[i + 1] == '}' && pidx < e.params.len {
+      array.push(params, e.params[pidx])
+      pidx += 1
+      append_placeholder(b, dialect, params.items.len)
+      i += 2
+      continue
+    }
+    strings.push_byte(b, ch)
+    i += 1
+  }
+}
+
+// Avoid unused import warning for bytes in orm.dyn.
+fn is_empty_text(s: str) bool {
+  return bytes.trim(s).len == 0
+}

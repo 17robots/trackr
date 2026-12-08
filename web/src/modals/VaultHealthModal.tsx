@@ -1,0 +1,355 @@
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { parseFlatDcf, type ContainerBlock, type PropValue, type TrackrNode } from "../api";
+import { analyzeVaultHealth } from "../vaultGraph";
+
+export interface VaultHealthModalProps {
+  allNodes: TrackrNode[];
+  allBlocks: ContainerBlock[];
+  backLabel?: string;
+  paneActive?: boolean;
+  onClose: () => void;
+  onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
+  onOpenInSplit?: () => void;
+  onOpenInNewTab?: () => void;
+  onCreateStub: (opts: {
+    title: string;
+    parentId: number;
+    props: Record<string, PropValue>;
+  }) => Promise<void>;
+}
+
+export function VaultHealthModal(props: VaultHealthModalProps) {
+  const [tab, setTab] = createSignal<"unresolved" | "orphans" | "progress">("unresolved");
+  const [query, setQuery] = createSignal("");
+  const [creatingKey, setCreatingKey] = createSignal<string | null>(null);
+
+  const report = createMemo(() => analyzeVaultHealth(props.allNodes));
+
+  // Target collections that accept new local items (sorted nicely by host + title)
+  const targetCollections = createMemo(() => {
+    const byId = new Map(props.allNodes.map((n) => [n.id, n]));
+    return props.allBlocks
+      .filter((b) => {
+        if (b.kind !== "collection") return false;
+        const cfg = parseFlatDcf(b.config_dcf);
+        return cfg.scope !== "none" && cfg.include_own !== "false" && Boolean(cfg.collection_tag);
+      })
+      .map((b) => {
+        const cfg = parseFlatDcf(b.config_dcf);
+        const host = byId.get(b.container_id);
+        let defaultType = "";
+        let defaultWorld = "";
+        try {
+          const fields = JSON.parse(cfg.fields_json || "[]") as { name: string; defaultValue?: string }[];
+          defaultType = fields.find((f) => f.name === "type")?.defaultValue || "";
+          defaultWorld = fields.find((f) => f.name === "world")?.defaultValue || "";
+        } catch {
+          // ignore
+        }
+        return {
+          blockId: b.id,
+          parentId: b.container_id,
+          tag: cfg.collection_tag || "",
+          label: `${host?.title || "Space"} › ${cfg.title || "Collection"}`,
+          defaultType,
+          defaultWorld,
+        };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label));
+  });
+
+  const [selectedColId, setSelectedColId] = createSignal<number>(
+    targetCollections().find((c) => c.label.includes("Erganhelm"))?.blockId ??
+      targetCollections()[0]?.blockId ??
+      0,
+  );
+
+  const filteredUnresolved = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return report().unresolvedLinks.filter(
+      (u) => !q || u.target.toLowerCase().includes(q) || u.sources.some((s) => s.title.toLowerCase().includes(q)),
+    );
+  });
+
+  const filteredOrphans = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return report().orphans.filter((n) => !q || n.title.toLowerCase().includes(q));
+  });
+
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (props.paneActive === false) return;
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      const typing = Boolean(
+        t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable),
+      );
+      if (e.key === "Escape" && !typing) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+      } else if (e.key === "Backspace" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  async function handleQuickCreateStub(title: string) {
+    const col =
+      targetCollections().find((c) => c.blockId === selectedColId()) ?? targetCollections()[0];
+    if (!col) return;
+    setCreatingKey(title);
+    try {
+      const nextProps: Record<string, PropValue> = {
+        _collection: col.tag,
+        status: "stub",
+      };
+      if (col.defaultType) nextProps.type = col.defaultType;
+      if (col.defaultWorld) nextProps.world = col.defaultWorld;
+      await props.onCreateStub({
+        title,
+        parentId: col.parentId,
+        props: nextProps,
+      });
+    } finally {
+      setCreatingKey(null);
+    }
+  }
+
+  return (
+    <div class="health-view">
+      <div class="health-view-bar">
+        <div class="row" style="gap: 10px; min-width: 0">
+          <button
+            type="button"
+            class="ghost-tool"
+            title="Back (Esc / Backspace)"
+            onClick={props.onClose}
+          >
+            ← {props.backLabel || "Back"}
+          </button>
+          <span class="health-view-title">✚ Vault Health</span>
+          <span class="subtle-tag">{report().totalArticles} articles</span>
+        </div>
+        <div class="row" style="gap: 4px; flex-shrink: 0">
+          <Show when={props.onOpenInSplit}>
+            <button
+              type="button"
+              class="ghost-tool"
+              title="Open Vault Health in Split View"
+              onClick={() => props.onOpenInSplit?.()}
+            >
+              ◫ Split
+            </button>
+          </Show>
+          <Show when={props.onOpenInNewTab}>
+            <button
+              type="button"
+              class="ghost-tool"
+              title="Open Vault Health in a new tab"
+              onClick={() => props.onOpenInNewTab?.()}
+            >
+              ↗ Tab
+            </button>
+          </Show>
+          <button type="button" class="ghost-tool" title="Close (Esc)" onClick={props.onClose}>
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div class="health-view-inner">
+        <div class="health-tabs">
+          <button
+            type="button"
+            class={tab() === "unresolved" ? "health-tab active" : "health-tab"}
+            onClick={() => setTab("unresolved")}
+          >
+            Missing Articles ({report().unresolvedLinks.length})
+          </button>
+          <button
+            type="button"
+            class={tab() === "orphans" ? "health-tab active" : "health-tab"}
+            onClick={() => setTab("orphans")}
+          >
+            Orphans ({report().orphans.length})
+          </button>
+          <button
+            type="button"
+            class={tab() === "progress" ? "health-tab active" : "health-tab"}
+            onClick={() => setTab("progress")}
+          >
+            Writing Progress
+          </button>
+          <div style="margin-left: auto; display: flex; gap: 8px; align-items: center">
+            <Show when={tab() === "unresolved" && targetCollections().length > 0}>
+              <select
+                class="input compact"
+                style="max-width: 240px"
+                title="Target collection for 1-click stub creation"
+                value={String(selectedColId())}
+                onChange={(e) => setSelectedColId(Number(e.currentTarget.value))}
+              >
+                <For each={targetCollections()}>
+                  {(c) => <option value={String(c.blockId)}>Create in: {c.label}</option>}
+                </For>
+              </select>
+            </Show>
+            <Show when={tab() !== "progress"}>
+              <input
+                class="input compact"
+                style="width: 170px"
+                placeholder="Filter..."
+                value={query()}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+              />
+            </Show>
+          </div>
+        </div>
+
+        <div class="health-body">
+          <Show when={tab() === "unresolved"}>
+            <Show
+              when={filteredUnresolved().length > 0}
+              fallback={<div class="muted" style="padding: 20px; text-align: center">No unresolved links found.</div>}
+            >
+              <div class="health-list">
+                <For each={filteredUnresolved()}>
+                  {(u) => (
+                    <div class="health-row">
+                      <div class="health-row-main">
+                        <div class="row" style="gap: 8px">
+                          <span class="health-link-title">[[{u.target}]]</span>
+                          <span class="subtle-tag">
+                            {u.count} {u.count === 1 ? "mention" : "mentions"}
+                          </span>
+                        </div>
+                        <div class="health-sources">
+                          <For each={u.sources.slice(0, 4)}>
+                            {(src) => (
+                              <button
+                                type="button"
+                                class="health-source-chip"
+                                title={src.snippet}
+                                onClick={(e) => {
+                                  const hit = props.allNodes.find((n) => n.id === src.nodeId);
+                                  if (hit) {
+                                    props.onOpenNode(hit, e.ctrlKey || e.metaKey);
+                                  }
+                                }}
+                              >
+                                {src.title}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                      <Show when={targetCollections().length > 0}>
+                        <button
+                          type="button"
+                          class="ghost-tool"
+                          disabled={creatingKey() === u.target}
+                          onClick={() => void handleQuickCreateStub(u.target)}
+                        >
+                          {creatingKey() === u.target ? "Creating…" : "+ Create stub"}
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </Show>
+
+          <Show when={tab() === "orphans"}>
+            <Show
+              when={filteredOrphans().length > 0}
+              fallback={<div class="muted" style="padding: 20px; text-align: center">Every article is linked!</div>}
+            >
+              <div class="health-list">
+                <For each={filteredOrphans()}>
+                  {(n) => (
+                    <div class="health-row">
+                      <div class="row" style="gap: 8px">
+                        <button
+                          type="button"
+                          class="health-link-btn"
+                          onClick={(e) => {
+                            props.onOpenNode(n, e.ctrlKey || e.metaKey);
+                          }}
+                        >
+                          {n.title}
+                        </button>
+                        <Show when={n.props.type}>
+                          <span class="subtle-tag">{String(n.props.type)}</span>
+                        </Show>
+                        <Show when={n.props.status}>
+                          <span class="muted" style="font-size: 11.5px">
+                            {String(n.props.status)}
+                          </span>
+                        </Show>
+                      </div>
+                      <span class="muted" style="font-size: 11.5px">
+                        0 links
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </Show>
+
+          <Show when={tab() === "progress"}>
+            {(() => {
+              const sc = report().statusCounts;
+              const tracked = Math.max(1, sc.canon + sc.draft + sc.stub);
+              const pct = (v: number) => `${Math.round((v / tracked) * 100)}%`;
+              const types = Object.entries(report().typeCounts).sort((a, b) => b[1] - a[1]);
+              return (
+                <div class="health-progress-wrap">
+                  <div class="health-progress-bar">
+                    <div class="hp-seg hp-canon" style={`width: ${pct(sc.canon)}`} title={`Canon: ${sc.canon}`} />
+                    <div class="hp-seg hp-draft" style={`width: ${pct(sc.draft)}`} title={`Draft: ${sc.draft}`} />
+                    <div class="hp-seg hp-stub" style={`width: ${pct(sc.stub)}`} title={`Stub: ${sc.stub}`} />
+                  </div>
+                  <div class="health-stat-grid">
+                    <div class="health-stat-card">
+                      <span class="muted">Canon</span>
+                      <strong>{sc.canon}</strong>
+                    </div>
+                    <div class="health-stat-card">
+                      <span class="muted">Draft</span>
+                      <strong>{sc.draft}</strong>
+                    </div>
+                    <div class="health-stat-card">
+                      <span class="muted">Stub</span>
+                      <strong>{sc.stub}</strong>
+                    </div>
+                    <div class="health-stat-card">
+                      <span class="muted">Unset</span>
+                      <strong>{sc.other}</strong>
+                    </div>
+                  </div>
+                  <div class="health-types-grid">
+                    <For each={types}>
+                      {([t, cnt]) => (
+                        <div class="health-type-pill">
+                          <span>{t}</span>
+                          <strong>{cnt}</strong>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              );
+            })()}
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}

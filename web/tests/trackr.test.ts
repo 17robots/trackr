@@ -1,0 +1,1368 @@
+import { describe, expect, test } from "bun:test";
+import { createEffect, createRoot, createSignal, flush } from "solid-js";
+import { createKeySelector, shallowArrayEqual } from "../src/reactive";
+import {
+  encodeFlatDcf,
+  formatDateRangeDisplay,
+  formatDateRangeValue,
+  formatFileSize,
+  isImageMime,
+  mergeCollectionForm,
+  parseCollectionFields,
+  parseDateRange,
+  parseFlatDcf,
+  parseSavedViews,
+  resolveBlobUrl,
+  resolveCollectionNodes,
+  resolveModelsForScope,
+  type ContainerBlock,
+  type Model,
+  type TrackrNode,
+} from "../src/api";
+import { compileFilterScript, evaluateFormula } from "../src/formulas";
+import { evalOutputExpr, renderMathHtml } from "../src/outputStudio";
+import {
+  exportNodesToCsv,
+  inferCsvPropValue,
+  nodeToMarkdownWithFrontmatter,
+  parseCsvForCollection,
+  parseMarkdownWithFrontmatter,
+} from "../src/vaultTransfer";
+import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRecurrence";
+import { boardGrouping, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
+import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
+import {
+  normalizeObsidianWikilinks,
+  parseNotionDateValue,
+  planNotionImport,
+  planObsidianImport,
+  stripNotionId,
+} from "../src/importers";
+import {
+  anchorPointForSide,
+  bestSidesForEdge,
+  cardsInsideGroup,
+  computeCanvasBounds,
+  computeEdgeCurve,
+  isCanvasPageNode,
+  parseCanvasDocument,
+  serializeCanvasDocument,
+} from "../src/canvasDiagram";
+
+function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }): TrackrNode {
+  return {
+    id: partial.id,
+    workspace_id: 1,
+    parent_id: partial.parent_id === undefined ? 1 : partial.parent_id,
+    kind: partial.kind ?? "item",
+    title: partial.title,
+    body_md: partial.body_md ?? "",
+    view_mode: partial.view_mode ?? "grid",
+    updated_at: partial.updated_at ?? "2026-12-06T00:00:00Z",
+    models: partial.models ?? [],
+    props: partial.props ?? {},
+  };
+}
+
+function makeBlock(partial: Partial<ContainerBlock> & { id: number; kind: string }): ContainerBlock {
+  return {
+    id: partial.id,
+    workspace_id: 1,
+    container_id: partial.container_id ?? 1,
+    kind: partial.kind,
+    config_dcf: partial.config_dcf ?? "",
+    x: partial.x ?? 0,
+    y: partial.y ?? 0,
+    w: partial.w ?? 12,
+    h: partial.h ?? 6,
+  };
+}
+
+describe("DCF parsing & collection resolution", () => {
+  test("encodeFlatDcf / parseFlatDcf round-trips colons, quotes, and values", () => {
+    const input = {
+      title: "Q4 Sprint: Core",
+      model: "New Name",
+      collection_tag: "col_123",
+      default_template_id: "node_42",
+    };
+    const encoded = encodeFlatDcf(input);
+    const decoded = parseFlatDcf(encoded);
+    expect(decoded.title).toBe("Q4 Sprint: Core");
+    expect(decoded.model).toBe("New Name");
+    expect(decoded.collection_tag).toBe("col_123");
+    expect(decoded.default_template_id).toBe("node_42");
+  });
+
+  test("resolveCollectionNodes isolates by collection_tag and excludes templates & trashed nodes", () => {
+    const colA = makeBlock({
+      id: 10,
+      kind: "collection",
+      container_id: 1,
+      config_dcf: encodeFlatDcf({ title: "Tasks", model: "Task", collection_tag: "tag_a" }),
+    });
+    const colB = makeBlock({
+      id: 11,
+      kind: "collection",
+      container_id: 1,
+      config_dcf: encodeFlatDcf({ title: "Other Tasks", model: "Task", collection_tag: "tag_b" }),
+    });
+    const nodes: TrackrNode[] = [
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
+      makeNode({ id: 2, title: "Task A1", models: ["Task"], props: { _collection: "tag_a" } }),
+      makeNode({ id: 3, title: "Task B1", models: ["Task"], props: { _collection: "tag_b" } }),
+      makeNode({
+        id: 4,
+        title: "Template",
+        models: ["Task"],
+        props: { _collection: "tag_a", _collection_template: "10" },
+      }),
+      makeNode({
+        id: 5,
+        title: "Trashed",
+        models: ["Task"],
+        props: { _collection: "tag_a", _trashed: "true" },
+      }),
+    ];
+
+    const resA = resolveCollectionNodes(colA, nodes, [colA, colB]);
+    expect(resA.map((n) => n.id)).toEqual([2]);
+
+    const resB = resolveCollectionNodes(colB, nodes, [colA, colB]);
+    expect(resB.map((n) => n.id)).toEqual([3]);
+  });
+
+  test("parseSavedViews & mergeCollectionForm handle custom fields and defaults", () => {
+    const cfg = parseFlatDcf(
+      encodeFlatDcf({
+        fields_json: JSON.stringify([
+          { name: "Hours", type: "number" },
+          { name: "Due", type: "date" },
+        ]),
+      }),
+    );
+    const specs = parseCollectionFields(cfg);
+    expect(specs.length).toBe(2);
+    const form = mergeCollectionForm(undefined, specs, "Logs");
+    expect(form.fields.map((f) => f.name)).toEqual(["Hours", "Due"]);
+    const views = parseSavedViews(cfg, "table");
+    expect(views.length).toBeGreaterThanOrEqual(1);
+    expect(views[0].type).toBe("table");
+  });
+});
+
+describe("Formulas & filter scripts", () => {
+  test("evaluateFormula handles arithmetic, rounding, conditionals, and string helpers", () => {
+    const n = makeNode({
+      id: 10,
+      title: "Build Actuator",
+      props: { hours: 3.5, rate: 120, status: "done" },
+    });
+    const total = evaluateFormula(n, "round(hours * rate, 2)", [n]);
+    expect(total.numeric).toBe(420);
+    expect(total.display).toBe("420");
+
+    const badge = evaluateFormula(n, 'if(status == "done", "Complete", "Open")', [n]);
+    expect(badge.display).toBe("Complete");
+  });
+
+  test("compileFilterScript filters rows by expression", () => {
+    const a = makeNode({ id: 1, title: "Alpha", props: { score: 90, status: "active" } });
+    const b = makeNode({ id: 2, title: "Beta", props: { score: 40, status: "archived" } });
+    const compiled = compileFilterScript('score >= 80 && status == "active"');
+    expect(compiled.error).toBeUndefined();
+    const ctx = {
+      allNodes: [a, b],
+      resolveField: (node: TrackrNode, name: string) =>
+        name === "title" ? node.title : node.props[name],
+    };
+    expect(compiled.test(a, ctx)).toBe(true);
+    expect(compiled.test(b, ctx)).toBe(false);
+  });
+});
+
+describe("Output Studio math & expression engine", () => {
+  test("renderMathHtml handles empty input safely and renders fractions & Greek", () => {
+    expect(renderMathHtml("")).toBe("");
+    const html = renderMathHtml("\\frac{\\alpha + \\beta}{2}");
+    expect(html).toContain("α");
+    expect(html).toContain("β");
+    expect(html).toContain("math-frac");
+  });
+
+  test("evalOutputExpr computes chained totals", () => {
+    const res = evalOutputExpr("round(subtotal * (1 + tax_rate), 2)", {
+      vars: { subtotal: 250, tax_rate: 0.08 },
+      tables: {},
+    });
+    expect(res.ok).toBe(true);
+    expect(res.value).toBe(270);
+  });
+});
+
+describe("CSV & Markdown vault transfer", () => {
+  test("parseCsvForCollection parses quoted commas, escaped quotes, and infers types", () => {
+    const csv = [
+      'Title,Hours,Billable,Notes,Date',
+      '"Design, Rev 2",4.5,true,"Said ""ship it""",2026-12-15',
+      'QA Pass,2,false,Clean,2026-12-16',
+    ].join("\r\n");
+
+    const parsed = parseCsvForCollection(csv);
+    expect(parsed.rows.length).toBe(2);
+    expect(parsed.rows[0].title).toBe("Design, Rev 2");
+    expect(parsed.rows[0].props.Hours).toBe(4.5);
+    expect(parsed.rows[0].props.Billable).toBe(true);
+    expect(parsed.rows[0].props.Notes).toBe('Said "ship it"');
+    expect(parsed.rows[0].props.Date).toBe("2026-12-15");
+    expect(inferCsvPropValue("no")).toBe(false);
+  });
+
+  test("exportNodesToCsv -> parseCsvForCollection round-trips cleanly", () => {
+    const nodes = [
+      makeNode({ id: 1, title: "Sprint 1, Part A", props: { Status: "Done", Points: 8 } }),
+      makeNode({ id: 2, title: "Sprint 2", props: { Status: "Todo", Points: 5 } }),
+    ];
+    const csv = exportNodesToCsv(nodes, ["Status", "Points", "_internal"]);
+    expect(csv).not.toContain("_internal");
+    const back = parseCsvForCollection(csv);
+    expect(back.rows.length).toBe(2);
+    expect(back.rows[0].title).toBe("Sprint 1, Part A");
+    expect(back.rows[0].props.Points).toBe(8);
+  });
+
+  test("nodeToMarkdownWithFrontmatter emits clean YAML frontmatter without internal keys", () => {
+    const md = nodeToMarkdownWithFrontmatter(
+      makeNode({
+        id: 7,
+        title: "Design Doc",
+        kind: "item",
+        models: ["Spec"],
+        props: { status: "review", priority: 1, _collection: "col_7" },
+        body_md: "# Overview\nDetails here.",
+      }),
+    );
+    expect(md).toContain('title: "Design Doc"');
+    expect(md).toContain('models: ["Spec"]');
+    expect(md).toContain('status: "review"');
+    expect(md).toContain("priority: 1");
+    expect(md).not.toContain("_collection");
+    expect(md).toContain("# Overview\nDetails here.");
+  });
+});
+
+describe("Extracted gridLayout & collectionEngine modules", () => {
+  test("groupIntoLayout & normalizeLayout pack rows and rebalance 12-col widths", () => {
+    const b1 = makeBlock({ id: 1, kind: "collection", x: 0, y: 0, w: 8, h: 0 });
+    const b2 = makeBlock({ id: 2, kind: "doc", x: 1, y: 0, w: 8, h: 0 });
+    const b3 = makeBlock({ id: 3, kind: "button", x: 0, y: 5, w: 6, h: 0 });
+    const rows = groupIntoLayout([b3, b2, b1]);
+    expect(rows.length).toBe(2);
+    expect(rows[0].length).toBe(2);
+    const norm = normalizeLayout(rows);
+    expect(norm.find((b) => b.id === 1)?.w).toBe(6);
+    expect(norm.find((b) => b.id === 2)?.w).toBe(6);
+    expect(norm.find((b) => b.id === 3)?.w).toBe(12);
+    expect(norm.find((b) => b.id === 3)?.y).toBe(1);
+  });
+
+  test("matchesFilters & boardGrouping filter and group items cleanly", () => {
+    const n1 = makeNode({ id: 1, title: "Fix motor", props: { status: "Todo", hours: 4 } });
+    const n2 = makeNode({ id: 2, title: "Ship UI", props: { status: "Done", hours: 1 } });
+    const pass = matchesFilters(
+      n1,
+      [{ id: "f1", field: "hours", op: "gt", value: "2" }],
+      [n1, n2],
+    );
+    expect(pass).toBe(true);
+    const fail = matchesFilters(
+      n2,
+      [{ id: "f1", field: "hours", op: "gt", value: "2" }],
+      [n1, n2],
+    );
+    expect(fail).toBe(false);
+
+    const grouped = boardGrouping([n1, n2], undefined, "status", [n1, n2]);
+    expect(grouped.groupKey).toBe("status");
+    expect(grouped.columns.map(([k]) => k)).toEqual(["Todo", "Done"]);
+  });
+});
+
+describe("Markdown frontmatter import & Calendar recurrence", () => {
+  test("parseMarkdownWithFrontmatter parses single notes and multi-note bundles", () => {
+    const single = `---
+title: "Q4 Architecture"
+models: ["Spec"]
+priority: 2
+billable: true
+due: 2026-12-20
+---
+
+# Architecture Notes
+Details here.`;
+    const parsed = parseMarkdownWithFrontmatter(single, "fallback.md");
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].title).toBe("Q4 Architecture");
+    expect(parsed[0].models).toEqual(["Spec"]);
+    expect(parsed[0].props.priority).toBe(2);
+    expect(parsed[0].props.billable).toBe(true);
+    expect(parsed[0].props.due).toBe("2026-12-20");
+    expect(parsed[0].body_md).toContain("Details here.");
+
+    const bundle = `<!-- trackr-node-id: 1 -->\n---\ntitle: "First"\n---\nBody 1\n\n<!-- trackr-node-id: 2 -->\n---\ntitle: "Second"\n---\nBody 2`;
+    const multi = parseMarkdownWithFrontmatter(bundle);
+    expect(multi.map((x) => x.title)).toEqual(["First", "Second"]);
+    expect(multi[1].body_md).toBe("Body 2");
+  });
+
+  test("detectRecurrenceRule & expandRecurrenceInRange project weekly, weekdays, and monthly events", () => {
+    const ev = makeNode({ id: 9, title: "Standup", props: { repeat: "weekly" } });
+    expect(detectRecurrenceRule(ev)).toBe("weekly");
+
+    const weekly = expandRecurrenceInRange("2026-12-01", "weekly", "2026-12-01", "2026-12-31");
+    expect(weekly).toEqual(["2026-12-08", "2026-12-15", "2026-12-22", "2026-12-29"]);
+
+    const weekdays = expandRecurrenceInRange("2026-12-03", "weekdays", "2026-12-01", "2026-12-08");
+    // 2026-12-04 (Fri), skips Dec 5 (Sat) & Dec 6 (Sun), includes Dec 7 (Mon) & Dec 8 (Tue)
+    expect(weekdays).toEqual(["2026-12-04", "2026-12-07", "2026-12-08"]);
+
+    const monthly = expandRecurrenceInRange("2026-01-31", "monthly", "2026-02-01", "2026-04-30");
+    expect(monthly).toEqual(["2026-02-28", "2026-03-31", "2026-04-30"]);
+  });
+});
+
+describe("Reactive redraw minimization", () => {
+  test("shallowArrayEqual compares arrays by element identity", () => {
+    const a = { id: 1 };
+    const b = { id: 2 };
+    expect(shallowArrayEqual([a, b], [a, b])).toBe(true);
+    expect(shallowArrayEqual(["Todo", "Done"], ["Todo", "Done"])).toBe(true);
+    expect(shallowArrayEqual(["Todo", "Done"], ["Todo", "Doing"])).toBe(false);
+    expect(shallowArrayEqual([a], [a, b])).toBe(false);
+  });
+
+  test("createKeySelector notifies only the 2 affected rows out of 50 on focus change", () => {
+    let dispose!: () => void;
+    const runs = new Array<number>(50).fill(0);
+    const states = new Array<boolean>(50).fill(false);
+
+    createRoot((d) => {
+      dispose = d;
+      const [active, setActive] = createSignal<number | null>(0);
+      const isSelected = createKeySelector(active);
+
+      for (let i = 0; i < 50; i++) {
+        const idx = i;
+        createEffect(
+          () => isSelected(idx),
+          (v) => {
+            runs[idx]++;
+            states[idx] = v;
+          },
+        );
+      }
+
+      flush();
+      expect(states[0]).toBe(true);
+      expect(states[1]).toBe(false);
+      // Reset counts after initial mount
+      runs.fill(0);
+
+      // Move focus from row 0 -> row 17: ONLY rows 0 and 17 should re-run!
+      setActive(17);
+      flush();
+      expect(states[0]).toBe(false);
+      expect(states[17]).toBe(true);
+      expect(runs[0]).toBe(1);
+      expect(runs[17]).toBe(1);
+      const totalOtherRuns = runs.reduce(
+        (acc, r, idx) => (idx === 0 || idx === 17 ? acc : acc + r),
+        0,
+      );
+      expect(totalOtherRuns).toBe(0);
+    });
+
+    dispose();
+  });
+});
+
+describe("Local blob & attachment helpers", () => {
+  test("isImageMime detects image MIME types and image filename extensions", () => {
+    expect(isImageMime("image/png")).toBe(true);
+    expect(isImageMime("image/webp", "file.bin")).toBe(true);
+    expect(isImageMime("application/octet-stream", "diagram.JPG")).toBe(true);
+    expect(isImageMime("application/pdf", "spec.pdf")).toBe(false);
+  });
+
+  test("formatFileSize formats bytes, KB, and MB cleanly", () => {
+    expect(formatFileSize(512)).toBe("512 B");
+    expect(formatFileSize(2048)).toBe("2.0 KB");
+    expect(formatFileSize(48 * 1024)).toBe("48 KB");
+    expect(formatFileSize(3.5 * 1024 * 1024)).toBe("3.5 MB");
+  });
+
+  test("resolveBlobUrl prefixes /api/v1/blobs/ with server baseUrl and preserves absolute URLs", () => {
+    expect(resolveBlobUrl("http://127.0.0.1:7331/", "/api/v1/blobs/abc123")).toBe(
+      "http://127.0.0.1:7331/api/v1/blobs/abc123",
+    );
+    expect(resolveBlobUrl("http://127.0.0.1:7331", "https://example.com/pic.png")).toBe(
+      "https://example.com/pic.png",
+    );
+    expect(resolveBlobUrl(undefined, "/api/v1/blobs/abc123")).toBe("/api/v1/blobs/abc123");
+  });
+
+  test("parseDateRange, formatDateRangeValue, and formatDateRangeDisplay handle single dates and ranges", () => {
+    expect(parseDateRange("2026-12-10")).toEqual({ start: "2026-12-10", end: "" });
+    expect(parseDateRange("2026-12-10 -> 2026-12-14")).toEqual({
+      start: "2026-12-10",
+      end: "2026-12-14",
+    });
+    expect(parseDateRange("2026-12-10 → 2026-12-12")).toEqual({
+      start: "2026-12-10",
+      end: "2026-12-12",
+    });
+    expect(formatDateRangeValue("2026-12-10", "")).toBe("2026-12-10");
+    expect(formatDateRangeValue("2026-12-10", "2026-12-10")).toBe("2026-12-10");
+    expect(formatDateRangeValue("2026-12-10", "2026-12-14")).toBe("2026-12-10 -> 2026-12-14");
+    expect(formatDateRangeDisplay("2026-12-10 -> 2026-12-14")).toBe("2026-12-10 → 2026-12-14");
+  });
+});
+
+describe("Obsidian & Notion importers", () => {
+  test("planObsidianImport converts hub + ```base``` views, multi-line YAML lists, path links, and .canvas", () => {
+    expect(normalizeObsidianWikilinks("[[Campaigns/Summer 2026/Session 9|Session 9]]")).toBe(
+      "[[Session 9]]",
+    );
+    expect(normalizeObsidianWikilinks("[[Worlds/Erganhelm/Articles/Arboros|Realm Tree]]")).toBe(
+      "[[Arboros|Realm Tree]]",
+    );
+
+    const plan = planObsidianImport([
+      {
+        path: "Erganhelm/Erganhelm.md",
+        name: "Erganhelm.md",
+        text: `---
+type: world
+---
+\`\`\`meta-bind-button
+label: New article
+\`\`\`
+# Erganhelm
+Outline: [[Arboros]]
+
+\`\`\`base
+views:
+  - type: table
+    name: All Articles
+    order:
+      - file.name
+      - type
+      - status
+    sort:
+      - property: file.name
+        direction: ASC
+  - type: table
+    name: Timeline
+    filters: file.hasProperty("year")
+    order:
+      - year
+      - file.name
+    sort:
+      - property: year
+        direction: ASC
+  - type: table
+    name: Places
+    filters: (type == "place" || type == "polity")
+    groupBy:
+      property: subtype
+\`\`\`
+`,
+      },
+      {
+        path: "Erganhelm/Articles/The Bastion.md",
+        name: "The Bastion.md",
+        text: `---
+world: Erganhelm
+type: place
+subtype: settlement
+status: stub
+year: 7000
+affiliations:
+  - "[[Plo Thait]]"
+  - "[[House Arbessan]]"
+---
+# History
+- [[Campaigns/Summer 2026/Session 9|Session 9]]: takeover began.`,
+      },
+      {
+        path: "Erganhelm/Outpost Chart.canvas",
+        name: "Outpost Chart.canvas",
+        text: JSON.stringify({
+          nodes: [
+            { id: "a", type: "text", text: "[[Outpost 1]]\nRelay" },
+            { id: "b", type: "text", text: "~~[[Outpost 2]]~~\nBurned" },
+          ],
+          edges: [{ id: "e1", fromNode: "a", toNode: "b" }],
+        }),
+      },
+      {
+        path: "Erganhelm/_templates/World.md",
+        name: "World.md",
+        text: "# Template",
+      },
+    ]);
+
+    expect(plan.stats.docs).toBe(2); // Erganhelm hub + Outpost Chart canvas doc
+    expect(plan.stats.skipped).toBe(1); // _templates skipped
+    const hub = plan.docs.find((d) => d.title === "Erganhelm")!;
+    expect(hub.body_md).not.toContain("meta-bind-button");
+    expect(hub.body_md).not.toContain("```base");
+    expect(hub.embeddedCollections?.length).toBe(1);
+    const col = hub.embeddedCollections![0];
+    expect(col.views.map((v) => v.name)).toEqual(["All Articles", "Timeline", "Places"]);
+    expect(col.views[1].filterScript).toBe('year != ""');
+    expect(col.views[2].boardGroupBy).toBe("subtype");
+    expect(col.items.length).toBe(1);
+    expect(col.items[0].props.affiliations).toBe("[[Plo Thait]], [[House Arbessan]]");
+    expect(col.items[0].props.year).toBe(7000);
+    expect(col.items[0].body_md).toContain("[[Session 9]]");
+
+    const canvasDoc = plan.docs.find((d) => d.title === "Outpost Chart")!;
+    expect(canvasDoc.props.source_format).toBe("obsidian_canvas");
+    expect(canvasDoc.props.page_view).toBe("canvas");
+    const parsedCanvas = parseCanvasDocument(canvasDoc.body_md);
+    expect(parsedCanvas.nodes.length).toBe(2);
+    expect(parsedCanvas.edges.length).toBe(1);
+    expect(parsedCanvas.edges[0].fromNode).toBe("a");
+    expect(parsedCanvas.edges[0].toNode).toBe("b");
+
+    // Deepest-first hub resolution + folders become Collections (with .base views applied!)
+    const multiHub = planObsidianImport([
+      {
+        path: "Main/Home.md",
+        name: "Home.md",
+        text: "# Home\n```base\nviews:\n  - type: table\n    name: Inbox\n```\n",
+      },
+      {
+        path: "Main/Inbox/Idea.md",
+        name: "Idea.md",
+        text: "# Idea",
+      },
+      {
+        path: "Main/Worlds/Worlds.base",
+        name: "Worlds.base",
+        text: "views:\n  - type: cards\n    name: World Gallery\n",
+      },
+      {
+        path: "Main/Worlds/Erganhelm/Erganhelm.md",
+        name: "Erganhelm.md",
+        text: "# Erganhelm\n```base\nviews:\n  - type: table\n    name: All Articles\n```\n",
+      },
+      {
+        path: "Main/Worlds/Erganhelm/Articles/Oasia.md",
+        name: "Oasia.md",
+        text: "---\ntype: place\n---\nOasis town.",
+      },
+    ]);
+    const worldsCol = multiHub.standaloneCollections.find((c) => c.title === "Worlds")!;
+    expect(worldsCol.views[0].name).toBe("World Gallery");
+    expect(worldsCol.views[0].type).toBe("cards");
+    const ergHub = worldsCol.items.find((d) => d.title === "Erganhelm")!;
+    const homeHub = multiHub.docs.find((d) => d.title === "Home")!;
+    expect(ergHub.embeddedCollections?.[0].items.map((i) => i.title)).toEqual(["Oasia"]);
+    expect(homeHub.embeddedCollections?.[0].items.map((i) => i.title)).toEqual(["Idea"]);
+  });
+
+  test("planNotionImport strips UUIDs, converts dates & callouts, and merges CSV rows with MD page bodies", () => {
+    expect(stripNotionId("Project Hub 1a2b3c4d5e6f7890abcdef1234567890.md")).toBe("Project Hub");
+    expect(stripNotionId("Tasks 9f8e7d6c5b4a3210fedcba0987654321_all.csv")).toBe("Tasks");
+    expect(parseNotionDateValue("December 10, 2026 → December 14, 2026")).toBe(
+      "2026-12-10 -> 2026-12-14",
+    );
+
+    const plan = planNotionImport([
+      {
+        path: "Export/Tasks 9f8e7d6c5b4a3210fedcba0987654321_all.csv",
+        name: "Tasks 9f8e7d6c5b4a3210fedcba0987654321_all.csv",
+        text: `Name,Status,Due,Done\nShip Release,In Progress,"December 10, 2026 → December 14, 2026",No\n`,
+      },
+      {
+        path: "Export/Tasks 9f8e7d6c5b4a3210fedcba0987654321/Ship Release 11112222333344445555666677778888.md",
+        name: "Ship Release 11112222333344445555666677778888.md",
+        text: `# Ship Release
+
+Status: In Progress
+Due: December 10, 2026 → December 14, 2026
+
+<aside>
+Remember to tag the release!
+</aside>
+
+See [Design Spec](Design%20Spec%20aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md).`,
+      },
+      {
+        path: "Export/Design Spec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+        name: "Design Spec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+        text: `# Design Spec
+
+Owner: Alice
+
+Architecture overview.`,
+      },
+    ]);
+
+    expect(plan.standaloneCollections.length).toBe(1);
+    const db = plan.standaloneCollections[0];
+    expect(db.title).toBe("Tasks");
+    expect(db.items.length).toBe(1);
+    expect(db.items[0].props.Due).toBe("2026-12-10 -> 2026-12-14");
+    expect(db.items[0].props.Done).toBe(false);
+    expect(db.items[0].body_md).toContain("> [!note]");
+    expect(db.items[0].body_md).toContain("[[Design Spec]]");
+
+    expect(plan.docs.length).toBe(1);
+    expect(plan.docs[0].title).toBe("Design Spec");
+    expect(plan.docs[0].props.Owner).toBe("Alice");
+  });
+});
+
+describe("Inline document embed flow (docEmbeds)", () => {
+  test("splitBodyByEmbeds, insertEmbedInSegment, joinBodyWithEmbeds, and stripEmbedMarker round-trip cleanly", async () => {
+    const {
+      splitBodyByEmbeds,
+      joinBodyWithEmbeds,
+      insertEmbedInSegment,
+      stripEmbedMarker,
+      stripAllEmbedMarkers,
+      ensureEmbedMarkersInBody,
+    } = await import("../src/docEmbeds");
+
+    const blk1 = {
+      id: 10,
+      workspace_id: 1,
+      container_id: 5,
+      kind: "collection",
+      config_dcf: "title: Items",
+      x: 0,
+      y: 0,
+      w: 12,
+      h: 5,
+    };
+    const blk2 = {
+      id: 20,
+      workspace_id: 1,
+      container_id: 5,
+      kind: "container",
+      config_dcf: "title: Notes",
+      x: 0,
+      y: 5,
+      w: 12,
+      h: 2,
+    };
+
+    // Legacy doc with unplaced block appends it with an editable tail segment
+    const legacy = splitBodyByEmbeds("Intro text", [blk1]);
+    expect(legacy.embedIds).toEqual([10]);
+    expect(legacy.textSegments).toEqual(["Intro text", ""]);
+
+    // Typing below the embed persists marker + tail cleanly
+    const withTail = joinBodyWithEmbeds(legacy.embedIds, ["Intro text", "Notes below"]);
+    expect(withTail).toBe("Intro text\n\n:::trackr-embed 10:::\n\nNotes below");
+
+    // Inserting a second embed mid-paragraph splits right at cursor
+    const withMid = insertEmbedInSegment(withTail, [blk1, blk2], 0, 20, {
+      before: "Intro",
+      after: "text",
+    });
+    const parsedMid = splitBodyByEmbeds(withMid, [blk1, blk2]);
+    expect(parsedMid.embedIds).toEqual([20, 10]);
+    expect(parsedMid.textSegments).toEqual(["Intro", "text", "Notes below"]);
+
+    // Stripping a removed block merges surrounding text cleanly
+    const afterRemove = stripEmbedMarker(withMid, 20);
+    expect(afterRemove).not.toContain(":::trackr-embed 20:::");
+    expect(afterRemove).toContain(":::trackr-embed 10:::");
+
+    // stripAllEmbedMarkers leaves pure prose
+    expect(stripAllEmbedMarkers(withTail)).toBe("Intro text\n\nNotes below");
+
+    // ensureEmbedMarkersInBody appends unplaced blocks + trailing writable newline and drops orphans
+    const ensured = ensureEmbedMarkersInBody("Intro\n\n:::trackr-embed 999:::", [blk1]);
+    expect(ensured).toBe("Intro\n\n:::trackr-embed 10:::\n");
+  });
+});
+
+describe("URL property parsing", () => {
+  test("parseHttpUrl formats clean domain/path labels and rejects non-http values", () => {
+    expect(parseHttpUrl("https://www.felixcloutier.com/x86/index.html")).toEqual({
+      href: "https://www.felixcloutier.com/x86/index.html",
+      label: "felixcloutier.com/x86/index.html",
+    });
+    expect(parseHttpUrl("https://lisyarus.github.io/blog/")).toEqual({
+      href: "https://lisyarus.github.io/blog/",
+      label: "lisyarus.github.io/blog",
+    });
+    expect(parseHttpUrl("https://badlogic-list.lakebed.app/")).toEqual({
+      href: "https://badlogic-list.lakebed.app/",
+      label: "badlogic-list.lakebed.app",
+    });
+    expect(parseHttpUrl("http://example.com/a%20b/doc.pdf")).toEqual({
+      href: "http://example.com/a%20b/doc.pdf",
+      label: "example.com/a b/doc.pdf",
+    });
+    expect(parseHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(parseHttpUrl("See https://example.com for details")).toBeNull();
+    expect(parseHttpUrl("not a url")).toBeNull();
+  });
+});
+
+describe("Extended Markdown & Obsidian helpers (markdownHelpers)", () => {
+  test("parses foldable callouts, table alignments, math blocks, nested lists, footnotes, transclusions, and comments", async () => {
+    const {
+      extractDocumentHeadings,
+      extractFootnoteDefs,
+      extractHeadingSection,
+      highlightCodeLine,
+      parseCalloutHeader,
+      parseMarkdownBlocks,
+      parseTableAlignments,
+      parseWikilinkRef,
+      toggleCalloutFoldLine,
+      tokenizeInline,
+    } = await import("../src/markdownHelpers");
+
+    // 1. Foldable callouts
+    const ch = parseCalloutHeader("> [!warning]- Secret Lore");
+    expect(ch?.tone).toBe("warning");
+    expect(ch?.fold).toBe("closed");
+    expect(ch?.title).toBe("Secret Lore");
+    expect(toggleCalloutFoldLine("> [!warning]- Secret Lore")).toBe("> [!warning]+ Secret Lore");
+    expect(toggleCalloutFoldLine("> [!note] Plain")).toBe("> [!note]- Plain");
+
+    // 2. Table column alignments
+    expect(parseTableAlignments("| :--- | :---: | ---: |")).toEqual(["left", "center", "right"]);
+
+    // 3. Heading refs, outline extraction & section slicing
+    expect(parseWikilinkRef("Erganhelm#History")).toEqual({ page: "Erganhelm", heading: "History" });
+    expect(parseWikilinkRef("#Overview")).toEqual({ page: "", heading: "Overview" });
+
+    const doc = [
+      "# Overview",
+      "Intro with ***bold italic***, _ital_, __bold__, `code`, $E = mc^2$, #world/lore, https://example.com/a., %%secret%%, and [^1].",
+      "1. First",
+      "  2. Nested ordered",
+      "  - Nested bullet",
+      "    - [x] Deep task",
+      "## History",
+      "Ancient lore line.",
+      "$$",
+      "\\frac{a}{b}",
+      "$$",
+      "| Col A | Col B |",
+      "| :--- | ---: |",
+      "| 1 | 2 |",
+      "![[Arboros#Origins]]",
+      "> [!tip]- Spoiler",
+      "> Hidden tip",
+      "%%",
+      "Hidden multi-line block",
+      "%%",
+      "[^1]: Footnote body",
+    ].join("\n");
+
+    const headings = extractDocumentHeadings(doc);
+    expect(headings.map((h) => `${h.level}:${h.slug}`)).toEqual(["1:overview", "2:history"]);
+    expect(extractHeadingSection(doc, "History")).toContain("Ancient lore line.");
+
+    const fnDefs = extractFootnoteDefs(doc);
+    expect(fnDefs.get("1")?.text).toBe("Footnote body");
+
+    // 4. Inline tokenizer handles full syntax without breaking snake_case
+    const toks = tokenizeInline(
+      "foo_bar_baz ***bi*** _em_ __st__ $x^2$ #lore/era https://a.dev/p. %%hide%% [^1] ![[Page]]",
+    );
+    expect(toks.map((t) => t.kind)).toContain("bolditalic");
+    expect(toks.map((t) => t.kind)).toContain("italic");
+    expect(toks.map((t) => t.kind)).toContain("bold");
+    expect(toks.map((t) => t.kind)).toContain("math");
+    expect(toks.map((t) => t.kind)).toContain("tag");
+    expect(toks.map((t) => t.kind)).toContain("autolink");
+    expect(toks.map((t) => t.kind)).toContain("comment");
+    expect(toks.map((t) => t.kind)).toContain("footnote");
+    expect(toks.map((t) => t.kind)).toContain("transclusion");
+    // snake_case stays plain text
+    expect(toks[0]).toEqual({ kind: "text", text: "foo_bar_baz " });
+
+    // 5. Block parser covers all new block kinds
+    const blocks = parseMarkdownBlocks(doc);
+    const kinds = blocks.map((b) => b.kind);
+    expect(kinds).toContain("ordered");
+    expect(kinds).toContain("bullet");
+    expect(kinds).toContain("task");
+    expect(kinds).toContain("math");
+    expect(kinds).toContain("table");
+    expect(kinds).toContain("transclusion");
+    expect(kinds).toContain("callout");
+    expect(kinds).toContain("footnotes");
+    // Multi-line comment was stripped
+    expect(JSON.stringify(blocks)).not.toContain("Hidden multi-line block");
+
+    // 6. Lightweight code syntax highlighter
+    const codeToks = highlightCodeLine('const x = compute(42, "hi") // note', "ts");
+    expect(codeToks.some((t) => t.kind === "kw" && t.text === "const")).toBe(true);
+    expect(codeToks.some((t) => t.kind === "fn" && t.text === "compute")).toBe(true);
+    expect(codeToks.some((t) => t.kind === "num" && t.text === "42")).toBe(true);
+    expect(codeToks.some((t) => t.kind === "str" && t.text === '"hi"')).toBe(true);
+    expect(codeToks.some((t) => t.kind === "comment")).toBe(true);
+  });
+});
+
+describe("Page Export, Page History Diff & Global Full-Text Search", () => {
+  test("buildNodeMarkdownExport and buildNodeHtmlExport strip embed markers and render rich HTML", async () => {
+    const { buildNodeHtmlExport, buildNodeMarkdownExport } = await import("../src/pageExport");
+    const node = makeNode({
+      id: 42,
+      kind: "doc",
+      title: "Erganhelm",
+      props: { type: "world", status: "draft" },
+      body_md: "# History\n\n> [!note] Lore\n> $E = mc^2$\n\n:::trackr-embed 9:::\n\nClosing notes.",
+    });
+
+    const md = buildNodeMarkdownExport(node);
+    expect(md).toContain('type: "world"');
+    expect(md).toContain("Closing notes.");
+    expect(md).not.toContain(":::trackr-embed");
+
+    const html = buildNodeHtmlExport(node);
+    expect(html).toContain("<title>Erganhelm</title>");
+    expect(html).toContain("callout-note");
+    expect(html).toContain("<sup>2</sup>");
+    expect(html).toContain("Closing notes.");
+    expect(html).not.toContain(":::trackr-embed");
+  });
+
+  test("computeLineDiff and diffStats compute exact line additions and deletions", async () => {
+    const { computeLineDiff, diffStats } = await import("../src/pageHistory");
+    const diff = computeLineDiff("alpha\nbeta\ngamma", "alpha\nbeta updated\ngamma\ndelta");
+    const stats = diffStats(diff);
+    expect(stats).toEqual({ added: 2, removed: 1 });
+    expect(diff.some((l) => l.kind === "del" && l.text === "beta")).toBe(true);
+    expect(diff.some((l) => l.kind === "add" && l.text === "delta")).toBe(true);
+  });
+
+  test("searchWorkspaceMatches finds title, property, and body hits with breadcrumbs and heading context", async () => {
+    const { searchWorkspaceMatches } = await import("../src/searchEngine");
+    const world = makeNode({ id: 1, parent_id: null, kind: "container", title: "Worlds" });
+    const ergan = makeNode({ id: 2, parent_id: 1, kind: "container", title: "Erganhelm" });
+    const doc = makeNode({
+      id: 3,
+      parent_id: 2,
+      kind: "doc",
+      title: "Arboros",
+      models: ["Deity"],
+      props: { domain: "Primordial Tree" },
+      body_md: "# Origins\nThe primordial realm tree stands at the center.",
+    });
+
+    const hits = searchWorkspaceMatches([world, ergan, doc], "primordial");
+    expect(hits.length).toBe(1);
+    expect(hits[0].breadcrumb).toBe("Worlds / Erganhelm");
+    expect(hits[0].totalMatches).toBe(2);
+    expect(hits[0].matches.some((m) => m.kind === "prop" && m.propKey === "domain")).toBe(true);
+    expect(
+      hits[0].matches.some((m) => m.kind === "body" && m.headingContext === "Origins"),
+    ).toBe(true);
+
+    // Case-sensitive mode distinguishes case cleanly
+    expect(
+      searchWorkspaceMatches([world, ergan, doc], "Primordial", { caseSensitive: true })[0]
+        ?.totalMatches,
+    ).toBe(1);
+  });
+});
+
+describe("Knowledge Graph, Vault Health & Unlinked Mentions (vaultGraph)", () => {
+  test("buildWorkspaceGraph, extractLocalSubgraph, analyzeVaultHealth, and findUnlinkedMentions work cleanly", async () => {
+    const {
+      analyzeVaultHealth,
+      buildWorkspaceGraph,
+      extractLocalSubgraph,
+      findUnlinkedMentions,
+      linkUnlinkedMentionInBody,
+    } = await import("../src/vaultGraph");
+
+    const n1 = makeNode({
+      id: 10,
+      kind: "item",
+      title: "Beios",
+      props: { type: "deity", status: "draft" },
+      body_md: "Partner of [[Ikreos]]. Mentions [[Missing Realm]].",
+    });
+    const n2 = makeNode({
+      id: 11,
+      kind: "item",
+      title: "Ikreos",
+      props: { type: "deity", status: "canon", pair: "[[Beios]]" },
+      body_md: "Creator of Aarakocra and ally of [[Missing Realm]].",
+    });
+    const n3 = makeNode({
+      id: 12,
+      kind: "item",
+      title: "Aarakocra",
+      props: { type: "people", status: "stub", creators: "[[Beios]], [[Ikreos]]" },
+      body_md: "Born in Year 18.",
+    });
+    const n4 = makeNode({
+      id: 13,
+      kind: "item",
+      title: "Lonely Island",
+      props: { type: "place", status: "stub" },
+      body_md: "No links here.",
+    });
+
+    const graph = buildWorkspaceGraph([n1, n2, n3, n4]);
+    expect(graph.vertices.length).toBe(4);
+    expect(graph.edges.length).toBe(3); // Beios-Ikreos, Aarakocra-Beios, Aarakocra-Ikreos
+    expect(graph.byId.get(10)?.degree).toBe(2);
+    expect(graph.byId.get(13)?.degree).toBe(0);
+
+    const local = extractLocalSubgraph(graph, 12, 1);
+    expect(local.vertices.map((v) => v.id).sort()).toEqual([10, 11, 12]);
+
+    const health = analyzeVaultHealth([n1, n2, n3, n4]);
+    expect(health.unresolvedLinks.length).toBe(1);
+    expect(health.unresolvedLinks[0].target).toBe("Missing Realm");
+    expect(health.unresolvedLinks[0].count).toBe(2);
+    expect(health.orphans.map((o) => o.title)).toEqual(["Lonely Island"]);
+    expect(health.statusCounts).toEqual({ canon: 1, draft: 1, stub: 2, other: 0 });
+
+    const mentions = findUnlinkedMentions(n3, [n1, n2, n3, n4]);
+    expect(mentions.length).toBe(1);
+    expect(mentions[0].node.id).toBe(11);
+    expect(mentions[0].matchText).toBe("Aarakocra");
+
+    const linked = linkUnlinkedMentionInBody(n2.body_md, mentions[0], n3.title);
+    expect(linked).toBe("Creator of [[Aarakocra]] and ally of [[Missing Realm]].");
+  });
+
+  test("reconcileNodesById, reconcileBlocksById, and O(1) WeakMap title/backlink caches preserve references", async () => {
+    const { reconcileBlocksById, reconcileNodesById } = await import("../src/reactive");
+    const { computeBacklinks, getNodeTitleSet } = await import("../src/api");
+
+    const a = makeNode({ id: 1, title: "Alpha", body_md: "Links to [[Beta]]." });
+    const b = makeNode({ id: 2, title: "Beta", body_md: "Plain text." });
+    const prev = [a, b];
+    const clonedSame = [
+      { ...a, models: [...a.models], props: { ...a.props } },
+      { ...b, models: [...b.models], props: { ...b.props } },
+    ];
+    // Identical data returns the exact same array reference (0 downstream redraws!)
+    expect(reconcileNodesById(prev, clonedSame)).toBe(prev);
+
+    // Changing only node 2 preserves node 1's exact object identity
+    const clonedChanged = [
+      { ...a, models: [...a.models], props: { ...a.props } },
+      { ...b, title: "Beta Updated", models: [...b.models], props: { ...b.props } },
+    ];
+    const next = reconcileNodesById(prev, clonedChanged);
+    expect(next).not.toBe(prev);
+    expect(next[0]).toBe(a);
+    expect(next[1].title).toBe("Beta Updated");
+
+    // Block reconciliation returns exact same array when unchanged
+    const blk1 = { id: 10, workspace_id: 1, container_id: 1, kind: "collection", config_dcf: "title = A", x: 0, y: 0, w: 12, h: 6 };
+    const prevBlocks = [blk1];
+    expect(reconcileBlocksById(prevBlocks, [{ ...blk1 }])).toBe(prevBlocks);
+
+    // WeakMap titleSet returns the exact same Set instance for the same allNodes array
+    const s1 = getNodeTitleSet(prev);
+    const s2 = getNodeTitleSet(prev);
+    expect(s1).toBe(s2);
+    expect(s1.has("alpha")).toBe(true);
+
+    // Cached computeBacklinks finds body wikilinks accurately
+    const bls = computeBacklinks(b, prev, {});
+    expect(bls.length).toBe(1);
+    expect(bls[0].node.id).toBe(1);
+  });
+
+  test("Obsidian JSON Canvas parsing, serialization, bounds, Bezier geometry, and group containment", () => {
+    const raw = JSON.stringify({
+      nodes: [
+        { id: "g1", type: "group", label: "Northern Line", x: -100, y: -100, width: 500, height: 300 },
+        { id: "n1", type: "text", text: "[[Outpost 9]]\nRelay", x: 0, y: 0, width: 200, height: 100, color: "5" },
+        { id: "n2", type: "text", text: "~~[[Outpost 1]]~~\nDestroyed", x: 0, y: 300, width: 200, height: 100 },
+      ],
+      edges: [
+        { id: "e1", fromNode: "n1", fromSide: "bottom", toNode: "n2", toSide: "top", label: "signal" },
+      ],
+    });
+    const doc = parseCanvasDocument(raw);
+    expect(doc.nodes.length).toBe(3);
+    expect(doc.edges.length).toBe(1);
+    expect(doc.edges[0].label).toBe("signal");
+
+    // Round-trip serialization preserves nodes, edges, sides, and colors
+    const roundTripped = parseCanvasDocument(serializeCanvasDocument(doc));
+    expect(roundTripped.nodes.length).toBe(3);
+    expect(roundTripped.nodes[1].color).toBe("5");
+    expect(roundTripped.edges[0].fromSide).toBe("bottom");
+
+    // Bounds & group containment
+    const bounds = computeCanvasBounds(doc.nodes)!;
+    expect(bounds.minX).toBe(-100);
+    expect(bounds.maxY).toBe(400);
+    expect(cardsInsideGroup(doc.nodes[0], doc.nodes)).toEqual(["n1"]);
+
+    // Edge anchor + Bezier curve
+    const sides = bestSidesForEdge(doc.nodes[1], doc.nodes[2]);
+    expect(sides).toEqual({ fromSide: "bottom", toSide: "top" });
+    const p1 = anchorPointForSide(doc.nodes[1], "bottom");
+    const p2 = anchorPointForSide(doc.nodes[2], "top");
+    expect(p1).toEqual({ x: 100, y: 100 });
+    expect(p2).toEqual({ x: 100, y: 300 });
+    const curve = computeEdgeCurve(p1, "bottom", p2, "top");
+    expect(curve.path.startsWith("M 100.0 100.0 C")).toBe(true);
+    expect(curve.mx).toBe(100);
+    expect(curve.my).toBe(200);
+
+    // Canvas node detection
+    expect(isCanvasPageNode(makeNode({ id: 9, title: "Map", props: { source_format: "obsidian_canvas" } }))).toBe(true);
+    expect(isCanvasPageNode(makeNode({ id: 10, title: "Note", props: {} }))).toBe(false);
+  });
+});
+
+describe("Lexically Scoped Models (resolveModelsForScope)", () => {
+  test("innermost ancestor shadows outer/global same-named model and sibling hubs stay isolated", () => {
+    const hubA = makeNode({ id: 100, title: "D&D Campaign", kind: "container", parent_id: null });
+    const hubAChild = makeNode({ id: 101, title: "Session 1", kind: "doc", parent_id: 100 });
+    const hubB = makeNode({ id: 200, title: "Cyberpunk Campaign", kind: "container", parent_id: null });
+    const hubBChild = makeNode({ id: 201, title: "Gigs", kind: "doc", parent_id: 200 });
+    const globalNote = makeNode({ id: 300, title: "Loose Note", kind: "doc", parent_id: null });
+
+    const byId = new Map<number, TrackrNode>(
+      [hubA, hubAChild, hubB, hubBChild, globalNote].map((n) => [n.id, n]),
+    );
+
+    const models: Model[] = [
+      { id: 1, workspace_id: 1, scope_node_id: null, name: "character", schema_dcf: "role?: string" },
+      { id: 2, workspace_id: 1, scope_node_id: null, name: "note_meta", schema_dcf: "tag?: string" },
+      { id: 3, workspace_id: 1, scope_node_id: 100, name: "character", schema_dcf: "hp: i64\nclass: string" },
+      { id: 4, workspace_id: 1, scope_node_id: 100, name: "spell", schema_dcf: "level: i64" },
+      { id: 5, workspace_id: 1, scope_node_id: 200, name: "character", schema_dcf: "cyberware: string" },
+    ];
+
+    // Inside hubA's child doc: sees hubA's "character" (id 3), hubA's "spell" (id 4), and global "note_meta" (id 2), NOT hubB's "character"
+    const resA = resolveModelsForScope(models, hubAChild.id, byId);
+    expect(resA.map((m) => `${m.name}:${m.id}`)).toEqual(["character:3", "note_meta:2", "spell:4"]);
+
+    // Inside hubB's child doc: sees hubB's "character" (id 5) and global "note_meta" (id 2), NOT hubA's "spell"
+    const resB = resolveModelsForScope(models, hubBChild.id, byId);
+    expect(resB.map((m) => `${m.name}:${m.id}`)).toEqual(["character:5", "note_meta:2"]);
+
+    // Root note with no scoped ancestor: sees only global models (id 1 & id 2)
+    const resGlobal = resolveModelsForScope(models, globalNote.id, byId);
+    expect(resGlobal.map((m) => `${m.name}:${m.id}`)).toEqual(["character:1", "note_meta:2"]);
+  });
+});
+
+describe("Obsidian-style Interactive Markdown Tables (markdownHelpers)", () => {
+  test("parses escaped pipes, mutates rows/cols/alignments, and serializes clean GFM", async () => {
+    const {
+      mutateMarkdownTable,
+      serializeMarkdownTable,
+      splitMarkdownTableRow,
+    } = await import("../src/markdownHelpers");
+
+    expect(splitMarkdownTableRow("| A \\| B | C |")).toEqual(["A | B", "C"]);
+
+    let t = {
+      headers: ["Name", "HP"],
+      alignments: ["left", "right"] as Array<"left" | "center" | "right">,
+      rows: [
+        ["Alice", "42"],
+        ["Bob", "35"],
+      ],
+    };
+
+    t = mutateMarkdownTable(t, { kind: "insertCol", at: 2 });
+    t = mutateMarkdownTable(t, { kind: "setCell", row: -1, col: 2, value: "Notes" });
+    t = mutateMarkdownTable(t, { kind: "setAlign", col: 2, align: "center" });
+    t = mutateMarkdownTable(t, { kind: "setCell", row: 0, col: 2, value: "Line 1\nA | B" });
+    t = mutateMarkdownTable(t, { kind: "duplicateRow", row: 1 });
+    t = mutateMarkdownTable(t, { kind: "moveRow", row: 0, delta: 1 });
+    t = mutateMarkdownTable(t, { kind: "moveCol", col: 1, delta: 1 });
+
+    const md = serializeMarkdownTable(t.headers, t.alignments, t.rows);
+    expect(md).toBe(
+      [
+        "| Name | Notes | HP |",
+        "| :--- | :---: | ---: |",
+        "| Bob |  | 35 |",
+        "| Alice | Line 1<br>A \\| B | 42 |",
+        "| Bob |  | 35 |",
+      ].join("\n"),
+    );
+
+    // Deleting row & col works and protects against dropping the last remaining row/col
+    t = mutateMarkdownTable(t, { kind: "deleteRow", row: 2 });
+    expect(t.rows.length).toBe(2);
+    t = mutateMarkdownTable(t, { kind: "deleteCol", col: 1 });
+    expect(t.headers).toEqual(["Name", "HP"]);
+
+    // Preserving inline embeds when editing prose in Layout / Container view
+    const { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } = await import("../src/docEmbeds");
+    const rawWithEmbeds = "# Erganhelm\n\nIntro\n\n:::trackr-embed 114:::\n:::trackr-embed 122:::\n";
+    expect(stripAllEmbedMarkers(rawWithEmbeds)).toBe("# Erganhelm\n\nIntro");
+    const merged = mergeProseWithPreservedEmbeds("# Erganhelm\n\nUpdated intro", rawWithEmbeds);
+    expect(merged).toBe("# Erganhelm\n\nUpdated intro\n\n:::trackr-embed 114:::\n:::trackr-embed 122:::\n");
+  });
+});
+
+describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
+  test("reconcileSavedTabs preserves valid tabs/split and drops deleted pages safely", async () => {
+    const { reconcileSavedTabs } = await import("../src/workspacePrefs");
+    const saved = {
+      url: "http://127.0.0.1:7331",
+      workspaceId: 1,
+      activeTabId: "t2",
+      splitTabId: "t3",
+      splitRatio: 42,
+      tabs: [
+        { id: "t1", containerId: 10, containerTab: "layout" as const, expandedBlockId: null, openNodeId: 999, browseBaseModel: "" },
+        { id: "t2", containerId: 10, containerTab: "layout" as const, expandedBlockId: null, openNodeId: 20, browseBaseModel: "" },
+        { id: "t3", containerId: 10, containerTab: "health" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        { id: "t4", containerId: 888, containerTab: "empty" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+      ],
+    };
+    const res = reconcileSavedTabs(saved, new Set([10, 20]), new Set([50]), 10)!;
+    // Deleted page tab t1 (openNodeId 999) is dropped; valid tabs t2, t3 (health split), t4 (empty) survive
+    expect(res.tabs.map((t) => t.id)).toEqual(["t2", "t3", "t4"]);
+    expect(res.activeTabId).toBe("t2");
+    expect(res.splitTabId).toBe("t3");
+    expect(res.splitRatio).toBe(42);
+    // Deleted containerId 888 on empty tab falls back cleanly to 10
+    expect(res.tabs[2].containerId).toBe(10);
+  });
+
+  test("createTabManager isolates split tab from primaryTabs and opens blank tab on last close", async () => {
+    const { createTabManager } = await import("../src/app/useTabManager");
+    createRoot((dispose) => {
+      const tm = createTabManager({
+        getFallbackContainerId: () => 10,
+        getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
+      });
+      tm.setActiveContainerId(10);
+      flush();
+      expect(tm.primaryTabs().length).toBe(1);
+      const firstId = tm.activeTabId();
+
+      // Opening split pane keeps primaryTabs at 1 (split tab hidden from top tab bar)
+      tm.toggleSplitView();
+      flush();
+      expect(tm.splitTabId()).not.toBeNull();
+      expect(tm.primaryTabs().length).toBe(1);
+      expect(tm.tabs().length).toBe(2);
+      expect(tm.activePane()).toBe("split");
+
+      // Closing the only primary tab replaces it with a blank tab while preserving split
+      tm.closeTab(firstId);
+      flush();
+      expect(tm.primaryTabs().length).toBe(1);
+      expect(tm.activeTab()?.containerTab).toBe("empty");
+      expect(tm.splitTabId()).not.toBeNull();
+
+      // Closing the split pane removes its hidden tab cleanly
+      tm.closeSplitPane();
+      flush();
+      expect(tm.splitTabId()).toBeNull();
+      expect(tm.tabs().length).toBe(1);
+      expect(tm.primaryTabs().length).toBe(1);
+
+      // Opening a second primary tab and cycling via stepOpenTab
+      tm.openBlankTab();
+      flush();
+      expect(tm.primaryTabs().length).toBe(2);
+      const secondId = tm.activeTabId();
+      tm.stepOpenTab(-1);
+      flush();
+      expect(tm.activeTabId()).not.toBe(secondId);
+      dispose();
+    });
+  });
+
+  test("buildMarkdownVaultZip packages hierarchy into a valid PKZIP archive without embed markers", async () => {
+    const { buildMarkdownVaultZip } = await import("../src/vaultTransfer");
+    const hub = makeNode({ id: 1, title: "Erganhelm", kind: "container", parent_id: null, body_md: "World intro" });
+    const doc = makeNode({
+      id: 2,
+      title: "Godshards",
+      kind: "doc",
+      parent_id: 1,
+      body_md: "# Godshards\n\nBody text.\n\n:::trackr-embed 42:::\n",
+      props: { status: "canon" },
+    });
+    const trashed = makeNode({ id: 3, title: "Deleted", kind: "doc", parent_id: 1, props: { _trashed: true } });
+    const res = buildMarkdownVaultZip([hub, doc, trashed], "My Vault");
+    expect(res.fileCount).toBe(2);
+    expect(res.filename.endsWith(".zip")).toBe(true);
+    // PKZIP local file header magic bytes "PK\x03\x04"
+    expect(res.bytes[0]).toBe(0x50);
+    expect(res.bytes[1]).toBe(0x4b);
+    expect(res.bytes[2]).toBe(0x03);
+    expect(res.bytes[3]).toBe(0x04);
+    const decoded = new TextDecoder().decode(res.bytes);
+    expect(decoded).toContain("My Vault/Erganhelm/Godshards.md");
+    expect(decoded).toContain('status: "canon"');
+    expect(decoded).not.toContain(":::trackr-embed");
+    expect(decoded).not.toContain("Deleted.md");
+  });
+
+  test("fuzzyMatch scores exact > prefix > fuzzy subsequence and returns highlight indices", async () => {
+    const { fuzzyMatch } = await import("../src/paletteHelpers");
+    const exact = fuzzyMatch("godshards", "Godshards");
+    const prefix = fuzzyMatch("god", "Godshards");
+    const fuzzy = fuzzyMatch("gdsh", "Godshards");
+    const miss = fuzzyMatch("xyz", "Godshards");
+    expect(exact).not.toBeNull();
+    expect(prefix).not.toBeNull();
+    expect(fuzzy).not.toBeNull();
+    expect(miss).toBeNull();
+    expect(exact!.score).toBeGreaterThan(prefix!.score);
+    expect(prefix!.score).toBeGreaterThan(fuzzy!.score);
+    expect(fuzzy!.indices).toEqual([0, 2, 3, 4]);
+  });
+
+  test("orderCommandsWithMru pins last-used command at index 0 with Recent group & Last used badge", async () => {
+    const { orderCommandsWithMru } = await import("../src/paletteHelpers");
+    const cmds = [
+      { id: "cmd:a", group: "Create" },
+      { id: "cmd:b", group: "Actions" },
+      { id: "cmd:c", group: "Appearance" },
+    ];
+    const ordered = orderCommandsWithMru(cmds, ["cmd:c", "cmd:b"], false);
+    expect(ordered[0].id).toBe("cmd:c");
+    expect(ordered[0].group).toBe("Recent");
+    expect(ordered[0].badge).toBe("Last used");
+    expect(ordered[1].id).toBe("cmd:b");
+    expect(ordered[1].group).toBe("Recent");
+    expect(ordered[2].id).toBe("cmd:a");
+    expect(ordered[2].group).toBe("Create");
+  });
+
+  test("parseQuickCaptureInput routes @Page, @workspace root, #tags, and priority cleanly", async () => {
+    const { parseQuickCaptureInput } = await import("../src/paletteHelpers");
+    const page = makeNode({ id: 10, title: "Erganhelm", kind: "doc", parent_id: null });
+    const routed = parseQuickCaptureInput("New Lore @Erganhelm !high #canon tomorrow", [page], [], null, null);
+    expect(routed.title).toBe("New Lore");
+    expect(routed.targetContainerId).toBe(10);
+    expect(routed.priority).toBe("high");
+    expect(routed.tags).toEqual(["canon"]);
+    expect(routed.due).toBeTruthy();
+
+    const rootRouted = parseQuickCaptureInput("Top Note @workspace", [page], [], 10, null);
+    expect(rootRouted.title).toBe("Top Note");
+    expect(rootRouted.targetContainerId).toBeNull();
+  });
+
+  test("formatSmartUrlPaste & computeSelectionWrap improve markdown editing ergonomics", async () => {
+    const { formatSmartUrlPaste, computeSelectionWrap } = await import("../src/markdownHelpers");
+    expect(formatSmartUrlPaste("Godshards", "https://example.com/lore")).toBe(
+      "[Godshards](https://example.com/lore)",
+    );
+    expect(formatSmartUrlPaste("Godshards", "not a url")).toBeNull();
+    expect(formatSmartUrlPaste("https://a.com", "https://b.com")).toBeNull();
+    expect(formatSmartUrlPaste("line 1\nline 2", "https://example.com")).toBeNull();
+
+    const w1 = computeSelectionWrap("Godshards", 0, 9, "[");
+    expect(w1).toEqual({ insert: "[Godshards]", nextFrom: 1, nextTo: 10 });
+    const w2 = computeSelectionWrap("bold", 5, 9, "*");
+    expect(w2).toEqual({ insert: "*bold*", nextFrom: 6, nextTo: 10 });
+    expect(computeSelectionWrap("word", 0, 4, "a")).toBeNull();
+  });
+
+  test("parseNodeIdFromHash & tab manager reopen/reorder/direct-jump/close-others work cleanly", async () => {
+    const { parseNodeIdFromHash, buildNodeHash } = await import("../src/paletteHelpers");
+    expect(parseNodeIdFromHash(buildNodeHash(42))).toBe(42);
+    expect(parseNodeIdFromHash("#/node/7")).toBe(7);
+    expect(parseNodeIdFromHash("#other")).toBeNull();
+
+    const { createTabManager } = await import("../src/app/useTabManager");
+    createRoot((dispose) => {
+      const tm = createTabManager({
+        getFallbackContainerId: () => 1,
+        getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
+      });
+      tm.setActiveContainerId(10);
+      flush();
+      tm.openInNewTab({ containerId: 20, openNodeId: 21 });
+      flush();
+      tm.openInNewTab({ containerId: 30, openNodeId: 31 });
+      flush();
+      expect(tm.primaryTabs().length).toBe(3);
+
+      // Direct index jump (Alt+1 -> tab 0)
+      tm.activatePrimaryTabByIndex(0);
+      flush();
+      expect(tm.activeTab()?.containerId).toBe(10);
+
+      // Reorder: move tab 2 before tab 0
+      const id0 = tm.primaryTabs()[0].id;
+      const id2 = tm.primaryTabs()[2].id;
+      tm.reorderPrimaryTab(id2, id0);
+      flush();
+      expect(tm.primaryTabs()[0].containerId).toBe(30);
+
+      // Close active tab (10) -> reopenClosedTab brings it back!
+      const id10 = tm.primaryTabs().find((t) => t.containerId === 10)!.id;
+      tm.closeTab(id10);
+      flush();
+      expect(tm.primaryTabs().length).toBe(2);
+      expect(tm.canReopenClosedTab()).toBe(true);
+
+      tm.reopenClosedTab();
+      flush();
+      expect(tm.primaryTabs().length).toBe(3);
+      expect(tm.activeTab()?.containerId).toBe(10);
+
+      // Duplicate & Close Other Tabs
+      const keepId = tm.activeTabId();
+      tm.duplicateTab(keepId);
+      flush();
+      expect(tm.primaryTabs().length).toBe(4);
+      tm.closeOtherTabs(keepId);
+      flush();
+      expect(tm.primaryTabs().length).toBe(1);
+      expect(tm.activeTabId()).toBe(keepId);
+      dispose();
+    });
+  });
+
+  test("rewriteWikilinksInMarkdown updates links, headings, aliases & transclusions while skipping fenced code", async () => {
+    const { rewriteWikilinksInMarkdown, findAllMatchesInText } = await import(
+      "../src/markdownHelpers"
+    );
+    const sample = [
+      "See [[Godshards]], [[godshards#Origins]], [[Godshards|the shards]], and ![[Godshards#Myth|Myth]].",
+      "Keep [[Other Page]] intact.",
+      "```md",
+      "[[Godshards]] inside code should not change",
+      "```",
+    ].join("\n");
+    const res = rewriteWikilinksInMarkdown(sample, "Godshards", "Aether Shards");
+    expect(res.count).toBe(4);
+    expect(res.next).toContain("[[Aether Shards]]");
+    expect(res.next).toContain("[[Aether Shards#Origins]]");
+    expect(res.next).toContain("[[Aether Shards|the shards]]");
+    expect(res.next).toContain("![[Aether Shards#Myth|Myth]]");
+    expect(res.next).toContain("[[Other Page]]");
+    expect(res.next).toContain("[[Godshards]] inside code should not change");
+
+    const hits = findAllMatchesInText("Alpha [beta] alpha [BETA]", "[beta]", false);
+    expect(hits).toEqual([
+      { from: 6, to: 12 },
+      { from: 19, to: 25 },
+    ]);
+    expect(findAllMatchesInText("Alpha [beta] alpha [BETA]", "[beta]", true).length).toBe(1);
+  });
+});

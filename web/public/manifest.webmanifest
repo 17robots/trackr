@@ -1,0 +1,17 @@
+{
+  "name": "Trackr",
+  "short_name": "Trackr",
+  "description": "Local-first Markdown, Collections, and Knowledge Graph workspace",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#191919",
+  "theme_color": "#191919",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

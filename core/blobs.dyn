@@ -1,0 +1,240 @@
+// Content-addressed local blob & file attachment storage.
+// Stores raw binary payloads in `<db_path>.blobs/<sha256>` (deduplicated)
+// with SQLite metadata in `attachments` so multi-MB images and files stay fast,
+// offline, portable, and never bloat SQLite WAL checkpoints.
+
+use "core/bytes"
+use "core/crypto/sha256"
+use "core/io"
+use "heap/encoding/hex"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use orm "../deps/dyn_orm/orm"
+
+pub struct Attachment {
+  id: i64,
+  workspace_id: i64,
+  node_id: orm.Null<i64>,
+  hash: str,
+  filename: str,
+  mime_type: str,
+  size_bytes: i64,
+  created_at: str,
+}
+
+struct CountRow {
+  cnt: i64,
+}
+
+pub fn is_valid_blob_hash(h: str) bool {
+  if h.len != 64 { return false }
+  for i in 0..h.len {
+    c := h[i]
+    ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+    if !ok { return false }
+  }
+  return true
+}
+
+pub fn sanitize_blob_filename(arena: *mem.Arena, raw: str) str {
+  trimmed := bytes.trim(raw)
+  if trimmed.len == 0 { return "file" }
+  // Strip any directory components and unsafe header characters
+  b := strings.make_builder(arena, trimmed.len)
+  for i in 0..trimmed.len {
+    c := trimmed[i]
+    if c == '/' || c == '\\' || c == '"' || c == '\r' || c == '\n' || c == 0 {
+      strings.push_byte(&b, '_')
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  out := strings.bytes(&b)
+  if out.len == 0 { return "file" }
+  if out.len > 180 { return out[..180] }
+  return out
+}
+
+fn ends_with_ci(s: str, suffix: str) bool {
+  if s.len < suffix.len { return false }
+  tail := s[s.len - suffix.len..]
+  for i in 0..suffix.len {
+    a := tail[i]
+    b := suffix[i]
+    if a >= 'A' && a <= 'Z' { a = a + 32 }
+    if b >= 'A' && b <= 'Z' { b = b + 32 }
+    if a != b { return false }
+  }
+  return true
+}
+
+pub fn infer_mime_type(filename: str, header_ct: str) str {
+  // Strip optional `; charset=...` parameters from Content-Type header
+  clean_ct := bytes.trim(header_ct)
+  semi: usize = 0
+  for semi < clean_ct.len {
+    if clean_ct[semi] == ';' { break }
+    semi += 1
+  }
+  clean_ct = bytes.trim(clean_ct[..semi])
+  if clean_ct.len > 0 && !bytes.equal(clean_ct, "application/octet-stream") {
+    return clean_ct
+  }
+  if ends_with_ci(filename, ".png") { return "image/png" }
+  if ends_with_ci(filename, ".jpg") || ends_with_ci(filename, ".jpeg") { return "image/jpeg" }
+  if ends_with_ci(filename, ".gif") { return "image/gif" }
+  if ends_with_ci(filename, ".webp") { return "image/webp" }
+  if ends_with_ci(filename, ".avif") { return "image/avif" }
+  if ends_with_ci(filename, ".svg") { return "image/svg+xml" }
+  if ends_with_ci(filename, ".pdf") { return "application/pdf" }
+  if ends_with_ci(filename, ".md") || ends_with_ci(filename, ".markdown") { return "text/markdown" }
+  if ends_with_ci(filename, ".txt") || ends_with_ci(filename, ".dcf") { return "text/plain" }
+  if ends_with_ci(filename, ".json") { return "application/json" }
+  if ends_with_ci(filename, ".csv") { return "text/csv" }
+  if ends_with_ci(filename, ".zip") { return "application/zip" }
+  if ends_with_ci(filename, ".mp4") { return "video/mp4" }
+  if ends_with_ci(filename, ".webm") { return "video/webm" }
+  if ends_with_ci(filename, ".mp3") { return "audio/mpeg" }
+  if ends_with_ci(filename, ".wav") { return "audio/wav" }
+  return "application/octet-stream"
+}
+
+pub fn blob_file_path(arena: *mem.Arena, eng: *const Engine, hash: str) str!io.IoErr {
+  if !is_valid_blob_hash(hash) { fail .InvalidInput }
+  return strings.format(arena, "{}/{}", blobs_dir(eng), hash)
+}
+
+pub fn save_blob(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  node_id: orm.Null<i64>,
+  filename: str,
+  header_ct: str,
+  data: []const u8,
+) Attachment!io.IoErr {
+  clear_last_error(eng)
+  if data.len == 0 {
+    set_last_error(eng, "empty file upload")
+    fail .InvalidInput
+  }
+  now := now_iso(arena)
+  safe_name := sanitize_blob_filename(arena, filename)
+  mime := infer_mime_type(safe_name, header_ct)
+
+  digest: [32]u8
+  hash_hex := hex.encode(arena, sha256.sum(digest[..], data))
+
+  dir := blobs_dir(eng)
+  try fs.make_directory_all(dir)
+  fpath := strings.format(arena, "{}/{}", dir, hash_hex)
+  if !fs.exists(fpath) {
+    try fs.write_all(fpath, data)
+  }
+
+  size_i64 := #cast(i64, data.len)
+  if node_id.valid {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO attachments (workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {})",
+      workspace_id,
+      node_id.value,
+      hash_hex,
+      safe_name,
+      mime,
+      size_i64,
+      now,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO attachments (workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, NULL, {}, {}, {}, {}, {})",
+      workspace_id,
+      hash_hex,
+      safe_name,
+      mime,
+      size_i64,
+      now,
+    )
+  }
+  id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+  att := try orm.one_sql<Attachment>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE id = {}",
+    id_row.id,
+  )
+  emit_event(arena, eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
+  return att
+}
+
+pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str) Attachment!io.IoErr {
+  if !is_valid_blob_hash(hash) { fail .InvalidInput }
+  return try orm.one_sql<Attachment>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} ORDER BY id DESC LIMIT 1",
+    hash,
+  )
+}
+
+pub fn list_attachments(
+  arena: *mem.Arena,
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: orm.Null<i64>,
+) []Attachment!io.IoErr {
+  if node_id.valid {
+    return try orm.query_sql<Attachment>(
+      arena,
+      &eng.db,
+      "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND node_id = {} ORDER BY id DESC",
+      workspace_id,
+      node_id.value,
+    )
+  }
+  return try orm.query_sql<Attachment>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} ORDER BY id DESC LIMIT 500",
+    workspace_id,
+  )
+}
+
+pub fn delete_attachment(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64) !io.IoErr {
+  clear_last_error(eng)
+  att := orm.one_sql<Attachment>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  ) catch {
+    set_last_error(eng, "attachment not found")
+    fail .NotFound
+  }
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "DELETE FROM attachments WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  )
+  // Garbage-collect underlying blob file if no other attachment references this hash
+  rem := orm.one_sql<CountRow>(
+    arena,
+    &eng.db,
+    "SELECT COUNT(*) AS cnt FROM attachments WHERE hash = {}",
+    att.hash,
+  ) catch { break CountRow{ cnt: 1 } }
+  if rem.cnt == 0 {
+    fpath := blob_file_path(arena, eng, att.hash) catch ""
+    if fpath.len > 0 && fs.exists(fpath) {
+      _ = fs.remove(fpath) catch {}
+    }
+  }
+  emit_event(arena, eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
+}

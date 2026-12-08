@@ -1,0 +1,173 @@
+import { createSignal, For, Show } from "solid-js";
+import type { TrackrNode } from "../api";
+
+export interface RowContextMenuProps {
+  node: TrackrNode;
+  left: number;
+  top: number;
+  poolNodes: TrackrNode[];
+  copiedItemCount?: number;
+  onClose: () => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
+  onPaste?: () => void;
+  onDuplicateNode?: (node: TrackrNode) => void;
+  onMoveNode?: (node: TrackrNode, targetContainerId: number) => void;
+  onDeleteNode?: (node: TrackrNode) => void;
+}
+
+export function RowContextMenu(props: RowContextMenuProps) {
+  const [moveOpen, setMoveOpen] = createSignal(false);
+
+  const spaces = () =>
+    props.poolNodes.filter((x) => x.kind === "container" && x.id !== props.node.parent_id);
+
+  return (
+    <div
+      class="base-popover row-context-popover"
+      style={{
+        position: "fixed",
+        left: `${props.left}px`,
+        top: `${props.top}px`,
+        "min-width": "205px",
+        "z-index": "97",
+      }}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        class="popover-item"
+        onClick={() => {
+          const n = props.node;
+          props.onClose();
+          props.onOpenNode(n);
+        }}
+      >
+        <span>↗</span>
+        <span>Open</span>
+      </button>
+      <Show when={props.onOpenNodeNewTab}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const n = props.node;
+            props.onClose();
+            props.onOpenNodeNewTab?.(n);
+          }}
+        >
+          <span>⧉</span>
+          <span>Open in new tab</span>
+        </button>
+      </Show>
+      <Show when={props.onCopyNodes}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const n = props.node;
+            props.onClose();
+            props.onCopyNodes?.([n], "copy");
+          }}
+        >
+          <span>◫</span>
+          <span style="flex: 1">Copy</span>
+          <span class="muted" style="font-size: 11px">⌘C</span>
+        </button>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const n = props.node;
+            props.onClose();
+            props.onCopyNodes?.([n], "cut");
+          }}
+        >
+          <span>⇥</span>
+          <span style="flex: 1">Cut</span>
+          <span class="muted" style="font-size: 11px">⌘X</span>
+        </button>
+      </Show>
+      <Show when={props.onPaste && (props.copiedItemCount ?? 0) > 0}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            props.onClose();
+            props.onPaste?.();
+          }}
+        >
+          <span>↳</span>
+          <span style="flex: 1">
+            Paste{props.copiedItemCount! > 1 ? ` (${props.copiedItemCount})` : ""}
+          </span>
+          <span class="muted" style="font-size: 11px">⌘V</span>
+        </button>
+      </Show>
+      <Show when={props.onDuplicateNode}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const n = props.node;
+            props.onClose();
+            props.onDuplicateNode?.(n);
+          }}
+        >
+          <span>+</span>
+          <span>Duplicate</span>
+        </button>
+      </Show>
+      <Show when={props.onMoveNode && spaces().length > 0}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => setMoveOpen(!moveOpen())}
+        >
+          <span>→</span>
+          <span style="flex: 1">Move to container</span>
+          <span class="muted">{moveOpen() ? "▾" : "▸"}</span>
+        </button>
+        <Show when={moveOpen()}>
+          <div class="row-move-list">
+            <For each={spaces().slice(0, 12)}>
+              {(sp) => (
+                <button
+                  type="button"
+                  class="popover-item"
+                  style="padding-left: 22px"
+                  onClick={() => {
+                    const n = props.node;
+                    props.onClose();
+                    setMoveOpen(false);
+                    props.onMoveNode?.(n, sp.id);
+                  }}
+                >
+                  <span>▣</span>
+                  <span class="popover-item-label">{sp.title}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </Show>
+      <Show when={props.onDeleteNode}>
+        <div class="popover-divider" />
+        <button
+          type="button"
+          class="popover-item danger-text"
+          onClick={() => {
+            const n = props.node;
+            props.onClose();
+            props.onDeleteNode?.(n);
+          }}
+        >
+          <span>×</span>
+          <span>Delete</span>
+        </button>
+      </Show>
+    </div>
+  );
+}

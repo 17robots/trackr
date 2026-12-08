@@ -1,0 +1,199 @@
+// Trackr core domain types: unified Node model, Models, Properties,
+// auto-generated Form Descriptors, snap-to-grid Container Blocks, and Events.
+
+use "core/bytes"
+use orm "../deps/dyn_orm/orm"
+
+pub enum NodeKind {
+  Container,
+  Doc,
+  Item,
+}
+
+pub enum Scope {
+  Local,
+  Global,
+}
+
+pub enum PropType {
+  String,
+  Int,
+  Float,
+  Bool,
+  Duration,
+  Size,
+  List,
+  Dcf,
+}
+
+pub fn node_kind_str(k: NodeKind) str {
+  case k {
+    .Container => { return "container" }
+    .Doc => { return "doc" }
+    .Item => { return "item" }
+  }
+}
+
+pub fn parse_node_kind(s: str) NodeKind {
+  if bytes.equal(s, "container") { return .Container }
+  if bytes.equal(s, "doc") { return .Doc }
+  return .Item
+}
+
+pub fn prop_type_str(t: PropType) str {
+  case t {
+    .String => { return "string" }
+    .Int => { return "int" }
+    .Float => { return "float" }
+    .Bool => { return "bool" }
+    .Duration => { return "duration" }
+    .Size => { return "size" }
+    .List => { return "list" }
+    .Dcf => { return "dcf" }
+  }
+}
+
+pub struct Workspace {
+  id: i64,
+  slug: str,
+  name: str,
+  settings_dcf: str,
+  created_at: str,
+}
+
+pub struct Model {
+  id: i64,
+  workspace_id: i64,
+  scope_node_id: orm.Null<i64>,
+  name: str,
+  schema_dcf: str,
+  version: i64,
+  updated_at: str,
+}
+
+pub struct FormField {
+  name: str,
+  widget: str,
+  relation_model: str,
+  dcf_type: str,
+  format: str,
+  doc: str,
+  required: bool,
+  default_text: str,
+  choices: []str,
+  min_text: str,
+  max_text: str,
+}
+
+pub struct ModelForm {
+  model_name: str,
+  version: i64,
+  fields: []FormField,
+}
+
+pub struct Node {
+  id: i64,
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  kind: str,
+  title: str,
+  body_md: str,
+  view_mode: str,
+  updated_at: str,
+}
+
+pub struct NodeProp {
+  node_id: i64,
+  workspace_id: i64,
+  key: str,
+  val_type: str,
+  val_text: str,
+  val_num: orm.Null<f64>,
+  val_bool: orm.Null<i64>,
+  val_dcf: str,
+}
+
+pub struct ContainerBlock {
+  id: i64,
+  workspace_id: i64,
+  container_id: i64,
+  kind: str,
+  config_dcf: str,
+  x: i64,
+  y: i64,
+  w: i64,
+  h: i64,
+}
+
+pub struct EventRecord {
+  seq: i64,
+  workspace_id: i64,
+  event_type: str,
+  node_id: orm.Null<i64>,
+  actor: str,
+  payload_json: str,
+  created_at: str,
+}
+
+pub struct NodeModelRow {
+  node_id: i64,
+  name: str,
+}
+
+// --- Option structs for core mutations & queries ---
+
+pub struct PropInput {
+  key: str,
+  val_type: PropType,
+  val_text: str,
+  val_num: orm.Null<f64>,
+  val_bool: orm.Null<bool>,
+  val_dcf: str,
+}
+
+pub struct CreateNode {
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  kind: NodeKind,
+  title: str,
+  body_md: str,
+  view_mode: str,
+  models: []const str,
+  props: []const PropInput,
+  actor: str,
+}
+
+pub struct UpdateNode {
+  workspace_id: i64,
+  id: i64,
+  title: orm.Null<str>,
+  body_md: orm.Null<str>,
+  view_mode: orm.Null<str>,
+  set_parent: bool,
+  parent_id: orm.Null<i64>,
+  actor: str,
+}
+
+pub struct UpsertBlock {
+  id: i64,
+  workspace_id: i64,
+  container_id: i64,
+  kind: str,
+  config_dcf: str,
+  x: i64,
+  y: i64,
+  w: i64,
+  h: i64,
+}
+
+pub struct CollectionQuery {
+  workspace_id: i64,
+  scope: Scope,
+  container_id: orm.Null<i64>,
+  kind: orm.Null<NodeKind>,
+  model: orm.Null<str>,
+  prop_key: orm.Null<str>,
+  prop_eq: orm.Null<str>,
+  limit: usize,
+  offset: usize,
+}

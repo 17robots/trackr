@@ -1,0 +1,1253 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
+import type { AutomationDef } from "./automations";
+import { isCanvasPageNode } from "./canvasDiagram";
+import {
+  fuzzyMatch,
+  loadRecentCommandIds,
+  orderCommandsWithMru,
+  recordRecentCommandId,
+} from "./paletteHelpers";
+
+export { fuzzyMatch, loadRecentCommandIds, orderCommandsWithMru, recordRecentCommandId };
+
+export type PaletteMode = "open" | "commands";
+export type QuickOpenFilter = "all" | "pages" | "layouts" | "collections" | "canvas";
+
+export interface PaletteCollectionItem {
+  block: ContainerBlock;
+  containerTitle: string;
+  title: string;
+}
+
+export interface PaletteEntry {
+  id: string;
+  group: string;
+  icon: string;
+  label: string;
+  hint?: string;
+  badge?: string;
+  snippet?: string;
+  shortcut?: string;
+  keywords?: string;
+  bodyText?: string;
+  parentName?: string;
+  modelNames?: string[];
+  isOpenInTab?: boolean;
+  matchIndices?: number[];
+  score?: number;
+  run: () => void;
+  runNewTab?: () => void;
+  runSplit?: () => void;
+}
+
+function isLayoutNode(n: TrackrNode): boolean {
+  const surface = String(n.props?._surface ?? "").trim();
+  if (surface === "doc") return false;
+  if (surface === "grid") return true;
+  return n.kind === "container";
+}
+
+function nodeIcon(n: TrackrNode): string {
+  if (isCanvasPageNode(n)) return "❖";
+  if (isLayoutNode(n)) return "▣";
+  return n.body_md?.trim() ? "¶" : "○";
+}
+
+function buildBodySnippet(body: string, terms: string[]): string | undefined {
+  if (!body || terms.length === 0) return undefined;
+  const clean = body.replace(/\s+/g, " ").trim();
+  const low = clean.toLowerCase();
+  for (const t of terms) {
+    if (t.length < 2) continue;
+    const idx = low.indexOf(t);
+    if (idx >= 0) {
+      const start = Math.max(0, idx - 32);
+      const end = Math.min(clean.length, idx + 76);
+      return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
+    }
+  }
+  return undefined;
+}
+
+function renderHighlightedLabel(label: string, indices?: number[]) {
+  if (!indices || indices.length === 0) return label;
+  const set = new Set(indices);
+  const parts: { text: string; hit: boolean }[] = [];
+  let buf = "";
+  let curHit = set.has(0);
+  for (let i = 0; i < label.length; i++) {
+    const h = set.has(i);
+    if (h !== curHit && buf) {
+      parts.push({ text: buf, hit: curHit });
+      buf = "";
+      curHit = h;
+    }
+    buf += label[i];
+  }
+  if (buf) parts.push({ text: buf, hit: curHit });
+  return (
+    <For each={parts}>
+      {(seg) => (seg.hit ? <mark class="cmd-match">{seg.text}</mark> : seg.text)}
+    </For>
+  );
+}
+
+const QUICK_OPEN_FILTERS: { id: QuickOpenFilter; label: string; icon: string }[] = [
+  { id: "all", label: "All", icon: "◈" },
+  { id: "pages", label: "Pages", icon: "¶" },
+  { id: "layouts", label: "Layouts", icon: "▣" },
+  { id: "collections", label: "Collections", icon: "⊞" },
+  { id: "canvas", label: "Canvas", icon: "❖" },
+];
+
+export function CommandPaletteModal(props: {
+  initialMode: PaletteMode;
+  nodes: TrackrNode[];
+  collections?: PaletteCollectionItem[];
+  recentIds?: number[];
+  pinnedIds?: number[];
+  openNodeIds?: number[];
+  models: Model[];
+  automations: AutomationDef[];
+  templates: ContainerTemplate[];
+  pageTemplates?: PageTemplate[];
+  hasActiveContainer: boolean;
+  editLayout: boolean;
+  sidebarCollapsed: boolean;
+  themes: { id: string; label: string }[];
+  activeTheme: string;
+  activeScale: string;
+  onClose: () => void;
+  onOpenNode: (n: TrackrNode) => void;
+  onOpenNodeNewTab?: (n: TrackrNode) => void;
+  onOpenNodeInSplit?: (n: TrackrNode) => void;
+  onOpenCollection?: (blk: ContainerBlock) => void;
+  onOpenCollectionNewTab?: (blk: ContainerBlock) => void;
+  onOpenCollectionInSplit?: (blk: ContainerBlock) => void;
+  onEditModel: (m: Model) => void;
+  onOpenModelBase: (name: string) => void;
+  onGoToModels: () => void;
+  onRunAutomation: (a: AutomationDef) => void;
+  onOpenIntakeForm: (a: AutomationDef) => void;
+  onInstantNewDoc: (title?: string) => void;
+  onInstantNewCanvas?: (title?: string) => void;
+  onInstantNewContainer: (title: string) => void;
+  onInstantNewItem: (title?: string) => void;
+  onNewContainer: () => void;
+  onNewContainerFromTemplate: (tpl: ContainerTemplate) => void;
+  onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
+  onSaveAsTemplate: () => void;
+  onNewModel: (initialName?: string) => void;
+  onNewAutomation: () => void;
+  onAddBlockKind: (kind: "collection" | "doc" | "container" | "button" | "hoist") => void;
+  onToggleEditLayout: () => void;
+  onToggleSidebar: () => void;
+  onOpenShortcuts: () => void;
+  onOpenSettings?: () => void;
+  onNewBlankTab?: () => void;
+  onCloseActiveTab?: () => void;
+  onReopenClosedTab?: () => void;
+  onCopyActivePageLink?: () => void;
+  onToggleFocusSplitPane?: () => void;
+  onExportBlueprint: () => void;
+  onOpenImport?: (source: "obsidian" | "notion") => void;
+  onSelectTheme: (id: string) => void;
+  onSelectScale: (id: string) => void;
+  onOpenQuickCapture?: () => void;
+  onOpenDailyNote?: () => void;
+  onToggleSplitView?: () => void;
+  activeNodeTitle?: string;
+  onMoveActiveNode?: () => void;
+  vimMode?: boolean;
+  onToggleVimMode?: () => void;
+  isLayoutView?: boolean;
+  onToggleSurfaceView?: () => void;
+  onOpenGlobalSearch?: () => void;
+  onOpenGraph?: () => void;
+  onOpenVaultHealth?: () => void;
+  onNavBack?: () => void;
+  onNavForward?: () => void;
+  initialQuery?: string;
+  onSearchServer?: (query: string) => Promise<TrackrNode[]>;
+}) {
+  const [mode, setMode] = createSignal<PaletteMode>(props.initialMode);
+  const [query, setQuery] = createSignal(props.initialQuery ?? "");
+  const [openFilter, setOpenFilter] = createSignal<QuickOpenFilter>("all");
+  const [activeIdx, setActiveIdx] = createSignal(0);
+  const [serverHits, setServerHits] = createSignal<TrackrNode[]>([]);
+  const [serverQueryKey, setServerQueryKey] = createSignal("");
+  const [recentCmdIds, setRecentCmdIds] = createSignal<string[]>(loadRecentCommandIds());
+
+  let searchTimer: number | undefined;
+  let searchSeq = 0;
+  onCleanup(() => {
+    if (searchTimer !== undefined) window.clearTimeout(searchTimer);
+  });
+
+  createEffect(
+    () => ({ q: query().trim(), m: mode() }),
+    ({ q, m }) => {
+      if (searchTimer !== undefined) {
+        window.clearTimeout(searchTimer);
+        searchTimer = undefined;
+      }
+      if (!props.onSearchServer || m !== "open" || q.length < 2 || /\b(in|model|is):/i.test(q)) {
+        setServerHits([]);
+        setServerQueryKey("");
+        return;
+      }
+      const seq = ++searchSeq;
+      searchTimer = window.setTimeout(() => {
+        void props
+          .onSearchServer?.(q)
+          .then((hits) => {
+            if (seq === searchSeq) {
+              setServerHits(hits);
+              setServerQueryKey(q);
+            }
+          })
+          .catch(() => {
+            if (seq === searchSeq) {
+              setServerHits([]);
+              setServerQueryKey("");
+            }
+          });
+      }, 130);
+    },
+  );
+
+  const nodesById = createMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    for (const n of props.nodes) m.set(n.id, n);
+    return m;
+  });
+
+  const openNodeIdSet = createMemo(() => new Set(props.openNodeIds ?? []));
+
+  const visibleNodes = createMemo(() =>
+    props.nodes.filter(
+      (n) => !n.props?._collection_template && !n.props?._page_template && !n.props?._trashed,
+    ),
+  );
+
+  const filterCounts = createMemo(() => {
+    const nodes = visibleNodes();
+    let pages = 0;
+    let layouts = 0;
+    let canvas = 0;
+    for (const n of nodes) {
+      if (isCanvasPageNode(n)) canvas++;
+      else if (isLayoutNode(n)) layouts++;
+      else pages++;
+    }
+    const collections = (props.collections ?? []).length;
+    return {
+      all: nodes.length + collections,
+      pages,
+      layouts,
+      collections,
+      canvas,
+    };
+  });
+
+  const openEntries = (): PaletteEntry[] => {
+    const rawQ = query().trim();
+    const byId = nodesById();
+    const recentRank = new Map((props.recentIds ?? []).map((id, i) => [id, i]));
+    const pinnedSet = new Set(props.pinnedIds ?? []);
+    const openSet = openNodeIdSet();
+    const nodesList = visibleNodes();
+    const cols = props.collections ?? [];
+    const scope = openFilter();
+
+    const matchesScopeNode = (n: TrackrNode): boolean => {
+      if (scope === "all") return true;
+      if (scope === "collections") return false;
+      if (scope === "canvas") return isCanvasPageNode(n);
+      if (scope === "layouts") return !isCanvasPageNode(n) && isLayoutNode(n);
+      return !isCanvasPageNode(n) && !isLayoutNode(n);
+    };
+
+    const allowCollections = scope === "all" || scope === "collections";
+
+    const buildBreadcrumb = (startId: number | null): string => {
+      if (startId === null) return "";
+      const parts: string[] = [];
+      const seen = new Set<number>();
+      let curId: number | null = startId;
+      while (curId !== null && !seen.has(curId)) {
+        seen.add(curId);
+        const cur = byId.get(curId);
+        if (!cur) break;
+        parts.unshift(cur.title);
+        curId = cur.parent_id;
+      }
+      return parts.join(" / ");
+    };
+
+    const toCollectionEntry = (
+      c: PaletteCollectionItem,
+      extra?: Partial<PaletteEntry>,
+    ): PaletteEntry => {
+      const crumb = buildBreadcrumb(c.block.container_id) || c.containerTitle;
+      return {
+        id: `col:${c.block.id}`,
+        group: "Collections",
+        icon: "⊞",
+        label: c.title,
+        hint: crumb,
+        keywords: `${c.title} ${crumb} collection base table board cards`,
+        parentName: crumb.toLowerCase(),
+        run: () => props.onOpenCollection?.(c.block),
+        runNewTab: props.onOpenCollectionNewTab
+          ? () => props.onOpenCollectionNewTab!(c.block)
+          : undefined,
+        runSplit: props.onOpenCollectionInSplit
+          ? () => props.onOpenCollectionInSplit!(c.block)
+          : undefined,
+        ...extra,
+      };
+    };
+
+    const toEntry = (
+      n: TrackrNode,
+      groupOverride?: string,
+      extra?: Partial<PaletteEntry>,
+    ): PaletteEntry => {
+      const crumb = buildBreadcrumb(n.parent_id);
+      const propPairs = Object.entries(n.props ?? {})
+        .filter(([k]) => !k.startsWith("_"))
+        .map(([k, v]) => `${k}:${String(v)} ${String(v)}`)
+        .join(" ");
+      const nodeModels = n.models ?? [];
+      const defaultGroup = isCanvasPageNode(n)
+        ? "Canvas"
+        : isLayoutNode(n)
+          ? "Layout Hubs"
+          : "Pages";
+      return {
+        id: `node:${n.id}`,
+        group: groupOverride ?? defaultGroup,
+        icon: nodeIcon(n),
+        label: n.title,
+        hint: crumb || "",
+        badge: nodeModels[0] || undefined,
+        keywords: `${n.title} ${nodeModels.join(" ")} ${crumb} ${propPairs}`,
+        bodyText: n.body_md ?? "",
+        parentName: crumb ? crumb.toLowerCase() : undefined,
+        modelNames: nodeModels.map((m) => m.toLowerCase()),
+        isOpenInTab: openSet.has(n.id),
+        run: () => props.onOpenNode(n),
+        runNewTab: props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab!(n) : undefined,
+        runSplit: props.onOpenNodeInSplit ? () => props.onOpenNodeInSplit!(n) : undefined,
+        ...extra,
+      };
+    };
+
+    if (!rawQ) {
+      const scopedNodes = nodesList.filter(matchesScopeNode);
+      const pinned = scopedNodes
+        .filter((n) => pinnedSet.has(n.id))
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .slice(0, 6)
+        .map((n) => toEntry(n, "Pinned"));
+      const used = new Set(pinned.map((e) => e.id));
+
+      const recents = scopedNodes
+        .filter((n) => recentRank.has(n.id) && !used.has(`node:${n.id}`))
+        .sort((a, b) => (recentRank.get(a.id) ?? 999) - (recentRank.get(b.id) ?? 999))
+        .slice(0, 6)
+        .map((n) => toEntry(n, "Recent"));
+      for (const r of recents) used.add(r.id);
+
+      const colEntries = allowCollections
+        ? [...cols]
+            .sort((a, b) => a.title.localeCompare(b.title))
+            .slice(0, scope === "collections" ? 20 : 6)
+            .map((c) => toCollectionEntry(c))
+        : [];
+
+      const restNodes = scopedNodes
+        .filter((n) => !used.has(`node:${n.id}`))
+        .sort((a, b) => {
+          const timeCmp = (b.updated_at || "").localeCompare(a.updated_at || "");
+          if (timeCmp !== 0) return timeCmp;
+          return a.title.localeCompare(b.title);
+        })
+        .slice(0, scope === "all" ? 10 : 20)
+        .map((n) =>
+          toEntry(
+            n,
+            scope === "all"
+              ? "Pages & Hubs"
+              : scope === "layouts"
+                ? "Layout Hubs"
+                : scope === "canvas"
+                  ? "Canvas"
+                  : "Pages",
+          ),
+        );
+
+      return [...pinned, ...recents, ...colEntries, ...restNodes];
+    }
+
+    const rawTokens = rawQ.toLowerCase().split(/\s+/).filter(Boolean);
+    let inFilter = "";
+    let modelFilter = "";
+    let isFilter = "";
+    const terms: string[] = [];
+    for (const tok of rawTokens) {
+      if (tok.startsWith("in:") && tok.length > 3) inFilter = tok.slice(3);
+      else if (tok.startsWith("model:") && tok.length > 6) modelFilter = tok.slice(6);
+      else if (tok.startsWith("is:") && tok.length > 3) isFilter = tok.slice(3);
+      else if (tok.startsWith("#") && tok.length > 1) terms.push(tok.slice(1));
+      else terms.push(tok);
+    }
+    const joinedTerms = terms.join(" ");
+
+    const scoredEntries: PaletteEntry[] = [];
+    const seenNodeIds = new Set<number>();
+
+    if (allowCollections && !modelFilter && (!isFilter || "collection".startsWith(isFilter) || "base".startsWith(isFilter))) {
+      for (const c of cols) {
+        const ce = toCollectionEntry(c);
+        if (inFilter && !(ce.parentName && ce.parentName.includes(inFilter))) continue;
+        const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, ce.label) : { score: 200, indices: [] };
+        const hay = `${ce.label} ${ce.hint ?? ""} ${ce.keywords ?? ""}`.toLowerCase();
+        const kwOk = terms.every((t) => hay.includes(t));
+        if (!titleHit && !kwOk) continue;
+        const score = (titleHit ? titleHit.score + 80 : 220);
+        scoredEntries.push({
+          ...ce,
+          score,
+          matchIndices: titleHit?.indices,
+        });
+      }
+    }
+
+    for (const n of nodesList) {
+      if (!matchesScopeNode(n)) continue;
+      if (isFilter) {
+        const matchHub = ("hub".startsWith(isFilter) || "layout".startsWith(isFilter) || "container".startsWith(isFilter)) && isLayoutNode(n);
+        const matchCanvas = "canvas".startsWith(isFilter) && isCanvasPageNode(n);
+        const matchPage = ("page".startsWith(isFilter) || "doc".startsWith(isFilter)) && !isLayoutNode(n) && !isCanvasPageNode(n);
+        const matchPinned = "pinned".startsWith(isFilter) && pinnedSet.has(n.id);
+        if (!matchHub && !matchCanvas && !matchPage && !matchPinned) continue;
+      }
+      const e = toEntry(n);
+      if (inFilter && !(e.parentName && e.parentName.includes(inFilter))) continue;
+      if (modelFilter && !(e.modelNames && e.modelNames.some((m) => m.includes(modelFilter)))) {
+        continue;
+      }
+
+      const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, e.label) : { score: 200, indices: [] };
+      const hay = `${e.label} ${e.hint ?? ""} ${e.keywords ?? ""} ${e.bodyText ?? ""}`.toLowerCase();
+      const allTermsInHay = terms.every((t) => hay.includes(t));
+      if (!titleHit && !allTermsInHay) continue;
+
+      let score = titleHit ? titleHit.score : 160;
+      if (pinnedSet.has(n.id)) score += 60;
+      const rRank = recentRank.get(n.id);
+      if (rRank !== undefined) score += Math.max(0, 45 - rRank * 4);
+      if (openSet.has(n.id)) score += 25;
+      if (isLayoutNode(n)) score += 15;
+
+      const snippet =
+        e.bodyText && terms.length > 0 && !titleHit
+          ? buildBodySnippet(e.bodyText, terms)
+          : undefined;
+      seenNodeIds.add(n.id);
+      scoredEntries.push({
+        ...e,
+        score,
+        matchIndices: titleHit?.indices,
+        snippet,
+      });
+    }
+
+    scoredEntries.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.label.localeCompare(b.label));
+    const matched = scoredEntries.slice(0, 22);
+
+    // Merge SQLite FTS5 BM25 server results for deep-body / stemmed hits
+    if (!inFilter && !modelFilter && !isFilter && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
+      for (const hit of serverHits()) {
+        if (seenNodeIds.has(hit.id)) continue;
+        if (hit.props?._collection_template || hit.props?._page_template || hit.props?._trashed) {
+          continue;
+        }
+        const liveNode = byId.get(hit.id) ?? hit;
+        if (!matchesScopeNode(liveNode)) continue;
+        const e = toEntry(liveNode, "Full-Text Matches");
+        const snippet = buildBodySnippet(liveNode.body_md ?? "", terms);
+        seenNodeIds.add(liveNode.id);
+        matched.push(snippet ? { ...e, snippet } : e);
+        if (matched.length >= 28) break;
+      }
+    }
+
+    if (inFilter || modelFilter || isFilter || scope === "collections") return matched;
+
+    const exactExists = matched.some((m) => m.label.toLowerCase() === rawQ.toLowerCase());
+    if (!exactExists) {
+      matched.push(
+        {
+          id: `create:page:${rawQ}`,
+          group: "Create",
+          icon: "¶",
+          label: `New Page "${rawQ}"`,
+          run: () => props.onInstantNewDoc(rawQ),
+        },
+        {
+          id: `create:layout:${rawQ}`,
+          group: "Create",
+          icon: "▣",
+          label: `New Layout Hub "${rawQ}"`,
+          run: () => props.onInstantNewContainer(rawQ),
+        },
+        ...(props.onInstantNewCanvas
+          ? [
+              {
+                id: `create:canvas:${rawQ}`,
+                group: "Create",
+                icon: "❖",
+                label: `New Canvas "${rawQ}"`,
+                run: () => props.onInstantNewCanvas?.(rawQ),
+              },
+            ]
+          : []),
+      );
+    }
+    return matched;
+  };
+
+  const commandEntries = (): PaletteEntry[] => {
+    const cmds: PaletteEntry[] = [];
+    if (props.onOpenQuickCapture) {
+      cmds.push({
+        id: "cmd:capture",
+        group: "Create",
+        icon: "+",
+        label: "Quick Capture / New Page…",
+        shortcut: "⌘J",
+        keywords: "inbox task capture add new rapid page template create",
+        run: props.onOpenQuickCapture,
+      });
+    }
+    if (props.onMoveActiveNode) {
+      cmds.push({
+        id: "cmd:move-to-collection",
+        group: "Actions",
+        icon: "⊞",
+        label: props.activeNodeTitle
+          ? `Move "${props.activeNodeTitle}" to Collection / Hub…`
+          : "Move / Assign to Collection…",
+        shortcut: "Alt+M",
+        keywords: "move assign file collection base table hub container organize",
+        run: props.onMoveActiveNode,
+      });
+    }
+    if (props.onOpenDailyNote) {
+      cmds.push({
+        id: "cmd:daily",
+        group: "Actions",
+        icon: "◷",
+        label: "Open Today's Daily Note",
+        shortcut: "Alt+D",
+        keywords: "today daily journal",
+        run: props.onOpenDailyNote,
+      });
+    }
+    if (props.onToggleSplitView) {
+      cmds.push({
+        id: "cmd:split",
+        group: "Navigation",
+        icon: "◫",
+        label: "Toggle Split View",
+        shortcut: "Alt+S",
+        keywords: "split pane side by side",
+        run: props.onToggleSplitView,
+      });
+    }
+    if (props.onToggleFocusSplitPane) {
+      cmds.push({
+        id: "cmd:split-focus",
+        group: "Navigation",
+        icon: "⇄",
+        label: "Switch Split Pane Focus",
+        shortcut: "Alt+\\",
+        keywords: "split focus switch pane jump other side",
+        run: props.onToggleFocusSplitPane,
+      });
+    }
+    if (props.onNewBlankTab) {
+      cmds.push({
+        id: "cmd:new-tab",
+        group: "Navigation",
+        icon: "+",
+        label: "New Blank Tab",
+        shortcut: "Alt+T",
+        keywords: "tab open new blank",
+        run: props.onNewBlankTab,
+      });
+    }
+    if (props.onCloseActiveTab) {
+      cmds.push({
+        id: "cmd:close-tab",
+        group: "Navigation",
+        icon: "×",
+        label: "Close Active Tab",
+        shortcut: "Alt+W",
+        keywords: "tab close remove",
+        run: props.onCloseActiveTab,
+      });
+    }
+    if (props.onReopenClosedTab) {
+      cmds.push({
+        id: "cmd:reopen-tab",
+        group: "Navigation",
+        icon: "↺",
+        label: "Reopen Closed Tab",
+        shortcut: "Alt+⇧T",
+        keywords: "tab reopen undo restore closed",
+        run: props.onReopenClosedTab,
+      });
+    }
+    if (props.onCopyActivePageLink) {
+      cmds.push({
+        id: "cmd:copy-link",
+        group: "Actions",
+        icon: "↗",
+        label: "Copy Direct Link to Current Page",
+        keywords: "copy url link share permalink hash bookmark",
+        run: props.onCopyActivePageLink,
+      });
+    }
+    if (props.hasActiveContainer) {
+      cmds.push({
+        id: "cmd:new-doc",
+        group: "Create",
+        icon: "¶",
+        label: "New Page",
+        shortcut: "N",
+        keywords: "doc page note write",
+        run: () => props.onInstantNewDoc(),
+      });
+      cmds.push({
+        id: "cmd:new-item",
+        group: "Create",
+        icon: "•",
+        label: "New Entry / Item",
+        shortcut: "I",
+        keywords: "entry task item",
+        run: () => props.onInstantNewItem(),
+      });
+    }
+    cmds.push(
+      {
+        id: "cmd:new-container",
+        group: "Create",
+        icon: "▣",
+        label: "New Layout Hub",
+        shortcut: "C",
+        keywords: "folder workspace container hub layout",
+        run: props.onNewContainer,
+      },
+      ...(props.onInstantNewCanvas
+        ? [
+            {
+              id: "cmd:new-canvas",
+              group: "Create",
+              icon: "❖",
+              label: "New Canvas Diagram",
+              keywords: "canvas diagram board flowchart mindmap obsidian graph map",
+              run: () => props.onInstantNewCanvas?.(),
+            },
+          ]
+        : []),
+      {
+        id: "cmd:new-model",
+        group: "Create",
+        icon: "❖",
+        label: "New Model",
+        shortcut: "M",
+        keywords: "schema model type",
+        run: () => props.onNewModel(),
+      },
+      {
+        id: "cmd:new-auto",
+        group: "Create",
+        icon: "▷",
+        label: "New Automation",
+        shortcut: "A",
+        keywords: "workflow trigger webhook",
+        run: props.onNewAutomation,
+      },
+    );
+
+    if (props.hasActiveContainer) {
+      cmds.push(
+        {
+          id: "cmd:layout",
+          group: "Workspace",
+          icon: "✎",
+          label: props.editLayout ? "Lock Layout" : "Unlock Layout",
+          shortcut: "E",
+          keywords: "layout lock edit grid",
+          run: props.onToggleEditLayout,
+        },
+        {
+          id: "cmd:save-tpl",
+          group: "Workspace",
+          icon: "⊞",
+          label: "Save Hub as Template",
+          keywords: "template blueprint container hub",
+          run: props.onSaveAsTemplate,
+        },
+      );
+    }
+
+    cmds.push(
+      {
+        id: "cmd:models",
+        group: "Workspace",
+        icon: "❖",
+        label: "Manage Models",
+        hint: `${props.models.length}`,
+        keywords: "models schemas",
+        run: props.onGoToModels,
+      },
+      {
+        id: "cmd:sidebar",
+        group: "Workspace",
+        icon: props.sidebarCollapsed ? "»" : "«",
+        label: props.sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar",
+        shortcut: "⌘\\",
+        keywords: "sidebar explorer toggle",
+        run: props.onToggleSidebar,
+      },
+      ...(props.onOpenSettings
+        ? [
+            {
+              id: "cmd:settings",
+              group: "Workspace",
+              icon: "⚙",
+              label: "Trackr Settings, Backups & Export",
+              shortcut: "⌘⇧,",
+              keywords: "settings preferences backups snapshot zip export theme",
+              run: props.onOpenSettings,
+            },
+          ]
+        : []),
+      ...(props.onOpenGlobalSearch
+        ? [
+            {
+              id: "cmd:global-search",
+              group: "Workspace",
+              icon: "⌕",
+              label: "Full-Text Search Workspace",
+              shortcut: "⌘⇧F",
+              keywords: "search find grep full text all notes",
+              run: props.onOpenGlobalSearch,
+            },
+          ]
+        : []),
+      ...(props.onOpenGraph
+        ? [
+            {
+              id: "cmd:graph",
+              group: "Workspace",
+              icon: "◈",
+              label: "Knowledge Graph",
+              shortcut: "⌘⇧G",
+              keywords: "graph network links map connections visual web",
+              run: props.onOpenGraph,
+            },
+          ]
+        : []),
+      ...(props.onOpenVaultHealth
+        ? [
+            {
+              id: "cmd:vault-health",
+              group: "Workspace",
+              icon: "◌",
+              label: "Vault Health & Missing Articles",
+              keywords: "unresolved missing links orphans stubs progress health audit",
+              run: props.onOpenVaultHealth,
+            },
+          ]
+        : []),
+      ...(props.onNavBack
+        ? [
+            {
+              id: "cmd:nav-back",
+              group: "Navigation",
+              icon: "←",
+              label: "Jump Back (History)",
+              shortcut: "Alt+⇧[",
+              keywords: "back previous history jump",
+              run: props.onNavBack,
+            },
+          ]
+        : []),
+      ...(props.onNavForward
+        ? [
+            {
+              id: "cmd:nav-forward",
+              group: "Navigation",
+              icon: "→",
+              label: "Jump Forward (History)",
+              shortcut: "Alt+⇧]",
+              keywords: "forward next history jump",
+              run: props.onNavForward,
+            },
+          ]
+        : []),
+      ...(props.onToggleVimMode
+        ? [
+            {
+              id: "cmd:vim",
+              group: "Workspace",
+              icon: "⌨",
+              label: props.vimMode ? "Disable Vim Mode" : "Enable Vim Mode",
+              hint: props.vimMode ? "ON" : "OFF",
+              keywords: "vim vi modal editing keybindings editor",
+              run: props.onToggleVimMode,
+            },
+          ]
+        : []),
+      ...(props.onToggleSurfaceView
+        ? [
+            {
+              id: "cmd:toggle-surface",
+              group: "Workspace",
+              icon: props.isLayoutView ? "¶" : "▣",
+              label: props.isLayoutView
+                ? "Switch to Page View (Text-first Markdown)"
+                : "Switch to Layout View (Multi-column Hub)",
+              shortcut: "Alt+L",
+              keywords: "container layout page switch convert view grid hub space",
+              run: props.onToggleSurfaceView,
+            },
+          ]
+        : []),
+      {
+        id: "cmd:shortcuts",
+        group: "Workspace",
+        icon: "?",
+        label: "Keyboard Shortcuts",
+        shortcut: "?",
+        keywords: "hotkeys help",
+        run: props.onOpenShortcuts,
+      },
+      {
+        id: "cmd:export",
+        group: "Workspace",
+        icon: "⇪",
+        label: "Export workspace.dcf",
+        keywords: "backup export dcf blueprint",
+        run: props.onExportBlueprint,
+      },
+      ...(props.onOpenImport
+        ? [
+            {
+              id: "cmd:import-obsidian",
+              group: "Workspace",
+              icon: "⇥",
+              label: "Import Obsidian Vault / Folder…",
+              keywords: "import obsidian markdown vault base canvas worldbuilding",
+              run: () => props.onOpenImport?.("obsidian"),
+            },
+            {
+              id: "cmd:import-notion",
+              group: "Workspace",
+              icon: "⇥",
+              label: "Import Notion Export (Markdown & CSV)…",
+              keywords: "import notion markdown csv database export",
+              run: () => props.onOpenImport?.("notion"),
+            },
+          ]
+        : []),
+    );
+
+    for (const a of props.automations) {
+      cmds.push({
+        id: `auto:${a.id}`,
+        group: "Automations",
+        icon: "▷",
+        label: `Run: ${a.name}`,
+        keywords: `automation run ${a.name}`,
+        run: () => props.onRunAutomation(a),
+      });
+    }
+
+    for (const m of props.models) {
+      cmds.push({
+        id: `model:edit:${m.name}`,
+        group: "Models",
+        icon: "✎",
+        label: `Edit Model: ${m.name}`,
+        keywords: `model edit ${m.name}`,
+        run: () => props.onEditModel(m),
+      });
+    }
+
+    for (const pt of props.pageTemplates ?? []) {
+      cmds.push({
+        id: `pagetpl:${pt.id}`,
+        group: "Templates",
+        icon: pt.icon || "⊞",
+        label: `New Page from Template: ${pt.name}`,
+        keywords: `template doc page ${pt.name}`,
+        run: () => props.onCreateDocFromTemplate?.(pt),
+      });
+    }
+
+    for (const tpl of props.templates) {
+      cmds.push({
+        id: `tpl:${tpl.id}`,
+        group: "Templates",
+        icon: "▣",
+        label: `New Hub from Template: ${tpl.name}`,
+        keywords: `template container hub ${tpl.name}`,
+        run: () => props.onNewContainerFromTemplate(tpl),
+      });
+    }
+
+    for (const t of props.themes) {
+      cmds.push({
+        id: `theme:${t.id}`,
+        group: "Appearance",
+        icon: "◐",
+        label: `Theme: ${t.label}`,
+        hint: props.activeTheme === t.id ? "Active" : undefined,
+        keywords: `theme dark light appearance ${t.label}`,
+        run: () => props.onSelectTheme(t.id),
+      });
+    }
+
+    const q = query().trim().replace(/^>\s*/, "").toLowerCase();
+    const recent = recentCmdIds();
+
+    if (!q) {
+      // Pin the last-used command(s) at the very top (even if from Appearance or Templates!),
+      // then show the primary commands below.
+      const ordered = orderCommandsWithMru(cmds, recent, false);
+      const recentSet = new Set(recent.slice(0, 4));
+      return ordered
+        .filter((c) => recentSet.has(c.id) || (c.group !== "Appearance" && c.group !== "Templates"))
+        .slice(0, 20);
+    }
+
+    const terms = q.split(/\s+/).filter(Boolean);
+    const matched: PaletteEntry[] = [];
+    for (const c of cmds) {
+      const titleHit = fuzzyMatch(q, c.label);
+      const hay = `${c.label} ${c.hint ?? ""} ${c.group} ${c.keywords ?? ""}`.toLowerCase();
+      const allInHay = terms.every((t) => hay.includes(t));
+      if (!titleHit && !allInHay) continue;
+      matched.push({
+        ...c,
+        score: titleHit ? titleHit.score : 180,
+        matchIndices: titleHit?.indices,
+      });
+    }
+    return orderCommandsWithMru(matched, recent, true).slice(0, 22);
+  };
+
+  const filtered = () => (mode() === "open" ? openEntries() : commandEntries());
+
+  const grouped = () => {
+    const list = filtered();
+    const groups: { name: string; items: { cmd: PaletteEntry; flatIdx: number }[] }[] = [];
+    const byName = new Map<string, { name: string; items: { cmd: PaletteEntry; flatIdx: number }[] }>();
+    list.forEach((cmd, flatIdx) => {
+      let g = byName.get(cmd.group);
+      if (!g) {
+        g = { name: cmd.group, items: [] };
+        byName.set(cmd.group, g);
+        groups.push(g);
+      }
+      g.items.push({ cmd, flatIdx });
+    });
+    return groups;
+  };
+
+  function runEntry(cmd: PaletteEntry, opts?: { newTab?: boolean; split?: boolean }) {
+    if (mode() === "commands") {
+      setRecentCmdIds(recordRecentCommandId(cmd.id));
+    }
+    props.onClose();
+    if (opts?.newTab && cmd.runNewTab) {
+      cmd.runNewTab();
+    } else if (opts?.split && cmd.runSplit) {
+      cmd.runSplit();
+    } else {
+      cmd.run();
+    }
+  }
+
+  function scrollActiveIntoView() {
+    queueMicrotask(() => {
+      const active = document.querySelector(".cmd-results .cmd-item.active");
+      if (active instanceof HTMLElement) {
+        active.scrollIntoView({ block: "nearest", behavior: "instant" });
+      }
+    });
+  }
+
+  function handleKeyDown(e: KeyboardEvent) {
+    const list = filtered();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      props.onClose();
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      setMode(mode() === "open" ? "commands" : "open");
+      setActiveIdx(0);
+      return;
+    }
+    if (mode() === "open" && e.altKey && !e.ctrlKey && !e.metaKey) {
+      const num = Number(e.key);
+      if (num >= 1 && num <= QUICK_OPEN_FILTERS.length) {
+        e.preventDefault();
+        setOpenFilter(QUICK_OPEN_FILTERS[num - 1].id);
+        setActiveIdx(0);
+        return;
+      }
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (list.length > 0) {
+        setActiveIdx((activeIdx() + 1) % list.length);
+        scrollActiveIntoView();
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.length > 0) {
+        setActiveIdx((activeIdx() - 1 + list.length) % list.length);
+        scrollActiveIntoView();
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const target = list[activeIdx()] ?? list[0];
+      if (target) {
+        runEntry(target, {
+          newTab: e.metaKey || e.ctrlKey,
+          split: e.shiftKey && !(e.metaKey || e.ctrlKey),
+        });
+      }
+    }
+  }
+
+  return (
+    <div class="modal-backdrop cmd-backdrop" onClick={props.onClose}>
+      <div
+        class="cmd-palette cmd-revamp"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        <div class="cmd-input-row">
+          <span class="cmd-search-icon">{mode() === "commands" ? ">" : "⌕"}</span>
+          <input
+            class="cmd-input"
+            ref={(el) => {
+              queueMicrotask(() => {
+                el.focus();
+                requestAnimationFrame(() => el.focus());
+              });
+            }}
+            autofocus
+            value={query()}
+            onInput={(e) => {
+              const v = e.currentTarget.value;
+              if (mode() === "open" && v.startsWith(">")) {
+                setMode("commands");
+                setQuery(v.slice(1).trimStart());
+              } else {
+                setQuery(v);
+              }
+              setActiveIdx(0);
+            }}
+            placeholder={
+              mode() === "open"
+                ? "Open page, hub, collection, or canvas… (fuzzy, in:, model:, #tag)"
+                : "Type a command… (Enter repeats last command)"
+            }
+          />
+          <button
+            type="button"
+            class="cmd-mode-pill"
+            title="Switch between Quick Open and Commands (Tab)"
+            onClick={() => {
+              setMode(mode() === "open" ? "commands" : "open");
+              setActiveIdx(0);
+            }}
+          >
+            {mode() === "open" ? "Open · ⌘O" : "Commands · ⌘P"}
+          </button>
+        </div>
+
+        {/* Revamped Quick Open Scope Filter Bar */}
+        <Show when={mode() === "open"}>
+          <div class="cmd-filter-bar" role="tablist" aria-label="Filter open results">
+            <For each={QUICK_OPEN_FILTERS}>
+              {(f, idx) => {
+                const count = () => filterCounts()[f.id];
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={openFilter() === f.id ? "true" : "false"}
+                    class={openFilter() === f.id ? "cmd-filter-pill active" : "cmd-filter-pill"}
+                    title={`Filter by ${f.label} (Alt+${idx() + 1})`}
+                    onClick={() => {
+                      setOpenFilter(f.id);
+                      setActiveIdx(0);
+                    }}
+                  >
+                    <span class="cmd-filter-icon">{f.icon}</span>
+                    <span>{f.label}</span>
+                    <span class="cmd-filter-count">{count()}</span>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+
+        <div class="cmd-results">
+          <Show
+            when={filtered().length > 0}
+            fallback={
+              <div class="muted" style="padding: 24px; text-align: center; font-size: 13px">
+                {mode() === "open"
+                  ? "No matching pages, hubs, collections, or canvases."
+                  : "No matching commands."}
+              </div>
+            }
+          >
+            <For each={grouped()}>
+              {(g) => (
+                <div class="cmd-group">
+                  <div class="cmd-group-label">{g.name}</div>
+                  <For each={g.items}>
+                    {(entry) => (
+                      <div
+                        class={activeIdx() === entry.flatIdx ? "cmd-item active" : "cmd-item"}
+                        role="option"
+                        aria-selected={activeIdx() === entry.flatIdx ? "true" : "false"}
+                        onMouseEnter={() => setActiveIdx(entry.flatIdx)}
+                        onClick={(e) =>
+                          runEntry(entry.cmd, {
+                            newTab: e.metaKey || e.ctrlKey,
+                            split: e.shiftKey && !(e.metaKey || e.ctrlKey),
+                          })
+                        }
+                      >
+                        <span class="cmd-item-icon">{entry.cmd.icon}</span>
+                        <span class="cmd-item-main">
+                          <span class="cmd-item-title-row">
+                            <span class="cmd-item-label">
+                              {renderHighlightedLabel(entry.cmd.label, entry.cmd.matchIndices)}
+                            </span>
+                            <Show when={entry.cmd.isOpenInTab}>
+                              <span class="cmd-open-dot" title="Already open in a tab">
+                                ●
+                              </span>
+                            </Show>
+                          </span>
+                          <Show when={entry.cmd.snippet}>
+                            {(sn) => <span class="cmd-item-snippet">{sn()}</span>}
+                          </Show>
+                        </span>
+
+                        <span class="cmd-item-meta">
+                          <Show when={entry.cmd.badge}>
+                            {(b) => (
+                              <span
+                                class={
+                                  b() === "Last used"
+                                    ? "cmd-item-badge recent"
+                                    : "cmd-item-badge"
+                                }
+                              >
+                                {b()}
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={entry.cmd.hint}>
+                            <span class="cmd-item-hint">{entry.cmd.hint}</span>
+                          </Show>
+                          <Show when={entry.cmd.shortcut}>
+                            <kbd class="kbd">{entry.cmd.shortcut}</kbd>
+                          </Show>
+                          <Show when={mode() === "open" && (entry.cmd.runNewTab || entry.cmd.runSplit)}>
+                            <span class="cmd-item-actions">
+                              <Show when={entry.cmd.runNewTab}>
+                                <button
+                                  type="button"
+                                  class="cmd-quick-act"
+                                  title="Open in new tab (Ctrl+Enter)"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    runEntry(entry.cmd, { newTab: true });
+                                  }}
+                                >
+                                  +
+                                </button>
+                              </Show>
+                              <Show when={entry.cmd.runSplit}>
+                                <button
+                                  type="button"
+                                  class="cmd-quick-act"
+                                  title="Open in split view (Shift+Enter)"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    runEntry(entry.cmd, { split: true });
+                                  }}
+                                >
+                                  ◫
+                                </button>
+                              </Show>
+                            </span>
+                          </Show>
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </Show>
+        </div>
+
+        <div class="cmd-footer">
+          <Show
+            when={mode() === "open"}
+            fallback={
+              <>
+                <span>↵ Run</span>
+                <span>Tab Quick Open</span>
+                <span>↑↓ Navigate</span>
+                <span class="cmd-footer-right">⌘P Commands · ⌘O Open</span>
+              </>
+            }
+          >
+            <span>↵ Open</span>
+            <span>⌘↵ New tab</span>
+            <span>⇧↵ Split</span>
+            <span>Alt+1–5 Filter</span>
+            <span class="cmd-footer-right">Tab Commands</span>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}

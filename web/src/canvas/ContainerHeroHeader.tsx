@@ -1,0 +1,290 @@
+import { createSignal, For, onSettled, Show } from "solid-js";
+import type { PropValue, TrackrNode } from "../api";
+import { CURATED_ICONS } from "../NodePageView";
+
+export interface ContainerHeroHeaderProps {
+  container: TrackrNode;
+  parentContainer: TrackrNode | null;
+  isFullPageDb: boolean;
+  editMode?: boolean;
+  isPinned?: boolean;
+  onOpenNode: (node: TrackrNode) => void;
+  onQuickRename: (node: TrackrNode, title: string) => void;
+  onQuickPropChange: (node: TrackrNode, key: string, value: PropValue) => void;
+  onOpenContainerSettings?: () => void;
+  onOpenLocalGraph?: () => void;
+  onToggleEditMode?: () => void;
+  onTogglePin?: () => void;
+  onSwitchToPage?: () => void;
+}
+
+export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
+  const [iconPickerOpen, setIconPickerOpen] = createSignal(false);
+  const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = createSignal<string | null>(null);
+  const [headerDescDraft, setHeaderDescDraft] = createSignal<string | null>(null);
+
+  onSettled(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (!moreMenuOpen() && !iconPickerOpen()) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (moreMenuOpen() && !target?.closest(".container-more-anchor")) {
+        setMoreMenuOpen(false);
+      }
+      if (iconPickerOpen() && !target?.closest(".container-icon-anchor")) {
+        setIconPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (moreMenuOpen() || iconPickerOpen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMoreMenuOpen(false);
+        setIconPickerOpen(false);
+        if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".base-popover")) {
+          document.activeElement.blur();
+        }
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  });
+
+  const containerIcon = () => {
+    const raw = props.container.props.icon;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : "";
+  };
+
+  const containerDesc = () => {
+    const raw = props.container.props.description;
+    return typeof raw === "string" ? raw : "";
+  };
+
+  const isFullWidth = () =>
+    props.container.props.full_width === true || props.container.props.full_width === "true";
+
+  return (
+    <>
+      <Show when={props.parentContainer}>
+        {(parent) => (
+          <div class="container-back-row">
+            <button
+              type="button"
+              class="ghost-tool"
+              title={`Back to ${parent().title} (U)`}
+              onClick={() => props.onOpenNode(parent())}
+            >
+              ← Back to {parent().title}
+            </button>
+          </div>
+        )}
+      </Show>
+      <header class="container-hero notion-page-header">
+        <div class="container-hero-main">
+          <div class="popover-anchor container-icon-anchor">
+            <button
+              type="button"
+              class={containerIcon() ? "container-icon-btn has-icon" : "container-icon-btn"}
+              title="Set container icon"
+              onClick={() => setIconPickerOpen(!iconPickerOpen())}
+            >
+              {containerIcon() || (props.isFullPageDb ? "⊞" : "▣")}
+            </button>
+            <Show when={iconPickerOpen()}>
+              <div class="base-popover icon-picker-popover">
+                <div class="popover-label">Container Icon</div>
+                <div class="icon-picker-grid">
+                  <For each={CURATED_ICONS}>
+                    {(ic) => (
+                      <button
+                        type="button"
+                        class="icon-pick-cell"
+                        onClick={() => {
+                          props.onQuickPropChange(props.container, "icon", ic);
+                          setIconPickerOpen(false);
+                        }}
+                      >
+                        {ic}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
+          </div>
+
+          <div class="container-hero-text">
+            <input
+              class="container-hero-title"
+              value={headerTitleDraft() !== null ? headerTitleDraft()! : props.container.title}
+              onInput={(e) => setHeaderTitleDraft(e.currentTarget.value)}
+              onBlur={() => {
+                const d = headerTitleDraft();
+                setHeaderTitleDraft(null);
+                if (d !== null && d.trim() && d.trim() !== props.container.title) {
+                  props.onQuickRename(props.container, d.trim());
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setHeaderTitleDraft(null);
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="Untitled container..."
+            />
+            <input
+              class={
+                containerDesc() || headerDescDraft()
+                  ? "container-hero-desc has-desc"
+                  : "container-hero-desc"
+              }
+              value={headerDescDraft() !== null ? headerDescDraft()! : containerDesc()}
+              onInput={(e) => setHeaderDescDraft(e.currentTarget.value)}
+              onBlur={() => {
+                const d = headerDescDraft();
+                setHeaderDescDraft(null);
+                if (d !== null && d.trim() !== containerDesc()) {
+                  props.onQuickPropChange(props.container, "description", d.trim());
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setHeaderDescDraft(null);
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="Add a short description..."
+            />
+          </div>
+        </div>
+
+        <div class="container-hero-meta notion-header-tools">
+          <Show when={props.onSwitchToPage}>
+            <button
+              type="button"
+              class="ghost-tool"
+              title="Switch to Page view — text-first Markdown with inline embeds (Alt+L)"
+              onClick={() => props.onSwitchToPage?.()}
+            >
+              ¶ Page
+            </button>
+          </Show>
+          <div class="popover-anchor container-more-anchor">
+            <button
+              type="button"
+              class={moreMenuOpen() ? "ghost-tool active" : "ghost-tool"}
+              title="Container options, settings & layout"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIconPickerOpen(false);
+                setMoreMenuOpen(!moreMenuOpen());
+              }}
+            >
+              ⋯
+            </button>
+            <Show when={moreMenuOpen()}>
+              <div
+                class="base-popover"
+                style="right: 0; top: calc(100% + 4px); min-width: 220px"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="popover-label">Container</div>
+                <div class="popover-list">
+                  <Show when={props.onOpenContainerSettings}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        props.onOpenContainerSettings?.();
+                      }}
+                    >
+                      <span class="base-view-icon">⚙</span>
+                      <span class="popover-item-label">Hub Settings</span>
+                      <span class="popover-item-meta">Ctrl,</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onOpenLocalGraph}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        props.onOpenLocalGraph?.();
+                      }}
+                    >
+                      <span class="base-view-icon">◈</span>
+                      <span class="popover-item-label">Knowledge Graph</span>
+                      <span class="popover-item-meta">⌘⇧G</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onTogglePin}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        props.onTogglePin?.();
+                      }}
+                    >
+                      <span class="base-view-icon">{props.isPinned ? "★" : "☆"}</span>
+                      <span class="popover-item-label">
+                        {props.isPinned ? "Unpin from Favorites" : "Pin to Favorites"}
+                      </span>
+                    </button>
+                  </Show>
+                </div>
+                <Show when={!props.isFullPageDb}>
+                  <div class="popover-sep" />
+                  <div class="popover-label">View</div>
+                  <div class="popover-list">
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() =>
+                        props.onQuickPropChange(props.container, "full_width", !isFullWidth())
+                      }
+                    >
+                      <span class="base-view-icon">{isFullWidth() ? "⇥" : "↔"}</span>
+                      <span class="popover-item-label">Full width</span>
+                      <Show when={isFullWidth()}>
+                        <span class="popover-check">✓</span>
+                      </Show>
+                    </button>
+                    <Show when={props.onToggleEditMode}>
+                      <button
+                        type="button"
+                        class="popover-item"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          props.onToggleEditMode?.();
+                        }}
+                      >
+                        <span class="base-view-icon">⊞</span>
+                        <span class="popover-item-label">Lock layout</span>
+                        <Show when={props.editMode === false}>
+                          <span class="popover-check">✓</span>
+                        </Show>
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </div>
+      </header>
+    </>
+  );
+}
