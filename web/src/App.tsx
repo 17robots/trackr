@@ -34,7 +34,7 @@ import { createAutomationActions } from "./app/automationActions";
 import type { Automation } from "./automations/model";
 import { CollectionViews } from "./CollectionViews";
 import type { PaletteMode } from "./CommandPalette";
-import { parseWikilinkRef, rewriteWikilinksInMarkdown } from "./markdownHelpers";
+import { parseWikilinkRef, rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "./markdownHelpers";
 import type { ContainerSettingsTab, ContainerSettingsViewProps } from "./ContainerSettingsView";
 import { GridCanvas, type GridCanvasProps } from "./GridCanvas";
 import { createAppKeyHandler } from "./app/keyboard";
@@ -162,6 +162,7 @@ import {
 } from "./app/workspaceHelpers";
 import { isTypingTarget, kbdFocusedBlockEl } from "./shortcuts";
 import { todayIso } from "./dates";
+import { createBodySaveQueue } from "./app/bodySaveQueue";
 import {
   applyScale,
   applyTheme,
@@ -1945,7 +1946,16 @@ export function App() {
             client().listNodes(ws.id),
             client().listAllBlocks(ws.id),
           ]);
-          setRawNodes((prev) => reconcileNodesById(prev, nRes.nodes));
+          setRawNodes((prev) => {
+            // Keep bodies that still have a queued or retrying save.
+            const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
+            const fresh = nRes.nodes.map((n) =>
+              bodySaves.isDirty(`${ws.id}:${n.id}`) && localBody.has(n.id)
+                ? { ...n, body_md: localBody.get(n.id)! }
+                : n,
+            );
+            return reconcileNodesById(prev, fresh);
+          });
           setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
         }
       } catch {
@@ -2422,31 +2432,55 @@ export function App() {
     recordNavJump({ containerId: activeTab()?.containerId ?? null, openNodeId: n.id });
   }
 
+  // Page body saves go through one queue per node: a failed save keeps the typed text and
+  // retries, and a late reply to an older save can't overwrite newer text.
+  const bodySaves = createBodySaveQueue<TrackrNode>({
+    // Only the body was saved: take its fields, so a reply can't undo a rename in flight.
+    onSaved: (_key, updated) => {
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
+        ),
+      );
+    },
+    onError: (key, err, attempt) => {
+      if (attempt > 1) return;
+      const id = Number(key.split(":")[1]);
+      const title = nodesById().get(id)?.title ?? "page";
+      const msg = err instanceof Error ? err.message : String(err);
+      setGlobalError(`Couldn't save "${title}" (${msg}). Your text is kept; retrying…`);
+    },
+    onRecovered: () => {
+      if (globalError().startsWith("Couldn't save \"")) setGlobalError("");
+    },
+    shouldRetry: (key) => {
+      const [wsId, id] = key.split(":").map(Number);
+      return workspace()?.id === wsId && nodesById().has(id);
+    },
+  });
+
+  function saveBody(wsId: number, nodeId: number, body: string) {
+    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
+    return bodySaves.save(`${wsId}:${nodeId}`, body, (b) =>
+      client().updateNode(wsId, nodeId, { body_md: b }),
+    );
+  }
+
   async function handleQuickBodyChange(node: TrackrNode, nextBody: string) {
     const ws = workspace();
     if (!ws || nextBody === node.body_md) return;
     const prevBody = node.body_md;
-    setNodes(nodes().map((n) => (n.id === node.id ? { ...n, body_md: nextBody } : n)));
-    try {
-      const updated = await client().updateNode(ws.id, node.id, { body_md: nextBody });
-      setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
-      pushHistory({
-        label: `Edit "${node.title}"`,
-        undo: async () => {
-          setNodes(nodes().map((n) => (n.id === node.id ? { ...n, body_md: prevBody } : n)));
-          const r = await client().updateNode(ws.id, node.id, { body_md: prevBody });
-          setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
-        },
-        redo: async () => {
-          setNodes(nodes().map((n) => (n.id === node.id ? { ...n, body_md: nextBody } : n)));
-          const r = await client().updateNode(ws.id, node.id, { body_md: nextBody });
-          setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
-        },
-      });
-    } catch (e) {
-      setNodes(nodes().map((n) => (n.id === node.id ? { ...n, body_md: prevBody } : n)));
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    const updated = await saveBody(ws.id, node.id, nextBody);
+    if (!updated) return;
+    pushHistory({
+      label: `Edit "${node.title}"`,
+      undo: async () => {
+        await saveBody(ws.id, node.id, prevBody);
+      },
+      redo: async () => {
+        await saveBody(ws.id, node.id, nextBody);
+      },
+    });
   }
 
   async function openWikilink(targetTitle: string, inNewTab = false) {
@@ -2707,133 +2741,130 @@ export function App() {
     }
   }
 
+  // Rewrites [[from]] links to [[to]] on the server. Each body is fetched fresh right before
+  // it is rewritten (the local cache can be stale while an editor is focused), so edits made
+  // elsewhere are kept. A node that changes between the fetch and the write is retried once,
+  // then skipped. Nodes with a queued local save are rewritten from that newer text instead.
+  async function rewriteLinksOnServer(
+    wsId: number,
+    from: string,
+    to: string,
+    onlyIds?: ReadonlySet<number>,
+  ): Promise<{ ids: number[]; links: number; skipped: number }> {
+    const candidateIds = onlyIds
+      ? [...onlyIds]
+      : (await client().listNodes(wsId)).nodes
+          .filter((n) => !isTrashedNode(n) && n.body_md?.includes("[["))
+          .map((n) => n.id);
+    const ids: number[] = [];
+    let links = 0;
+    let skipped = 0;
+    await Promise.all(
+      candidateIds.map(async (id) => {
+        const key = `${wsId}:${id}`;
+        // A node with a queued local save: rewrite that newer text and queue it after.
+        const rewriteQueued = () => {
+          const queued = bodySaves.latestBody(key);
+          if (queued === undefined) return false;
+          const res = rewriteWikilinksInMarkdown(queued, from, to);
+          if (res.count > 0) {
+            ids.push(id);
+            links += res.count;
+            void saveBody(wsId, id, res.next);
+          }
+          return true;
+        };
+        if (rewriteQueued()) return;
+        try {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const fresh = await client().getNode(wsId, id);
+            const res = rewriteWikilinksInMarkdown(fresh.body_md, from, to);
+            if (res.count === 0) return;
+            const check = await client().getNode(wsId, id);
+            if (rewriteQueued()) return;
+            if (check.updated_at !== fresh.updated_at || check.body_md !== fresh.body_md) continue;
+            const updated = await client().updateNode(wsId, id, { body_md: res.next });
+            setRawNodes((prev) =>
+              prev.map((n) =>
+                n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
+              ),
+            );
+            ids.push(id);
+            links += res.count;
+            return;
+          }
+        } catch {
+          // Counted as skipped below; the rename itself still stands.
+        }
+        skipped++;
+      }),
+    );
+    return { ids, links, skipped };
+  }
+
   async function handleQuickRename(node: TrackrNode, nextTitle: string) {
     const ws = workspace();
     if (!ws || !nextTitle.trim() || nextTitle.trim() === node.title) return;
     const prevTitle = node.title;
     const clean = nextTitle.trim();
-
-    // Find all vault nodes containing [[prevTitle]] / ![[prevTitle]] wikilinks to keep links intact
-    const linkUpdates: { id: number; prevBody: string; nextBody: string; count: number }[] = [];
-    let totalLinksUpdated = 0;
-    for (const candidate of rawNodes()) {
-      if (isTrashedNode(candidate) || !candidate.body_md || !candidate.body_md.includes("[[")) {
-        continue;
-      }
-      const res = rewriteWikilinksInMarkdown(candidate.body_md, prevTitle, clean);
-      if (res.count > 0) {
-        linkUpdates.push({
-          id: candidate.id,
-          prevBody: candidate.body_md,
-          nextBody: res.next,
-          count: res.count,
-        });
-        totalLinksUpdated += res.count;
-      }
+    const unsafe = wikilinkUnsafeTitleChars(clean);
+    if (unsafe.length > 0) {
+      setGlobalError(
+        `Page titles can't contain ${unsafe.join(" ")} because [[links]] use them. "${prevTitle}" was not renamed.`,
+      );
+      return;
     }
-    const linkUpdateById = new Map(linkUpdates.map((u) => [u.id, u]));
 
-    // Optimistic UI update (renamed node + all rewritten backlinks)
-    setRawNodes(
-      rawNodes().map((n) => {
-        const lu = linkUpdateById.get(n.id);
-        if (n.id === node.id) {
-          return { ...n, title: clean, ...(lu ? { body_md: lu.nextBody } : {}) };
-        }
-        return lu ? { ...n, body_md: lu.nextBody } : n;
-      }),
-    );
+    const setTitle = (title: string) =>
+      setRawNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, title } : n)));
+    const renameOnServer = async (from: string, to: string, onlyIds?: ReadonlySet<number>) => {
+      setTitle(to);
+      try {
+        const updatedSelf = await client().updateNode(ws.id, node.id, { title: to });
+        setRawNodes((prev) =>
+          prev.map((n) =>
+            n.id === updatedSelf.id
+              ? { ...n, title: updatedSelf.title, updated_at: updatedSelf.updated_at }
+              : n,
+          ),
+        );
+      } catch (e) {
+        setTitle(from);
+        throw e;
+      }
+      return rewriteLinksOnServer(ws.id, from, to, onlyIds);
+    };
+    const reportSkipped = (to: string, from: string, skipped: number) => {
+      if (skipped === 0) return false;
+      setGlobalError(
+        `Renamed to "${to}", but ${skipped} page${skipped === 1 ? "" : "s"} couldn't be updated and still link to "${from}".`,
+      );
+      return true;
+    };
 
     try {
-      const selfLinkUpdate = linkUpdateById.get(node.id);
-      const updatedSelf = await client().updateNode(ws.id, node.id, {
-        title: clean,
-        ...(selfLinkUpdate ? { body_md: selfLinkUpdate.nextBody } : {}),
-      });
-      const updatedOthers = await Promise.all(
-        linkUpdates
-          .filter((u) => u.id !== node.id)
-          .map((u) => client().updateNode(ws.id, u.id, { body_md: u.nextBody })),
-      );
-      const serverById = new Map<number, TrackrNode>([
-        [updatedSelf.id, updatedSelf],
-        ...updatedOthers.map((n) => [n.id, n] as const),
-      ]);
-      setRawNodes(rawNodes().map((n) => serverById.get(n.id) ?? n));
-
+      const result = await renameOnServer(prevTitle, clean);
+      const changedIds = new Set(result.ids);
       pushHistory({
         label:
-          totalLinksUpdated > 0
-            ? `Rename "${prevTitle}" (${totalLinksUpdated} links)`
-            : `Rename "${prevTitle}"`,
+          result.links > 0 ? `Rename "${prevTitle}" (${result.links} links)` : `Rename "${prevTitle}"`,
         undo: async () => {
-          setRawNodes(
-            rawNodes().map((n) => {
-              const lu = linkUpdateById.get(n.id);
-              if (n.id === node.id) {
-                return { ...n, title: prevTitle, ...(lu ? { body_md: lu.prevBody } : {}) };
-              }
-              return lu ? { ...n, body_md: lu.prevBody } : n;
-            }),
-          );
-          const rSelf = await client().updateNode(ws.id, node.id, {
-            title: prevTitle,
-            ...(selfLinkUpdate ? { body_md: selfLinkUpdate.prevBody } : {}),
-          });
-          const rOthers = await Promise.all(
-            linkUpdates
-              .filter((u) => u.id !== node.id)
-              .map((u) => client().updateNode(ws.id, u.id, { body_md: u.prevBody })),
-          );
-          const restoredById = new Map<number, TrackrNode>([
-            [rSelf.id, rSelf],
-            ...rOthers.map((n) => [n.id, n] as const),
-          ]);
-          setRawNodes(rawNodes().map((n) => restoredById.get(n.id) ?? n));
+          const r = await renameOnServer(clean, prevTitle, changedIds);
+          reportSkipped(prevTitle, clean, r.skipped);
         },
         redo: async () => {
-          setRawNodes(
-            rawNodes().map((n) => {
-              const lu = linkUpdateById.get(n.id);
-              if (n.id === node.id) {
-                return { ...n, title: clean, ...(lu ? { body_md: lu.nextBody } : {}) };
-              }
-              return lu ? { ...n, body_md: lu.nextBody } : n;
-            }),
-          );
-          const rSelf = await client().updateNode(ws.id, node.id, {
-            title: clean,
-            ...(selfLinkUpdate ? { body_md: selfLinkUpdate.nextBody } : {}),
-          });
-          const rOthers = await Promise.all(
-            linkUpdates
-              .filter((u) => u.id !== node.id)
-              .map((u) => client().updateNode(ws.id, u.id, { body_md: u.nextBody })),
-          );
-          const redoneById = new Map<number, TrackrNode>([
-            [rSelf.id, rSelf],
-            ...rOthers.map((n) => [n.id, n] as const),
-          ]);
-          setRawNodes(rawNodes().map((n) => redoneById.get(n.id) ?? n));
+          const r = await renameOnServer(prevTitle, clean, changedIds);
+          reportSkipped(clean, prevTitle, r.skipped);
         },
       });
 
-      if (totalLinksUpdated > 0) {
+      if (!reportSkipped(clean, prevTitle, result.skipped) && result.links > 0) {
         showToast(
-          `Renamed to "${clean}" · updated ${totalLinksUpdated} link${totalLinksUpdated === 1 ? "" : "s"}`,
+          `Renamed to "${clean}" · updated ${result.links} link${result.links === 1 ? "" : "s"}`,
           true,
         );
       }
     } catch (e) {
-      setRawNodes(
-        rawNodes().map((n) => {
-          const lu = linkUpdateById.get(n.id);
-          if (n.id === node.id) {
-            return { ...n, title: prevTitle, ...(lu ? { body_md: lu.prevBody } : {}) };
-          }
-          return lu ? { ...n, body_md: lu.prevBody } : n;
-        }),
-      );
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }

@@ -1,0 +1,121 @@
+// Page body saves, one queue per node: at most one request in flight per node, so the
+// server never applies an older body after a newer one, and only the reply to the newest
+// body is applied locally. A failed save keeps the text and retries with backoff (or
+// immediately on the next edit), so typed text is never rolled back.
+
+export interface BodySaveQueueOptions<T> {
+  /** Called with the server reply for the newest body of a key. */
+  onSaved: (key: string, result: T) => void;
+  /** Called after each failed attempt; the body stays queued for a retry. */
+  onError: (key: string, err: unknown, attempt: number) => void;
+  /** Called once a key that had failed saves successfully again. */
+  onRecovered?: (key: string) => void;
+  /** Return false to drop a failed body instead of retrying (e.g. the page was deleted). */
+  shouldRetry?: (key: string) => boolean;
+  retryDelaysMs?: number[];
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+}
+
+interface QueueEntry<T> {
+  pending: { body: string; send: (body: string) => Promise<T>; resolve: (r: T | null) => void } | null;
+  inflight: boolean;
+  inflightBody: string;
+  failures: number;
+  timer: unknown;
+}
+
+export interface BodySaveQueue<T> {
+  /**
+   * Queues `body` for `key`. Resolves with the server reply once this body is saved, or
+   * with null when a newer body for the same key replaced it first.
+   */
+  save: (key: string, body: string, send: (body: string) => Promise<T>) => Promise<T | null>;
+  /** True while `key` has unsent, in-flight or failed text. */
+  isDirty: (key: string) => boolean;
+  /** The newest body queued or in flight for `key`, or undefined when it is clean. */
+  latestBody: (key: string) => string | undefined;
+}
+
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
+
+export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQueue<T> {
+  const delays = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const entries = new Map<string, QueueEntry<T>>();
+
+  function entryFor(key: string): QueueEntry<T> {
+    let e = entries.get(key);
+    if (!e) {
+      e = { pending: null, inflight: false, inflightBody: "", failures: 0, timer: undefined };
+      entries.set(key, e);
+    }
+    return e;
+  }
+
+  async function pump(key: string) {
+    const e = entries.get(key);
+    if (!e || e.inflight || !e.pending || e.timer !== undefined) return;
+    const job = e.pending;
+    e.pending = null;
+    e.inflight = true;
+    e.inflightBody = job.body;
+    try {
+      const result = await job.send(job.body);
+      e.inflight = false;
+      const recovered = e.failures > 0;
+      e.failures = 0;
+      if (recovered) opts.onRecovered?.(key);
+      // A newer body is queued: this reply is already stale, so don't apply it.
+      if (!e.pending) opts.onSaved(key, result);
+      job.resolve(result);
+    } catch (err) {
+      e.inflight = false;
+      e.failures += 1;
+      // Keep the failed text unless the user typed something newer meanwhile.
+      if (!e.pending) e.pending = job;
+      else job.resolve(null);
+      opts.onError(key, err, e.failures);
+      if (opts.shouldRetry && !opts.shouldRetry(key)) {
+        e.pending?.resolve(null);
+        entries.delete(key);
+        return;
+      }
+      const delay = delays[Math.min(e.failures - 1, delays.length - 1)];
+      e.timer = setTimer(() => {
+        e.timer = undefined;
+        void pump(key);
+      }, delay);
+      return;
+    }
+    if (e.pending) void pump(key);
+    else if (!e.inflight && e.timer === undefined) entries.delete(key);
+  }
+
+  return {
+    save(key, body, send) {
+      return new Promise<T | null>((resolve) => {
+        const e = entryFor(key);
+        e.pending?.resolve(null);
+        e.pending = { body, send, resolve };
+        // A new edit retries a failed save right away instead of waiting out the backoff.
+        if (e.timer !== undefined) {
+          clearTimer(e.timer);
+          e.timer = undefined;
+        }
+        void pump(key);
+      });
+    },
+    isDirty(key) {
+      const e = entries.get(key);
+      return !!e && (e.inflight || !!e.pending || e.timer !== undefined);
+    },
+    latestBody(key) {
+      const e = entries.get(key);
+      if (!e) return undefined;
+      if (e.pending) return e.pending.body;
+      return e.inflight ? e.inflightBody : undefined;
+    },
+  };
+}

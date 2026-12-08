@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -57,6 +57,7 @@ import { shallowArrayEqual } from "./reactive";
 import { parseHttpUrl } from "./collectionEngine";
 import { exportPage } from "./exporting";
 import { savePageSnapshot } from "./pageHistory";
+import { replaceEmbedMarkerWithText } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
@@ -558,11 +559,48 @@ export function NodePageView(props: NodePageViewProps) {
 
   // Reset local drafts & slot highlight cleanly ONLY when stepping to a different node ID
   let lastLoadedNodeId: number | null = null;
+  let lastLoadedNode: TrackrNode | null = null;
+
+  // The page the title/body drafts belong to. Right after a page switch props.node is
+  // already the next page while the drafts still hold the previous page's text.
+  function draftOwner(): TrackrNode | null {
+    // props.node can already be null while a closing peek panel is torn down.
+    const cur = props.node as TrackrNode | null;
+    if (cur && (lastLoadedNodeId === null || lastLoadedNodeId === cur.id)) return cur;
+    return props.allNodes?.find((n) => n.id === lastLoadedNodeId) ?? lastLoadedNode;
+  }
+
+  function flushDrafts(owner = draftOwner()) {
+    const body = bodyDraft();
+    if (body !== null) flushBody(body, owner);
+    flushTitle(owner);
+  }
+
+  // Keeps a plain copy of the loaded page: props can't be read any more while this view is
+  // being torn down, but its drafts still have to be saved then.
+  createEffect(
+    () => props.node as TrackrNode | null,
+    (n) => {
+      if (n && n.id === lastLoadedNodeId) lastLoadedNode = n;
+    },
+  );
+
+  // Unsaved edits are saved when the page closes or the window unloads, not just on blur.
+  const flushOnUnload = () => flushDrafts();
+  window.addEventListener("beforeunload", flushOnUnload);
+  onCleanup(() => {
+    window.removeEventListener("beforeunload", flushOnUnload);
+    flushDrafts(lastLoadedNode);
+  });
+
   createEffect(
     () => props.node.id,
     (nodeId) => {
       if (nodeId === lastLoadedNodeId) return;
+      // Save the previous page's unsaved title and text before the drafts are reset.
+      if (lastLoadedNodeId !== null) flushDrafts();
       lastLoadedNodeId = nodeId;
+      lastLoadedNode = props.node;
       setTitleDraft(null);
       setBodyDraft(null);
       setFocusedSlot(-1);
@@ -1123,13 +1161,7 @@ export function NodePageView(props: NodePageViewProps) {
     const inlinedText = cleanTargetBody
       ? `### ${targetNode.title}\n\n${cleanTargetBody}`
       : `### ${targetNode.title}`;
-    const markerRe = new RegExp(`^:::trackr-embed\\s+${blockId}:::$`, "m");
-    const cur = editorBody();
-    const nextBody = markerRe.test(cur)
-      ? cur.replace(markerRe, inlinedText)
-      : cur.trim()
-        ? `${cur.trimEnd()}\n\n${inlinedText}`
-        : inlinedText;
+    const nextBody = replaceEmbedMarkerWithText(editorBody(), blockId, inlinedText);
     setBodyDraft(nextBody);
     flushBody(nextBody);
     props.onDeleteBlock?.(blockId);
@@ -1143,22 +1175,44 @@ export function NodePageView(props: NodePageViewProps) {
 
   const checklist = () => checklistStatsOf(displayBody());
 
-  function flushTitle() {
+  function flushTitle(owner = draftOwner()) {
     const d = titleDraft();
     setTitleDraft(null);
-    if (d !== null && d.trim() && d.trim() !== props.node.title) {
-      props.onUpdateTitle(props.node, d.trim());
+    if (owner && d !== null && d.trim() && d.trim() !== owner.title) {
+      props.onUpdateTitle(owner, d.trim());
     }
   }
 
-  function flushBody(next: string) {
+  function flushBody(next: string, owner = draftOwner()) {
     setBodyDraft(null);
-    if (next !== props.node.body_md) {
-      if (props.node.body_md.trim().length > 0) {
-        savePageSnapshot(props.node.id, props.node.title, props.node.body_md);
+    if (owner && next !== owner.body_md) {
+      if (owner.body_md.trim().length > 0) {
+        savePageSnapshot(owner.id, owner.title, owner.body_md);
       }
-      props.onUpdateBody(props.node, next);
+      props.onUpdateBody(owner, next);
     }
+  }
+
+  // An upload pasted into a page that is no longer open lands in that page's saved body.
+  function finishUploadInNode(nodeId: number, placeholder: string, replacement: string) {
+    const swap = (body: string) =>
+      body.includes(placeholder)
+        ? body.replace(placeholder, () => replacement)
+        : replacement
+          ? `${body.trimEnd()}\n\n${replacement}\n`
+          : body;
+    if (nodeId === (props.node as TrackrNode | null)?.id && nodeId === lastLoadedNodeId) {
+      const next = swap(displayBody());
+      if (next !== displayBody()) {
+        setBodyDraft(next);
+        flushBody(next);
+      }
+      return;
+    }
+    const target = props.allNodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    const next = swap(target.body_md);
+    if (next !== target.body_md) props.onUpdateBody(target, next);
   }
 
   function handleAddCustomProp(ev: SubmitEvent) {
@@ -2572,7 +2626,7 @@ export function NodePageView(props: NodePageViewProps) {
                 value={titleDraft() !== null ? titleDraft()! : props.node.title}
                 placeholder="Untitled diagram"
                 onInput={(e) => setTitleDraft(e.currentTarget.value)}
-                onBlur={flushTitle}
+                onBlur={() => flushTitle()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === "Escape") {
                     e.preventDefault();
@@ -2674,7 +2728,7 @@ export function NodePageView(props: NodePageViewProps) {
               value={titleDraft() !== null ? titleDraft()! : props.node.title}
               placeholder={isEditingTemplate() ? "Template name..." : "Untitled"}
               onInput={(e) => setTitleDraft(e.currentTarget.value)}
-              onBlur={flushTitle}
+              onBlur={() => flushTitle()}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === "ArrowDown") {
                   e.preventDefault();
@@ -3233,6 +3287,7 @@ export function NodePageView(props: NodePageViewProps) {
                       : undefined
                   }
                   onUploadFile={props.onUploadFile ? (file) => handleNodeFileUpload(file) : undefined}
+                  onFinishUploadInNode={finishUploadInNode}
                   onEmbedCollection={
                     props.onAddDocCollection && !isEditingTemplate()
                       ? (viewType) => embedCollectionAndScroll({ viewType }, false)

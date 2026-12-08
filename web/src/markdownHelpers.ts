@@ -139,7 +139,7 @@ function escapeMarkdownTableCell(raw: string): string {
   return raw
     .replace(/\r\n?/g, "\n")
     .replace(/\n/g, "<br>")
-    .replace(/(^|[^\\])\|/g, "$1\\|")
+    .replace(/\|/g, "\\|")
     .trim();
 }
 
@@ -308,9 +308,26 @@ export function slugifyHeading(text: string): string {
     .toLowerCase()
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
     .replace(/[*_~`]/g, "")
-    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
     .trim()
     .replace(/\s+/g, "-");
+}
+
+/** Slugs for headings in document order, with `-1`, `-2`… on repeats so each is unique. */
+export function createHeadingSlugger(): (text: string) => string {
+  const seen = new Map<string, number>();
+  return (text) => {
+    const base = slugifyHeading(text);
+    let slug = base;
+    let n = seen.get(base) ?? 0;
+    while (seen.has(slug)) {
+      n += 1;
+      slug = `${base}-${n}`;
+    }
+    seen.set(base, n);
+    seen.set(slug, 0);
+    return slug;
+  };
 }
 
 export function parseWikilinkRef(rawTarget: string): { page: string; heading: string } {
@@ -340,6 +357,7 @@ export function followWikilink(
 export function extractDocumentHeadings(md: string): HeadingItem[] {
   const lines = md.split(/\r?\n/);
   const out: HeadingItem[] = [];
+  const slugOf = createHeadingSlugger();
   let inCode = false;
   let inComment = false;
   for (let i = 0; i < lines.length; i++) {
@@ -362,7 +380,7 @@ export function extractDocumentHeadings(md: string): HeadingItem[] {
         level: m[1].length,
         text,
         lineIdx: i,
-        slug: slugifyHeading(text),
+        slug: slugOf(text),
       });
     }
   }
@@ -795,6 +813,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
   const lines = md.split(/\r?\n/);
   const blocks: MdBlock[] = [];
   const footnotes: FootnoteDef[] = [];
+  const slugOf = createHeadingSlugger();
   let i = 0;
 
   while (i < lines.length) {
@@ -917,7 +936,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
         kind: "heading",
         level: hMatch[1].length,
         text: hMatch[2],
-        slug: slugifyHeading(hMatch[2]),
+        slug: slugOf(hMatch[2]),
         lineIdx: i,
       });
       i++;
@@ -1066,6 +1085,21 @@ export function computeSelectionWrap(
  * ============================================================================ */
 
 /**
+ * Replaces the `:::trackr-embed <id>:::` marker line with `text` (appended when the marker
+ * is missing). `text` is inserted literally, so `$$` math or `$&` in a note survive.
+ */
+export function replaceEmbedMarkerWithText(body: string, blockId: number, text: string): string {
+  const markerRe = new RegExp(`^:::trackr-embed\\s+${blockId}:::$`, "m");
+  if (markerRe.test(body)) return body.replace(markerRe, () => text);
+  return body.trim() ? `${body.trimEnd()}\n\n${text}` : text;
+}
+
+/** Characters that end or split a `[[wikilink]]` target, so a page title can't use them. */
+export function wikilinkUnsafeTitleChars(title: string): string[] {
+  return [...new Set(title.match(/[|#[\]]/g) ?? [])];
+}
+
+/**
  * Rewrites `[[OldTitle]]`, `[[OldTitle#Heading]]`, `[[OldTitle|Alias]]`,
  * `[[OldTitle#Heading|Alias]]`, and `![[OldTitle...]]` transclusions to `newTitle`,
  * preserving headings, aliases, and transclusion `!` while skipping fenced code blocks.
@@ -1126,16 +1160,23 @@ export function findAllMatchesInText(
   caseSensitive = false,
 ): { from: number; to: number }[] {
   if (!query || !text) return [];
-  const hay = caseSensitive ? text : text.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-  const len = needle.length;
   const out: { from: number; to: number }[] = [];
-  let pos = 0;
-  while (pos <= hay.length - len) {
-    const idx = hay.indexOf(needle, pos);
-    if (idx < 0) break;
-    out.push({ from: idx, to: idx + len });
-    pos = idx + len;
+  if (caseSensitive) {
+    let pos = 0;
+    while (pos <= text.length - query.length) {
+      const idx = text.indexOf(query, pos);
+      if (idx < 0) break;
+      out.push({ from: idx, to: idx + query.length });
+      pos = idx + query.length;
+      if (out.length >= 2000) break;
+    }
+    return out;
+  }
+  // Match on the original text: lowercasing first can change lengths (`İ` becomes two
+  // code units) and shift every later match.
+  const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), "giu");
+  for (const m of text.matchAll(re)) {
+    out.push({ from: m.index, to: m.index + m[0].length });
     if (out.length >= 2000) break;
   }
   return out;

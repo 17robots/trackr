@@ -18,6 +18,8 @@ export interface ObsidianEditorProps {
   pageTemplates?: PageTemplate[];
   blobBaseUrl?: string;
   onUploadFile?: (file: File) => Promise<Attachment | null>;
+  /** Finishes an upload in a page the editor no longer shows: swap `placeholder` for `replacement` there. */
+  onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
   embedBlockIds?: number[];
   renderEmbed?: (
     blockId: number,

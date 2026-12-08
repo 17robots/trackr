@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -63,7 +63,21 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   let cmView: EditorView | undefined;
   let saveTimer: number | undefined;
   let dirty = false;
+  // The page the unsaved edit was made on. A pending save never goes out once the editor
+  // shows another page: the parent saves its own draft against the right page instead.
+  let dirtyNodeId: number | undefined;
+  // Set while the editor text is swapped for a new external value, which is not an edit.
+  let applyingExternalValue = false;
   let lastEmittedValue = props.value;
+  // Props can't be read once a parent <Show> is gone (teardown, late upload replies).
+  const currentNodeId = (): number | undefined | null => {
+    try {
+      return props.currentNode?.id;
+    } catch {
+      return null;
+    }
+  };
+  const editingSamePage = () => currentNodeId() === dirtyNodeId;
 
   const liveCompartment = new Compartment();
   const embedCompartment = new Compartment();
@@ -167,6 +181,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     replaceRange?: { from: number; to: number },
   ) {
     if (!props.onUploadFile || !view || files.length === 0) return;
+    const uploadNodeId = props.currentNode?.id;
     const baseFrom = replaceRange ? replaceRange.from : view.state.selection.main.from;
     const baseTo = replaceRange ? replaceRange.to : view.state.selection.main.to;
     const placeholder =
@@ -196,10 +211,21 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       setUploadingCount((c) => Math.max(0, c - files.length));
     }
 
-    if (!cmView) return;
+    const replacement = insertedSnippets.join("\n");
+    // The page may have changed (or the editor closed) while the upload ran: finish it in
+    // the page it started on, not in whatever the editor shows now.
+    if (!cmView || currentNodeId() !== uploadNodeId) {
+      if (uploadNodeId !== undefined) {
+        try {
+          props.onFinishUploadInNode?.(uploadNodeId, placeholder, replacement);
+        } catch {
+          // The page view closed with the editor; the placeholder stays in its saved text.
+        }
+      }
+      return;
+    }
     const docText = cmView.state.doc.toString();
     const phIdx = docText.indexOf(placeholder);
-    const replacement = insertedSnippets.join("\n");
     if (phIdx >= 0) {
       cmView.dispatch({
         changes: { from: phIdx, to: phIdx + placeholder.length, insert: replacement },
@@ -248,12 +274,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
   function scheduleSave(docText: string) {
     dirty = true;
+    dirtyNodeId = currentNodeId() ?? undefined;
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       saveTimer = undefined;
       if (dirty) {
         dirty = false;
-        props.onSave(cmView ? cmView.state.doc.toString() : docText);
+        if (editingSamePage()) props.onSave(cmView ? cmView.state.doc.toString() : docText);
       }
     }, 600);
   }
@@ -265,7 +292,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     }
     if (dirty && cmView) {
       dirty = false;
-      props.onSave(cmView.state.doc.toString());
+      if (editingSamePage()) props.onSave(cmView.state.doc.toString());
     }
   }
 
@@ -368,10 +395,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            const next = update.state.doc.toString();
-            lastEmittedValue = next;
-            props.onChange(next);
-            scheduleSave(next);
+            if (!applyingExternalValue) {
+              const next = update.state.doc.toString();
+              lastEmittedValue = next;
+              props.onChange(next);
+              scheduleSave(next);
+            }
             syncEmbedMounts();
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
@@ -819,9 +848,16 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
         lastEmittedValue = nextVal;
         dirty = false;
-        cmView.dispatch({
-          changes: { from: 0, to: cur.length, insert: nextVal },
-        });
+        applyingExternalValue = true;
+        try {
+          // Kept out of undo history so Ctrl+Z can't bring back the previous page's text.
+          cmView.dispatch({
+            changes: { from: 0, to: cur.length, insert: nextVal },
+            annotations: Transaction.addToHistory.of(false),
+          });
+        } finally {
+          applyingExternalValue = false;
+        }
       }
     },
     { defer: true },

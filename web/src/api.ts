@@ -1,4 +1,5 @@
 import { todayIso } from "./dates";
+import { parseWikilinkRef } from "./markdownHelpers";
 
 export interface Workspace {
   id: number;
@@ -1490,13 +1491,17 @@ export function resolveRelationNode(
   return (allNodes as TrackrNode[]).find((n) => n.id === id) ?? null;
 }
 
-function extractWikilinks(md: string): string[] {
+/**
+ * Page titles linked from `md`: `[[Page]]`, `[[Page|Alias]]`, `[[Page#Heading]]` and
+ * `[[Page#^block]]` all count as links to "Page"; same-page `[[#Heading]]` refs are skipped.
+ */
+export function extractWikilinks(md: string): string[] {
   const out: string[] = [];
-  const regex = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+  const regex = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(md)) !== null) {
-    const t = m[1].trim();
-    if (t) out.push(t);
+    const page = parseWikilinkRef(m[1]).page;
+    if (page) out.push(page);
   }
   return out;
 }
@@ -1907,6 +1912,10 @@ export class TrackrClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  getNode(wsId: number, id: number) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`);
   }
 
   updateNode(

@@ -3138,6 +3138,160 @@ async function run() {
     };
     const pageTitle = () => cdp.eval<string | null>(`document.querySelector('.page-title-input')?.value ?? null`);
 
+    await test("61. [E] Unsaved title and text are saved when the page changes before blur", async () => {
+      const a = (await post(`${wsPath}/nodes`, { title: "E61 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "First line\n\nGo to [[E61 Beta]]\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E61 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta body\n" })) as any;
+      await openTabs([a.id, b.id]);
+      assert((await pageTitle()) === "E61 Alpha", `should start on E61 Alpha: ${await pageTitle()}`);
+
+      // Title typed, then Alt+] to the next tab without leaving the field.
+      const switched = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const input = document.querySelector('.page-title-input');
+        input.focus();
+        input.value = 'E61 Alpha renamed';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: ']', code: 'BracketRight', altKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.page-title-input')?.value !== 'E61 Beta'; i++) await sleep(100);
+        await sleep(800);
+        return document.querySelector('.page-title-input')?.value;
+      })()`);
+      assert(switched === "E61 Beta", `Alt+] should show E61 Beta: ${switched}`);
+      const alpha1 = await getNode(a.id);
+      const beta1 = await getNode(b.id);
+      assert(alpha1.title === "E61 Alpha renamed", `the typed title was lost: ${alpha1.title}`);
+      assert(beta1.title === "E61 Beta", `the next page was renamed instead: ${beta1.title}`);
+
+      // Text typed, then a [[link]] clicked within the 600 ms save delay.
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', altKey: true, bubbles: true, cancelable: true }))`);
+      await Bun.sleep(600);
+      assert((await pageTitle()) === "E61 Alpha renamed", `Alt+[ should go back: ${await pageTitle()}`);
+      await cdp.eval(`(async () => {
+        const host = document.querySelector('.obsidian-cm-host');
+        host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'start', vimInsert: 'i' } }));
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+      await cdp.send("Input.insertText", { text: "Typed fast. " });
+      const clicked = await cdp.eval(`(async () => {
+        const link = Array.from(document.querySelectorAll('.cm-md-wikilink')).find(el => el.textContent.includes('E61 Beta'));
+        if (!link) return 'no link';
+        link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+        for (let i = 0; i < 30 && document.querySelector('.page-title-input')?.value !== 'E61 Beta'; i++) await new Promise(r => setTimeout(r, 100));
+        return document.querySelector('.page-title-input')?.value;
+      })()`);
+      assert(clicked === "E61 Beta", `clicking the link should open E61 Beta: ${clicked}`);
+      await Bun.sleep(1200);
+      const alpha2 = await getNode(a.id);
+      const beta2 = await getNode(b.id);
+      assert(String(alpha2.body_md).includes("Typed fast. First line"), `the typed text was lost: ${JSON.stringify(alpha2.body_md)}`);
+      assert(beta2.body_md === "Beta body\n", `the link target's body changed: ${JSON.stringify(beta2.body_md)}`);
+      const shown = await cdp.eval<string>(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`);
+      assert(shown.includes("Beta body") && !shown.includes("Typed fast"), `the editor should show E61 Beta's text: ${shown}`);
+
+      // Title typed in the split pane, then the pane closed (Escape) without leaving the field.
+      await resetBrowserState();
+      const tab = (id: string, openNodeId: number) => ({
+        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
+      });
+      const saved = {
+        url: baseUrl, workspaceId: fixture.wsId,
+        tabs: [tab("t_e61_left", a.id), tab("t_e61_right", b.id)],
+        activeTabId: "t_e61_left", splitTabId: "t_e61_right", splitRatio: 50,
+      };
+      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
+      await cdp.navigate(baseUrl);
+      const closed = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const titleIn = (sel) => document.querySelector(sel + ' .page-title-input');
+        for (let i = 0; i < 60 && !(titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')); i++) await sleep(100);
+        await sleep(300);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', altKey: true, bubbles: true, cancelable: true }));
+        await sleep(120);
+        const input = titleIn('.canvas-split-pane');
+        input.value = 'E61 Beta renamed';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(800);
+        return titleIn('.canvas-split-pane')?.value ?? null;
+      })()`);
+      assert(closed === null, `Escape should close the split pane's page: ${closed}`);
+      const beta3 = await getNode(b.id);
+      assert(beta3.title === "E61 Beta renamed", `the title typed before the pane closed was lost: ${beta3.title}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("62. [E] A paste upload finishes in the page it started in after switching pages", async () => {
+      const a = (await post(`${wsPath}/nodes`, { title: "E62 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Alpha text\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E62 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta text\n" })) as any;
+      await openTabs([a.id, b.id]);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        // Hold blob uploads back so the page can change while one runs.
+        const realFetch = window.fetch;
+        window.fetch = async (input, init) => {
+          if (String(input).includes('/blobs?')) await sleep(1500);
+          return realFetch(input, init);
+        };
+        try {
+          const host = document.querySelector('.obsidian-cm-host');
+          host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'end', vimInsert: 'i' } }));
+          await sleep(150);
+          const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+          const dt = new DataTransfer();
+          dt.items.add(new File([png], 'e62-shot.png', { type: 'image/png' }));
+          document.querySelector('.page-editor-wrap .cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          await sleep(100);
+          const placeholderShown = document.querySelector('.page-editor-wrap .cm-content').textContent.includes('uploading e62-shot.png');
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ']', code: 'BracketRight', altKey: true, bubbles: true, cancelable: true }));
+          for (let i = 0; i < 30 && document.querySelector('.page-title-input')?.value !== 'E62 Beta'; i++) await sleep(100);
+          await sleep(2500);
+          return { placeholderShown, title: document.querySelector('.page-title-input')?.value, betaShown: document.querySelector('.page-editor-wrap .cm-content').textContent };
+        } finally {
+          window.fetch = realFetch;
+        }
+      })()`);
+      assert(res.placeholderShown && res.title === "E62 Beta", `paste/switch setup failed: ${JSON.stringify(res)}`);
+      const alpha = await getNode(a.id);
+      const beta = await getNode(b.id);
+      assert(/!\[e62-shot\.png\]\([^)]+\)/.test(alpha.body_md) && !alpha.body_md.includes("uploading"), `the image should replace the placeholder in E62 Alpha: ${JSON.stringify(alpha.body_md)}`);
+      assert(beta.body_md === "Beta text\n" && !String(res.betaShown).includes("e62-shot"), `the image landed in E62 Beta: ${JSON.stringify(beta.body_md)} / ${res.betaShown}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("63. [E] Renaming a page rewrites links from the server copy and refuses titles that break links", async () => {
+      const a = (await post(`${wsPath}/nodes`, { title: "E63 Target", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Target text\n" })) as any;
+      const c = (await post(`${wsPath}/nodes`, { title: "E63 Linker", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "See [[E63 Target]] and [[E63 Target#Goals|goals]]\n" })) as any;
+      await openTabs([a.id]);
+      // Edited elsewhere (MCP, automation) after the app loaded its copy.
+      await api("PATCH", `${wsPath}/nodes/${c.id}`, { body_md: "See [[E63 Target]] and [[E63 Target#Goals|goals]]\nExternal edit\n" });
+      const rename = (title: string) => cdp.eval(`(async () => {
+        const input = document.querySelector('.page-title-input');
+        input.focus();
+        input.value = ${JSON.stringify(title)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 50));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 1200));
+        return document.querySelector('.page-title-input')?.value;
+      })()`);
+      await rename("E63 Renamed");
+      const linker = await getNode(c.id);
+      assert(
+        linker.body_md === "See [[E63 Renamed]] and [[E63 Renamed#Goals|goals]]\nExternal edit\n",
+        `links should be rewritten on the latest body: ${JSON.stringify(linker.body_md)}`,
+      );
+      assert((await getNode(a.id)).title === "E63 Renamed", "the page should be renamed");
+
+      const shown = await rename("E63 [bad] | name");
+      const after = await getNode(a.id);
+      assert(after.title === "E63 Renamed" && shown === "E63 Renamed", `a title with [ ] | should be refused: ${after.title} / ${shown}`);
+      const err = await cdp.eval<string>(`document.body.textContent.includes("Page titles can't contain")`);
+      assert(err, "refusing the title should explain why");
+      assert((await getNode(c.id)).body_md.includes("[[E63 Renamed]]"), "links should stay intact");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

@@ -1,0 +1,192 @@
+import { describe, expect, test } from "bun:test";
+import { computeBacklinks, extractWikilinks, type TrackrNode } from "../src/api";
+import { createBodySaveQueue } from "../src/app/bodySaveQueue";
+import {
+  extractDocumentHeadings,
+  findAllMatchesInText,
+  parseMarkdownBlocks,
+  replaceEmbedMarkerWithText,
+  serializeMarkdownTable,
+  slugifyHeading,
+  splitMarkdownTableRow,
+  wikilinkUnsafeTitleChars,
+} from "../src/markdownHelpers";
+
+function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }): TrackrNode {
+  return {
+    workspace_id: 1,
+    parent_id: null,
+    kind: "doc",
+    body_md: "",
+    view_mode: "",
+    updated_at: "2026-12-08T00:00:00Z",
+    models: [],
+    props: {},
+    ...partial,
+  };
+}
+
+describe("[E] table cells with escaped pipes", () => {
+  test("cells containing \\| survive an edit round trip", () => {
+    const row = "| `a \\|\\| b` | x\\|y |";
+    const cells = splitMarkdownTableRow(row);
+    expect(cells).toEqual(["`a || b`", "x|y"]);
+    const md = serializeMarkdownTable(["code", "text"], ["left", "left"], [cells]);
+    const bodyRow = md.split("\n")[2];
+    expect(bodyRow).toContain("`a \\|\\| b`");
+    expect(splitMarkdownTableRow(bodyRow)).toEqual(cells);
+  });
+
+  test("a cell made only of pipes stays one cell", () => {
+    const md = serializeMarkdownTable(["h"], ["left"], [["|||"]]);
+    expect(splitMarkdownTableRow(md.split("\n")[2])).toEqual(["|||"]);
+  });
+});
+
+describe("[E] wikilink backlinks", () => {
+  test("heading, block and alias links count as links to the page", () => {
+    expect(
+      extractWikilinks("[[Project#Goals]] [[Project#^abc]] [[Project|the project]] [[#Local]] [[Other]]"),
+    ).toEqual(["Project", "Project", "Project", "Other"]);
+  });
+
+  test("a heading link shows up as a backlink", () => {
+    const target = makeNode({ id: 1, title: "Project" });
+    const src = makeNode({ id: 2, title: "Notes", body_md: "See [[Project#Goals|goals]]." });
+    const links = computeBacklinks(target, [target, src], {});
+    expect(links.map((b) => b.node.id)).toEqual([2]);
+  });
+});
+
+describe("[E] find and replace", () => {
+  test("case-insensitive matches don't drift after characters whose lowercase is longer", () => {
+    const text = "İİ foo İ Foo";
+    const matches = findAllMatchesInText(text, "foo");
+    expect(matches.map((m) => text.slice(m.from, m.to))).toEqual(["foo", "Foo"]);
+  });
+
+  test("regex characters in the query are literal", () => {
+    expect(findAllMatchesInText("a.b axb a.B", "a.b")).toEqual([
+      { from: 0, to: 3 },
+      { from: 8, to: 11 },
+    ]);
+    expect(findAllMatchesInText("x (y) x", "(y)", true)).toEqual([{ from: 2, to: 5 }]);
+  });
+});
+
+describe("[E] flatten embed", () => {
+  test("$$ math and $& in the inlined note are kept literally", () => {
+    const body = "Intro\n:::trackr-embed 7:::\nOutro";
+    const text = "### Note\n\n$$x^2$$ costs $& and $1";
+    expect(replaceEmbedMarkerWithText(body, 7, text)).toBe(`Intro\n${text}\nOutro`);
+  });
+
+  test("appends when the marker is missing", () => {
+    expect(replaceEmbedMarkerWithText("Body  ", 3, "$$a$$")).toBe("Body\n\n$$a$$");
+  });
+});
+
+describe("[E] heading slugs", () => {
+  test("non-Latin headings keep their letters", () => {
+    expect(slugifyHeading("Привет мир")).toBe("привет-мир");
+    expect(slugifyHeading("日本語 の見出し")).toBe("日本語-の見出し");
+    expect(slugifyHeading("हिन्दी शीर्षक")).toBe("हिन्दी-शीर्षक");
+    expect(slugifyHeading("Café & Crème!")).toBe("café-crème");
+  });
+
+  test("repeated headings get -1, -2 suffixes", () => {
+    const md = "# Привет\n## Intro\n## Привет\n## Intro\n## Привет";
+    expect(extractDocumentHeadings(md).map((h) => h.slug)).toEqual([
+      "привет",
+      "intro",
+      "привет-1",
+      "intro-1",
+      "привет-2",
+    ]);
+    const blockSlugs = parseMarkdownBlocks(md).flatMap((b) => (b.kind === "heading" ? [b.slug] : []));
+    expect(blockSlugs).toEqual(["привет", "intro", "привет-1", "intro-1", "привет-2"]);
+  });
+});
+
+describe("[E] page titles", () => {
+  test("titles that would break [[links]] are flagged", () => {
+    expect(wikilinkUnsafeTitleChars("Plan | v2 #1 [draft]")).toEqual(["|", "#", "[", "]"]);
+    expect(wikilinkUnsafeTitleChars("Plan v2: ok?")).toEqual([]);
+  });
+});
+
+describe("[E] body save queue", () => {
+  type Reply = { body: string };
+  function setup() {
+    const saved: Reply[] = [];
+    const errors: number[] = [];
+    const timers: (() => void)[] = [];
+    const sends: { body: string; resolve: (r: Reply) => void; reject: (e: Error) => void }[] = [];
+    const q = createBodySaveQueue<Reply>({
+      onSaved: (_k, r) => saved.push(r),
+      onError: (_k, _e, attempt) => errors.push(attempt),
+      setTimer: (fn) => {
+        timers.push(fn);
+        return timers.length;
+      },
+      clearTimer: (h) => {
+        timers[(h as number) - 1] = () => {};
+      },
+    });
+    const send = (body: string) =>
+      new Promise<Reply>((resolve, reject) => sends.push({ body, resolve, reject }));
+    return { q, saved, errors, timers, sends, send };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  test("a failed save keeps the text and retries it", async () => {
+    const { q, saved, errors, timers, sends, send } = setup();
+    void q.save("1:5", "hello", send);
+    sends[0].reject(new Error("offline"));
+    await tick();
+    expect(errors).toEqual([1]);
+    expect(q.isDirty("1:5")).toBe(true);
+    expect(q.latestBody("1:5")).toBe("hello");
+    timers[0]();
+    await tick();
+    expect(sends.map((s) => s.body)).toEqual(["hello", "hello"]);
+    sends[1].resolve({ body: "hello" });
+    await tick();
+    expect(saved).toEqual([{ body: "hello" }]);
+    expect(q.isDirty("1:5")).toBe(false);
+  });
+
+  test("a new edit retries right away with the newer text", async () => {
+    const { q, sends, send } = setup();
+    void q.save("1:5", "a", send);
+    sends[0].reject(new Error("offline"));
+    await tick();
+    void q.save("1:5", "ab", send);
+    await tick();
+    expect(sends.map((s) => s.body)).toEqual(["a", "ab"]);
+  });
+
+  test("one request at a time per page, and an older reply never overwrites newer text", async () => {
+    const { q, saved, sends, send } = setup();
+    const first = q.save("1:5", "one", send);
+    const second = q.save("1:5", "two", send);
+    const third = q.save("1:5", "three", send);
+    expect(sends.map((s) => s.body)).toEqual(["one"]);
+    sends[0].resolve({ body: "one" });
+    await tick();
+    expect(saved).toEqual([]);
+    expect(await second).toBeNull();
+    expect(await first).toEqual({ body: "one" });
+    expect(sends.map((s) => s.body)).toEqual(["one", "three"]);
+    sends[1].resolve({ body: "three" });
+    expect(await third).toEqual({ body: "three" });
+    expect(saved).toEqual([{ body: "three" }]);
+  });
+
+  test("pages save independently", async () => {
+    const { q, sends, send } = setup();
+    void q.save("1:5", "a", send);
+    void q.save("1:6", "b", send);
+    expect(sends.map((s) => s.body)).toEqual(["a", "b"]);
+  });
+});
