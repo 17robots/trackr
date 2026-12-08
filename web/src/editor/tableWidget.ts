@@ -1,0 +1,575 @@
+import { EditorView, WidgetType } from "@codemirror/view";
+import {
+  mutateMarkdownTable,
+  serializeMarkdownTable,
+  type MarkdownTableAction,
+  type MarkdownTableData,
+  type TableAlign,
+} from "../markdownHelpers";
+import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
+
+// Live Preview table widget: renders a GFM pipe table as an editable grid and
+// writes edits back to the Markdown source.
+
+let pendingTableFocus: {
+  tableFrom: number;
+  row: number;
+  col: number;
+  selectAll?: boolean;
+} | null = null;
+
+/** Lets the slash menu ask the next rendered table to focus a cell. */
+export function setPendingTableFocus(next: typeof pendingTableFocus) {
+  pendingTableFocus = next;
+}
+
+function renderTableCellInlineDom(
+  el: HTMLElement,
+  raw: string,
+  opts: LivePreviewCallbacks,
+) {
+  el.textContent = "";
+  const parts = raw.split(/<br\s*\/?>/gi);
+  parts.forEach((part, idx) => {
+    if (idx > 0) el.appendChild(document.createElement("br"));
+    if (part) appendSafeInlineDom(el, part, opts);
+  });
+  if (!raw.trim()) {
+    const empty = document.createElement("span");
+    empty.className = "obsidian-tbl-placeholder";
+    empty.textContent = "\u00a0";
+    el.appendChild(empty);
+  }
+}
+
+export class MarkdownTableWidget extends WidgetType {
+  constructor(
+    readonly headers: string[],
+    readonly alignments: TableAlign[],
+    readonly rows: string[][],
+    readonly tableFrom: number,
+    readonly tableTo: number,
+    readonly opts: LivePreviewCallbacks,
+  ) {
+    super();
+  }
+  eq(other: MarkdownTableWidget) {
+    if (
+      other.tableFrom !== this.tableFrom ||
+      other.tableTo !== this.tableTo ||
+      other.headers.length !== this.headers.length ||
+      other.rows.length !== this.rows.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < this.headers.length; i++) {
+      if (this.headers[i] !== other.headers[i] || this.alignments[i] !== other.alignments[i]) {
+        return false;
+      }
+    }
+    for (let r = 0; r < this.rows.length; r++) {
+      const a = this.rows[r];
+      const b = other.rows[r];
+      if (a.length !== b.length) return false;
+      for (let c = 0; c < a.length; c++) {
+        if (a[c] !== b[c]) return false;
+      }
+    }
+    return true;
+  }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("div");
+    wrap.className = "md-table-wrap cm-md-table-widget obsidian-table-wrap";
+
+    const data: MarkdownTableData = {
+      headers: [...this.headers],
+      alignments: [...this.alignments],
+      rows: this.rows.map((r) => [...r]),
+    };
+    const tableFrom = this.tableFrom;
+    const tableTo = this.tableTo;
+    const opts = this.opts;
+
+    let openMenuEl: HTMLElement | null = null;
+    let menuDismissHandler: ((ev: MouseEvent) => void) | null = null;
+    const closeMenu = () => {
+      if (openMenuEl) {
+        openMenuEl.remove();
+        openMenuEl = null;
+      }
+      if (menuDismissHandler) {
+        document.removeEventListener("mousedown", menuDismissHandler, true);
+        menuDismissHandler = null;
+      }
+    };
+
+    const commitData = (
+      next: MarkdownTableData,
+      focusTarget?: { row: number; col: number; selectAll?: boolean } | null,
+    ) => {
+      closeMenu();
+      const nextMd = serializeMarkdownTable(next.headers, next.alignments, next.rows);
+      const currentSlice = view.state.sliceDoc(tableFrom, Math.min(tableTo, view.state.doc.length));
+      if (nextMd === currentSlice) {
+        if (focusTarget) {
+          activateCell(focusTarget.row, focusTarget.col, focusTarget.selectAll);
+        }
+        return;
+      }
+      pendingTableFocus = focusTarget ? { tableFrom, ...focusTarget } : null;
+      view.dispatch({
+        changes: { from: tableFrom, to: Math.min(tableTo, view.state.doc.length), insert: nextMd },
+      });
+    };
+
+    const applyAction = (
+      action: MarkdownTableAction,
+      focusTarget?: { row: number; col: number; selectAll?: boolean } | null,
+    ) => {
+      const next = mutateMarkdownTable(data, action);
+      commitData(next, focusTarget);
+    };
+
+    const exitToEditor = (where: "above" | "below") => {
+      closeMenu();
+      const docLen = view.state.doc.length;
+      const targetPos =
+        where === "above" ? Math.max(0, tableFrom - 1) : Math.min(docLen, tableTo + 1);
+      view.dispatch({ selection: { anchor: targetPos } });
+      view.focus();
+    };
+
+    // Floating hover tools (raw Markdown toggle)
+    const tools = document.createElement("div");
+    tools.className = "obsidian-table-tools";
+    const rawBtn = document.createElement("button");
+    rawBtn.type = "button";
+    rawBtn.className = "obsidian-table-tool-btn";
+    rawBtn.title = "Edit raw Markdown pipes";
+    rawBtn.textContent = "</>";
+    rawBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu();
+      view.dispatch({ selection: { anchor: tableFrom } });
+      view.focus();
+    });
+    tools.appendChild(rawBtn);
+    wrap.appendChild(tools);
+
+    const gridRow = document.createElement("div");
+    gridRow.className = "obsidian-table-grid";
+
+    const table = document.createElement("table");
+    table.className = "md-table obsidian-table";
+
+    const cellEls = new Map<string, HTMLElement>();
+    const cellKey = (r: number, c: number) => `${r}:${c}`;
+
+    let activeEditor: {
+      row: number;
+      col: number;
+      ta: HTMLTextAreaElement;
+      cellEl: HTMLElement;
+      committed: boolean;
+    } | null = null;
+
+    const getCellRaw = (r: number, c: number): string =>
+      r === -1 ? (data.headers[c] ?? "") : (data.rows[r]?.[c] ?? "");
+
+    const finishActiveEditor = (
+      save: boolean,
+      nextFocus?: { row: number; col: number; selectAll?: boolean } | null,
+    ) => {
+      const cur = activeEditor;
+      if (!cur || cur.committed) return;
+      cur.committed = true;
+      activeEditor = null;
+      const nextVal = cur.ta.value.replace(/\r\n?/g, "\n").replace(/\n/g, "<br>").trim();
+      const prevVal = getCellRaw(cur.row, cur.col);
+      cur.cellEl.classList.remove("editing");
+      if (!save) {
+        renderTableCellInlineDom(cur.cellEl, prevVal, opts);
+        return;
+      }
+      if (nextVal !== prevVal) {
+        if (cur.row === -1) data.headers[cur.col] = nextVal;
+        else if (data.rows[cur.row]) data.rows[cur.row][cur.col] = nextVal;
+        renderTableCellInlineDom(cur.cellEl, nextVal, opts);
+        commitData(data, nextFocus);
+      } else {
+        renderTableCellInlineDom(cur.cellEl, prevVal, opts);
+        if (nextFocus) {
+          activateCell(nextFocus.row, nextFocus.col, nextFocus.selectAll);
+        }
+      }
+    };
+
+    const activateCell = (row: number, col: number, selectAll = false) => {
+      if (activeEditor && activeEditor.row === row && activeEditor.col === col) {
+        activeEditor.ta.focus();
+        return;
+      }
+      if (activeEditor) finishActiveEditor(true, null);
+      const cellEl = cellEls.get(cellKey(row, col));
+      if (!cellEl) return;
+      closeMenu();
+
+      const raw = getCellRaw(row, col);
+      const editableText = raw.replace(/<br\s*\/?>/gi, "\n");
+      cellEl.textContent = "";
+      cellEl.classList.add("editing");
+
+      const ta = document.createElement("textarea");
+      ta.className = "obsidian-tbl-editor";
+      ta.rows = 1;
+      ta.value = editableText;
+      ta.style.textAlign = data.alignments[col] ?? "left";
+      const autoSize = () => {
+        ta.style.height = "auto";
+        ta.style.height = `${Math.max(20, ta.scrollHeight)}px`;
+      };
+      ta.addEventListener("input", autoSize);
+
+      ta.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        const colCount = data.headers.length;
+        const rowCount = data.rows.length;
+        if (e.key === "Tab") {
+          e.preventDefault();
+          const dir = e.shiftKey ? -1 : 1;
+          let nr = row;
+          let nc = col + dir;
+          if (nc >= colCount) {
+            nc = 0;
+            nr += 1;
+          } else if (nc < 0) {
+            nc = colCount - 1;
+            nr -= 1;
+          }
+          if (nr >= rowCount) {
+            // Tab past last cell appends a new row (just like Obsidian!)
+            const val = ta.value.replace(/\r\n?/g, "\n").replace(/\n/g, "<br>").trim();
+            if (activeEditor) activeEditor.committed = true;
+            activeEditor = null;
+            let next = mutateMarkdownTable(data, { kind: "setCell", row, col, value: val });
+            next = mutateMarkdownTable(next, { kind: "insertRow", at: rowCount });
+            commitData(next, { row: rowCount, col: 0 });
+            return;
+          }
+          if (nr < -1) {
+            finishActiveEditor(true, null);
+            exitToEditor("above");
+            return;
+          }
+          finishActiveEditor(true, { row: nr, col: nc });
+          return;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const nr = row + 1;
+          if (nr >= rowCount) {
+            const val = ta.value.replace(/\r\n?/g, "\n").replace(/\n/g, "<br>").trim();
+            if (activeEditor) activeEditor.committed = true;
+            activeEditor = null;
+            let next = mutateMarkdownTable(data, { kind: "setCell", row, col, value: val });
+            next = mutateMarkdownTable(next, { kind: "insertRow", at: rowCount });
+            commitData(next, { row: rowCount, col });
+            return;
+          }
+          finishActiveEditor(true, { row: nr, col });
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          const beforeCaret = ta.value.slice(0, ta.selectionStart ?? 0);
+          if (!beforeCaret.includes("\n")) {
+            e.preventDefault();
+            if (row > -1) finishActiveEditor(true, { row: row - 1, col });
+            else {
+              finishActiveEditor(true, null);
+              exitToEditor("above");
+            }
+          }
+          return;
+        }
+        if (e.key === "ArrowDown") {
+          const afterCaret = ta.value.slice(ta.selectionEnd ?? ta.value.length);
+          if (!afterCaret.includes("\n")) {
+            e.preventDefault();
+            if (row < rowCount - 1) finishActiveEditor(true, { row: row + 1, col });
+            else {
+              finishActiveEditor(true, null);
+              exitToEditor("below");
+            }
+          }
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          finishActiveEditor(true, null);
+          exitToEditor("below");
+        }
+      });
+
+      ta.addEventListener("blur", () => {
+        finishActiveEditor(true, null);
+      });
+
+      cellEl.appendChild(ta);
+      activeEditor = { row, col, ta, cellEl, committed: false };
+      autoSize();
+      ta.focus();
+      if (selectAll) {
+        ta.select();
+      } else {
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    };
+
+    const showFloatingMenu = (
+      anchorBtn: HTMLElement,
+      items: Array<{
+        label: string;
+        danger?: boolean;
+        disabled?: boolean;
+        sep?: boolean;
+        run?: () => void;
+      }>,
+    ) => {
+      closeMenu();
+      const menu = document.createElement("div");
+      menu.className = "obsidian-tbl-menu";
+      for (const it of items) {
+        if (it.sep) {
+          const hr = document.createElement("div");
+          hr.className = "obsidian-tbl-menu-sep";
+          menu.appendChild(hr);
+          continue;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = it.danger
+          ? "obsidian-tbl-menu-item danger"
+          : "obsidian-tbl-menu-item";
+        btn.textContent = it.label;
+        btn.disabled = Boolean(it.disabled);
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (it.disabled) return;
+          closeMenu();
+          it.run?.();
+        });
+        menu.appendChild(btn);
+      }
+      wrap.appendChild(menu);
+      const wRect = wrap.getBoundingClientRect();
+      const bRect = anchorBtn.getBoundingClientRect();
+      menu.style.left = `${Math.max(4, bRect.left - wRect.left)}px`;
+      menu.style.top = `${bRect.bottom - wRect.top + 4}px`;
+      openMenuEl = menu;
+      menuDismissHandler = (ev: MouseEvent) => {
+        if (!menu.contains(ev.target as Node) && ev.target !== anchorBtn) {
+          closeMenu();
+        }
+      };
+      document.addEventListener("mousedown", menuDismissHandler, true);
+    };
+
+    // Header row
+    const thead = document.createElement("thead");
+    const htr = document.createElement("tr");
+    const cornerTh = document.createElement("th");
+    cornerTh.className = "obsidian-tbl-row-gutter corner";
+    htr.appendChild(cornerTh);
+
+    data.headers.forEach((h, cIdx) => {
+      const th = document.createElement("th");
+      th.className = "obsidian-tbl-th";
+      th.style.textAlign = data.alignments[cIdx] ?? "left";
+
+      const colMenuBtn = document.createElement("button");
+      colMenuBtn.type = "button";
+      colMenuBtn.className = "obsidian-tbl-col-menu-btn";
+      colMenuBtn.title = "Column options";
+      colMenuBtn.textContent = "⋯";
+      colMenuBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeEditor) finishActiveEditor(true, null);
+        showFloatingMenu(colMenuBtn, [
+          {
+            label: `${data.alignments[cIdx] === "left" ? "✓ " : ""}Align left`,
+            run: () => applyAction({ kind: "setAlign", col: cIdx, align: "left" }),
+          },
+          {
+            label: `${data.alignments[cIdx] === "center" ? "✓ " : ""}Align center`,
+            run: () => applyAction({ kind: "setAlign", col: cIdx, align: "center" }),
+          },
+          {
+            label: `${data.alignments[cIdx] === "right" ? "✓ " : ""}Align right`,
+            run: () => applyAction({ kind: "setAlign", col: cIdx, align: "right" }),
+          },
+          { label: "", sep: true },
+          {
+            label: "← Insert column left",
+            run: () => applyAction({ kind: "insertCol", at: cIdx }, { row: -1, col: cIdx }),
+          },
+          {
+            label: "Insert column right →",
+            run: () =>
+              applyAction({ kind: "insertCol", at: cIdx + 1 }, { row: -1, col: cIdx + 1 }),
+          },
+          {
+            label: "← Move column left",
+            disabled: cIdx === 0,
+            run: () => applyAction({ kind: "moveCol", col: cIdx, delta: -1 }),
+          },
+          {
+            label: "Move column right →",
+            disabled: cIdx >= data.headers.length - 1,
+            run: () => applyAction({ kind: "moveCol", col: cIdx, delta: 1 }),
+          },
+          { label: "", sep: true },
+          {
+            label: "✕ Delete column",
+            danger: true,
+            disabled: data.headers.length <= 1,
+            run: () => applyAction({ kind: "deleteCol", col: cIdx }),
+          },
+        ]);
+      });
+      th.appendChild(colMenuBtn);
+
+      const cell = document.createElement("div");
+      cell.className = "obsidian-tbl-cell";
+      renderTableCellInlineDom(cell, h, opts);
+      cell.addEventListener("mousedown", (e) => {
+        if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activateCell(-1, cIdx);
+      });
+      th.appendChild(cell);
+      cellEls.set(cellKey(-1, cIdx), cell);
+      htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+
+    // Body rows
+    const tbody = document.createElement("tbody");
+    data.rows.forEach((row, rIdx) => {
+      const tr = document.createElement("tr");
+      const gutterTd = document.createElement("td");
+      gutterTd.className = "obsidian-tbl-row-gutter";
+      const rowMenuBtn = document.createElement("button");
+      rowMenuBtn.type = "button";
+      rowMenuBtn.className = "obsidian-tbl-row-menu-btn";
+      rowMenuBtn.title = "Row options";
+      rowMenuBtn.textContent = "⋮";
+      rowMenuBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeEditor) finishActiveEditor(true, null);
+        showFloatingMenu(rowMenuBtn, [
+          {
+            label: "↑ Insert row above",
+            run: () => applyAction({ kind: "insertRow", at: rIdx }, { row: rIdx, col: 0 }),
+          },
+          {
+            label: "↓ Insert row below",
+            run: () => applyAction({ kind: "insertRow", at: rIdx + 1 }, { row: rIdx + 1, col: 0 }),
+          },
+          {
+            label: "↑ Move row up",
+            disabled: rIdx === 0,
+            run: () => applyAction({ kind: "moveRow", row: rIdx, delta: -1 }),
+          },
+          {
+            label: "↓ Move row down",
+            disabled: rIdx >= data.rows.length - 1,
+            run: () => applyAction({ kind: "moveRow", row: rIdx, delta: 1 }),
+          },
+          {
+            label: "⧉ Duplicate row",
+            run: () => applyAction({ kind: "duplicateRow", row: rIdx }, { row: rIdx + 1, col: 0 }),
+          },
+          { label: "", sep: true },
+          {
+            label: "✕ Delete row",
+            danger: true,
+            disabled: data.rows.length <= 1,
+            run: () => applyAction({ kind: "deleteRow", row: rIdx }),
+          },
+        ]);
+      });
+      gutterTd.appendChild(rowMenuBtn);
+      tr.appendChild(gutterTd);
+
+      row.forEach((cellVal, cIdx) => {
+        const td = document.createElement("td");
+        td.className = "obsidian-tbl-td";
+        td.style.textAlign = data.alignments[cIdx] ?? "left";
+        const cell = document.createElement("div");
+        cell.className = "obsidian-tbl-cell";
+        renderTableCellInlineDom(cell, cellVal, opts);
+        cell.addEventListener("mousedown", (e) => {
+          if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          activateCell(rIdx, cIdx);
+        });
+        td.appendChild(cell);
+        cellEls.set(cellKey(rIdx, cIdx), cell);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    gridRow.appendChild(table);
+
+    // Right-edge + column button
+    const addColBtn = document.createElement("button");
+    addColBtn.type = "button";
+    addColBtn.className = "obsidian-tbl-add-col";
+    addColBtn.title = "Add column";
+    addColBtn.textContent = "+";
+    addColBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeEditor) finishActiveEditor(true, null);
+      applyAction(
+        { kind: "insertCol", at: data.headers.length },
+        { row: -1, col: data.headers.length },
+      );
+    });
+    gridRow.appendChild(addColBtn);
+    wrap.appendChild(gridRow);
+
+    // Bottom-edge + row button
+    const addRowBtn = document.createElement("button");
+    addRowBtn.type = "button";
+    addRowBtn.className = "obsidian-tbl-add-row";
+    addRowBtn.title = "Add row";
+    addRowBtn.textContent = "+";
+    addRowBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeEditor) finishActiveEditor(true, null);
+      applyAction({ kind: "insertRow", at: data.rows.length }, { row: data.rows.length, col: 0 });
+    });
+    wrap.appendChild(addRowBtn);
+
+    if (pendingTableFocus && pendingTableFocus.tableFrom === tableFrom) {
+      const target = pendingTableFocus;
+      pendingTableFocus = null;
+      queueMicrotask(() => activateCell(target.row, target.col, target.selectAll));
+    }
+
+    return wrap;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}

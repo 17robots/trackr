@@ -1,0 +1,642 @@
+import type { EditorState, Range } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { getNodeTitleSet, resolveBlobUrl } from "../api";
+import { EMBED_MARKER_RE } from "../docEmbeds";
+import {
+  CALLOUT_HEAD_RE,
+  extractFootnoteDefs,
+  FOOTNOTE_DEF_RE,
+  highlightCodeLine,
+  INLINE_TOKEN_RE,
+  isMarkdownTableSeparator,
+  listIndentLevel,
+  parseCalloutHeader,
+  parseWikilinkRef,
+  trimAutoLinkTrailing,
+  type CalloutTone,
+  type FootnoteDef,
+} from "../markdownHelpers";
+import {
+  BulletWidget,
+  CalloutHeaderWidget,
+  CheckboxWidget,
+  CodeFenceCapWidget,
+  ExternalLinkWidget,
+  FootnoteRefWidget,
+  HrWidget,
+  ImageWidget,
+  MathInlineWidget,
+  TagWidget,
+  WikilinkWidget,
+  type LivePreviewCallbacks,
+} from "./inlineWidgets";
+
+/* ============================================================================
+ * Live Preview Decoration Builder (Obsidian-style hybrid rendering)
+ * ============================================================================ */
+
+export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
+  let lastFootnoteDoc: EditorState["doc"] | null = null;
+  let lastFootnoteDefs: Map<string, FootnoteDef> = new Map();
+
+  const getFootnoteDefs = (doc: EditorState["doc"]): Map<string, FootnoteDef> => {
+    if (doc === lastFootnoteDoc) return lastFootnoteDefs;
+    lastFootnoteDoc = doc;
+    const raw = doc.toString();
+    lastFootnoteDefs = raw.includes("[^") ? extractFootnoteDefs(raw) : new Map();
+    return lastFootnoteDefs;
+  };
+
+  const targetExists = (rawTarget: string): boolean => {
+    const ref = parseWikilinkRef(rawTarget);
+    if (!ref.page) return true;
+    return getNodeTitleSet(opts.getAllNodes()).has(ref.page.toLowerCase());
+  };
+
+  const openLinkOrHeading = (target: string, inNewTab?: boolean) => {
+    const ref = parseWikilinkRef(target);
+    if (!ref.page && ref.heading) {
+      opts.onJumpToHeading(ref.heading);
+      return;
+    }
+    opts.onOpenWikilink(target, inNewTab);
+  };
+
+  function buildDecorations(view: EditorView): DecorationSet {
+    const decos: Range<Decoration>[] = [];
+    const doc = view.state.doc;
+    const ranges = view.state.selection.ranges;
+    const footnoteDefs = getFootnoteDefs(doc);
+
+    const cursorTouches = (from: number, to: number) =>
+      ranges.some((r) => r.from <= to && r.to >= from);
+
+    const cursorOnLine = (from: number, to: number) =>
+      ranges.some((r) => r.from <= to && r.to >= from);
+
+    let inCodeBlock = false;
+    let codeLang = "";
+    let inCommentBlock = false;
+    let activeCalloutTone: CalloutTone | null = null;
+    let inMdTable = false;
+    for (let ln = 1; ln <= doc.lines; ln++) {
+      const line = doc.line(ln);
+      const text = line.text;
+      const trimmed = text.trim();
+      if (EMBED_MARKER_RE.test(trimmed)) {
+        activeCalloutTone = null;
+        inMdTable = false;
+        continue;
+      }
+      const onLine = cursorOnLine(line.from, line.to);
+
+      // Fenced code blocks (with language badge + Copy button + syntax highlighting)
+      const fenceMatch = text.match(/^\s*```(.*)$/);
+      if (fenceMatch) {
+        activeCalloutTone = null;
+        inMdTable = false;
+        if (!inCodeBlock) {
+          inCodeBlock = true;
+          codeLang = fenceMatch[1].trim();
+          const codeLines: string[] = [];
+          for (let k = ln + 1; k <= doc.lines; k++) {
+            const t = doc.line(k).text;
+            if (/^\s*```/.test(t)) break;
+            codeLines.push(t);
+          }
+          const codeText = codeLines.join("\n");
+          decos.push(Decoration.line({ class: "cm-md-code-line cm-md-code-start" }).range(line.from));
+          if (!onLine && line.from < line.to) {
+            decos.push(
+              Decoration.replace({
+                widget: new CodeFenceCapWidget(codeLang, codeText, false),
+              }).range(line.from, line.to),
+            );
+          } else if (line.from < line.to) {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+          }
+        } else {
+          inCodeBlock = false;
+          codeLang = "";
+          decos.push(Decoration.line({ class: "cm-md-code-line cm-md-code-end" }).range(line.from));
+          if (!onLine && line.from < line.to) {
+            decos.push(
+              Decoration.replace({
+                widget: new CodeFenceCapWidget("", "", true),
+              }).range(line.from, line.to),
+            );
+          } else if (line.from < line.to) {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+          }
+        }
+        continue;
+      }
+
+      if (inCodeBlock) {
+        decos.push(Decoration.line({ class: "cm-md-code-line" }).range(line.from));
+        for (const tok of highlightCodeLine(text, codeLang)) {
+          if (tok.kind !== "plain" && tok.to > tok.from) {
+            decos.push(
+              Decoration.mark({ class: `cm-tok-${tok.kind}` }).range(
+                line.from + tok.from,
+                line.from + tok.to,
+              ),
+            );
+          }
+        }
+        continue;
+      }
+
+      // Multi-line Obsidian comment blocks (%% ... %%)
+      if (trimmed === "%%") {
+        inCommentBlock = !inCommentBlock;
+        decos.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
+        if (line.from < line.to) {
+          decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+        }
+        continue;
+      }
+      if (inCommentBlock) {
+        decos.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
+        continue;
+      }
+
+      // Horizontal rule (--- / *** / ___)
+      if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
+        activeCalloutTone = null;
+        inMdTable = false;
+        decos.push(Decoration.line({ class: "cm-md-hr-line" }).range(line.from));
+        if (!onLine && line.from < line.to) {
+          decos.push(Decoration.replace({ widget: new HrWidget() }).range(line.from, line.to));
+        } else if (line.from < line.to) {
+          decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+        }
+        continue;
+      }
+
+      // Markdown pipe tables (raw editing styling when cursor is inside the table;
+      // when cursor is outside, makeRichBlockExtension renders the full HTML table widget)
+      if (
+        !inMdTable &&
+        text.includes("|") &&
+        ln < doc.lines &&
+        isMarkdownTableSeparator(doc.line(ln + 1).text)
+      ) {
+        activeCalloutTone = null;
+        inMdTable = true;
+        decos.push(Decoration.line({ class: "cm-md-table-line cm-md-table-head" }).range(line.from));
+      } else if (inMdTable) {
+        if (isMarkdownTableSeparator(text)) {
+          const nextIsRow = ln < doc.lines && doc.line(ln + 1).text.trim().includes("|");
+          decos.push(
+            Decoration.line({
+              class: nextIsRow
+                ? "cm-md-table-line cm-md-table-sep"
+                : "cm-md-table-line cm-md-table-sep cm-md-table-end",
+            }).range(line.from),
+          );
+          if (line.from < line.to) {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.to));
+          }
+          continue;
+        } else if (trimmed.includes("|")) {
+          const nextIsRow = ln < doc.lines && doc.line(ln + 1).text.trim().includes("|");
+          decos.push(
+            Decoration.line({
+              class: nextIsRow
+                ? "cm-md-table-line cm-md-table-row"
+                : "cm-md-table-line cm-md-table-row cm-md-table-end",
+            }).range(line.from),
+          );
+        } else {
+          inMdTable = false;
+        }
+      }
+
+      let inlineStartOffset = 0;
+
+      if (!inMdTable) {
+        // Headings (# .. ######)
+        const hMatch = text.match(/^(#{1,6})(\s+)/);
+        if (hMatch) {
+          activeCalloutTone = null;
+          const level = hMatch[1].length;
+          const prefixLen = hMatch[0].length;
+          decos.push(Decoration.line({ class: `cm-md-h cm-md-h${level}` }).range(line.from));
+          if (!onLine) {
+            decos.push(Decoration.replace({}).range(line.from, line.from + prefixLen));
+          } else {
+            decos.push(
+              Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.from + prefixLen),
+            );
+          }
+          inlineStartOffset = prefixLen;
+        } else {
+          // Footnote definition ([^id]: text)
+          const fnDef = text.match(FOOTNOTE_DEF_RE);
+          const calloutParsed = parseCalloutHeader(text);
+          const qMatch = text.match(/^(\s*)(>\s?)/);
+          if (fnDef) {
+            activeCalloutTone = null;
+            const prefixLen = fnDef[1].length + 4; // [^id]:
+            decos.push(Decoration.line({ class: "cm-md-footnote-def" }).range(line.from));
+            decos.push(
+              Decoration.mark({ class: "cm-md-footnote-def-id" }).range(
+                line.from,
+                Math.min(line.to, line.from + prefixLen),
+              ),
+            );
+            inlineStartOffset = Math.min(text.length, prefixLen);
+          } else if (calloutParsed) {
+            activeCalloutTone = calloutParsed.tone;
+            const nextLineText = ln < doc.lines ? doc.line(ln + 1).text : "";
+            const hasBody = /^\s*>/.test(nextLineText) && !CALLOUT_HEAD_RE.test(nextLineText);
+            const isFolded = calloutParsed.fold === "closed";
+            decos.push(
+              Decoration.line({
+                class: `cm-md-callout cm-md-callout-head cm-md-callout-${calloutParsed.tone}${
+                  !hasBody || isFolded ? " cm-md-callout-end" : ""
+                }`,
+              }).range(line.from),
+            );
+            if (!onLine && line.from < line.to) {
+              decos.push(
+                Decoration.replace({
+                  widget: new CalloutHeaderWidget(
+                    calloutParsed.icon,
+                    calloutParsed.title,
+                    calloutParsed.tone,
+                    calloutParsed.fold,
+                    hasBody,
+                    line.from,
+                    line.to,
+                    opts.onDocMutateSave,
+                  ),
+                }).range(line.from, line.to),
+              );
+              continue;
+            } else {
+              const syntaxEnd = Math.min(line.to, line.from + calloutParsed.markerEnd);
+              if (line.from < syntaxEnd) {
+                decos.push(
+                  Decoration.mark({ class: "cm-md-syntax" }).range(line.from, syntaxEnd),
+                );
+              }
+              inlineStartOffset = Math.min(text.length, calloutParsed.markerEnd);
+            }
+          } else if (qMatch) {
+            const qFrom = line.from + qMatch[1].length;
+            const qTo = qFrom + qMatch[2].length;
+            if (activeCalloutTone) {
+              const nextLineText = ln < doc.lines ? doc.line(ln + 1).text : "";
+              const nextContinues =
+                /^\s*>/.test(nextLineText) && !CALLOUT_HEAD_RE.test(nextLineText);
+              decos.push(
+                Decoration.line({
+                  class: `cm-md-callout cm-md-callout-body cm-md-callout-${activeCalloutTone}${
+                    nextContinues ? "" : " cm-md-callout-end"
+                  }`,
+                }).range(line.from),
+              );
+            } else {
+              decos.push(Decoration.line({ class: "cm-md-quote-line" }).range(line.from));
+            }
+            if (!onLine) {
+              decos.push(Decoration.replace({}).range(qFrom, qTo));
+            } else {
+              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(qFrom, qTo));
+            }
+            inlineStartOffset = qMatch[0].length;
+          } else {
+            activeCalloutTone = null;
+            // Task list item (- [ ] / - [x]) with nesting
+            const taskMatch = text.match(/^(\s*)([-*+]\s+)(\[([ xX])\])(\s)/);
+            if (taskMatch) {
+              const indent = listIndentLevel(taskMatch[1]);
+              const indentLen = taskMatch[1].length;
+              const checked = taskMatch[4].toLowerCase() === "x";
+              const markerFrom = line.from + indentLen;
+              const bracketPos = markerFrom + taskMatch[2].length;
+              const markerTo = bracketPos + 3;
+              decos.push(
+                Decoration.line({
+                  class: indent > 0 ? "cm-md-task-line cm-md-list-nested" : "cm-md-task-line",
+                  attributes: indent > 0 ? { style: `--md-indent: ${indent}` } : undefined,
+                }).range(line.from),
+              );
+              if (indent > 0 && !onLine) {
+                decos.push(Decoration.replace({}).range(line.from, markerFrom));
+              }
+              if (!cursorTouches(markerFrom, markerTo + 1)) {
+                decos.push(
+                  Decoration.replace({
+                    widget: new CheckboxWidget(checked, bracketPos, opts.onDocMutateSave),
+                  }).range(markerFrom, markerTo),
+                );
+              } else {
+                decos.push(
+                  Decoration.mark({ class: "cm-md-syntax" }).range(markerFrom, markerTo),
+                );
+              }
+              inlineStartOffset = taskMatch[0].length;
+              if (checked && line.from + inlineStartOffset < line.to) {
+                decos.push(
+                  Decoration.mark({ class: "cm-md-task-done" }).range(
+                    line.from + inlineStartOffset,
+                    line.to,
+                  ),
+                );
+              }
+            } else {
+              // Bullet list item (- / * / +) with nesting
+              const bulletMatch = text.match(/^(\s*)([-*+])(\s)/);
+              if (bulletMatch) {
+                const indent = listIndentLevel(bulletMatch[1]);
+                const bFrom = line.from + bulletMatch[1].length;
+                const bTo = bFrom + 1;
+                if (indent > 0) {
+                  decos.push(
+                    Decoration.line({
+                      class: "cm-md-list-nested",
+                      attributes: { style: `--md-indent: ${indent}` },
+                    }).range(line.from),
+                  );
+                  if (!onLine) {
+                    decos.push(Decoration.replace({}).range(line.from, bFrom));
+                  }
+                }
+                if (!cursorTouches(bFrom, bTo + 1)) {
+                  decos.push(
+                    Decoration.replace({ widget: new BulletWidget() }).range(bFrom, bTo),
+                  );
+                } else {
+                  decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(bFrom, bTo));
+                }
+                inlineStartOffset = bulletMatch[0].length;
+              } else {
+                // Ordered list item (1. ) with nesting
+                const olMatch = text.match(/^(\s*)(\d+\.)(\s)/);
+                if (olMatch) {
+                  const indent = listIndentLevel(olMatch[1]);
+                  const numFrom = line.from + olMatch[1].length;
+                  const numTo = numFrom + olMatch[2].length;
+                  if (indent > 0) {
+                    decos.push(
+                      Decoration.line({
+                        class: "cm-md-list-nested",
+                        attributes: { style: `--md-indent: ${indent}` },
+                      }).range(line.from),
+                    );
+                    if (!onLine) {
+                      decos.push(Decoration.replace({}).range(line.from, numFrom));
+                    }
+                  }
+                  decos.push(Decoration.mark({ class: "cm-md-ol-num" }).range(numFrom, numTo));
+                  inlineStartOffset = olMatch[0].length;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Inline formatting pass (left-to-right, non-overlapping)
+      const slice = text.slice(inlineStartOffset);
+      INLINE_TOKEN_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = INLINE_TOKEN_RE.exec(slice)) !== null) {
+        const raw = m[0];
+        const from = line.from + inlineStartOffset + m.index;
+        const to = from + raw.length;
+        const active = cursorTouches(from, to);
+
+        if (raw.startsWith("%%") && raw.endsWith("%%")) {
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-comment" }).range(from, to));
+          }
+        } else if (raw.startsWith("![[")) {
+          const inner = raw.slice(3, -2);
+          const pipe = inner.indexOf("|");
+          const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+          const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
+          if (!active) {
+            decos.push(
+              Decoration.replace({
+                widget: new WikilinkWidget(
+                  target,
+                  `¶ ${label}`,
+                  targetExists(target),
+                  from,
+                  openLinkOrHeading,
+                ),
+              }).range(from, to),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+            decos.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 3, to - 2));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+          }
+        } else if (raw.startsWith("[[")) {
+          const inner = raw.slice(2, -2);
+          const pipe = inner.indexOf("|");
+          const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+          const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
+          if (!active) {
+            decos.push(
+              Decoration.replace({
+                widget: new WikilinkWidget(
+                  target,
+                  label,
+                  targetExists(target),
+                  from,
+                  openLinkOrHeading,
+                ),
+              }).range(from, to),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            decos.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 2, to - 2));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+          }
+        } else if (raw.startsWith("`")) {
+          decos.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 1));
+            decos.push(Decoration.replace({}).range(to - 1, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+          }
+        } else if (raw.startsWith("$") && raw.endsWith("$")) {
+          const expr = raw.slice(1, -1);
+          if (!active) {
+            decos.push(
+              Decoration.replace({
+                widget: new MathInlineWidget(expr, from),
+              }).range(from, to),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            decos.push(Decoration.mark({ class: "cm-md-inline-code" }).range(from + 1, to - 1));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+          }
+        } else if (raw.startsWith("[^") && raw.endsWith("]")) {
+          const id = raw.slice(2, -1);
+          const def = footnoteDefs.get(id);
+          if (!active) {
+            decos.push(
+              Decoration.replace({
+                widget: new FootnoteRefWidget(id, def?.text ?? "", def?.lineIdx ?? null, from),
+              }).range(from, to),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, to));
+          }
+        } else if (
+          (raw.startsWith("***") && raw.endsWith("***")) ||
+          (raw.startsWith("___") && raw.endsWith("___"))
+        ) {
+          decos.push(
+            Decoration.mark({ class: "cm-md-bold cm-md-italic" }).range(from + 3, to - 3),
+          );
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 3));
+            decos.push(Decoration.replace({}).range(to - 3, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 3, to));
+          }
+        } else if (
+          (raw.startsWith("**") && raw.endsWith("**")) ||
+          (raw.startsWith("__") && raw.endsWith("__"))
+        ) {
+          decos.push(Decoration.mark({ class: "cm-md-bold" }).range(from + 2, to - 2));
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 2));
+            decos.push(Decoration.replace({}).range(to - 2, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+          }
+        } else if (raw.startsWith("~~")) {
+          decos.push(Decoration.mark({ class: "cm-md-strike" }).range(from + 2, to - 2));
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 2));
+            decos.push(Decoration.replace({}).range(to - 2, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+          }
+        } else if (raw.startsWith("==")) {
+          decos.push(Decoration.mark({ class: "cm-md-highlight" }).range(from + 2, to - 2));
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 2));
+            decos.push(Decoration.replace({}).range(to - 2, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+          }
+        } else if (
+          (raw.startsWith("*") && raw.endsWith("*")) ||
+          (raw.startsWith("_") && raw.endsWith("_"))
+        ) {
+          decos.push(Decoration.mark({ class: "cm-md-italic" }).range(from + 1, to - 1));
+          if (!active) {
+            decos.push(Decoration.replace({}).range(from, from + 1));
+            decos.push(Decoration.replace({}).range(to - 1, to));
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+            decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 1, to));
+          }
+        } else if (raw.startsWith("![")) {
+          const mid = raw.indexOf("](");
+          if (mid > 1) {
+            const alt = raw.slice(2, mid);
+            const rawSrc = raw.slice(mid + 2, -1);
+            const resolvedSrc = resolveBlobUrl(opts.getBlobBaseUrl(), rawSrc);
+            if (!active) {
+              decos.push(
+                Decoration.replace({
+                  widget: new ImageWidget(alt, resolvedSrc, from, opts.onOpenLightbox),
+                }).range(from, to),
+              );
+            } else {
+              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 2));
+              if (mid > 2) {
+                decos.push(Decoration.mark({ class: "cm-md-link" }).range(from + 2, from + mid));
+              }
+              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
+            }
+          }
+        } else if (raw.startsWith("[")) {
+          const mid = raw.indexOf("](");
+          if (mid > 0) {
+            const label = raw.slice(1, mid);
+            const rawHref = raw.slice(mid + 2, -1);
+            const resolvedHref = resolveBlobUrl(opts.getBlobBaseUrl(), rawHref);
+            if (!active) {
+              decos.push(
+                Decoration.replace({
+                  widget: new ExternalLinkWidget(label, resolvedHref, from),
+                }).range(from, to),
+              );
+            } else {
+              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 1));
+              decos.push(Decoration.mark({ class: "cm-md-link" }).range(from + 1, from + mid));
+              decos.push(Decoration.mark({ class: "cm-md-syntax" }).range(from + mid, to));
+            }
+          }
+        } else if (raw.startsWith("http://") || raw.startsWith("https://")) {
+          const { href } = trimAutoLinkTrailing(raw);
+          const urlTo = from + href.length;
+          if (!cursorTouches(from, urlTo)) {
+            const label = href.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "");
+            decos.push(
+              Decoration.replace({
+                widget: new ExternalLinkWidget(label || href, href, from),
+              }).range(from, urlTo),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-link" }).range(from, urlTo));
+          }
+        } else if (raw.startsWith("#")) {
+          const tag = raw.slice(1);
+          if (!active) {
+            decos.push(
+              Decoration.replace({
+                widget: new TagWidget(tag, from, opts.onClickTag),
+              }).range(from, to),
+            );
+          } else {
+            decos.push(Decoration.mark({ class: "cm-md-tag-edit" }).range(from, to));
+          }
+        }
+      }
+    }
+
+    return Decoration.set(decos, true);
+  }
+
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+          this.decorations = buildDecorations(update.view);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+}
