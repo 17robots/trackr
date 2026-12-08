@@ -2100,6 +2100,34 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("23. New page from the split pane's layout lands in the split pane's container", async () => {
+      const splitHub = (await post(`${wsPath}/nodes`, { title: "Split Hub", kind: "container" })) as any;
+      await openPage(fixture.spaceId);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', altKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.canvas-split-pane .empty-tab-link'); i++) await sleep(100);
+        Array.from(document.querySelectorAll('.canvas-split-pane .empty-tab-link'))
+          .find(b => b.textContent?.includes('Split Hub'))?.click();
+        let btn = null;
+        for (let i = 0; i < 30 && !btn; i++) {
+          await sleep(100);
+          btn = Array.from(document.querySelectorAll('.canvas-split-pane .add-block-chip'))
+            .find(b => b.textContent?.includes('New page'));
+        }
+        btn?.click();
+        await sleep(800);
+        return { clicked: Boolean(btn) };
+      })()`);
+      assert(res.clicked, `Split pane showed no New page button: ${JSON.stringify(res)}`);
+      const created = (await listNodes()).filter((n) => n.kind === "doc" && n.id > splitHub.id);
+      assert(
+        created.length === 1 && created[0].parent_id === splitHub.id,
+        `New page should be filed under Split Hub (${splitHub.id}), not E2E Hub (${fixture.spaceId}): ${JSON.stringify(created.map((n) => ({ id: n.id, parent: n.parent_id, title: n.title })))}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
