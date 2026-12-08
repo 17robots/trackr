@@ -2,9 +2,13 @@ import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type AutomationRun, type ContainerBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
 import {
   encodeAutomationConfig,
+  hasLegacyBlocks,
   needsInputs,
+  needsToken,
   parseAutomationBlock,
   planLegacyMigration,
+  renameSecretRefs,
+  RUN_TOKEN_KEY,
   type Automation,
   type AutomationDraft,
 } from "../automations/model";
@@ -101,12 +105,27 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     if (saved) showToast(saved.enabled ? `Turned on “${a.name}”` : `Paused “${a.name}”`);
   }
 
-  /** Runs now on the server and reports the result. */
+  /** The ?token= of the page's own link (a shared form link carries it). */
+  function linkToken(): string {
+    try {
+      return new URLSearchParams(window.location.search).get("token") ?? "";
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Runs now on the server and reports the result. Form and webhook
+   * automations that require a token get it from inputs[RUN_TOKEN_KEY] (the
+   * run prompt and the form ask for it) or from the page link's ?token=.
+   */
   async function run(a: Automation, inputs: Record<string, string> = {}, itemId?: number): Promise<AutomationRun | null> {
     const ws = workspace();
     if (!ws) return null;
+    const { [RUN_TOKEN_KEY]: typed, ...values } = inputs;
+    const token = needsToken(a) ? typed || linkToken() : "";
     try {
-      const result = await client().runAutomation(ws.id, a.id, { inputs, item_id: itemId });
+      const result = await client().runAutomation(ws.id, a.id, { inputs: values, item_id: itemId, ...(token ? { token } : {}) });
       ownRunIds.add(result.id);
       setRuns((prev) => [result, ...prev.filter((r) => r.id !== result.id)].slice(0, 200));
       showToast(result.status === "ok" ? result.summary || `Ran “${a.name}”` : `“${a.name}” failed: ${result.summary}`);
@@ -139,11 +158,13 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     try {
       const res = await client().listAutomationRuns(ws.id, { limit: 100 });
       setRuns(res.runs);
-      lastSeenRunId = res.runs[0]?.id ?? 0;
+      lastSeenRunId = Math.max(lastSeenRunId, res.runs[0]?.id ?? 0);
     } catch {
       // History is optional; the next poll retries.
     }
   }
+
+  const POLL_PAGE = 50;
 
   /** Picks up runs started elsewhere (events, schedules, webhooks) and announces notifications and failures. */
   async function pollRuns() {
@@ -161,14 +182,21 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       return;
     }
     try {
-      const res = await client().listAutomationRuns(ws.id, { sinceId: lastSeenRunId, limit: 50 });
-      if (res.runs.length === 0) return;
-      lastSeenRunId = res.runs[0].id;
-      setRuns((prev) => [...res.runs, ...prev.filter((r) => !res.runs.some((n) => n.id === r.id))].slice(0, 200));
-      for (const r of [...res.runs].reverse()) {
-        if (ownRunIds.has(r.id)) continue;
-        if (r.status === "error") showToast(`Automation “${r.automation_name}” failed: ${r.summary}`);
-        else if (r.steps.some((s) => s.kind === "notify")) showToast(r.summary);
+      // With sinceId the server answers oldest first, a page at a time, so
+      // keep paging until a short page: no run is skipped however many ran.
+      for (let page = 0; page < 20; page++) {
+        const res = await client().listAutomationRuns(ws.id, { sinceId: lastSeenRunId, limit: POLL_PAGE });
+        if (workspace()?.id !== ws.id) return;
+        if (res.runs.length === 0) return;
+        lastSeenRunId = Math.max(lastSeenRunId, ...res.runs.map((r) => r.id));
+        const newest = [...res.runs].sort((x, y) => y.id - x.id);
+        setRuns((prev) => [...newest, ...prev.filter((r) => !newest.some((n) => n.id === r.id))].slice(0, 200));
+        for (const r of res.runs) {
+          if (ownRunIds.has(r.id)) continue;
+          if (r.status === "error") showToast(`Automation “${r.automation_name}” failed: ${r.summary}`);
+          else if (r.steps.some((s) => s.kind === "notify")) showToast(r.summary);
+        }
+        if (res.runs.length < POLL_PAGE) return;
       }
     } catch {
       // Silent: retried on the next interval.
@@ -219,63 +247,108 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   }
 
   let migrating = false;
+
+  /**
+   * Stores a migrated secret without ever replacing one: tries `name`, then
+   * name_2, name_3… and returns the first name that is free or already holds
+   * this value (so a retried upgrade reuses what it stored before).
+   */
+  async function claimSecret(wsId: number, name: string, value: string): Promise<string> {
+    for (let i = 1; i < 50; i++) {
+      const candidate = i === 1 ? name : `${name}_${i}`;
+      try {
+        await client().setSecret(wsId, candidate, value, { onlyIfNew: true });
+        return candidate;
+      } catch (e) {
+        if (!/another value/.test(errorText(e))) throw e;
+      }
+    }
+    throw new Error(`no free secret name for ${name}`);
+  }
+
+  /** Runs fn while holding a lock shared by this browser's tabs, so two tabs never upgrade at once. */
+  async function withUpgradeLock(wsId: number, fn: () => Promise<void>) {
+    const locks = (navigator as Navigator & { locks?: { request: (name: string, cb: () => Promise<void>) => Promise<void> } }).locks;
+    if (locks) await locks.request(`trackr-automation-upgrade-${wsId}`, fn);
+    else await fn();
+  }
+
+  async function repointButtons(wsId: number, oldId: number, newId: number) {
+    for (const b of allBlocks()) {
+      if (b.kind !== "button") continue;
+      const cfg = parseFlatDcf(b.config_dcf);
+      const target = Number(cfg.action === "integration" ? cfg.integration_id : cfg.action === "output" ? cfg.output_id : 0);
+      if (target !== oldId) continue;
+      const next: Record<string, string> = { ...cfg, action: "automation", automation_id: String(newId) };
+      delete next.integration_id;
+      delete next.output_id;
+      upsertLocalBlock(await client().upsertBlock(wsId, b.container_id, { id: b.id, kind: b.kind, config_dcf: encodeFlatDcf(next), x: b.x, y: b.y, w: b.w, h: b.h }));
+    }
+  }
+
+  async function deleteSource(wsId: number, b: ContainerBlock) {
+    await client().deleteBlock(wsId, b.container_id, b.id);
+    setAllBlocks((prev) => prev.filter((x) => x.id !== b.id));
+  }
+
   /**
    * One-time upgrade: older automations, container Inputs, webhook Outputs and
    * Integrations become version-2 automations; tokens and webhook URLs move
-   * into secrets. Safe to call on every load: it does nothing when there is
-   * nothing to upgrade.
+   * into secrets. Safe to call on every load and from several tabs: it plans
+   * from the server's current blocks, each new automation records the block it
+   * replaces (migratedFrom) and that block is deleted right after, so an
+   * interrupted upgrade resumes instead of duplicating.
    */
   async function migrateLegacyBlocks() {
     const ws = workspace();
-    if (!ws || migrating) return;
-    const blocks = allBlocks();
-    const legacy = blocks.some(
-      (b) =>
-        b.kind === "input" ||
-        b.kind === "integration" ||
-        (b.kind === "automation" && parseAutomationBlock(b) === null) ||
-        (b.kind === "output" && /"kind"\s*:\s*\\?"(webhook|slack|discord)/.test(b.config_dcf)),
-    );
-    if (!legacy) return;
+    if (!ws || migrating || !hasLegacyBlocks(allBlocks())) return;
     migrating = true;
+    let upgraded = 0;
     try {
-      const existing = (await client().listSecrets(ws.id)).secrets.map((s) => s.name);
-      const plan = planLegacyMigration(blocks, existing);
-      for (const s of plan.secrets) await client().setSecret(ws.id, s.name, s.value);
-      const replacedBy = new Map<number, number>();
-      for (const a of plan.automations) {
-        const saved = await client().upsertBlock(ws.id, a.containerId, {
-          id: a.blockId,
-          kind: "automation",
-          config_dcf: encodeAutomationConfig(a.draft),
-          x: 0,
-          y: 0,
-          w: 1,
-          h: 1,
-        });
-        upsertLocalBlock(saved);
-        if (a.sourceBlockId !== undefined) replacedBy.set(a.sourceBlockId, saved.id);
-      }
-      // Buttons that ran an Integration or a webhook Output now run its automation.
-      for (const b of allBlocks()) {
-        if (b.kind !== "button") continue;
-        const cfg = parseFlatDcf(b.config_dcf);
-        const oldId = Number(cfg.action === "integration" ? cfg.integration_id : cfg.action === "output" ? cfg.output_id : 0);
-        const newId = replacedBy.get(oldId);
-        if (!newId) continue;
-        const next: Record<string, string> = { ...cfg, action: "automation", automation_id: String(newId) };
-        delete next.integration_id;
-        delete next.output_id;
-        upsertLocalBlock(
-          await client().upsertBlock(ws.id, b.container_id, { id: b.id, kind: b.kind, config_dcf: encodeFlatDcf(next), x: b.x, y: b.y, w: b.w, h: b.h }),
-        );
-      }
-      for (const b of plan.deleteBlocks) {
-        await client().deleteBlock(ws.id, b.container_id, b.id);
-        setAllBlocks((prev) => prev.filter((x) => x.id !== b.id));
-      }
-      if (plan.automations.length > 0) {
-        showToast(`Upgraded ${plan.automations.length} automation${plan.automations.length === 1 ? "" : "s"} to the new format`);
+      await withUpgradeLock(ws.id, async () => {
+        // Another tab may have upgraded while this one waited: plan from fresh blocks.
+        const fresh = (await client().listAllBlocks(ws.id)).blocks;
+        const plan = planLegacyMigration(fresh);
+        const byId = new Map(fresh.map((b) => [b.id, b]));
+        const claimed = new Map<string, string>();
+        for (const a of plan.automations) {
+          let draft = a.draft;
+          for (const sec of a.secrets) {
+            let final = claimed.get(sec.name);
+            if (!final) {
+              final = await claimSecret(ws.id, sec.name, sec.value);
+              claimed.set(sec.name, final);
+            }
+            draft = renameSecretRefs(draft, sec.name, final);
+          }
+          const saved = await client().upsertBlock(ws.id, a.containerId, {
+            id: a.blockId,
+            kind: "automation",
+            config_dcf: encodeAutomationConfig(draft),
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+          });
+          upsertLocalBlock(saved);
+          upgraded += 1;
+          const source = a.sourceBlockId !== undefined ? byId.get(a.sourceBlockId) : undefined;
+          if (!source) continue;
+          // Buttons that ran an Integration or a webhook Output now run its automation.
+          await repointButtons(ws.id, source.id, saved.id);
+          await deleteSource(ws.id, source);
+        }
+        // Sources an interrupted upgrade already replaced: finish them off.
+        const replaced = plan.deleteBlocks.filter((b) => !plan.automations.some((a) => a.sourceBlockId === b.id));
+        for (const b of replaced) {
+          const auto = fresh.map(parseAutomationBlock).find((x) => x?.migratedFrom === b.id);
+          if (auto) await repointButtons(ws.id, b.id, auto.id);
+          await deleteSource(ws.id, b);
+        }
+        setAllBlocks((prev) => prev.filter((b) => !plan.deleteBlocks.some((d) => d.id === b.id)));
+      });
+      if (upgraded > 0) {
+        showToast(`Upgraded ${upgraded} automation${upgraded === 1 ? "" : "s"} to the new format`);
       }
     } catch (e) {
       setGlobalError(`Could not upgrade older automations: ${errorText(e)}`);

@@ -2003,19 +2003,19 @@ export class TrackrClient {
     );
   }
 
-  /** Runs an enabled automation now (Run button, palette, canvas button, form). */
-  runAutomation(wsId: number, automationId: number, body: { inputs?: Record<string, string>; item_id?: number } = {}) {
+  /** Runs an enabled automation now (Run button, palette, canvas button, form). `token`: for form / webhook automations that require one. */
+  runAutomation(wsId: number, automationId: number, body: { inputs?: Record<string, string>; item_id?: number; token?: string } = {}) {
     return this.request<AutomationRun>(`/api/v1/workspaces/${wsId}/automations/${automationId}/run`, {
       method: "POST",
       body: JSON.stringify(body),
     });
   }
 
-  /** Newest first. `sinceId` returns only runs after that run id. */
+  /** Newest first. With `sinceId`: only runs after that run id, oldest first (page until a short page). */
   listAutomationRuns(wsId: number, opts: { automationId?: number; sinceId?: number; limit?: number } = {}) {
     const q = new URLSearchParams();
     if (opts.automationId) q.set("automation", String(opts.automationId));
-    if (opts.sinceId) q.set("since", String(opts.sinceId));
+    if (opts.sinceId !== undefined) q.set("since", String(opts.sinceId));
     if (opts.limit) q.set("limit", String(opts.limit));
     return this.request<{ runs: AutomationRun[] }>(`/api/v1/workspaces/${wsId}/automation-runs?${q}`);
   }
@@ -2025,10 +2025,11 @@ export class TrackrClient {
     return this.request<{ secrets: SecretInfo[] }>(`/api/v1/workspaces/${wsId}/secrets`);
   }
 
-  setSecret(wsId: number, name: string, value: string) {
+  /** `onlyIfNew`: never replace; fails ("…another value") when the name already holds a different value. */
+  setSecret(wsId: number, name: string, value: string, opts: { onlyIfNew?: boolean } = {}) {
     return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
       method: "PUT",
-      body: JSON.stringify({ value }),
+      body: JSON.stringify(opts.onlyIfNew ? { value, only_if_new: true } : { value }),
     });
   }
 

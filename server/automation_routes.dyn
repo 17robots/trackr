@@ -101,8 +101,28 @@ fn respond_run(res: *http.Response, arena: *mem.Arena, app: *ServerApp, ws_id: i
   try send_json(res, 200, encode_run(arena, &run))
 }
 
-// POST /workspaces/:ws/automations/:id/run  {"inputs": {...}, "item_id": 12}
-// Runs any enabled automation now, from the app (Run button, palette, canvas button, form).
+// The token a caller sent: X-Trackr-Token header, ?token= query, or a "token" body field.
+fn sent_token(arena: *mem.Arena, req: *const http.Request, body: *const json.Value) str {
+  sent := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
+  if sent.len == 0 {
+    qbuf := mem.push_bytes(arena, 256)
+    sent = http.query_or(req, "token", qbuf, "") catch ""
+  }
+  if sent.len == 0 { sent = json.get<str>(body, "token") catch "" }
+  return sent
+}
+
+fn token_ok(arena: *mem.Arena, app: *ServerApp, req: *const http.Request, body: *const json.Value, ws_id: i64, def: *const core.AutomationDef) bool {
+  sent := sent_token(arena, req, body)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  return core.trigger_token_ok(arena, app.engine, ws_id, def, sent)
+}
+
+// POST /workspaces/:ws/automations/:id/run  {"inputs": {...}, "item_id": 12, "token": "..."}
+// Runs any enabled automation now, from the app (Run button, palette, canvas
+// button, form). Form and webhook automations that require a token need it
+// here too, so the run route is no way around it.
 fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
@@ -116,6 +136,10 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
   body := json.parse(arena, req.body) catch &json.Nil
   def := load_automation(app, arena, ws_id, id) catch {
     try send_json(res, 404, encode_error(arena, "automation not found (or not yet upgraded)"))
+    return
+  }
+  if !token_ok(arena, app, req, body, ws_id, &def) {
+    try send_json(res, 401, encode_error(arena, "missing or wrong token"))
     return
   }
   item_id := json.get<i64>(body, "item_id") catch 0
@@ -146,36 +170,18 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     try send_json(res, 404, encode_error(arena, "this automation does not accept webhooks"))
     return
   }
-  secret_name := bytes.trim(json.get<str>(def.trigger, "secret") catch "")
-  if secret_name.len > 0 {
-    expected := ""
-    sync.lock(&app.lock)
-    expected = core.secret_value(arena, app.engine, ws_id, secret_name)
-    sync.unlock(&app.lock)
-    sent := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
-    if sent.len == 0 {
-      qbuf := mem.push_bytes(arena, 256)
-      sent = http.query_or(req, "token", qbuf, "") catch ""
-    }
-    if expected.len == 0 || !constant_time_equal(sent, expected) {
-      try send_json(res, 401, encode_error(arena, "missing or wrong token"))
-      return
-    }
-  }
   body := json.parse(arena, req.body) catch &json.Nil
+  if !token_ok(arena, app, req, body, ws_id, &def) {
+    try send_json(res, 401, encode_error(arena, "missing or wrong token"))
+    return
+  }
   inputs := json.object_get(body, "inputs")
   if !json.is_object(inputs) { inputs = body }
   try respond_run(res, arena, app, ws_id, def, def.trigger_kind, 0, inputs)
 }
 
-fn constant_time_equal(a: str, b: str) bool {
-  if a.len != b.len { return false }
-  diff: u8 = 0
-  for i in 0..a.len { diff |= a[i] ^ b[i] }
-  return diff == 0
-}
-
 // GET /workspaces/:ws/automation-runs?automation=ID&since=RUN_ID&limit=N
+// Without since: newest first. With since (0 or more): the runs after it, oldest first.
 fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
@@ -185,7 +191,7 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
   abuf := mem.push_bytes(arena, 32)
   automation := parse.value<i64>(http.query_or(req, "automation", abuf, "0") catch "0") catch 0
   sbuf := mem.push_bytes(arena, 32)
-  since := parse.value<i64>(http.query_or(req, "since", sbuf, "0") catch "0") catch 0
+  since := parse.value<i64>(http.query_or(req, "since", sbuf, "-1") catch "-1") catch -1
   lbuf := mem.push_bytes(arena, 32)
   limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
   sync.lock(&app.lock)
@@ -226,7 +232,9 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
   try send_json(res, 200, json.finish(&w) catch "{\"secrets\":[]}")
 }
 
-// PUT /workspaces/:ws/secrets/:name  {"value": "..."}
+// PUT /workspaces/:ws/secrets/:name  {"value": "...", "only_if_new": false}
+// With only_if_new, an existing secret is never replaced: the answer is 200
+// when it already holds this value and 409 when it holds another.
 fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
@@ -246,6 +254,18 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
   }
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
+  if json.get<bool>(body, "only_if_new") catch false {
+    same := core.claim_secret(arena, app.engine, ws_id, name, value) catch {
+      try send_json(res, 500, encode_error(arena, "failed to save secret"))
+      return
+    }
+    if !same {
+      try send_json(res, 409, encode_error(arena, "a secret with this name already holds another value"))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
   core.set_secret(arena, app.engine, ws_id, name, value) catch {
     try send_json(res, 500, encode_error(arena, "failed to save secret"))
     return

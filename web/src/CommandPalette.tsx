@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
-import type { Automation } from "./automations/model";
+import { runsByHand, type Automation } from "./automations/model";
 import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
 import {
@@ -948,6 +948,8 @@ export function CommandPaletteModal(props: {
           run: () => props.onOpenIntakeForm(a),
         });
       }
+      // Item triggers run on item events, not by hand (as on the Automations page).
+      if (!runsByHand(a)) continue;
       cmds.push({
         id: `auto:${a.id}`,
         group: "Automations",

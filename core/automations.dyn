@@ -12,21 +12,30 @@
 //
 // Trigger fields:
 //   item_created / prop_changed: containerId (0 = anywhere, else inside that
-//     container at any depth), collection (the item's _collection tag), model;
+//     container at any depth, or only its direct children with
+//     directChildren: true), collection (the item's _collection tag), model;
 //     prop_changed also has prop ("" = any property) and to ("" = any new
 //     value; compared ignoring ASCII case).
 //   schedule: every ("minutes" | "hour" | "day" | "week"), interval (minutes,
 //     at least 5), at ("HH:MM" local time; for "hour" the minute, "45"),
 //     days ("mon,wed,fri" for week).
 //   form / webhook: secret (optional): callers must send that secret's value
-//     as the X-Trackr-Token header or ?token= query.
+//     as the X-Trackr-Token header, ?token= query or "token" body field, on
+//     both the hook URL and the app's run route.
+//
+// Steps: create_item may set containerStep (1-based) to create the item inside
+// the container an earlier create_item step made.
 //
 // Templates: every text field may use {{...}}:
 //   input.NAME, item.title / item.id / item.body / item.PROP (the item that
 //   triggered the run), created.title / created.id / created.PROP (the last
-//   item a step created), change.key / change.from / change.to (prop_changed),
-//   today (YYYY-MM-DD, local), now (ISO time), automation (its name),
-//   secret.NAME.
+//   item a step created), steps.N.title / steps.N.id / steps.N.PROP (the item
+//   step N created, 1-based), change.key / change.from / change.to
+//   (prop_changed), today (YYYY-MM-DD, local), now (ISO time), automation
+//   (its name). secret.NAME is filled in only in the url and headers of
+//   send_webhook and import_url steps; anywhere else it is left empty and the
+//   step log carries a warning, so a template cannot leak a secret into an
+//   item or a message body.
 //
 // Automation writes use the actor "automation:<id>". Events from that actor
 // never trigger automations, so automations cannot loop.
@@ -120,6 +129,24 @@ pub fn set_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str,
   )
 }
 
+// Sets a secret only when the name is free, or confirms it already holds this
+// value. False when it holds another value. Lets a retried migration reuse the
+// secret it made before instead of making name_2.
+pub fn claim_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str, value: str) bool!io.IoErr {
+  if !valid_secret_name(name) { fail .InvalidInput }
+  row := orm.one_sql<SecretRow>(
+    arena,
+    &eng.db,
+    "SELECT name, value FROM secrets WHERE workspace_id = {} AND name = {}",
+    workspace_id,
+    name,
+  ) catch {
+    try set_secret(arena, eng, workspace_id, name, value)
+    return true
+  }
+  return constant_time_equal(row.value, value)
+}
+
 pub fn delete_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
   _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM secrets WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
@@ -161,10 +188,33 @@ pub struct AutomationRun {
   steps_json: str,
 }
 
-// Newest first. automation_id 0 lists every automation's runs.
+// since_id < 0: the newest runs, newest first. since_id >= 0: the oldest runs
+// after it, oldest first, so a poller can page forward without skipping any.
+// automation_id 0 lists every automation's runs.
 pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, automation_id: i64, since_id: i64, limit: i64) []AutomationRun!io.IoErr {
   cap := limit
   if cap <= 0 || cap > 200 { cap = 50 }
+  if since_id >= 0 && automation_id > 0 {
+    return try orm.query_sql<AutomationRun>(
+      arena,
+      &eng.db,
+      "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND automation_id = {} AND id > {} ORDER BY id ASC LIMIT {}",
+      workspace_id,
+      automation_id,
+      since_id,
+      cap,
+    )
+  }
+  if since_id >= 0 {
+    return try orm.query_sql<AutomationRun>(
+      arena,
+      &eng.db,
+      "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND id > {} ORDER BY id ASC LIMIT {}",
+      workspace_id,
+      since_id,
+      cap,
+    )
+  }
   if automation_id > 0 {
     return try orm.query_sql<AutomationRun>(
       arena,
@@ -220,14 +270,21 @@ fn insert_run(arena: *mem.Arena, eng: *Engine, run: AutomationRun) i64!io.IoErr 
     )
   }
   id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+  prune_runs(arena, eng, run.workspace_id)
+  return id_row.id
+}
+
+// Keeps the RunHistoryLimit newest runs of one workspace. Run ids are shared by
+// every workspace, so the cut-off is that workspace's own Nth-newest run.
+pub fn prune_runs(arena: *mem.Arena, eng: *Engine, workspace_id: i64) {
   _ = orm.exec_sql(
     arena,
     &eng.db,
-    "DELETE FROM automation_runs WHERE workspace_id = {} AND id <= {}",
-    run.workspace_id,
-    id_row.id - RunHistoryLimit,
+    "DELETE FROM automation_runs WHERE workspace_id = {} AND id <= (SELECT id FROM automation_runs WHERE workspace_id = {} ORDER BY id DESC LIMIT 1 OFFSET {})",
+    workspace_id,
+    workspace_id,
+    RunHistoryLimit,
   ) catch 0
-  return id_row.id
 }
 
 // --- Event cursor and schedule state ---
@@ -340,6 +397,23 @@ pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64
   return out.items
 }
 
+// Whether a caller may start this automation. Form and webhook triggers that
+// name a secret need its value as the token; everything else needs none.
+pub fn trigger_token_ok(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, def: *const AutomationDef, sent: str) bool {
+  if !bytes.equal(def.trigger_kind, "webhook") && !bytes.equal(def.trigger_kind, "form") { return true }
+  name := bytes.trim(json.get<str>(def.trigger, "secret") catch "")
+  if name.len == 0 { return true }
+  expected := secret_value(arena, eng, workspace_id, name)
+  return expected.len > 0 && constant_time_equal(bytes.trim(sent), expected)
+}
+
+fn constant_time_equal(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  diff: u8 = 0
+  for i in 0..a.len { diff |= a[i] ^ b[i] }
+  return diff == 0
+}
+
 // --- JSON and template helpers ---
 
 // A JSON value as plain text: strings unquoted, numbers as written, objects
@@ -395,6 +469,10 @@ pub struct TemplateScope {
   today: str,
   now: str,
   secrets: []SecretRow,
+  // Items created by each step (index = step number - 1); invalid when that step created none.
+  steps: []ItemView,
+  // Only the url and headers of send_webhook / import_url set this.
+  allow_secrets: bool,
 }
 
 fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
@@ -418,13 +496,33 @@ fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str
   if bytes.equal(expr, "change.key") { return scope.change_key }
   if bytes.equal(expr, "change.from") { return scope.change_from }
   if bytes.equal(expr, "change.to") { return scope.change_to }
-  if bytes.starts_with(expr, "secret.") {
+  if bytes.starts_with(expr, "steps.") {
+    rest := expr[6..]
+    dot := bytes.find_byte(rest, '.') catch rest.len
+    if dot >= rest.len { return "" }
+    n := parse.value<usize>(rest[..dot]) catch 0
+    if n == 0 || n > scope.steps.len { return "" }
+    return item_field(arena, &scope.steps[n - 1], rest[dot + 1..])
+  }
+  if bytes.starts_with(expr, "secret.") && scope.allow_secrets {
     name := expr[7..]
     for s in scope.secrets {
       if bytes.equal(s.name, name) { return s.value }
     }
   }
   return ""
+}
+
+// Whether tpl names a secret ({{secret.NAME}}).
+pub fn has_secret_ref(tpl: str) bool {
+  rest := tpl
+  for rest.len > 0 {
+    open := bytes.find(rest, "{{") catch { return false }
+    inner := bytes.trim(rest[open + 2..])
+    if bytes.starts_with(inner, "secret.") { return true }
+    rest = rest[open + 2..]
+  }
+  return false
 }
 
 // Expands {{...}} in tpl. With json_escape, each inserted value is escaped
@@ -533,7 +631,13 @@ pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, t
   node := get_node(arena, eng, workspace_id, node_id) catch { return false }
   if bytes.equal(node.kind, "container") { return false }
   container_id := json.get<i64>(trigger, "containerId") catch 0
-  if container_id > 0 && !inside_container(arena, eng, workspace_id, node, container_id) { return false }
+  if container_id > 0 {
+    if json.get<bool>(trigger, "directChildren") catch false {
+      if !node.parent_id.valid || node.parent_id.value != container_id { return false }
+    } else if !inside_container(arena, eng, workspace_id, node, container_id) {
+      return false
+    }
+  }
   collection := bytes.trim(json.get<str>(trigger, "collection") catch "")
   if collection.len > 0 {
     props := list_props(arena, eng, node_id) catch []
@@ -640,15 +744,42 @@ struct Runner {
   logs: array.Array<StepLog>,
   failed: bool,
   notices: array.Array<str>,
+  // The step running now (0-based) and the item each step created.
+  step_index: usize,
+  step_items: array.Array<ItemView>,
+  // Set when a template outside a URL or header named a secret.
+  secret_blocked: bool,
 }
 
 fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
-  array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: message })
+  msg := message
+  if r.secret_blocked {
+    msg = strings.format(r.arena, "{} (warning: secrets are only filled in webhook and import URLs and headers, so a {{secret...}} here was left empty)", message)
+    r.secret_blocked = false
+  }
+  array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: msg })
   if !ok { r.failed = true }
 }
 
+// Renders a template where secrets are not allowed.
 fn tpl(r: *Runner, text: str) str {
+  if has_secret_ref(text) { r.secret_blocked = true }
+  r.scope.allow_secrets = false
   return render_template(r.arena, text, &r.scope, false)
+}
+
+// Renders a request URL or header value, where secrets are filled in.
+fn tpl_secret(r: *Runner, text: str) str {
+  r.scope.allow_secrets = true
+  out := render_template(r.arena, text, &r.scope, false)
+  r.scope.allow_secrets = false
+  return out
+}
+
+fn tpl_json(r: *Runner, text: str) str {
+  if has_secret_ref(text) { r.secret_blocked = true }
+  r.scope.allow_secrets = false
+  return render_template(r.arena, text, &r.scope, true)
 }
 
 fn rendered_props(r: *Runner, step: *const json.Value) []PropInput {
@@ -672,6 +803,24 @@ fn step_container(r: *Runner, step: *const json.Value) i64 {
   return r.req.def.container_id
 }
 
+// The container a create_item step targets: an earlier step's item when it
+// sets containerStep, else step_container. 0 with a logged failure when that
+// step made nothing.
+fn create_parent(r: *Runner, step: *const json.Value) i64 {
+  n := json.get<i64>(step, "containerStep") catch 0
+  if n <= 0 { return step_container(r, step) }
+  if n > #cast(i64, r.step_index) {
+    log_step(r, "create_item", false, strings.format(r.arena, "Step {} does not come before this one", n))
+    return 0
+  }
+  made := r.step_items.items[#cast(usize, n - 1)]
+  if !made.valid {
+    log_step(r, "create_item", false, strings.format(r.arena, "Step {} did not create a container", n))
+    return 0
+  }
+  return made.id
+}
+
 fn step_create_item(r: *Runner, step: *const json.Value) {
   title := bytes.trim(tpl(r, json.get<str>(step, "title") catch ""))
   if title.len == 0 { title = "New item" }
@@ -688,11 +837,13 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   models := array.make<str>(r.arena)
   model := bytes.trim(json.get<str>(step, "model") catch "")
   if model.len > 0 { array.push(&models, model) }
+  parent := create_parent(r, step)
+  if parent <= 0 { return }
 
   sync.lock(r.lock)
   created := create_node(r.arena, r.eng, CreateNode{
     workspace_id: r.req.workspace_id,
-    parent_id: orm.some<i64>(step_container(r, step)),
+    parent_id: orm.some<i64>(parent),
     kind: kind,
     title: title,
     body_md: body,
@@ -706,6 +857,7 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
     return
   }
   r.scope.created = item_view(r.arena, r.eng, r.req.workspace_id, created.id)
+  r.step_items.items[r.step_index] = r.scope.created
   sync.unlock(r.lock)
   log_step(r, "create_item", true, strings.format(r.arena, "Created \"{}\" (#{})", created.title, created.id))
 }
@@ -725,27 +877,47 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
   title_tpl := json.get<str>(step, "title") catch ""
   props := rendered_props(r, step)
 
+  new_title := ""
+  if bytes.trim(title_tpl).len > 0 { new_title = bytes.trim(tpl(r, title_tpl)) }
+
   sync.lock(r.lock)
-  if bytes.trim(title_tpl).len > 0 {
+  changed := 0
+  failed_what: str = ""
+  if new_title.len > 0 {
+    ok := true
     _ = update_node(r.arena, r.eng, UpdateNode{
       workspace_id: r.req.workspace_id,
       id: view.id,
-      title: orm.some<str>(bytes.trim(tpl(r, title_tpl))),
+      title: orm.some<str>(new_title),
       actor: r.actor,
-    }) catch { break Node{} }
-  }
-  changed := 0
-  for p in props {
-    if p.val_text.len == 0 {
-      delete_prop(r.arena, r.eng, r.req.workspace_id, view.id, p.key, r.actor) catch { continue }
-    } else {
-      set_prop(r.arena, r.eng, r.req.workspace_id, view.id, p, r.actor) catch { continue }
+    }) catch {
+      ok = false
+      break Node{}
     }
-    changed += 1
+    if ok { changed += 1 } else { failed_what = "the title" }
   }
+  for p in props {
+    ok := true
+    if p.val_text.len == 0 {
+      delete_prop(r.arena, r.eng, r.req.workspace_id, view.id, p.key, r.actor) catch { ok = false }
+    } else {
+      set_prop(r.arena, r.eng, r.req.workspace_id, view.id, p, r.actor) catch { ok = false }
+    }
+    if ok {
+      changed += 1
+    } else if failed_what.len == 0 {
+      failed_what = p.key
+    }
+  }
+  err := ""
+  if failed_what.len > 0 { err = last_error(r.eng) }
   fresh := item_view(r.arena, r.eng, r.req.workspace_id, view.id)
   sync.unlock(r.lock)
   if bytes.equal(target, "created") { r.scope.created = fresh } else { r.scope.item = fresh }
+  if failed_what.len > 0 {
+    log_step(r, "update_item", false, strings.format(r.arena, "Could not update {} of \"{}\": {}", failed_what, fresh.title, err))
+    return
+  }
   log_step(r, "update_item", true, strings.format(r.arena, "Updated \"{}\" ({} field(s))", fresh.title, changed))
 }
 
@@ -759,14 +931,14 @@ fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http
       h := json.at(hs, i)
       name := bytes.trim(json.get<str>(h, "name") catch "")
       if name.len == 0 { continue }
-      array.push(&out, http.Header{ name: name, value: bytes.trim(tpl(r, json.get<str>(h, "value") catch "")) })
+      array.push(&out, http.Header{ name: name, value: bytes.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
     }
   }
   return out.items
 }
 
 fn step_send_webhook(r: *Runner, step: *const json.Value) {
-  url := bytes.trim(tpl(r, json.get<str>(step, "url") catch ""))
+  url := bytes.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "send_webhook", false, "No URL set")
     return
@@ -786,7 +958,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) {
     if bytes.trim(raw).len == 0 {
       raw = "{\"automation\": \"{{automation}}\", \"item\": {\"id\": \"{{item.id}}\", \"title\": \"{{item.title}}\"}, \"created\": {\"id\": \"{{created.id}}\", \"title\": \"{{created.title}}\"}}"
     }
-    body = render_template(r.arena, raw, &r.scope, true)
+    body = tpl_json(r, raw)
     if !json.valid(body) {
       log_step(r, "send_webhook", false, "The body is not valid JSON after filling in the template")
       return
@@ -804,14 +976,21 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) {
   log_step(r, "send_webhook", true, strings.format(r.arena, "Sent to {} ({})", host_of(url), resp.status))
 }
 
-// "https://hooks.slack.com/services/..." -> "hooks.slack.com", so logs never show full URLs (they often hold tokens).
-fn host_of(url: str) str {
+// "https://user:pass@hooks.slack.com/services/..." -> "hooks.slack.com", so
+// logs never show full URLs or credentials (they often hold tokens).
+pub fn host_of(url: str) str {
   rest := url
   scheme := bytes.find(url, "://") catch url.len
   if scheme < url.len { rest = url[scheme + 3..] }
-  end := bytes.find_byte(rest, '/') catch rest.len
-  q := bytes.find_byte(rest[..end], '?') catch end
-  return rest[..q]
+  end: usize = 0
+  for end < rest.len && rest[end] != '/' && rest[end] != '?' && rest[end] != '#' { end += 1 }
+  host := rest[..end]
+  at := host.len
+  for i in 0..host.len {
+    if host[i] == '@' { at = i }
+  }
+  if at < host.len { host = host[at + 1..] }
+  return host
 }
 
 struct SourceRow {
@@ -831,7 +1010,7 @@ fn existing_imported(r: *Runner, container_id: i64, key: str) i64 {
 }
 
 fn step_import_url(r: *Runner, step: *const json.Value) {
-  url := bytes.trim(tpl(r, json.get<str>(step, "url") catch ""))
+  url := bytes.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "import_url", false, "No URL set")
     return
@@ -866,6 +1045,8 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
   created := 0
   updated := 0
   skipped := 0
+  failed := 0
+  first_error: str = ""
   n := json.count(items)
   for i in 0..n {
     if #cast(i64, i) >= limit { break }
@@ -900,16 +1081,25 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
     existing: i64 = 0
     if key.len > 0 { existing = existing_imported(r, container_id, key) }
     if existing > 0 {
+      ok := true
       _ = update_node(r.arena, r.eng, UpdateNode{
         workspace_id: r.req.workspace_id,
         id: existing,
         title: orm.some<str>(title),
         actor: r.actor,
-      }) catch { break Node{} }
-      for p in props.items {
-        set_prop(r.arena, r.eng, r.req.workspace_id, existing, p, r.actor) catch {}
+      }) catch {
+        ok = false
+        break Node{}
       }
-      updated += 1
+      for p in props.items {
+        set_prop(r.arena, r.eng, r.req.workspace_id, existing, p, r.actor) catch { ok = false }
+      }
+      if ok {
+        updated += 1
+      } else {
+        failed += 1
+        if first_error.len == 0 { first_error = strings.format(r.arena, "\"{}\": {}", title, last_error(r.eng)) }
+      }
     } else {
       models := array.make<str>(r.arena)
       if model.len > 0 { array.push(&models, model) }
@@ -926,9 +1116,18 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
         ok = false
         break Node{}
       }
-      if ok { created += 1 } else { skipped += 1 }
+      if ok {
+        created += 1
+      } else {
+        failed += 1
+        if first_error.len == 0 { first_error = strings.format(r.arena, "\"{}\": {}", title, last_error(r.eng)) }
+      }
     }
     sync.unlock(r.lock)
+  }
+  if failed > 0 {
+    log_step(r, "import_url", false, strings.format(r.arena, "Imported from {}: {} new, {} updated, {} skipped, {} failed (first: {})", host_of(url), created, updated, skipped, failed, first_error))
+    return
   }
   log_step(r, "import_url", true, strings.format(r.arena, "Imported from {}: {} new, {} updated, {} skipped", host_of(url), created, updated, skipped))
 }
@@ -1000,12 +1199,16 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
     },
     logs: array.make<StepLog>(arena),
     notices: array.make<str>(arena),
+    step_items: array.make<ItemView>(arena),
   }
 
   steps := req.def.steps
   if json.is_array(steps) {
+    for _ in 0..json.count(steps) { array.push(&r.step_items, ItemView{}) }
+    r.scope.steps = r.step_items.items
     for i in 0..json.count(steps) {
       if r.failed { break }
+      r.step_index = i
       step := json.at(steps, i)
       kind := json.get<str>(step, "kind") catch ""
       if bytes.equal(kind, "create_item") { step_create_item(&r, step) }

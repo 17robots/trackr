@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore, For, onSettled, Show, snapshot } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, onSettled, Show, snapshot } from "solid-js";
 import type { AutomationRun, SecretInfo } from "./api";
 import {
   blankAutomation,
@@ -6,6 +6,11 @@ import {
   DAY_KEYS,
   describeTrigger,
   importPreset,
+  misplacedSecretSteps,
+  needsToken,
+  RUN_TOKEN_KEY,
+  runsByHand,
+  secretRefs,
   STEP_META,
   templateVars,
   TRIGGER_META,
@@ -77,6 +82,18 @@ function InputField(props: { input: AutomationInput; value: string; autofocus?: 
   );
 }
 
+function TokenField(props: { secret: string; value: string; onInput: (v: string) => void }) {
+  return (
+    <div class="field">
+      <label>
+        <span>Token *</span>
+        <span>the value of secret.{props.secret}</span>
+      </label>
+      <input class="input" type="password" autocomplete="off" value={props.value} onInput={(e) => props.onInput(e.currentTarget.value)} />
+    </div>
+  );
+}
+
 function formatWhen(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -92,6 +109,7 @@ export function RunAutomationModal(props: {
   onRun: (inputs: Record<string, string>) => Promise<unknown>;
 }) {
   const [vals, setVals] = createSignal<Record<string, string>>(inputDefaults(props.automation));
+  const [token, setToken] = createSignal("");
   const [running, setRunning] = createSignal(false);
   const [error, setError] = createSignal("");
 
@@ -102,9 +120,13 @@ export function RunAutomationModal(props: {
       setError(`“${missing}” is required`);
       return;
     }
+    if (needsToken(props.automation) && !token().trim()) {
+      setError(`Enter the token (the value of secret.${props.automation.trigger.secret})`);
+      return;
+    }
     setRunning(true);
     try {
-      await props.onRun(vals());
+      await props.onRun(needsToken(props.automation) ? { ...vals(), [RUN_TOKEN_KEY]: token().trim() } : vals());
       props.onClose();
     } finally {
       setRunning(false);
@@ -132,6 +154,9 @@ export function RunAutomationModal(props: {
             <InputField input={inp} autofocus={idx() === 0} value={vals()[inp.id] ?? ""} onInput={(v) => setVals((prev) => ({ ...prev, [inp.id]: v }))} />
           )}
         </For>
+        <Show when={needsToken(props.automation)}>
+          <TokenField secret={props.automation.trigger.secret ?? ""} value={token()} onInput={setToken} />
+        </Show>
         <Show when={error()}>
           <div class="error-banner">{error()}</div>
         </Show>
@@ -171,6 +196,7 @@ type EditStep = Omit<AutomationStep, "props" | "headers"> & { uid: string; props
 interface EditorState {
   name: string;
   description: string;
+  migratedFrom?: number;
   enabled: boolean;
   trigger: AutomationTrigger;
   inputs: EditInput[];
@@ -229,6 +255,7 @@ function toEditorState(d: AutomationDraft): EditorState {
   return {
     name: d.name,
     description: d.description,
+    migratedFrom: d.migratedFrom,
     enabled: d.enabled,
     trigger: { ...d.trigger },
     inputs: d.inputs.map((i) => ({
@@ -249,6 +276,7 @@ function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
   const out: AutomationTrigger = { kind: t.kind };
   if (t.kind === "item_created" || t.kind === "prop_changed") {
     if (t.containerId) out.containerId = t.containerId;
+    if (t.containerId && t.directChildren) out.directChildren = true;
     if (t.collection) out.collection = t.collection;
     if (t.model) out.model = t.model;
   }
@@ -260,7 +288,8 @@ function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
     out.every = t.every ?? "day";
     if (out.every === "minutes") out.interval = Math.max(5, Number(t.interval) || 60);
     else out.at = t.at || (out.every === "hour" ? "0" : "09:00");
-    if (out.every === "week") out.days = t.days || "mon";
+    // No default: validate() asks for a weekday instead of quietly picking one.
+    if (out.every === "week") out.days = t.days ?? "";
   }
   if ((t.kind === "form" || t.kind === "webhook") && t.secret) out.secret = t.secret;
   return out;
@@ -285,6 +314,7 @@ function fromEditorState(s: EditorState): AutomationDraft {
           })
       : [],
     steps: s.steps.map(fromEditStep),
+    ...(s.migratedFrom !== undefined ? { migratedFrom: s.migratedFrom } : {}),
   };
 }
 
@@ -298,9 +328,17 @@ function validate(d: AutomationDraft): string | null {
     ids.add(inp.id);
     if (inp.type === "select" && !inp.choices?.length) return `Give “${inp.label}” some choices.`;
   }
+  const itemTrigger = d.trigger.kind === "item_created" || d.trigger.kind === "prop_changed";
   for (const [i, s] of d.steps.entries()) {
     const n = `Step ${i + 1}`;
+    const before = d.steps.slice(0, i);
     if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new item needs a title.`;
+    if (s.kind === "create_item" && s.containerStep) {
+      const host = before[s.containerStep - 1];
+      if (!host || host.kind !== "create_item" || host.nodeKind !== "container") return `${n}: step ${s.containerStep} no longer creates a container before it.`;
+    }
+    if (s.kind === "update_item" && (s.target ?? "item") === "item" && !itemTrigger) return `${n}: no item starts this run; update the item an earlier step created instead.`;
+    if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates an item to update.`;
     if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
     if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
     if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;
@@ -454,15 +492,19 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const collectionOptions = () => [...anywhere("Any collection"), ...props.collections];
   const modelOptions = () => [...anywhere("Any model"), ...props.models.map((m) => ({ value: m, label: m }))];
 
+  // Read the store itself (not snapshot(), which does not track) so these follow every edit.
+  const liveDraft = createMemo(() => fromEditorState(s));
+
   const missingSecrets = createMemo(() => {
-    const used = new Set<string>();
-    for (const m of JSON.stringify(snapshot(s.steps)).matchAll(/\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}/g)) used.add(m[1]);
+    const used = new Set<string>(secretRefs(JSON.stringify(liveDraft().steps)));
     if (s.trigger.secret) used.add(s.trigger.secret);
     return [...used].filter((n) => !props.secrets.includes(n));
   });
 
+  const misplacedSecrets = createMemo(() => misplacedSecretSteps(liveDraft().steps));
+
   const vars = createMemo(() => {
-    const draft = fromEditorState(snapshot(s));
+    const draft = liveDraft();
     const hasCreated = draft.steps.some((st) => st.kind === "create_item");
     return templateVars(draft, hasCreated);
   });
@@ -470,8 +512,20 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   function setTrigger(fn: (t: AutomationTrigger) => void) {
     setS((st) => {
       fn(st.trigger);
+      // Without an item trigger there is no "item that started the run".
+      if (st.trigger.kind !== "item_created" && st.trigger.kind !== "prop_changed") {
+        for (const step of st.steps) if (step.kind === "update_item" && (step.target ?? "item") === "item") step.target = "created";
+      }
     });
   }
+
+  /** "Inside the container step N creates" choices for step i. */
+  const stepContainers = (i: number): PickOption[] =>
+    s.steps
+      .slice(0, i)
+      .map((st, j) => ({ st, j }))
+      .filter(({ st }) => st.kind === "create_item" && st.nodeKind === "container")
+      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The container step ${j + 1} creates` }));
 
   function setStep(i: number, fn: (st: EditStep) => void) {
     setS((st) => {
@@ -582,6 +636,12 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
               <Select label="Collection" value={s.trigger.collection ?? ""} options={collectionOptions()} onChange={(v) => setTrigger((t) => void (t.collection = v || undefined))} />
               <Select label="Model" value={s.trigger.model ?? ""} options={modelOptions()} onChange={(v) => setTrigger((t) => void (t.model = v || undefined))} />
             </div>
+            <Show when={s.trigger.containerId}>
+              <label class="req-toggle auto-direct-toggle">
+                <input type="checkbox" checked={Boolean(s.trigger.directChildren)} onChange={(e) => setTrigger((t) => void (t.directChildren = e.currentTarget.checked || undefined))} />
+                <span>Only items directly in it (not in containers inside it)</span>
+              </label>
+            </Show>
           </Show>
           <Show when={s.trigger.kind === "prop_changed"}>
             <div class="field-grid">
@@ -761,6 +821,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                 <StepFields
                   step={step}
                   itemScoped={itemScoped()}
+                  stepContainers={stepContainers(i())}
                   containers={props.containers}
                   collections={props.collections}
                   models={props.models}
@@ -791,6 +852,11 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
           </div>
         </div>
 
+        <Show when={misplacedSecrets().length > 0}>
+          <div class="auto-warning">
+            {misplacedSecrets().length === 1 ? "Step" : "Steps"} {misplacedSecrets().join(", ")}: secrets are only filled in a webhook or import URL and headers. Anywhere else {"{{secret.…}}"} is left empty, so it can't leak into items or messages.
+          </div>
+        </Show>
         <Show when={missingSecrets().length > 0}>
           <div class="auto-warning">
             Not set up yet: {missingSecrets().map((n) => `secret.${n}`).join(", ")}. Add {missingSecrets().length === 1 ? "it" : "them"} under Automations → Secrets, or runs will fail.
@@ -815,6 +881,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
 function StepFields(props: {
   step: EditStep;
   itemScoped: boolean;
+  /** create_item: earlier steps that create a container. */
+  stepContainers: PickOption[];
   containers: PickOption[];
   collections: PickOption[];
   models: string[];
@@ -822,13 +890,19 @@ function StepFields(props: {
   applyPreset: (p: Partial<AutomationStep>) => void;
 }) {
   const st = () => props.step;
-  const where = () => (
+  const where = (fromSteps: boolean) => (
     <div class="field-grid">
       <Select
         label="In"
-        value={String(st().containerId ?? "")}
-        options={[{ value: "", label: "This automation's container" }, ...props.containers]}
-        onChange={(v) => props.set((s) => void (s.containerId = v ? Number(v) : undefined))}
+        value={fromSteps && st().containerStep ? `step:${st().containerStep}` : String(st().containerId ?? "")}
+        options={[{ value: "", label: "This automation's container" }, ...(fromSteps ? props.stepContainers : []), ...props.containers]}
+        onChange={(v) =>
+          props.set((s) => {
+            const step = v.startsWith("step:") ? Number(v.slice(5)) : undefined;
+            s.containerStep = step;
+            s.containerId = step || !v ? undefined : Number(v);
+          })
+        }
       />
       <Select
         label="Collection"
@@ -870,7 +944,7 @@ function StepFields(props: {
   return (
     <div class="auto-step-body">
       <Show when={st().kind === "create_item"}>
-        {where()}
+        {where(true)}
         <div class="field-grid">
           <TextField label="Title" value={st().title ?? ""} placeholder="{{input.title}}" onInput={(v) => props.set((s) => void (s.title = v))} />
           <Select
@@ -942,7 +1016,7 @@ function StepFields(props: {
           <TextField label="Unique id from" mono value={st().keyField ?? ""} placeholder="id" onInput={(v) => props.set((s) => void (s.keyField = v))} />
           <TextField label="At most" type="number" value={String(st().limit ?? 100)} onInput={(v) => props.set((s) => void (s.limit = Number(v) || undefined))} />
         </div>
-        {where()}
+        {where(false)}
         <PairsEditor
           pairs={st().props}
           keyLabel="Property"
@@ -1066,6 +1140,16 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
     void writeClipboardText(text).then((ok) => props.onNotify(ok ? `Copied ${what}` : "The browser blocked clipboard access"));
   }
 
+  const tokenPlaceholder = () => `<${a().trigger.secret}>`;
+  /** The form link; a form that requires a token carries it as ?token= (filled in by whoever shares it). */
+  function formLink(): string {
+    const url = props.formUrl(a());
+    if (!a().trigger.secret) return url;
+    const hash = url.indexOf("#");
+    const base = hash < 0 ? url : url.slice(0, hash);
+    return `${base}${base.includes("?") ? "&" : "?"}token=${tokenPlaceholder()}${hash < 0 ? "" : url.slice(hash)}`;
+  }
+
   function curl(): string {
     const sample: Record<string, string> = {};
     for (const inp of a().inputs) sample[inp.id] = inp.default || inp.label || inp.id;
@@ -1112,7 +1196,7 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
               {a().trigger.kind === "webhook" ? "URL" : "Links"}
             </button>
           </Show>
-          <Show when={a().trigger.kind !== "item_created" && a().trigger.kind !== "prop_changed"}>
+          <Show when={runsByHand(a())}>
             <button type="button" class="btn compact" onClick={() => props.onRun(a())} disabled={!a().enabled} title="Run now">
               ▶ Run
             </button>
@@ -1142,11 +1226,14 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
           <Show when={a().trigger.kind === "form"}>
             <div class="webhook-url-row">
               <span class="subtle-tag">FORM</span>
-              <code class="webhook-url">{props.formUrl(a())}</code>
-              <button type="button" class="ghost-tool" onClick={() => copy(props.formUrl(a()), "the form link")}>
+              <code class="webhook-url">{formLink()}</code>
+              <button type="button" class="ghost-tool" onClick={() => copy(formLink(), "the form link")}>
                 Copy
               </button>
             </div>
+            <Show when={a().trigger.secret}>
+              <div class="muted auto-hint">Replace {tokenPlaceholder()} in the link with the secret's value; without it the form can't be sent.</div>
+            </Show>
           </Show>
           <div class="webhook-url-row">
             <span class="subtle-tag">POST</span>
@@ -1296,6 +1383,26 @@ export function AutomationFormView(props: {
   const [submitting, setSubmitting] = createSignal(false);
   const [result, setResult] = createSignal<AutomationRun | null>(null);
   const [error, setError] = createSignal("");
+  // A link opened directly (#form=ID) renders before the blocks load: fill in
+  // the defaults once the automation arrives, keeping anything already typed.
+  let defaultsFor: number | null = props.automation?.id ?? null;
+  createEffect(
+    () => props.automation,
+    (a) => {
+      if (!a || defaultsFor === a.id) return;
+      defaultsFor = a.id;
+      setVals((prev) => ({ ...inputDefaults(a), ...prev }));
+    },
+  );
+  const linkToken = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get("token") ?? "";
+    } catch {
+      return "";
+    }
+  })();
+  const [token, setToken] = createSignal(linkToken);
+  const askToken = () => Boolean(props.automation && needsToken(props.automation) && !linkToken);
 
   async function handleSubmit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -1306,10 +1413,14 @@ export function AutomationFormView(props: {
       setError(`“${missing}” is required`);
       return;
     }
+    if (needsToken(a) && !token().trim()) {
+      setError("This form needs its token: open it from the full link, or enter the token.");
+      return;
+    }
     setError("");
     setSubmitting(true);
     try {
-      const run = await props.onSubmit(a, vals());
+      const run = await props.onSubmit(a, needsToken(a) ? { ...vals(), [RUN_TOKEN_KEY]: token().trim() } : vals());
       if (run) setResult(run);
       else setError("The form could not be sent. Try again.");
     } finally {
@@ -1376,6 +1487,9 @@ export function AutomationFormView(props: {
                     <InputField input={inp} autofocus={idx() === 0} value={vals()[inp.id] ?? ""} onInput={(v) => setVals((prev) => ({ ...prev, [inp.id]: v }))} />
                   )}
                 </For>
+                <Show when={askToken()}>
+                  <TokenField secret={a().trigger.secret ?? ""} value={token()} onInput={setToken} />
+                </Show>
                 <Show when={error()}>
                   <div class="error-banner">{error()}</div>
                 </Show>

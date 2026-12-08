@@ -12,6 +12,8 @@ export interface AutomationTrigger {
   kind: TriggerKind;
   /** item_created / prop_changed: only items inside this container (any depth). 0 = anywhere. */
   containerId?: number;
+  /** With containerId: only items placed directly in it, not in containers below it. */
+  directChildren?: boolean;
   /** item_created / prop_changed: only items in this collection (their _collection tag). */
   collection?: string;
   /** item_created / prop_changed: only items with this model. */
@@ -51,6 +53,8 @@ export interface AutomationStep {
   kind: StepKind;
   // create_item / import_url: where items go
   containerId?: number;
+  /** create_item: inside the container step N (1-based) created; wins over containerId. */
+  containerStep?: number;
   collection?: string;
   model?: string;
   nodeKind?: "item" | "doc" | "container";
@@ -86,6 +90,8 @@ export interface Automation {
   trigger: AutomationTrigger;
   inputs: AutomationInput[];
   steps: AutomationStep[];
+  /** Set by the one-time upgrade: the legacy block this automation replaced. */
+  migratedFrom?: number;
 }
 
 export type AutomationDraft = Omit<Automation, "id" | "containerId">;
@@ -120,9 +126,26 @@ export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, has
     vars.push("item.title", "item.id", "item.<property>");
   }
   if (a.trigger.kind === "prop_changed") vars.push("change.from", "change.to");
-  if (hasCreated) vars.push("created.title", "created.id");
+  if (hasCreated) vars.push("created.title", "created.id", "steps.<n>.title");
   vars.push("today", "now", "automation", "secret.<name>");
   return vars;
+}
+
+/** {{secret.NAME}} names in a text. */
+export function secretRefs(text: string): string[] {
+  return [...text.matchAll(/\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}/g)].map((m) => m[1]);
+}
+
+/** Steps that use a secret where the server leaves it empty (anything but a webhook or import URL and headers). */
+export function misplacedSecretSteps(steps: AutomationStep[]): number[] {
+  const out: number[] = [];
+  steps.forEach((s, i) => {
+    const { url: _url, headers: _headers, ...rest } = s;
+    const allowed = s.kind === "send_webhook" || s.kind === "import_url";
+    const text = JSON.stringify(allowed ? rest : s);
+    if (secretRefs(text).length > 0) out.push(i + 1);
+  });
+  return out;
 }
 
 /* --- Block encoding --- */
@@ -143,6 +166,7 @@ export function parseAutomationBlock(block: ContainerBlock): Automation | null {
       trigger: p.trigger && TRIGGER_META[p.trigger.kind] ? p.trigger : { kind: "manual" },
       inputs: Array.isArray(p.inputs) ? p.inputs : [],
       steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]) : [],
+      ...(typeof p.migratedFrom === "number" ? { migratedFrom: p.migratedFrom } : {}),
     };
   } catch {
     return null;
@@ -260,10 +284,26 @@ export function describeTrigger(t: AutomationTrigger, containerTitle: (id: numbe
   }
 }
 
+/** Whether runs need the token named by the trigger's secret (form and webhook triggers only). */
+export function needsToken(a: Pick<AutomationDraft, "trigger">): boolean {
+  return (a.trigger.kind === "form" || a.trigger.kind === "webhook") && Boolean(a.trigger.secret);
+}
+
 /** Whether a run asks for inputs first (manual and form runs from the app). */
 export function needsInputs(a: Automation): boolean {
-  return a.inputs.length > 0 && (a.trigger.kind === "manual" || a.trigger.kind === "form" || a.trigger.kind === "webhook");
+  return needsToken(a) || (a.inputs.length > 0 && (a.trigger.kind === "manual" || a.trigger.kind === "form" || a.trigger.kind === "webhook"));
 }
+
+/** Whether an automation can be started by hand (item triggers need an item event). */
+export function runsByHand(a: Pick<AutomationDraft, "trigger">): boolean {
+  return a.trigger.kind !== "item_created" && a.trigger.kind !== "prop_changed";
+}
+
+/**
+ * The run prompt and the form pass a typed token to run() under this input
+ * key; run() sends it as the token, never as an input.
+ */
+export const RUN_TOKEN_KEY = "__trackr_token";
 
 /* --- One-time upgrade of older blocks --- */
 
@@ -274,40 +314,75 @@ export interface MigratedSecret {
 }
 
 export interface LegacyMigration {
-  /** Version-2 automation configs to write: `blockId` set = rewrite that block in place. */
-  /** blockId: rewrite that automation block in place. sourceBlockId: the block this replaces (buttons pointing at it are repointed). */
-  automations: { blockId?: number; sourceBlockId?: number; containerId: number; draft: AutomationDraft }[];
-  /** Old input / webhook-output / integration blocks to delete once their automations exist. */
+  /**
+   * Version-2 automation configs to write. blockId: rewrite that automation
+   * block in place. sourceBlockId: the legacy block this replaces (delete it
+   * once this is saved; buttons pointing at it are repointed). secrets: the
+   * secrets this draft names, by their planned names.
+   */
+  automations: { blockId?: number; sourceBlockId?: number; containerId: number; draft: AutomationDraft; secrets: MigratedSecret[] }[];
+  /** Legacy blocks to delete: every sourceBlockId, plus sources an earlier (interrupted) upgrade already replaced. */
   deleteBlocks: ContainerBlock[];
+  /** Every planned secret; one per distinct value. */
   secrets: MigratedSecret[];
 }
 
-function rewriteTemplate(tpl: string | undefined): string {
+/** Old `step.N` meant the Nth item the run created; `steps.N` is the item step N created. */
+function rewriteTemplate(tpl: string | undefined, createdSteps: number[] = []): string {
   return (tpl ?? "")
     .replace(/\{\{\s*trigger\.([^}\s]+)\s*\}\}/g, "{{item.$1}}")
-    .replace(/\{\{\s*step\.\d+\.([^}\s]+)\s*\}\}/g, "{{created.$1}}")
+    .replace(/\{\{\s*step\.(\d+)\.([^}\s]+)\s*\}\}/g, (_m, n: string, field: string) => {
+      const step = createdSteps[Number(n) - 1];
+      return step ? `{{steps.${step}.${field}}}` : "";
+    })
     .replace(/\{\{\s*container\.title\s*\}\}/g, "");
 }
 
-function rewriteProps(props: Record<string, unknown> | undefined): Record<string, string> {
+function rewriteProps(props: Record<string, unknown> | undefined, createdSteps: number[] = []): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(props ?? {})) out[k] = rewriteTemplate(String(v ?? ""));
+  for (const [k, v] of Object.entries(props ?? {})) out[k] = rewriteTemplate(String(v ?? ""), createdSteps);
   return out;
 }
 
-function secretName(base: string, taken: Set<string>): string {
-  const clean = base.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "secret";
-  let name = clean;
-  for (let i = 2; taken.has(name); i++) name = `${clean}_${i}`;
-  taken.add(name);
-  return name;
+/** Names secrets uniquely within one plan; the same value always gets the same name. */
+class SecretNamer {
+  private taken: Set<string>;
+  private byValue = new Map<string, string>();
+  constructor(
+    existing: string[],
+    private out: MigratedSecret[],
+  ) {
+    this.taken = new Set(existing);
+  }
+  name(base: string, value: string, mine: MigratedSecret[]): string {
+    let name = this.byValue.get(value);
+    if (!name) {
+      const clean = base.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "secret";
+      name = clean;
+      for (let i = 2; this.taken.has(name); i++) name = `${clean}_${i}`;
+      this.taken.add(name);
+      this.byValue.set(value, name);
+      this.out.push({ name, value });
+    }
+    if (!mine.some((s) => s.name === name)) mine.push({ name, value });
+    return name;
+  }
+}
+
+/** Points every {{secret.from}} in a draft at {{secret.to}}. */
+export function renameSecretRefs(draft: AutomationDraft, from: string, to: string): AutomationDraft {
+  if (from === to) return draft;
+  const esc = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`\\{\\{\\s*secret\\.${esc}\\s*\\}\\}`, "g");
+  return JSON.parse(JSON.stringify(draft).replace(re, `{{secret.${to}}}`)) as AutomationDraft;
 }
 
 function parseJsonKey<T>(block: ContainerBlock, key: string): T | null {
   const raw = parseFlatDcf(block.config_dcf)[key];
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as T;
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === "object" ? (v as T) : null;
   } catch {
     return null;
   }
@@ -333,49 +408,60 @@ function migrateV1Inputs(inputs: V1Automation["inputs"]): AutomationInput[] {
   }));
 }
 
-function migrateV1Step(s: Record<string, unknown>, notes: string[]): AutomationStep | null {
-  const str = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : undefined);
-  const num = (k: string) => (typeof s[k] === "number" ? (s[k] as number) : undefined);
-  switch (s.kind) {
-    case "create_item":
-    case "create_container":
-      if (s.kind === "create_container" && num("templateId")) notes.push("its layout template is no longer applied");
-      return {
-        kind: "create_item",
-        nodeKind: s.kind === "create_container" ? "container" : str("nodeKind") === "doc" ? "doc" : "item",
-        containerId: num("containerId"),
-        model: str("model"),
-        title: rewriteTemplate(str("title")),
-        body: rewriteTemplate(str("body")),
-        props: rewriteProps(s.props as Record<string, unknown> | undefined),
-      };
-    case "update_prop": {
-      const target = str("target");
-      if (target !== "trigger" && target !== "prev_step") {
-        notes.push("a step that updated every matching item was removed");
-        return null;
+/**
+ * v1 steps in order. Old runs numbered the items they created (step.N) and
+ * put create_item steps without a container into the container the latest
+ * create_container step made; both map onto version-2 step numbers.
+ */
+function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): AutomationStep[] {
+  const out: AutomationStep[] = [];
+  /** createdSteps[k] = the v2 step number (1-based) that created the (k+1)th item. */
+  const createdSteps: number[] = [];
+  let lastContainerStep = 0;
+  for (const s of steps) {
+    const str = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : undefined);
+    const num = (k: string) => (typeof s[k] === "number" && (s[k] as number) > 0 ? (s[k] as number) : undefined);
+    const tpl = (k: string) => rewriteTemplate(str(k), createdSteps);
+    switch (s.kind) {
+      case "create_item":
+      case "create_container": {
+        const isContainer = s.kind === "create_container";
+        if (isContainer && num("templateId")) notes.push("its layout template is no longer applied");
+        const step: AutomationStep = {
+          kind: "create_item",
+          nodeKind: isContainer ? "container" : str("nodeKind") === "doc" ? "doc" : "item",
+          title: tpl("title") || (isContainer ? "New Container" : "New Item"),
+          body: tpl("body"),
+          props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),
+        };
+        if (num("containerId")) step.containerId = num("containerId");
+        else if (!isContainer && lastContainerStep) step.containerStep = lastContainerStep;
+        if (str("model")) step.model = str("model");
+        out.push(step);
+        createdSteps.push(out.length);
+        if (isContainer) lastContainerStep = out.length;
+        break;
       }
-      const key = (str("propKey") || "").trim();
-      if (!key) return null;
-      return {
-        kind: "update_item",
-        target: target === "prev_step" ? "created" : "item",
-        props: { [key]: rewriteTemplate(str("propValue")) },
-      };
+      case "update_prop": {
+        const target = str("target");
+        if (target !== "trigger" && target !== "prev_step") {
+          notes.push("a step that updated every matching item was removed");
+          break;
+        }
+        const key = (str("propKey") || "").trim();
+        if (!key) break;
+        out.push({ kind: "update_item", target: target === "prev_step" ? "created" : "item", props: { [key]: tpl("propValue") } });
+        break;
+      }
+      case "webhook":
+        out.push({ kind: "send_webhook", preset: "generic", url: str("url") || "", headers: [], body: tpl("payloadJson") });
+        break;
+      case "notify":
+        out.push({ kind: "notify", message: tpl("message") });
+        break;
     }
-    case "webhook":
-      return {
-        kind: "send_webhook",
-        preset: "generic",
-        url: str("url") || "",
-        headers: [],
-        body: rewriteTemplate(str("payloadJson")),
-      };
-    case "notify":
-      return { kind: "notify", message: rewriteTemplate(str("message")) };
-    default:
-      return null;
   }
+  return out;
 }
 
 function migrateV1Automation(p: V1Automation): AutomationDraft {
@@ -386,7 +472,7 @@ function migrateV1Automation(p: V1Automation): AutomationDraft {
   else if (t.kind === "prop.changed") {
     trigger = { kind: "prop_changed", model: t.model || undefined, prop: t.field || "", to: t.equals || undefined };
   } else if (t.kind === "webhook") trigger = { kind: "webhook" };
-  const steps = (p.steps ?? []).map((s) => migrateV1Step(s, notes)).filter((s): s is AutomationStep => s !== null);
+  const steps = migrateV1Steps(Array.isArray(p.steps) ? p.steps : [], notes);
   const note = notes.length ? `Upgraded: ${[...new Set(notes)].join("; ")}.` : "";
   return {
     name: p.name || "Automation",
@@ -450,36 +536,58 @@ interface LegacyOutput {
   payloadTemplate?: string;
 }
 
-function migrateWebhookOutput(block: ContainerBlock, p: LegacyOutput, secrets: MigratedSecret[], taken: Set<string>): AutomationDraft {
+/**
+ * An old output's auth field as the old sender used it: "Name: value" set that
+ * header; anything else was the Authorization header, with "Bearer " added
+ * unless it already started with it. The value moves into a secret.
+ */
+function outputAuthHeader(raw: string, secret: (value: string) => string): StepHeader | null {
+  const h = raw.trim();
+  if (!h) return null;
+  const colon = h.indexOf(":");
+  if (colon > 0) return { name: h.slice(0, colon).trim(), value: `{{secret.${secret(h.slice(colon + 1).trim())}}}` };
+  const token = h.startsWith("Bearer ") ? h.slice(7) : h;
+  return { name: "Authorization", value: `Bearer {{secret.${secret(token)}}}` };
+}
+
+/** An old integration token: sent as is when it started with "Bearer " or "token ", else as "Bearer <token>". */
+function integrationAuthHeader(raw: string, secret: (value: string) => string): StepHeader | null {
+  const tok = raw.trim();
+  if (!tok) return null;
+  for (const scheme of ["Bearer ", "token "]) {
+    if (tok.startsWith(scheme)) return { name: "Authorization", value: `${scheme}{{secret.${secret(tok.slice(scheme.length))}}}` };
+  }
+  return { name: "Authorization", value: `Bearer {{secret.${secret(tok)}}}` };
+}
+
+function migrateWebhookOutput(block: ContainerBlock, p: LegacyOutput, secret: (base: string, value: string) => string): AutomationDraft {
   const name = p.name || "Webhook";
+  // Old outputs fired only for items placed directly in their container.
   let trigger: AutomationTrigger = { kind: "manual" };
   if (p.event === "node.created" || !p.event) {
-    trigger = { kind: "item_created", containerId: block.container_id, collection: p.sourceCollectionTag || undefined };
+    trigger = { kind: "item_created", containerId: block.container_id, directChildren: true, collection: p.sourceCollectionTag || undefined };
   } else if (p.event === "prop.changed") {
     trigger = {
       kind: "prop_changed",
       containerId: block.container_id,
+      directChildren: true,
       prop: p.filterField || "",
       to: p.filterEquals || undefined,
     };
   }
-  const preset = p.kind === "slack" || p.kind === "discord" ? p.kind : "generic";
+  const template = rewriteTemplate(p.payloadTemplate);
+  // A payload template was the whole request body for every kind, so a
+  // templated Slack or Discord output becomes a generic JSON POST.
+  const preset = (p.kind === "slack" || p.kind === "discord") && !p.payloadTemplate?.trim() ? p.kind : "generic";
   let url = p.url || "";
-  if (url && preset !== "generic") {
-    const s = secretName(`${name}_url`, taken);
-    secrets.push({ name: s, value: url });
-    url = `{{secret.${s}}}`;
-  }
+  if (url && p.kind !== "webhook") url = `{{secret.${secret(`${name}_url`, url)}}}`;
   const headers: StepHeader[] = [];
-  if (p.authHeader) {
-    const s = secretName(`${name}_auth`, taken);
-    secrets.push({ name: s, value: p.authHeader });
-    headers.push({ name: "Authorization", value: `{{secret.${s}}}` });
-  }
+  const auth = outputAuthHeader(p.authHeader ?? "", (v) => secret(`${name}_auth`, v));
+  if (auth) headers.push(auth);
   const step: AutomationStep =
     preset === "generic"
-      ? { kind: "send_webhook", preset, url, headers, body: rewriteTemplate(p.payloadTemplate) }
-      : { kind: "send_webhook", preset, url, headers, message: rewriteTemplate(p.payloadTemplate) || "{{item.title}}" };
+      ? { kind: "send_webhook", preset, url, headers, body: template }
+      : { kind: "send_webhook", preset, url, headers, message: "{{item.title}}" };
   return { name, description: "", enabled: p.enabled !== false, trigger, inputs: [], steps: [step] };
 }
 
@@ -494,28 +602,23 @@ interface LegacyIntegration {
   targetCollectionTag?: string;
 }
 
-function migrateIntegration(block: ContainerBlock, p: LegacyIntegration, secrets: MigratedSecret[], taken: Set<string>): AutomationDraft | null {
+function migrateIntegration(block: ContainerBlock, p: LegacyIntegration, secret: (base: string, value: string) => string): AutomationDraft | null {
   const name = p.name || "Integration";
+  if (!p.endpoint) return null;
   const headers: StepHeader[] = [];
-  if (p.authToken) {
-    const s = secretName(`${name}_token`, taken);
-    secrets.push({ name: s, value: p.authToken });
-    headers.push({ name: "Authorization", value: `Bearer {{secret.${s}}}` });
-  }
+  const auth = integrationAuthHeader(p.authToken ?? "", (v) => secret(`${name}_token`, v));
+  if (auth) headers.push(auth);
   if (p.provider === "slack" || p.provider === "discord") {
-    if (!p.endpoint) return null;
-    const s = secretName(`${name}_url`, taken);
-    secrets.push({ name: s, value: p.endpoint });
+    const url = secret(`${name}_url`, p.endpoint);
     return {
       name,
       description: "",
       enabled: p.enabled !== false,
       trigger: { kind: "manual" },
       inputs: [],
-      steps: [{ kind: "send_webhook", preset: p.provider, url: `{{secret.${s}}}`, headers: [], message: "Hello from Trackr" }],
+      steps: [{ kind: "send_webhook", preset: p.provider, url: `{{secret.${url}}}`, headers, message: "Hello from Trackr" }],
     };
   }
-  if (!p.endpoint) return null;
   return {
     name,
     description: p.provider === "linear" ? "Upgraded: Linear's GraphQL API is not supported; point this at a JSON list URL." : "",
@@ -540,33 +643,55 @@ function migrateIntegration(block: ContainerBlock, p: LegacyIntegration, secrets
   };
 }
 
+function isWebhookOutput(p: LegacyOutput | null): p is LegacyOutput {
+  return p !== null && (p.kind === "webhook" || p.kind === "slack" || p.kind === "discord");
+}
+
 /**
  * Plans the upgrade of every legacy block. Document outputs (reports) are not
- * touched here. `existingSecrets` keeps generated secret names unique.
+ * touched here, and blocks whose config does not parse are left alone. A
+ * source some automation already records as `migratedFrom` is only deleted,
+ * so a retried or concurrent upgrade never duplicates it. `existingSecrets`
+ * keeps planned secret names off names already in use.
  */
-export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: string[]): LegacyMigration {
+export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: string[] = []): LegacyMigration {
   const plan: LegacyMigration = { automations: [], deleteBlocks: [], secrets: [] };
-  const taken = new Set(existingSecrets);
+  const namer = new SecretNamer(existingSecrets, plan.secrets);
+  const done = new Set<number>();
+  for (const b of blocks) {
+    const from = b.kind === "automation" ? parseAutomationBlock(b)?.migratedFrom : undefined;
+    if (from !== undefined) done.add(from);
+  }
+  const replace = (b: ContainerBlock, build: (secret: (base: string, value: string) => string) => AutomationDraft | null) => {
+    if (done.has(b.id)) {
+      plan.deleteBlocks.push(b);
+      return;
+    }
+    const secrets: MigratedSecret[] = [];
+    const draft = build((base, value) => namer.name(base, value, secrets));
+    if (draft) plan.automations.push({ sourceBlockId: b.id, containerId: b.container_id, draft: { ...draft, migratedFrom: b.id }, secrets });
+    plan.deleteBlocks.push(b);
+  };
   for (const b of blocks) {
     if (b.kind === "automation") {
       const p = parseJsonKey<V1Automation>(b, "automation_json");
-      if (p && p.version !== 2) plan.automations.push({ blockId: b.id, containerId: b.container_id, draft: migrateV1Automation(p) });
+      if (p && p.version !== 2) plan.automations.push({ blockId: b.id, containerId: b.container_id, draft: migrateV1Automation(p), secrets: [] });
     } else if (b.kind === "input") {
       const p = parseJsonKey<LegacyInput>(b, "input_json");
-      if (p) plan.automations.push({ sourceBlockId: b.id, containerId: b.container_id, draft: migrateInputBlock(b, p) });
-      plan.deleteBlocks.push(b);
+      if (p) replace(b, () => migrateInputBlock(b, p));
     } else if (b.kind === "output") {
       const p = parseJsonKey<LegacyOutput>(b, "output_json");
-      if (p && (p.kind === "webhook" || p.kind === "slack" || p.kind === "discord")) {
-        plan.automations.push({ sourceBlockId: b.id, containerId: b.container_id, draft: migrateWebhookOutput(b, p, plan.secrets, taken) });
-        plan.deleteBlocks.push(b);
-      }
+      if (isWebhookOutput(p)) replace(b, (secret) => migrateWebhookOutput(b, p, secret));
     } else if (b.kind === "integration") {
       const p = parseJsonKey<LegacyIntegration>(b, "integration_json");
-      const draft = p ? migrateIntegration(b, p, plan.secrets, taken) : null;
-      if (draft) plan.automations.push({ sourceBlockId: b.id, containerId: b.container_id, draft });
-      plan.deleteBlocks.push(b);
+      if (p) replace(b, (secret) => migrateIntegration(b, p, secret));
     }
   }
   return plan;
+}
+
+/** Whether planLegacyMigration has anything to do. */
+export function hasLegacyBlocks(blocks: ContainerBlock[]): boolean {
+  const plan = planLegacyMigration(blocks);
+  return plan.automations.length > 0 || plan.deleteBlocks.length > 0;
 }

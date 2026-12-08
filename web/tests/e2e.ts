@@ -2766,6 +2766,192 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    // --- [B] automations (area B fixes) ---
+    const automationBlock = (def: Record<string, unknown>) => ({
+      kind: "automation",
+      config_dcf: encodeFlatDcf({ title: String(def.name ?? "auto"), automation_json: JSON.stringify({ version: 2, enabled: true, inputs: [], ...def }) }),
+      x: 0,
+      y: 0,
+      w: 1,
+      h: 1,
+    });
+    const rawCall = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${baseUrl}${path}`, { method, headers: { "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+    await test("46. [B] A token-protected form needs its token on /run too; a direct #form link applies choice defaults", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "B46 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await api("PUT", `${wsPath}/secrets/b46_token`, { value: "s3cr3t-b46" });
+      const auto = (await post(
+        `${wsPath}/containers/${hub.id}/blocks`,
+        automationBlock({
+          name: "B46 Form",
+          trigger: { kind: "form", secret: "b46_token" },
+          inputs: [
+            { id: "title", label: "Title", type: "text", required: true },
+            { id: "sev", label: "Severity", type: "select", choices: ["low", "high"], required: true },
+          ],
+          steps: [{ kind: "create_item", title: "{{input.title}}", props: { sev: "{{input.sev}}" } }],
+        }),
+      )) as { id: number };
+      const runPath = `${wsPath}/automations/${auto.id}/run`;
+      const inputs = { title: "B46 via API", sev: "high" };
+      const noToken = await rawCall("POST", runPath, { inputs });
+      assert(noToken.status === 401, `/run without the token should be refused: ${noToken.status}`);
+      const wrong = await rawCall("POST", runPath, { inputs }, { "X-Trackr-Token": "nope" });
+      assert(wrong.status === 401, `/run with a wrong token should be refused: ${wrong.status}`);
+      const ok = await rawCall("POST", runPath, { inputs, token: "s3cr3t-b46" });
+      assert(ok.status === 200, `/run with the token should run: ${ok.status} ${await ok.text()}`);
+      const hookNoToken = await rawCall("POST", `${wsPath}/hooks/${auto.id}`, inputs);
+      assert(hookNoToken.status === 401, `hook without the token should be refused: ${hookNoToken.status}`);
+
+      // The shared link carries ?token=; opened directly, the form renders before the blocks load.
+      await resetBrowserState();
+      await cdp.navigate(`${baseUrl}/?token=s3cr3t-b46#form=${auto.id}`);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 60 && !document.querySelector('.intake-form input'); i++) await sleep(100);
+        const form = document.querySelector('.intake-form');
+        if (!form) return { step: 'form' };
+        await sleep(200);
+        const input = form.querySelector('input');
+        input.value = 'B46 via form';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(100);
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 50 && !document.querySelector('.intake-success') && !document.querySelector('.intake-form .error-banner'); i++) await sleep(100);
+        return { step: 'done', result: document.querySelector('.intake-success .npill')?.textContent ?? null, error: document.querySelector('.intake-form .error-banner')?.textContent ?? null };
+      })()`);
+      assert(res.step === "done" && res.result === "✓ Sent", `Form submission failed: ${JSON.stringify(res)}`);
+      const nodes = await listNodes();
+      const viaForm = nodes.find((n) => n.title === "B46 via form");
+      assert(viaForm && viaForm.props?.sev === "low", `The first choice should be the default: ${JSON.stringify(viaForm)}`);
+      assert(nodes.some((n) => n.title === "B46 via API" && n.props?.sev === "high"), "The token-carrying /run should have created its item");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("47. [B] Legacy Slack outputs upgrade once, reuse their secret and leave unreadable blocks alone", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "B47 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hookUrl = "http://127.0.0.1:9/b47-hook";
+      // As if an earlier, interrupted upgrade had already stored the secret...
+      await api("PUT", `${wsPath}/secrets/b47_ping_url`, { value: hookUrl });
+      const output = (cfg: Record<string, unknown>) =>
+        post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "output", config_dcf: encodeFlatDcf({ output_json: JSON.stringify(cfg) }), x: 0, y: 0, w: 0, h: 0 }) as Promise<{ id: number }>;
+      const ping = await output({ name: "B47 Ping", kind: "slack", event: "node.created", url: hookUrl });
+      // ...and replaced this output without deleting it.
+      const done = await output({ name: "B47 Done", kind: "discord", event: "node.created", url: "http://127.0.0.1:9/b47-done" });
+      const replaced = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "B47 Done", trigger: { kind: "manual" }, steps: [], migratedFrom: done.id }))) as { id: number };
+      const broken = (await post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "input", config_dcf: encodeFlatDcf({ input_json: "{broken" }), x: 0, y: 0, w: 0, h: 0 })) as { id: number };
+      await openPage(hub.id);
+      let blocks: any[] = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        blocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks;
+        if (!blocks.some((b) => b.id === ping.id || b.id === done.id)) break;
+      }
+      const ids = blocks.map((b) => b.id);
+      assert(!ids.includes(ping.id) && !ids.includes(done.id), `Both outputs should be gone: ${JSON.stringify(blocks.map((b) => [b.id, b.kind]))}`);
+      assert(ids.includes(broken.id), "An unreadable input block must not be deleted");
+      const autos = blocks.filter((b) => b.kind === "automation").map((b) => ({ id: b.id, def: JSON.parse(parseFlatDcf(b.config_dcf).automation_json) }));
+      assert(autos.length === 2 && autos.some((a) => a.id === replaced.id), `Only the Ping output should get a new automation: ${JSON.stringify(autos)}`);
+      const fresh = autos.find((a) => a.id !== replaced.id)!.def;
+      assert(fresh.migratedFrom === ping.id, `The new automation should record its source: ${JSON.stringify(fresh)}`);
+      assert(fresh.steps[0].url === "{{secret.b47_ping_url}}", `The existing secret with the same value should be reused: ${JSON.stringify(fresh.steps[0])}`);
+      assert(fresh.trigger.directChildren === true, `Migrated outputs fire for direct children only: ${JSON.stringify(fresh.trigger)}`);
+      const secrets = ((await api("GET", `${wsPath}/secrets`)) as { secrets: { name: string }[] }).secrets.map((s) => s.name);
+      assert(!secrets.some((n) => n.startsWith("b47_ping_url_")), `No duplicate secret: ${JSON.stringify(secrets)}`);
+      await api("DELETE", `${wsPath}/containers/${hub.id}/blocks/${broken.id}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("48. [B] The automation editor follows the trigger: values list, secret warnings, update target, weekdays", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "B48 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        const page = await waitFor('.auto-page');
+        if (!page) return { step: 'page' };
+        button(page, 'New automation').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        const vars = () => ed.querySelector('.auto-vars')?.textContent ?? '';
+        const warnings = () => Array.from(ed.querySelectorAll('.auto-warning')).map(w => w.textContent).join(' | ');
+        type(ed.querySelector('.model-identity-grid input'), 'B48 editor');
+        const manualVars = vars();
+        button(ed, 'When an item is created').click();
+        await sleep(80);
+        const itemVars = vars();
+        ed.querySelector('.auto-step-head button[title="Remove step"]').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-add-steps'), 'Update an item').click();
+        await sleep(50);
+        const targetBefore = ed.querySelector('.auto-step select').value;
+        button(ed, 'When I run it').click();
+        await sleep(80);
+        const targetAfter = ed.querySelector('.auto-step select').value;
+        button(ed.querySelector('.auto-add-steps'), 'Show a notification').click();
+        await sleep(50);
+        const steps = ed.querySelectorAll('.auto-step');
+        type(steps[steps.length - 1].querySelector('input'), 'Leak {{secret.b48_missing}}');
+        await sleep(80);
+        const secretWarnings = warnings();
+        // Saving with update -> "created" but no create step is refused with a reason.
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await sleep(100);
+        const updateError = ed.querySelector('.error-banner')?.textContent ?? '';
+        button(ed, 'On a schedule').click();
+        await sleep(50);
+        const repeat = Array.from(ed.querySelectorAll('.field')).find(f => f.querySelector('label span')?.textContent === 'Repeat')?.querySelector('select');
+        repeat.value = 'week';
+        repeat.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(50);
+        ed.querySelector('.auto-step-head button[title="Remove step"]').click();
+        await sleep(50);
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await sleep(100);
+        const weekError = ed.querySelector('.error-banner')?.textContent ?? '';
+        button(ed, '×').click();
+        return { step: 'done', manualVars, itemVars, targetBefore, targetAfter, secretWarnings, updateError, weekError };
+      })()`);
+      assert(res.step === "done", `Editor flow failed: ${JSON.stringify(res)}`);
+      assert(!res.manualVars.includes("item.title") && res.itemVars.includes("{{item.title}}"), `Values list should follow the trigger: ${JSON.stringify(res)}`);
+      assert(res.targetBefore === "item" && res.targetAfter === "created", `Update target should reset: ${JSON.stringify(res)}`);
+      assert(res.secretWarnings.includes("secret.b48_missing") && res.secretWarnings.includes("left empty"), `Secret warnings should show: ${JSON.stringify(res)}`);
+      assert(res.updateError.includes("no earlier step creates"), `Update with nothing created should not save: ${JSON.stringify(res)}`);
+      assert(res.weekError.includes("weekday"), `An empty weekly schedule should not save: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("49. [B] Runs started elsewhere all reach the history, even more than one page between polls", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "B49 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "B49 Burst", trigger: { kind: "manual" }, steps: [] }))) as { id: number };
+      await openPage(hub.id);
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        for (let i = 0; i < 50 && !document.querySelector('.auto-page'); i++) await sleep(100);
+        await sleep(800);
+      })()`);
+      for (let i = 0; i < 60; i++) await post(`${wsPath}/automations/${auto.id}/run`, {});
+      const count = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const tab = Array.from(document.querySelectorAll('.auto-tab')).find(b => b.textContent.includes('History'));
+        tab?.click();
+        let n = 0;
+        for (let i = 0; i < 120; i++) {
+          n = Array.from(document.querySelectorAll('.run-log-entry')).filter(e => e.textContent.includes('B49 Burst')).length;
+          if (n >= 60) break;
+          await sleep(100);
+        }
+        return n;
+      })()`);
+      assert(count === 60, `All 60 runs should be listed, got ${count}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

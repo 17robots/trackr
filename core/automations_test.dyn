@@ -2,6 +2,7 @@
 
 use "core/bytes"
 use "heap/mem"
+use "heap/strings"
 use json "heap/encoding/json"
 use "std/sync"
 use "std/testing"
@@ -63,7 +64,14 @@ fn test_automation_templates_and_prop_typing() {
     secrets: secrets[..],
   }
   out := render_template(arena, "{{input.name}} / {{ item.title }} #{{item.id}} {{item.status}} {{today}} {{secret.token}} {{missing.x}}", &scope, false)
-  testing.expect(bytes.equal(out, "Ada \"the\" Count / Task #7 done 2026-12-08 s3cret "), "plain template")
+  testing.expect(bytes.equal(out, "Ada \"the\" Count / Task #7 done 2026-12-08  "), "plain template leaves secrets empty")
+  scope.allow_secrets = true
+  testing.expect(bytes.equal(render_template(arena, "Bearer {{ secret.token }}", &scope, false), "Bearer s3cret"), "secrets filled where allowed")
+  scope.allow_secrets = false
+  testing.expect(has_secret_ref("a {{ secret.x }} b") && !has_secret_ref("{{secrets}} {{item.secret.x}}"), "secret refs found")
+  step_items: [2]ItemView = [ItemView{ valid: true, id: 11, title: "Folder" }, ItemView{}]
+  scope.steps = step_items[..]
+  testing.expect(bytes.equal(render_template(arena, "{{steps.1.title}}#{{steps.1.id}}|{{steps.2.title}}|{{steps.9.id}}", &scope, false), "Folder#11||"), "steps.N refers to the item step N created")
   escaped := render_template(arena, "{\"t\": \"{{input.name}}\", \"n\": {{input.n}}}", &scope, true)
   testing.expect(json.valid(escaped), "json-escaped template stays valid JSON")
   testing.expect(bytes.equal(escaped, "{\"t\": \"Ada \\\"the\\\" Count\", \"n\": 3}"), "json escape")
@@ -75,6 +83,8 @@ fn test_automation_templates_and_prop_typing() {
   testing.expect(prop_from_text("k", "true").val_type == .Bool, "true becomes a bool")
   testing.expect(prop_from_text("k", "todo").val_type == .String, "words stay text")
 
+  testing.expect(bytes.equal(host_of("https://user:pa@ss@hooks.example.com:8443/x?y=1"), "hooks.example.com:8443"), "host_of drops credentials")
+  testing.expect(bytes.equal(host_of("http://example.com?token=x"), "example.com"), "host_of drops the query")
   testing.expect(valid_secret_name("github_token"), "secret name ok")
   testing.expect(!valid_secret_name("bad name"), "secret name with space rejected")
   testing.expect(!valid_secret_name(""), "empty secret name rejected")
@@ -120,9 +130,10 @@ fn test_automation_manual_run_steps_and_history() {
     if !bytes.equal(n.title, "Ticket Ada") { continue }
     testing.expect(bytes.equal(prop_of(arena, eng, n.id, "status"), "open"), "update_item on created item")
     testing.expect(bytes.equal(prop_of(arena, eng, n.id, "_collection"), "tickets"), "collection tag set")
-    testing.expect(bytes.equal(prop_of(arena, eng, n.id, "tag"), "from-secret"), "secret in template")
+    testing.expect(prop_of(arena, eng, n.id, "tag").len == 0, "secrets never land in item props")
     testing.expect(prop_of(arena, eng, n.id, "empty").len == 0, "empty prop not written")
   }
+  testing.expect(bytes.contains(run.steps_json, "warning: secrets are only filled"), "a blocked secret is logged as a warning")
 
   // update_item with no triggering item fails instead of touching other items.
   bad := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Bad\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"status\": \"wiped\"}}, {\"kind\": \"create_item\", \"title\": \"Should not run\"}]}")
@@ -145,10 +156,16 @@ fn test_automation_manual_run_steps_and_history() {
   testing.expect(bytes.equal(hook_run.status, "error"), "unreachable webhook is an error")
   testing.expect(!bytes.contains(hook_run.steps_json, "secret-path") && !bytes.contains(hook_run.steps_json, "from-secret"), "logs show only the host")
 
-  runs := list_automation_runs(arena, eng, ws.id, 0, 0, 10) catch []
+  runs := list_automation_runs(arena, eng, ws.id, 0, -1, 10) catch []
   testing.expect(runs.len == 3, "three runs in history")
   testing.expect(runs.len == 3 && runs[0].id > runs[2].id, "newest first")
-  mine := list_automation_runs(arena, eng, ws.id, blk.id, 0, 10) catch []
+  if runs.len == 3 {
+    after := list_automation_runs(arena, eng, ws.id, 0, runs[2].id, 1) catch []
+    testing.expect(after.len == 1 && after[0].id == runs[1].id, "since pages forward oldest first")
+    first := list_automation_runs(arena, eng, ws.id, 0, 0, 1) catch []
+    testing.expect(first.len == 1 && first[0].id == runs[2].id, "since 0 starts from the oldest run")
+  }
+  mine := list_automation_runs(arena, eng, ws.id, blk.id, -1, 10) catch []
   testing.expect(mine.len == 1, "history filtered by automation")
 
   infos := list_secrets(arena, eng, ws.id) catch []
@@ -238,4 +255,159 @@ fn test_automation_schedule_slots() {
   every := json.parse(arena, "{\"every\": \"minutes\", \"interval\": 15}") catch &json.Nil
   testing.expect(latest_schedule_slot(every, &utc, now, now - 600) == now - 600, "interval not elapsed")
   testing.expect(latest_schedule_slot(every, &utc, now, now - 900) == now, "interval elapsed")
+}
+
+fn test_automation_secret_scope_and_tokens() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  lock := sync.mutex()
+  ws := ensure_workspace(arena, eng, "scope", "Scope") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+    testing.expect(false, "create hub failed")
+    return
+  }
+  set_secret(arena, eng, ws.id, "key", "hunter2") catch { testing.expect(false, "set_secret failed") }
+
+  // Secrets never reach titles, bodies or notify text.
+  leak := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Leak\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"T {{secret.key}}\", \"body\": \"{{secret.key}}\"}, {\"kind\": \"notify\", \"message\": \"n={{secret.key}}\"}]}")
+  leak_def := parse_automation(arena, leak) catch {
+    testing.expect(false, "parse leak failed")
+    return
+  }
+  run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws.id, def: leak_def, trigger_kind: "manual" })
+  testing.expect(bytes.equal(run.status, "ok"), "run still succeeds")
+  testing.expect(!bytes.contains(run.steps_json, "hunter2") && !bytes.contains(run.summary, "hunter2"), "secret not in logs")
+  testing.expect(children_titled(arena, eng, ws.id, hub.id, "T") == 1, "title rendered without the secret")
+
+  // Tokens: form and webhook triggers that name a secret need its value.
+  form := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Form\", \"trigger\": {\"kind\": \"form\", \"secret\": \"key\"}, \"steps\": []}")
+  form_def := parse_automation(arena, form) catch {
+    testing.expect(false, "parse form failed")
+    return
+  }
+  testing.expect(!trigger_token_ok(arena, eng, ws.id, &form_def, ""), "no token refused")
+  testing.expect(!trigger_token_ok(arena, eng, ws.id, &form_def, "hunter3"), "wrong token refused")
+  testing.expect(trigger_token_ok(arena, eng, ws.id, &form_def, "hunter2"), "right token accepted")
+  missing := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Hook\", \"trigger\": {\"kind\": \"webhook\", \"secret\": \"nope\"}, \"steps\": []}")
+  missing_def := parse_automation(arena, missing) catch {
+    testing.expect(false, "parse hook failed")
+    return
+  }
+  testing.expect(!trigger_token_ok(arena, eng, ws.id, &missing_def, ""), "a token naming an unset secret refuses everyone")
+  testing.expect(trigger_token_ok(arena, eng, ws.id, &leak_def, ""), "manual runs need no token")
+
+  // claim_secret reuses a secret holding the same value and refuses another value.
+  testing.expect(claim_secret(arena, eng, ws.id, "key", "hunter2") catch false, "same value is reused")
+  testing.expect(!(claim_secret(arena, eng, ws.id, "key", "other") catch true), "another value is refused")
+  testing.expect(claim_secret(arena, eng, ws.id, "fresh", "v") catch false, "a free name is set")
+  testing.expect(bytes.equal(secret_value(arena, eng, ws.id, "key"), "hunter2"), "claim never overwrites")
+}
+
+fn test_automation_write_failures_steps_and_scope() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  lock := sync.mutex()
+  ws := ensure_workspace(arena, eng, "fail", "Fail") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+    testing.expect(false, "create hub failed")
+    return
+  }
+  _ = upsert_model(arena, eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch {
+    testing.expect(false, "upsert model failed")
+    return
+  }
+
+  // A prop the model rejects fails the update step instead of logging ok.
+  bad := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Bad\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"Task\", \"model\": \"task\"}, {\"kind\": \"update_item\", \"target\": \"created\", \"props\": {\"status\": \"exploded\"}}]}")
+  bad_def := parse_automation(arena, bad) catch {
+    testing.expect(false, "parse bad failed")
+    return
+  }
+  run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual" })
+  testing.expect(bytes.equal(run.status, "error"), "rejected write fails the run")
+  testing.expect(bytes.contains(run.summary, "Could not update status"), "the failed field is named")
+
+  // containerStep puts an item inside the container an earlier step made; steps.N reads it.
+  nest := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Nest\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"nodeKind\": \"container\", \"title\": \"Project\"}, {\"kind\": \"create_item\", \"title\": \"Kickoff\"}, {\"kind\": \"create_item\", \"title\": \"Inside {{steps.1.title}} after {{steps.2.title}}\", \"containerStep\": 1}]}")
+  nest_def := parse_automation(arena, nest) catch {
+    testing.expect(false, "parse nest failed")
+    return
+  }
+  nest_run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws.id, def: nest_def, trigger_kind: "manual" })
+  testing.expect(bytes.equal(nest_run.status, "ok"), "nested run ok")
+  nodes := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(hub.id), limit: 50 }) catch []
+  project: i64 = 0
+  for n in nodes {
+    if bytes.equal(n.title, "Project") { project = n.id }
+  }
+  testing.expect(project > 0, "container created in the hub")
+  testing.expect(children_titled(arena, eng, ws.id, project, "Inside Project after Kickoff") == 1, "item created inside the step-1 container")
+  testing.expect(children_titled(arena, eng, ws.id, hub.id, "Kickoff") == 1, "steps without containerStep stay in the hub")
+  wrong := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Wrong\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"notify\", \"message\": \"hi\"}, {\"kind\": \"create_item\", \"title\": \"Lost\", \"containerStep\": 1}]}")
+  wrong_def := parse_automation(arena, wrong) catch {
+    testing.expect(false, "parse wrong failed")
+    return
+  }
+  wrong_run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws.id, def: wrong_def, trigger_kind: "manual" })
+  testing.expect(bytes.equal(wrong_run.status, "error"), "containerStep naming a step that made nothing fails")
+
+  // directChildren: only items placed straight in the container trigger.
+  sub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Container, title: "Sub", actor: "test" }) catch {
+    testing.expect(false, "create sub failed")
+    return
+  }
+  direct := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Item, title: "Direct", actor: "test" }) catch {
+    testing.expect(false, "create direct failed")
+    return
+  }
+  deep := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(sub.id), kind: .Item, title: "Deep", actor: "test" }) catch {
+    testing.expect(false, "create deep failed")
+    return
+  }
+  any_depth := json.parse(arena, strings.format(arena, "{{\"containerId\": {}}}", hub.id)) catch &json.Nil
+  only_direct := json.parse(arena, strings.format(arena, "{{\"containerId\": {}, \"directChildren\": true}}", hub.id)) catch &json.Nil
+  testing.expect(item_in_scope(arena, eng, ws.id, any_depth, deep.id), "any depth matches nested items")
+  testing.expect(item_in_scope(arena, eng, ws.id, only_direct, direct.id), "direct child matches")
+  testing.expect(!item_in_scope(arena, eng, ws.id, only_direct, deep.id), "nested item does not match directChildren")
+}
+
+fn test_automation_run_pruning_is_per_workspace() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  a := ensure_workspace(arena, eng, "a", "A") catch {
+    testing.expect(false, "ensure_workspace a failed")
+    return
+  }
+  b := ensure_workspace(arena, eng, "b", "B") catch {
+    testing.expect(false, "ensure_workspace b failed")
+    return
+  }
+  // Workspace A's few runs survive B adding more than the limit after them.
+  for _ in 0..3 { _ = insert_run(arena, eng, AutomationRun{ workspace_id: a.id, automation_id: 1, automation_name: "a", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
+  for _ in 0..RunHistoryLimit + 5 { _ = insert_run(arena, eng, AutomationRun{ workspace_id: b.id, automation_id: 2, automation_name: "b", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
+  a_runs := list_automation_runs(arena, eng, a.id, 0, -1, 200) catch []
+  testing.expect(a_runs.len == 3, "other workspaces' runs never prune this one")
+  b_count := orm.one_sql<IdRow>(arena, &eng.db, "SELECT COUNT(*) AS id FROM automation_runs WHERE workspace_id = {}", b.id) catch { break IdRow{} }
+  testing.expect(b_count.id == RunHistoryLimit, "a workspace keeps its newest runs up to the limit")
 }
