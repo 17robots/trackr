@@ -161,11 +161,11 @@ import {
   nodeIconOf,
   saveJsonIds,
   sortNodesBySidebarOrder,
-  todayIsoDate,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "./QuickCaptureModal";
 import { componentOwnsKey, isTypingTarget, resolveShortcutScope } from "./shortcuts";
+import { todayIso } from "./dates";
 import {
   applyScale,
   applyTheme,
@@ -605,7 +605,7 @@ export function App() {
 
   const dueTodayNodes = createMemo(
     (): TrackrNode[] => {
-      const today = todayIsoDate();
+      const today = todayIso();
       return nodes().filter((n) => {
         if (n.kind === "container") return false;
         if (n.props._collection_template || n.props._page_template) return false;
@@ -622,7 +622,7 @@ export function App() {
   async function openDailyNote() {
     const ws = workspace();
     if (!ws) return;
-    const today = todayIsoDate();
+    const today = todayIso();
     const existingNote = nodes().find(
       (n) => n.kind !== "container" && n.title.trim() === today,
     );
@@ -6621,7 +6621,7 @@ export function App() {
                     {/* Daily Note "Due Today" Live Strip */}
                     <Show
                       when={
-                        displayedNode().title.trim() === todayIsoDate() &&
+                        displayedNode().title.trim() === todayIso() &&
                         dueTodayNodes().length > 0
                       }
                     >

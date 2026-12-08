@@ -20,6 +20,7 @@ import {
   type TrackrNode,
 } from "../src/api";
 import { compileFilterScript, evaluateFormula } from "../src/formulas";
+import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import { evalOutputExpr } from "../src/outputStudio";
@@ -1518,5 +1519,35 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     expect(componentOwnsKey("collection", "n")).toBe(true);
     expect(componentOwnsKey("page", "e")).toBe(true);
     expect(componentOwnsKey("blocked", "n")).toBe(true);
+  });
+});
+
+describe("Local date helpers (dates)", () => {
+  test("isoDate formats local days with zero padding", () => {
+    expect(pad2(3)).toBe("03");
+    expect(pad2(12)).toBe("12");
+    expect(isoDate(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+  });
+
+  test("addDays crosses month and year ends at local midnight", () => {
+    expect(isoDate(addDays(new Date(2026, 11, 30, 15), 3))).toBe("2027-01-02");
+    expect(isoDate(addDays(new Date(2026, 2, 1), -1))).toBe("2026-02-28");
+    expect(addDays(new Date(2026, 5, 1, 15, 30), 0).getHours()).toBe(0);
+  });
+
+  test("todayIso and monthStartIso use the local calendar", () => {
+    const now = new Date();
+    expect(todayIso()).toBe(isoDate(now));
+    expect(monthStartIso()).toBe(`${isoDate(now).slice(0, 8)}01`);
+  });
+
+  test("isoDayPrefix and parseIsoDay read the leading day", () => {
+    expect(isoDayPrefix(" 2026-12-08T10:00 ")).toBe("2026-12-08");
+    expect(isoDayPrefix("2026-12-08 -> 2026-12-10")).toBe("2026-12-08");
+    expect(isoDayPrefix("next week")).toBeNull();
+    expect(isoDayPrefix(null)).toBeNull();
+    expect(isoDate(parseIsoDay("2026-02-03 -> 2026-02-04")!)).toBe("2026-02-03");
+    expect(parseIsoDay(undefined)).toBeNull();
+    expect(parseIsoDay("soon")).toBeNull();
   });
 });

@@ -11,6 +11,7 @@ import {
 import { compileFilterScript } from "./formulas";
 import type { ContainerOutputDef, RenderedOutputDoc } from "./integrations";
 import { escHtml, renderMathHtml } from "./mathRender";
+import { isoDayPrefix, monthStartIso, todayIso } from "./dates";
 
 export type OutputParamType = "text" | "date" | "number" | "select";
 
@@ -177,21 +178,9 @@ export function defaultDocStyle(): OutputDocStyle {
   };
 }
 
-export function localTodayStr(): string {
-  const d = new Date();
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-export function localMonthStartStr(): string {
-  const d = new Date();
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-01`;
-}
-
 export function resolveDefaultRuntimeParams(spec: OutputDocSpec): OutputRuntimeParams {
-  const today = localTodayStr();
-  const monthStart = localMonthStartStr();
+  const today = todayIso();
+  const monthStart = monthStartIso();
   const out: OutputRuntimeParams = {};
   for (const p of spec.params) {
     let val = p.defaultValue ?? "";
@@ -581,7 +570,7 @@ class OutputExprParser {
     if (fn === "prop" || fn === "field") {
       return this.resolveVar(String(args[0] ?? ""));
     }
-    if (fn === "today") return localTodayStr();
+    if (fn === "today") return todayIso();
     if (fn === "num" || fn === "number") {
       const n = toNum(args[0] ?? null);
       return Number.isFinite(n) ? n : 0;
@@ -752,12 +741,6 @@ export function interpolateTemplateExprs(text: string, env: OutputEvalEnv): stri
 
 /* ---------------- Dynamic Data Source Resolution ---------------- */
 
-function parseIsoDay(raw: unknown): string | null {
-  if (raw === null || raw === undefined) return null;
-  const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
-}
-
 export function resolveOutputSourceRows(
   src: OutputDataSource,
   container: TrackrNode,
@@ -798,11 +781,11 @@ export function resolveOutputSourceRows(
     const df = src.dateField.trim();
     const startVal = src.startDateParam ? (params[src.startDateParam] ?? "").trim() : "";
     const endVal = src.endDateParam ? (params[src.endDateParam] ?? "").trim() : "";
-    const startIso = parseIsoDay(startVal);
-    const endIso = parseIsoDay(endVal);
+    const startIso = isoDayPrefix(startVal);
+    const endIso = isoDayPrefix(endVal);
     if (startIso || endIso) {
       rows = rows.filter((n) => {
-        const day = parseIsoDay(lookupNodeField(n, df));
+        const day = isoDayPrefix(lookupNodeField(n, df));
         if (!day) return false;
         if (startIso && day < startIso) return false;
         if (endIso && day > endIso) return false;
@@ -1021,8 +1004,8 @@ export function evaluateStudioSpec(
   }
 
   const vars: Record<string, ExprVal> = {
-    today: localTodayStr(),
-    month_start: localMonthStartStr(),
+    today: todayIso(),
+    month_start: monthStartIso(),
     container: container.title,
     output: outputName,
     count: totalRows,

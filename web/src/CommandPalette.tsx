@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
 import type { AutomationDef } from "./automations";
+import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
 import {
   fuzzyMatch,
@@ -39,13 +40,6 @@ export interface PaletteEntry {
   run: () => void;
   runNewTab?: () => void;
   runSplit?: () => void;
-}
-
-function isLayoutNode(n: TrackrNode): boolean {
-  const surface = String(n.props?._surface ?? "").trim();
-  if (surface === "doc") return false;
-  if (surface === "grid") return true;
-  return n.kind === "container";
 }
 
 function nodeIcon(n: TrackrNode): string {

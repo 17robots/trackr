@@ -12,6 +12,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
+import { todayIso } from "../dates";
 
 const HIDDEN_MODAL_PROP_KEYS = new Set([
   "icon",
@@ -58,9 +59,7 @@ export function CreateNodeModal(props: {
   const [kind] = createSignal<"doc" | "item">(props.defaultKind);
   const [createdCount, setCreatedCount] = createSignal(0);
 
-  const now = new Date();
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const today = todayIso();
 
   const baseFieldDefaults: Record<string, string | boolean> = {};
   const applyFieldDefault = (f: FormField) => {
@@ -69,7 +68,7 @@ export function CreateNodeModal(props: {
     } else if (f.default) {
       baseFieldDefaults[f.name] =
         f.widget === "date" && f.default.trim().toLowerCase() === "today"
-          ? todayIso
+          ? today
           : f.default;
     }
   };

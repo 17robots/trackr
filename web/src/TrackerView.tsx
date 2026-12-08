@@ -1,6 +1,7 @@
 import { createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
 import { isTypingTarget } from "./shortcuts";
+import { addDays, isoDate } from "./dates";
 
 export interface TrackerViewProps {
   nodes: TrackrNode[];
@@ -16,17 +17,6 @@ export interface TrackerViewProps {
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-function toIsoDate(d: Date): string {
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function addDays(d: Date, delta: number): Date {
-  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  copy.setDate(copy.getDate() + delta);
-  return copy;
-}
-
 function parseCompletedDates(node: TrackrNode): Set<string> {
   const raw = node.props.completed_dates;
   const out = new Set<string>();
@@ -41,11 +31,11 @@ function parseCompletedDates(node: TrackrNode): Set<string> {
 function computeStreak(dates: Set<string>, today: Date): number {
   let cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   // If not checked off yet today, start counting from yesterday so active streaks stay visible!
-  if (!dates.has(toIsoDate(cursor))) {
+  if (!dates.has(isoDate(cursor))) {
     cursor = addDays(cursor, -1);
   }
   let streak = 0;
-  while (dates.has(toIsoDate(cursor))) {
+  while (dates.has(isoDate(cursor))) {
     streak++;
     cursor = addDays(cursor, -1);
     if (streak > 3650) break;
@@ -153,14 +143,14 @@ export function TrackerView(props: TrackerViewProps) {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   };
-  const todayIso = () => toIsoDate(today());
+  const todayIso = () => isoDate(today());
 
   const days = () => {
     const end = addDays(today(), weekOffset() * 7);
     const out: { iso: string; weekday: string; dayNum: number; isToday: boolean }[] = [];
     for (let i = -6; i <= 0; i++) {
       const d = addDays(end, i);
-      const iso = toIsoDate(d);
+      const iso = isoDate(d);
       out.push({
         iso,
         weekday: WEEKDAY_SHORT[d.getDay()],

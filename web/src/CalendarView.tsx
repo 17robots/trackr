@@ -16,6 +16,7 @@ import {
 } from "./shortcuts";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
 import { createKeySelector } from "./reactive";
+import { pad2 } from "./dates";
 
 export interface CalendarViewProps {
   nodes: TrackrNode[];
@@ -71,10 +72,6 @@ const SHORT_MONTHS = [
   "Nov",
   "Dec",
 ];
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
 
 function toIsoDate(year: number, month0: number, day: number): string {
   return `${year}-${pad2(month0 + 1)}-${pad2(day)}`;

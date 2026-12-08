@@ -1,4 +1,5 @@
 import type { CollectionItemTemplate, ContainerBlock, FormField, TrackrNode } from "./api";
+import { addDays, isoDate } from "./dates";
 
 export type CaptureCreateKind = "page" | "layout" | "canvas" | "item";
 
@@ -162,10 +163,7 @@ export function fuzzyMatch(
 }
 
 function isoDateOffset(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return isoDate(addDays(new Date(), days));
 }
 
 export function parseQuickCaptureInput(

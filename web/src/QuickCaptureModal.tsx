@@ -6,6 +6,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
+import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
 import {
   parseQuickCaptureInput,
@@ -52,13 +53,6 @@ function saveCreateMorePref(val: boolean) {
   } catch {
     // ignore
   }
-}
-
-function isLayoutNode(n: TrackrNode): boolean {
-  const surface = String(n.props?._surface ?? "").trim();
-  if (surface === "doc") return false;
-  if (surface === "grid") return true;
-  return n.kind === "container";
 }
 
 function nodeSurfaceGlyph(n: TrackrNode): string {

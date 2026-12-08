@@ -73,6 +73,7 @@ import {
 import { renderMathHtml } from "./mathRender";
 import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "./vaultGraph";
 import { writeClipboardText } from "./clipboardText";
+import { todayIso } from "./dates";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -133,12 +134,6 @@ interface SlashCommandItem {
   action?: () => void;
 }
 
-function localTodayStr(): string {
-  const d = new Date();
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "h1", category: "Text", label: "Heading 1", hint: "#", icon: "H1", keywords: "h1 heading title big", insert: () => ({ text: "# " }) },
   { id: "h2", category: "Text", label: "Heading 2", hint: "##", icon: "H2", keywords: "h2 heading section", insert: () => ({ text: "## " }) },
@@ -155,7 +150,7 @@ const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "table", category: "Blocks", label: "Table", hint: "| col |", icon: "⊞", keywords: "table grid", insert: () => ({ text: "| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |", cursorOffset: 2 }) },
   { id: "footnote", category: "Blocks", label: "Footnote", hint: "[^1]", icon: "¹", keywords: "footnote reference note citation", insert: () => ({ text: "[^1]\n\n[^1]: ", cursorOffset: 4 }) },
   { id: "comment", category: "Blocks", label: "Hidden comment", hint: "%%", icon: "◌", keywords: "comment hidden author note", insert: () => ({ text: "%%  %%", cursorOffset: 3 }) },
-  { id: "today", category: "Blocks", label: "Today's date", hint: localTodayStr(), icon: "◷", keywords: "today date now", insert: () => ({ text: localTodayStr() }) },
+  { id: "today", category: "Blocks", label: "Today's date", hint: todayIso(), icon: "◷", keywords: "today date now", insert: () => ({ text: todayIso() }) },
 ];
 
 /* ============================================================================

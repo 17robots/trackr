@@ -9,6 +9,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { isTypingTarget } from "./shortcuts";
+import { addDays, isoDate, parseIsoDay } from "./dates";
 
 export interface TimelineViewProps {
   nodes: TrackrNode[];
@@ -41,26 +42,6 @@ const SHORT_MONTHS = [
   "Nov",
   "Dec",
 ];
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
-
-function dateToIso(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-
-function parseIsoDay(raw: string | undefined): Date | null {
-  if (!raw) return null;
-  const m = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function addDays(d: Date, delta: number): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta);
-}
 
 function diffDays(a: Date, b: Date): number {
   const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
@@ -183,13 +164,13 @@ export function TimelineView(props: TimelineViewProps) {
         props.onQuickPropChange?.(
           curItem.node,
           props.startDateField,
-          dateToIso(addDays(curItem.start, delta)),
+          isoDate(addDays(curItem.start, delta)),
         );
         if (canEditEnd() && nodeDate(curItem.node, props.endDateField)) {
           props.onQuickPropChange?.(
             curItem.node,
             props.endDateField,
-            dateToIso(addDays(curItem.end, delta)),
+            isoDate(addDays(curItem.end, delta)),
           );
         }
       }
@@ -277,7 +258,7 @@ export function TimelineView(props: TimelineViewProps) {
       const dow = d.getDay();
       out.push({
         date: d,
-        iso: dateToIso(d),
+        iso: isoDate(d),
         day: d.getDate(),
         label:
           d.getDate() === 1 || i === 0
@@ -375,10 +356,10 @@ export function TimelineView(props: TimelineViewProps) {
       if (!final) return;
 
       if (mode === "move" && final.deltaStart !== 0) {
-        const newStart = dateToIso(addDays(item.start, final.deltaStart));
+        const newStart = isoDate(addDays(item.start, final.deltaStart));
         const inlineRange = parseDateRange(item.node.props[props.startDateField]);
         if (inlineRange?.end) {
-          const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+          const newEnd = isoDate(addDays(item.end, final.deltaEnd));
           props.onQuickPropChange?.(
             item.node,
             props.startDateField,
@@ -387,12 +368,12 @@ export function TimelineView(props: TimelineViewProps) {
         } else {
           props.onQuickPropChange?.(item.node, props.startDateField, newStart);
           if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
-            const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+            const newEnd = isoDate(addDays(item.end, final.deltaEnd));
             props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
           }
         }
       } else if (mode === "resize-end" && final.deltaEnd !== 0) {
-        const newEnd = dateToIso(addDays(item.end, final.deltaEnd));
+        const newEnd = isoDate(addDays(item.end, final.deltaEnd));
         const inlineRange = parseDateRange(item.node.props[props.startDateField]);
         if (hasSeparateEndField() && !inlineRange?.end) {
           props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
@@ -400,7 +381,7 @@ export function TimelineView(props: TimelineViewProps) {
           props.onQuickPropChange?.(
             item.node,
             props.startDateField,
-            formatDateRangeValue(dateToIso(item.start), newEnd),
+            formatDateRangeValue(isoDate(item.start), newEnd),
           );
         }
       }
@@ -834,7 +815,7 @@ export function TimelineView(props: TimelineViewProps) {
                             left: `${leftPx() + 2}px`,
                             width: `${widthPx()}px`,
                           }}
-                          title={`${item.node.title} (${dateToIso(effStart())} → ${dateToIso(effEnd())})`}
+                          title={`${item.node.title} (${isoDate(effStart())} → ${isoDate(effEnd())})`}
                           onPointerDown={(e) => {
                             if (canEditStart()) startBarDrag(e, item, "move");
                           }}
@@ -891,7 +872,7 @@ export function TimelineView(props: TimelineViewProps) {
                         class="base-add-btn"
                         style="height: 24px; padding: 0 8px; font-size: 11px"
                         onClick={() =>
-                          props.onQuickPropChange?.(n, props.startDateField, dateToIso(todayMidnight))
+                          props.onQuickPropChange?.(n, props.startDateField, isoDate(todayMidnight))
                         }
                       >
                         + Today

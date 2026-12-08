@@ -7,6 +7,7 @@ import {
   type RollupSpec,
   type TrackrNode,
 } from "./api";
+import { todayIso } from "./dates";
 
 export interface ComputedResult {
   display: string;
@@ -154,12 +155,6 @@ function toNumber(v: FormulaVal): number {
 function isTruthy(v: FormulaVal): boolean {
   if (v === null || v === false || v === 0 || v === "") return false;
   return true;
-}
-
-function todayIso(): string {
-  const d = new Date();
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 function parseIsoDayMs(raw: FormulaVal): number | null {

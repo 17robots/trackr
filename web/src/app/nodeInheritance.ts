@@ -96,6 +96,17 @@ export function collectionDefaultSurfaceForNode(
   return null;
 }
 
+/**
+ * Layout check from the node's own props only. Unlike isLayoutSurfaceForNode it
+ * ignores the owning collection's default surface, so it needs no blocks.
+ */
+export function isLayoutNode(n: TrackrNode): boolean {
+  const surface = String(n.props?._surface ?? "").trim();
+  if (surface === "doc") return false;
+  if (surface === "grid") return true;
+  return n.kind === "container";
+}
+
 export function isLayoutSurfaceForNode(
   node: TrackrNode,
   allBlocks: ContainerBlock[],

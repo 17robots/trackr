@@ -6,6 +6,7 @@ import {
   type TrackrClient,
   type TrackrNode,
 } from "./api";
+import { todayIso } from "./dates";
 
 export type AutomationTriggerKind = "manual" | "webhook" | "node.created" | "prop.changed";
 
@@ -103,12 +104,6 @@ export function encodeAutomationConfig(def: Omit<AutomationDef, "id">): string {
     title: def.name,
     automation_json: JSON.stringify(def),
   });
-}
-
-function todayIso(): string {
-  const d = new Date();
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 export function renderTemplate(

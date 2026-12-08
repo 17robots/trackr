@@ -82,6 +82,7 @@ import {
 } from "./formulas";
 import type { OpenDisplayMode } from "./NodePageView";
 import { hasWikilinks, WikilinkText } from "./WikilinkText";
+import { todayIso } from "./dates";
 
 export interface CollectionProps {
   nodes: TrackrNode[];
@@ -445,9 +446,7 @@ export function CollectionViews(props: CollectionProps) {
 
   function inferInitialPropsFromView(groupOverride?: string): Record<string, PropValue> {
     const out: Record<string, PropValue> = {};
-    const now = new Date();
-    const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const today = todayIso();
 
     // 1. Model / collection field defaults
     for (const f of props.modelForm?.fields ?? []) {
@@ -457,7 +456,7 @@ export function CollectionViews(props: CollectionProps) {
       } else if (f.default && f.default.trim()) {
         out[f.name] =
           f.widget === "date" && f.default.trim().toLowerCase() === "today"
-            ? todayIso
+            ? today
             : f.widget === "number" && !Number.isNaN(Number(f.default))
               ? Number(f.default)
               : f.default;

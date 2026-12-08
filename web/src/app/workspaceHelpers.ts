@@ -40,11 +40,6 @@ export function saveJsonIds(key: string, ids: number[]): void {
   }
 }
 
-export function todayIsoDate(): string {
-  const d = new Date();
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 export function isSidebarContainer(n: TrackrNode): boolean {
   return n.kind === "container" || String(n.props?._surface ?? "").trim() === "grid";

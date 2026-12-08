@@ -1,3 +1,5 @@
+import { todayIso } from "./dates";
+
 export interface Workspace {
   id: number;
   slug: string;
@@ -599,9 +601,7 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
 export function resolveDefaultProps(form?: ModelForm): Record<string, PropValue> {
   const out: Record<string, PropValue> = {};
   if (!form) return out;
-  const now = new Date();
-  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
-  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const today = todayIso();
 
   for (const f of form.fields) {
     if (isComputedField(f)) continue;
@@ -627,7 +627,7 @@ export function resolveDefaultProps(form?: ModelForm): Record<string, PropValue>
       continue;
     }
     if (f.widget === "date") {
-      out[f.name] = raw.toLowerCase() === "today" ? todayIso : raw;
+      out[f.name] = raw.toLowerCase() === "today" ? today : raw;
       continue;
     }
     out[f.name] = raw;

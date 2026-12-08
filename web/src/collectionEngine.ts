@@ -13,6 +13,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { evaluateComputedField } from "./formulas";
+import { addDays, isoDate, isoDayPrefix, todayIso } from "./dates";
 
 export const CORE_PROPERTY_TYPES: {
   type: CollectionFieldType;
@@ -183,17 +184,6 @@ export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
   );
 }
 
-export function localTodayIso(): string {
-  const d = new Date();
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-export function parseIsoDayOnly(raw: string): string | null {
-  const m = raw.trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
-}
-
 export function matchesFilters(
   node: TrackrNode,
   filters: BaseFilter[],
@@ -201,11 +191,8 @@ export function matchesFilters(
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
 ): boolean {
-  const today = localTodayIso();
-  const weekEndDate = new Date();
-  weekEndDate.setDate(weekEndDate.getDate() + 7);
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  const weekEnd = `${weekEndDate.getFullYear()}-${p(weekEndDate.getMonth() + 1)}-${p(weekEndDate.getDate())}`;
+  const today = todayIso();
+  const weekEnd = isoDate(addDays(new Date(), 7));
 
   for (const f of filters) {
     if (f.disabled) continue;
@@ -221,17 +208,17 @@ export function matchesFilters(
       continue;
     }
     if (f.op === "is_today") {
-      const day = parseIsoDayOnly(rawActual);
+      const day = isoDayPrefix(rawActual);
       if (day !== today) return false;
       continue;
     }
     if (f.op === "is_overdue") {
-      const day = parseIsoDayOnly(rawActual);
+      const day = isoDayPrefix(rawActual);
       if (!day || day >= today) return false;
       continue;
     }
     if (f.op === "this_week") {
-      const day = parseIsoDayOnly(rawActual);
+      const day = isoDayPrefix(rawActual);
       if (!day || day < today || day > weekEnd) return false;
       continue;
     }

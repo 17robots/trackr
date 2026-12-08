@@ -1,16 +1,10 @@
 // Pure recurring event date projection for Trackr CalendarView.
 
 import type { TrackrNode } from "./api";
+import { isoDate } from "./dates";
 
 export type RecurrenceRule = "daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly";
 
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
-
-function toIso(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
 
 function parseIso(iso: string): Date | null {
   const m = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -68,7 +62,7 @@ export function expandRecurrenceInRange(
         const dow = d.getDay();
         if (dow === 0 || dow === 6) continue;
       }
-      out.push(toIso(d));
+      out.push(isoDate(d));
     }
     return out;
   }
@@ -83,7 +77,7 @@ export function expandRecurrenceInRange(
       const dt = d.getTime();
       if (dt > rEndTime) break;
       if (dt >= rStartTime && dt > startTime) {
-        out.push(toIso(d));
+        out.push(isoDate(d));
       }
     }
     return out;
@@ -101,7 +95,7 @@ export function expandRecurrenceInRange(
       const d = new Date(y, m, Math.min(anchorDay, maxD));
       const dt = d.getTime();
       if (dt >= rStartTime && dt <= rEndTime && dt > startTime) {
-        out.push(toIso(d));
+        out.push(isoDate(d));
       }
     }
     return out;
@@ -115,7 +109,7 @@ export function expandRecurrenceInRange(
       const d = new Date(y, anchorMonth, Math.min(anchorDay, maxD));
       const dt = d.getTime();
       if (dt >= rStartTime && dt <= rEndTime && dt > startTime) {
-        out.push(toIso(d));
+        out.push(isoDate(d));
       }
     }
     return out;
