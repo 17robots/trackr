@@ -174,6 +174,16 @@ pub struct UpdateNode {
   actor: str,
 }
 
+// One PATCH of a node: field updates, a replacement model list when
+// set_models, props to set and prop keys to remove.
+pub struct PatchNode {
+  update: UpdateNode,
+  set_models: bool,
+  models: []const str,
+  props: []const PropInput,
+  delete_keys: []const str,
+}
+
 pub struct UpsertBlock {
   id: i64,
   workspace_id: i64,
@@ -194,6 +204,9 @@ pub struct CollectionQuery {
   model: orm.Null<str>,
   prop_key: orm.Null<str>,
   prop_eq: orm.Null<str>,
+  // 0 means the default page of 200; NoLimit returns every match.
   limit: usize,
   offset: usize,
 }
+
+pub const NoLimit: usize = 1 << 62

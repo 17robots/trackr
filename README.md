@@ -33,6 +33,23 @@ bun run dev
 
 Open `http://localhost:5173` and connect to `http://127.0.0.1:7331`.
 
+### Cross-origin access
+
+Browsers may call a Trackr server only from the server's own origin or from a
+loopback origin (`http://127.0.0.1:*`, `http://localhost:*`, `http://[::1]:*`),
+so other websites cannot read or change your notes. To let a web client on
+another origin connect (for example a vault served from your own domain), allow
+it explicitly; both forms can be repeated or combined:
+
+```sh
+./build/trackr serve dev.trackr --allow-origin https://notes.example.com
+TRACKR_ALLOW_ORIGINS=https://a.example.com,https://b.example.com ./build/trackr serve dev.trackr
+```
+
+Behind a reverse proxy, forward the original `Host` header (or allow the public
+origin) so the app's own writes are not rejected. The CLI and MCP server send no
+`Origin` header and are unaffected.
+
 ## AI / MCP Integration
 
 Trackr includes a stdio **Model Context Protocol (MCP)** server at `mcp/trackr-mcp.ts` so AI assistants (Claude Code, Antigravity, Codex, Cursor, etc.) can search, read, create, update, embed collections, and upload attachments directly into your running Trackr server (with all writes audited as `actor: "ai"` in `events_log`).

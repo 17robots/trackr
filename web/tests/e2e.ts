@@ -2473,6 +2473,75 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("31. [A] Server answers big or escaped data, limits CORS, and keeps PATCH all-or-nothing", async () => {
+      const api = `${baseUrl}/api/v1/workspaces/${fixture.wsId}`;
+      const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+        const r = await fetch(path.startsWith("http") ? path : `${api}${path}`, {
+          method,
+          headers: body === undefined ? headers : { "Content-Type": "application/json", ...headers },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        const text = await r.text();
+        let json: any = null;
+        try { json = JSON.parse(text); } catch {}
+        return { status: r.status, headers: r.headers, json, text };
+      };
+      const created: number[] = [];
+      try {
+        // 40 x 300 KB notes used to exhaust the 32 MiB request arena and kill the server.
+        const big = "x".repeat(300_000);
+        for (let i = 0; i < 40; i++) {
+          const r = await call("POST", "/nodes", { title: `A31 big ${i}`, kind: "doc", body_md: big });
+          assert(r.status === 201, `create big note: ${r.status}`);
+          created.push(r.json.id);
+        }
+        const all = await call("GET", "/nodes");
+        assert(all.status === 200 && all.json.nodes.filter((n: any) => n.title.startsWith("A31 big")).length === 40, `GET /nodes with big notes: ${all.status}`);
+        const tooBig = await call("PATCH", `/nodes/${created[0]}`, { body_md: "z".repeat(17_000_000) });
+        assert(tooBig.status === 413, `17 MB body should be 413, got ${tooBig.status}`);
+        // Control characters escape to 6 bytes; props count toward the size too.
+        const esc = await call("POST", "/nodes", { title: "A31 esc", kind: "doc", body_md: "\u001b".repeat(40_000), props: { big: "p".repeat(70_000) } });
+        assert(esc.status === 201 && esc.json.body_md.length === 40_000 && esc.json.props.big.length === 70_000, `escaped node: ${esc.status} ${esc.text.slice(0, 80)}`);
+        created.push(esc.json.id);
+        const events = await call("GET", "/events?since=0&limit=500");
+        assert(events.status === 200 && Array.isArray(events.json?.events) && events.json.events.length > 0, `events page: ${events.status} ${events.text.slice(0, 80)}`);
+
+        // LIKE wildcards are literal.
+        const pct = await call("GET", "/search?q=%25");
+        assert(pct.status === 200 && pct.json.nodes.length === 0, `search % should match nothing: ${pct.text.slice(0, 120)}`);
+
+        // PATCH: an invalid prop rejects the whole request.
+        await call("POST", "/models", { name: "a31task", schema_dcf: "priority: low | high = low" });
+        const item = await call("POST", "/nodes", { title: "A31 item", kind: "item", models: ["a31task"] });
+        created.push(item.json.id);
+        const bad = await call("PATCH", `/nodes/${item.json.id}`, { title: "A31 renamed", props: { priority: "urgent" } });
+        assert(bad.status === 422, `invalid prop should be 422, got ${bad.status}`);
+        const after = await call("GET", `/nodes/${item.json.id}`);
+        assert(after.json.title === "A31 item", `failed PATCH saved the title: ${after.json.title}`);
+        const propsOnly = await call("PATCH", `/nodes/${item.json.id}`, { props: { priority: "high" } });
+        assert(propsOnly.status === 200 && propsOnly.json.updated_at === item.json.updated_at, `props-only PATCH bumped updated_at`);
+
+        // CORS: only own, loopback or allowlisted origins.
+        const evil = await call("GET", `${baseUrl}/api/v1/meta`, undefined, { Origin: "https://evil.example" });
+        assert(evil.status === 200 && !evil.headers.get("access-control-allow-origin"), `evil GET got ACAO ${evil.headers.get("access-control-allow-origin")}`);
+        const evilPost = await call("POST", "/nodes", { title: "A31 evil" }, { Origin: "https://evil.example" });
+        assert(evilPost.status === 403, `evil POST should be 403, got ${evilPost.status}`);
+        const local = await call("GET", `${baseUrl}/api/v1/meta`, undefined, { Origin: "http://localhost:5173" });
+        assert(local.headers.get("access-control-allow-origin") === "http://localhost:5173", `loopback origin not reflected`);
+
+        // Uploaded markup never runs on Trackr's origin.
+        const up = await fetch(`${api}/blobs?filename=page.xhtml`, { method: "POST", headers: { "Content-Type": "Application/XHTML+XML" }, body: "<html/>" });
+        const att = (await up.json()).attachment;
+        const served = await fetch(`${baseUrl}${att.url}`);
+        assert(served.headers.get("content-security-policy") === "sandbox", `xhtml blob not sandboxed`);
+        assert((served.headers.get("content-disposition") || "").startsWith("attachment"), `xhtml blob served inline`);
+        await fetch(`${api}/blobs/${att.id}`, { method: "DELETE" });
+      } finally {
+        if (created.length) await call("POST", "/nodes/batch-delete", { ids: created });
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

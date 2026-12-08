@@ -1,6 +1,8 @@
-// Automated SQLite snapshot backups (`<db_path>.backups/snapshot-YYYYMMDD-HHMMSS.trackr`).
+// SQLite snapshot backups in `<db_path>.backups/`: daily automatic ones are
+// `snapshot-YYYYMMDD-HHMMSS.trackr`, manual ones `manual-YYYYMMDD-HHMMSS.trackr`.
+// Each kind keeps its own rotation, so manual clicks never prune daily copies.
 // Uses SQLite `VACUUM INTO` for atomic, WAL-safe, consistent standalone copies
-// without locking readers, and automatically prunes older snapshots.
+// without locking readers.
 
 use "core/bytes"
 use "core/io"
@@ -14,8 +16,36 @@ use orm "../deps/dyn_orm/orm"
 pub struct BackupInfo {
   filename: str,
   path: str,
+  // "daily" or "manual"
+  kind: str,
   size_bytes: i64,
   created_at: str,
+}
+
+pub enum BackupKind { Daily, Manual }
+
+const DailyPrefix: str = "snapshot-"
+const ManualPrefix: str = "manual-"
+
+fn backup_prefix(kind: BackupKind) str {
+  case kind {
+    .Daily => { return DailyPrefix }
+    .Manual => { return ManualPrefix }
+  }
+}
+
+fn backup_kind_name(kind: BackupKind) str {
+  case kind {
+    .Daily => { return "daily" }
+    .Manual => { return "manual" }
+  }
+}
+
+// The YYYYMMDD-HHMMSS part of a backup filename, for sorting across kinds.
+fn backup_stamp(name: str) str {
+  if bytes.starts_with(name, DailyPrefix) { return name[DailyPrefix.len..] }
+  if bytes.starts_with(name, ManualPrefix) { return name[ManualPrefix.len..] }
+  return name
 }
 
 fn format_two(arena: *mem.Arena, n: i64) str {
@@ -27,18 +57,20 @@ fn backup_date_prefix(arena: *mem.Arena) str {
   dt := time.date_time(time.realtime_now(), 0)
   return strings.format(
     arena,
-    "snapshot-{}{}{}-",
+    "{}{}{}{}-",
+    DailyPrefix,
     dt.year,
     format_two(arena, #cast(i64, dt.month)),
     format_two(arena, #cast(i64, dt.day)),
   )
 }
 
-fn backup_timestamp_name(arena: *mem.Arena) str {
+fn backup_timestamp_name(arena: *mem.Arena, kind: BackupKind) str {
   dt := time.date_time(time.realtime_now(), 0)
   return strings.format(
     arena,
-    "snapshot-{}{}{}-{}{}{}.trackr",
+    "{}{}{}{}-{}{}{}.trackr",
+    backup_prefix(kind),
     dt.year,
     format_two(arena, #cast(i64, dt.month)),
     format_two(arena, #cast(i64, dt.day)),
@@ -76,7 +108,13 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
   out := array.make<BackupInfo>(arena)
   for entry in entries {
     name := entry.name
-    if !bytes.starts_with(name, "snapshot-") || !bytes.ends_with(name, ".trackr") {
+    kind: str = ""
+    if bytes.starts_with(name, DailyPrefix) {
+      kind = "daily"
+    } else if bytes.starts_with(name, ManualPrefix) {
+      kind = "manual"
+    }
+    if kind.len == 0 || !bytes.ends_with(name, ".trackr") {
       continue
     }
     full := strings.format(arena, "{}/{}", bdir, name)
@@ -87,17 +125,18 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
     array.push(&out, BackupInfo{
       filename: name,
       path: full,
+      kind: kind,
       size_bytes: #cast(i64, info.size),
       created_at: ts,
     })
   }
-  // Insertion sort newest-first by filename (YYYYMMDD-HHMMSS sorts lexicographically!)
+  // Insertion sort newest-first by timestamp (YYYYMMDD-HHMMSS sorts lexicographically)
   items := array.slice(&out)
   i: usize = 1
   for i < items.len {
     key := items[i]
     j := i
-    for j > 0 && compare_desc(key.filename, items[j - 1].filename) {
+    for j > 0 && compare_desc(backup_stamp(key.filename), backup_stamp(items[j - 1].filename)) {
       items[j] = items[j - 1]
       j = j - 1
     }
@@ -107,14 +146,19 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
   return items
 }
 
+// A manual snapshot; keeps the newest max_keep manual ones.
 pub fn create_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) BackupInfo!io.IoErr {
+  return try create_backup_kind(arena, eng, .Manual, max_keep)
+}
+
+pub fn create_backup_kind(arena: *mem.Arena, eng: *Engine, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr {
   bdir := backups_dir(eng)
   if bdir.len == 0 {
     set_last_error(eng, "backups unavailable for in-memory database")
     fail io.IoErr.InvalidInput
   }
   try fs.make_directory_all(bdir)
-  fname := backup_timestamp_name(arena)
+  fname := backup_timestamp_name(arena, kind)
   dest := strings.format(arena, "{}/{}", bdir, fname)
   // Avoid collision if called twice in the same second
   if fs.exists(dest) {
@@ -124,14 +168,16 @@ pub fn create_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) BackupInf
   _ = try orm.exec_sql(arena, &eng.db, sql)
   info := try fs.metadata(dest)
 
-  // Prune old snapshots beyond max_keep
+  // Prune this kind's snapshots beyond max_keep (the list is newest-first)
   if max_keep > 0 {
+    kind_name := backup_kind_name(kind)
     existing := list_backups(arena, eng) catch []
-    if existing.len > max_keep {
-      k: usize = max_keep
-      for k < existing.len {
-        _ = fs.remove(existing[k].path) catch {}
-        k = k + 1
+    kept: usize = 0
+    for b in existing {
+      if !bytes.equal(b.kind, kind_name) { continue }
+      kept += 1
+      if kept > max_keep {
+        _ = fs.remove(b.path) catch {}
       }
     }
   }
@@ -139,11 +185,13 @@ pub fn create_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) BackupInf
   return BackupInfo{
     filename: fname,
     path: dest,
+    kind: backup_kind_name(kind),
     size_bytes: #cast(i64, info.size),
     created_at: now_iso(arena),
   }
 }
 
+// Takes today's automatic snapshot unless one exists. Returns whether it did.
 pub fn ensure_daily_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) bool {
   bdir := backups_dir(eng)
   if bdir.len == 0 { return false }
@@ -152,6 +200,6 @@ pub fn ensure_daily_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) boo
   for b in existing {
     if bytes.starts_with(b.filename, prefix) { return false }
   }
-  _ = create_backup(arena, eng, max_keep) catch { return false }
+  _ = create_backup_kind(arena, eng, .Daily, max_keep) catch { return false }
   return true
 }

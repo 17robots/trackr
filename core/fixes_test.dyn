@@ -1,0 +1,289 @@
+// Regression tests for search escaping, PATCH atomicity, sync export names,
+// backup rotations and blob type handling.
+
+use "core/bytes"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn count_events(arena: *mem.Arena, eng: *const Engine, ws_id: i64, event_type: str) i64 {
+  events := list_events(arena, eng, ws_id, 0, 1000) catch []
+  n: i64 = 0
+  for e in events {
+    if bytes.equal(e.event_type, event_type) { n += 1 }
+  }
+  return n
+}
+
+fn test_search_treats_like_wildcards_literally() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "s", "Search") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  titles: [3]str = ["100% done", "plain note", "snake_case"]
+  for t in titles {
+    _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: t }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+  }
+  pct := search_nodes(arena, eng, ws.id, "%", 50) catch []
+  testing.expect(pct.len == 1 && bytes.equal(pct[0].title, "100% done"), "searching % matches only text containing %")
+  under := search_nodes(arena, eng, ws.id, "_", 50) catch []
+  testing.expect(under.len == 1 && bytes.equal(under[0].title, "snake_case"), "searching _ matches only text containing _")
+  slash := search_nodes(arena, eng, ws.id, "\\", 50) catch []
+  testing.expect(slash.len == 0, "searching a backslash matches nothing")
+}
+
+fn test_patch_node_is_all_or_nothing() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "p", "Patch") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  _ = upsert_model(arena, eng, CreateModel{
+    workspace_id: ws.id,
+    name: "task",
+    schema_dcf: "priority: low | high = low",
+  }) catch {
+    testing.expect(false, "upsert_model failed")
+    return
+  }
+  models: [1]str = ["task"]
+  node := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Item,
+    title: "Original",
+    body_md: "body",
+    models: models[..],
+  }) catch {
+    testing.expect(false, "create_node failed")
+    return
+  }
+
+  // An invalid prop rejects the whole PATCH: the title stays.
+  bad: [1]PropInput = [PropInput{ key: "priority", val_type: .String, val_text: "urgent" }]
+  _ = patch_node(arena, eng, PatchNode{
+    update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Changed") },
+    props: bad[..],
+  }) catch { break Node{} }
+  testing.expect(last_error(eng).len > 0, "invalid prop reports an error")
+  after_bad := get_node(arena, eng, ws.id, node.id) catch { break Node{} }
+  testing.expect(bytes.equal(after_bad.title, "Original"), "failed PATCH leaves the title unchanged")
+
+  // A props-only PATCH does not touch the node row or emit node.updated.
+  updates_before := count_events(arena, eng, ws.id, "node.updated")
+  good: [1]PropInput = [PropInput{ key: "priority", val_type: .String, val_text: "high" }]
+  patched := patch_node(arena, eng, PatchNode{
+    update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Original") },
+    props: good[..],
+  }) catch {
+    testing.expect(false, "props-only patch failed")
+    return
+  }
+  testing.expect(bytes.equal(patched.updated_at, node.updated_at), "props-only PATCH keeps updated_at")
+  testing.expect(count_events(arena, eng, ws.id, "node.updated") == updates_before, "props-only PATCH emits no node.updated")
+  props := list_props(arena, eng, node.id) catch []
+  found := false
+  for p in props {
+    if bytes.equal(p.key, "priority") && bytes.equal(p.val_text, "high") { found = true }
+  }
+  testing.expect(found, "props-only PATCH stores the prop")
+
+  // A field change plus a prop removal lands together.
+  gone: [1]str = ["priority"]
+  renamed := patch_node(arena, eng, PatchNode{
+    update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Renamed") },
+    delete_keys: gone[..],
+  }) catch {
+    testing.expect(false, "rename patch failed")
+    return
+  }
+  testing.expect(bytes.equal(renamed.title, "Renamed"), "PATCH renames")
+  testing.expect(count_events(arena, eng, ws.id, "node.updated") == updates_before + 1, "field change emits node.updated")
+
+  // An unknown model fails before anything is written.
+  unknown: [1]str = ["nope"]
+  _ = patch_node(arena, eng, PatchNode{
+    update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Again") },
+    set_models: true,
+    models: unknown[..],
+  }) catch { break Node{} }
+  after_unknown := get_node(arena, eng, ws.id, node.id) catch { break Node{} }
+  testing.expect(bytes.equal(after_unknown.title, "Renamed"), "unknown model leaves the node unchanged")
+}
+
+fn test_sync_export_names_are_safe_unique_and_round_trip() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := "/tmp/trackr_core_sync_names_test/export"
+  parent := "/tmp/trackr_core_sync_names_test"
+  _ = fs.remove_tree_in(arena, parent) catch {}
+  defer {
+    _ = fs.remove_tree_in(arena, parent) catch {}
+  }
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "x", "Export") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  dots := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: ".." }) catch { break Node{} }
+  models_box := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "models" }) catch { break Node{} }
+  inner := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    parent_id: orm.some<i64>(models_box.id),
+    kind: .Doc,
+    title: "Inside",
+  }) catch { break Node{} }
+  first := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Dup", body_md: "one" }) catch { break Node{} }
+  second := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "dup", body_md: "two" }) catch { break Node{} }
+  tricky: [3]PropInput = [
+    PropInput{ key: "notes", val_type: .String, val_text: "line one\n---\nline: three" },
+    PropInput{ key: "flag", val_type: .String, val_text: "true" },
+    PropInput{ key: "padded", val_type: .String, val_text: "  spaced  " },
+  ]
+  weird := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    kind: .Doc,
+    title: "Weird \"title\"",
+    body_md: "body text",
+    props: tricky[..],
+  }) catch { break Node{} }
+  testing.expect(dots.id > 0 && inner.id > 0 && first.id > 0 && second.id > 0 && weird.id > 0, "fixtures created")
+
+  _ = export_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "export failed")
+    return
+  }
+  testing.expect(!fs.exists(strings.format(arena, "{}/_container.dcf", parent)), ".. container does not write into the parent")
+  testing.expect(fs.exists(strings.format(arena, "{}/Untitled/_container.dcf", dir)), ".. container gets a safe folder")
+  testing.expect(fs.exists(strings.format(arena, "{}/models ({})/_container.dcf", dir, models_box.id)), "root container named models is renamed")
+  testing.expect(fs.exists(strings.format(arena, "{}/Dup.md", dir)), "first Dup keeps its name")
+  testing.expect(fs.exists(strings.format(arena, "{}/dup ({}).md", dir, second.id)), "second dup gets its id appended")
+
+  // Clobber what was exported, then import it back over the same database.
+  ids: [4]i64 = [inner.id, first.id, second.id, weird.id]
+  for id in ids {
+    _ = update_node(arena, eng, UpdateNode{
+      workspace_id: ws.id,
+      id: id,
+      title: orm.some<str>("clobbered"),
+      body_md: orm.some<str>("clobbered"),
+    }) catch { break Node{} }
+  }
+  for p in tricky {
+    delete_prop(arena, eng, ws.id, weird.id, p.key, "test") catch {}
+  }
+  _ = import_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "import failed")
+    return
+  }
+  inner2 := get_node(arena, eng, ws.id, inner.id) catch { break Node{} }
+  testing.expect(bytes.equal(inner2.title, "Inside"), "doc inside the container named models is imported")
+  first2 := get_node(arena, eng, ws.id, first.id) catch { break Node{} }
+  second2 := get_node(arena, eng, ws.id, second.id) catch { break Node{} }
+  testing.expect(bytes.equal(first2.body_md, "one\n") && bytes.equal(second2.body_md, "two\n"), "both Dup docs are imported")
+  weird2 := get_node(arena, eng, ws.id, weird.id) catch { break Node{} }
+  testing.expect(bytes.equal(weird2.title, "Weird \"title\""), "quoted title round-trips")
+  testing.expect(bytes.equal(weird2.body_md, "body text\n"), "body survives the frontmatter")
+  props := list_props(arena, eng, weird.id) catch []
+  ok_notes := false
+  ok_flag := false
+  ok_padded := false
+  for p in props {
+    if bytes.equal(p.key, "notes") && bytes.equal(p.val_text, "line one\n---\nline: three") { ok_notes = true }
+    if bytes.equal(p.key, "flag") && bytes.equal(p.val_text, "true") && bytes.equal(p.val_type, "string") { ok_flag = true }
+    if bytes.equal(p.key, "padded") && bytes.equal(p.val_text, "  spaced  ") { ok_padded = true }
+  }
+  testing.expect(ok_notes, "multi-line prop with --- round-trips")
+  testing.expect(ok_flag, "string \"true\" stays a string")
+  testing.expect(ok_padded, "surrounding spaces round-trip")
+
+  // Folder names are lossy; _container.dcf keeps the real title and id.
+  root := strings.format(arena, "{}/models ({})", dir, models_box.id)
+  meta := read_container_meta(arena, root)
+  testing.expect(meta.found && meta.id == models_box.id && bytes.equal(meta.title, "models"), "_container.dcf is read back")
+  dots_meta := read_container_meta(arena, strings.format(arena, "{}/Untitled", dir))
+  testing.expect(bytes.equal(dots_meta.title, ".."), "_container.dcf keeps the .. title")
+}
+
+fn count_kind(list: []const BackupInfo, kind: str) usize {
+  n: usize = 0
+  for b in list {
+    if bytes.equal(b.kind, kind) { n += 1 }
+  }
+  return n
+}
+
+fn test_manual_and_daily_backups_rotate_separately() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  db_path := "/tmp/trackr_core_rotation_test.trackr"
+  bk_dir := "/tmp/trackr_core_rotation_test.trackr.backups"
+  _ = fs.remove(db_path) catch {}
+  _ = fs.remove_tree_in(arena, bk_dir) catch {}
+  defer {
+    _ = fs.remove(db_path) catch {}
+    _ = fs.remove("/tmp/trackr_core_rotation_test.trackr-wal") catch {}
+    _ = fs.remove("/tmp/trackr_core_rotation_test.trackr-shm") catch {}
+    _ = fs.remove_tree_in(arena, bk_dir) catch {}
+  }
+  eng := open_sqlite(arena, db_path) catch {
+    testing.expect(false, "open_sqlite failed")
+    return
+  }
+  defer close_engine(eng)
+  _ = fs.make_directory_all(bk_dir) catch {}
+  // Eight old daily snapshots from 2020.
+  for d in 1..9 {
+    _ = fs.write_all(strings.format(arena, "{}/snapshot-2020010{}-000000.trackr", bk_dir, d), "old") catch {}
+  }
+  _ = create_backup(arena, eng, 7) catch {
+    testing.expect(false, "manual backup failed")
+    return
+  }
+  listed := list_backups(arena, eng) catch []
+  testing.expect(count_kind(listed, "daily") == 8, "a manual backup never prunes daily ones")
+  testing.expect(count_kind(listed, "manual") == 1, "manual backup listed")
+  testing.expect(bytes.equal(listed[0].kind, "manual"), "list is newest first across kinds")
+
+  testing.expect(ensure_daily_backup(arena, eng, 7), "today's daily backup is taken")
+  listed2 := list_backups(arena, eng) catch []
+  testing.expect(count_kind(listed2, "daily") == 7, "daily rotation keeps 7")
+  testing.expect(count_kind(listed2, "manual") == 1, "daily rotation keeps manual backups")
+  testing.expect(!fs.exists(strings.format(arena, "{}/snapshot-20200101-000000.trackr", bk_dir)), "oldest daily pruned")
+}
+
+fn test_blob_types_are_normalized_and_classified() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  testing.expect(bytes.equal(normalize_mime_type(arena, " TEXT/HTML; charset=utf-8"), "text/html"), "type lowercased without params")
+  testing.expect(normalize_mime_type(arena, "not a type").len == 0, "malformed type rejected")
+  testing.expect(normalize_mime_type(arena, "text/html\r\nX: y").len == 0, "type with control bytes rejected")
+  testing.expect(bytes.equal(infer_mime_type(arena, "a.png", "IMAGE/PNG"), "image/png"), "header type normalized")
+  testing.expect(bytes.equal(infer_mime_type(arena, "a.svg", "bogus"), "image/svg+xml"), "bad header falls back to the filename")
+  testing.expect(blob_inline_safe("image/png") && blob_inline_safe("video/mp4") && blob_inline_safe("application/pdf"), "media is inline-safe")
+  testing.expect(!blob_inline_safe("text/html") && !blob_inline_safe("image/svg+xml") && !blob_inline_safe("application/xhtml+xml"), "markup is not inline-safe")
+  testing.expect(blob_active("application/xhtml+xml") && blob_active("image/svg+xml") && blob_active("text/javascript") && blob_active("text/xml"), "script-capable types are active")
+  testing.expect(!blob_active("image/png") && !blob_active("text/plain"), "media and text are not active")
+}

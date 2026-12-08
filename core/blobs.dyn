@@ -69,15 +69,65 @@ fn ends_with_ci(s: str, suffix: str) bool {
   return true
 }
 
-pub fn infer_mime_type(filename: str, header_ct: str) str {
-  // Strip optional `; charset=...` parameters from Content-Type header
-  clean_ct := bytes.trim(header_ct)
+fn is_mime_token_char(c: u8) bool {
+  if c >= 'a' && c <= 'z' { return true }
+  if c >= '0' && c <= '9' { return true }
+  return c == '!' || c == '#' || c == '$' || c == '&' || c == '^' || c == '_' || c == '.' || c == '+' || c == '-'
+}
+
+// A Content-Type reduced to a lowercase `type/subtype` with no parameters,
+// or "" when it is not a well-formed media type.
+pub fn normalize_mime_type(arena: *mem.Arena, raw: str) str {
+  clean := bytes.trim(raw)
   semi: usize = 0
-  for semi < clean_ct.len {
-    if clean_ct[semi] == ';' { break }
+  for semi < clean.len {
+    if clean[semi] == ';' { break }
     semi += 1
   }
-  clean_ct = bytes.trim(clean_ct[..semi])
+  clean = bytes.trim(clean[..semi])
+  if clean.len == 0 || clean.len > 127 { return "" }
+  out := mem.push_bytes(arena, clean.len)
+  slashes: usize = 0
+  slash_at: usize = 0
+  for i in 0..clean.len {
+    c := clean[i]
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    if c == '/' {
+      slashes += 1
+      slash_at = i
+    } else if !is_mime_token_char(c) {
+      return ""
+    }
+    out[i] = c
+  }
+  if slashes != 1 || slash_at == 0 || slash_at + 1 == clean.len { return "" }
+  return out
+}
+
+// Types a browser can show inline from Trackr's origin without running
+// anything: common raster images, PDF, audio, video and plain text.
+pub fn blob_inline_safe(mime: str) bool {
+  if bytes.starts_with(mime, "audio/") || bytes.starts_with(mime, "video/") { return true }
+  case mime {
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon" => { return true }
+    "application/pdf", "text/plain" => { return true }
+    _ => { return false }
+  }
+}
+
+// Types that can carry script or markup when opened directly; they are only
+// ever served as downloads (and sandboxed).
+pub fn blob_active(mime: str) bool {
+  if bytes.contains(mime, "html") || bytes.contains(mime, "xml") || bytes.contains(mime, "svg") { return true }
+  if bytes.contains(mime, "javascript") || bytes.contains(mime, "ecmascript") { return true }
+  case mime {
+    "text/xsl", "application/wasm", "text/cache-manifest", "text/vtt" => { return true }
+    _ => { return false }
+  }
+}
+
+pub fn infer_mime_type(arena: *mem.Arena, filename: str, header_ct: str) str {
+  clean_ct := normalize_mime_type(arena, header_ct)
   if clean_ct.len > 0 && !bytes.equal(clean_ct, "application/octet-stream") {
     return clean_ct
   }
@@ -121,7 +171,7 @@ pub fn save_blob(
   }
   now := now_iso(arena)
   safe_name := sanitize_blob_filename(arena, filename)
-  mime := infer_mime_type(safe_name, header_ct)
+  mime := infer_mime_type(arena, safe_name, header_ct)
 
   digest: [32]u8
   hash_hex := hex.encode(arena, sha256.sum(digest[..], data))
@@ -171,12 +221,25 @@ pub fn save_blob(
   return att
 }
 
-pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str) Attachment!io.IoErr {
+// Serving metadata for a blob: attachment att_id when it holds these bytes,
+// else the oldest upload of them, so a later upload of identical bytes under
+// another type or name does not change how existing embeds are served.
+pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str, att_id: i64) Attachment!io.IoErr {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
+  if att_id > 0 {
+    att := orm.one_sql<Attachment>(
+      arena,
+      &eng.db,
+      "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
+      hash,
+      att_id,
+    ) catch { break Attachment{} }
+    if att.id > 0 { return att }
+  }
   return try orm.one_sql<Attachment>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} ORDER BY id DESC LIMIT 1",
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} ORDER BY id ASC LIMIT 1",
     hash,
   )
 }

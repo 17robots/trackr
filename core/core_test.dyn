@@ -840,8 +840,10 @@ pub fn test_backups_and_bm25_fts_search() {
   testing.expect(fs.exists(bk.path) && bk.size_bytes > 0, "backup snapshot file exists and is non-empty")
 
   listed := list_backups(arena, eng) catch []
-  testing.expect(listed.len == 1, "list_backups reports created snapshot")
+  testing.expect(listed.len == 1 && bytes.equal(listed[0].kind, "manual"), "list_backups reports created manual snapshot")
 
+  // A manual snapshot does not count as today's daily one
+  testing.expect(ensure_daily_backup(arena, eng, 5), "ensure_daily_backup creates today's daily snapshot")
   // ensure_daily_backup skips when today's snapshot already exists
   testing.expect(!ensure_daily_backup(arena, eng, 5), "ensure_daily_backup is idempotent for same day")
 }

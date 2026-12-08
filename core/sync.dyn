@@ -6,9 +6,11 @@ use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
+use "heap/container/map"
 use "heap/mem"
 use "heap/strings"
 use "std/fs"
+use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
 pub struct SyncReport {
@@ -18,42 +20,102 @@ pub struct SyncReport {
   nodes_created: i64,
 }
 
+// Longest file or folder name an export writes, in bytes (before " (id)").
+const MaxNameBytes: usize = 120
+
+// A title as one safe path segment: no separators, reserved or control
+// characters, no leading dot (so "." and ".." cannot climb out and the file
+// is not hidden from import), no trailing dots or spaces.
 fn sanitize_filename(arena: *mem.Arena, raw: str) str {
   trimmed := bytes.trim(raw)
-  if trimmed.len == 0 { return "Untitled" }
   b := strings.make_builder(arena, trimmed.len + 4)
   for i in 0..trimmed.len {
     c := trimmed[i]
-    if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+    if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20 || c == 0x7f {
       strings.push_byte(&b, '-')
     } else {
       strings.push_byte(&b, c)
     }
   }
-  out := bytes.trim(strings.bytes(&b))
+  out := strings.bytes(&b)
+  if out.len > MaxNameBytes {
+    cut := MaxNameBytes
+    // Back up to a UTF-8 character boundary.
+    for cut > 0 && (out[cut] & 0xC0) == 0x80 { cut -= 1 }
+    out = out[..cut]
+  }
+  for out.len > 0 && (out[out.len - 1] == '.' || out[out.len - 1] == ' ') {
+    out = out[..out.len - 1]
+  }
+  for out.len > 0 && out[0] == ' ' {
+    out = out[1..]
+  }
   if out.len == 0 { return "Untitled" }
+  if out[0] == '.' {
+    return strings.format(arena, "_{}", out)
+  }
   return out
 }
 
-fn container_rel_path(arena: *mem.Arena, nodes: []const Node, container_id: i64) str {
+// Export path segments: one file/folder name per node, unique among its
+// siblings (case-insensitively, so case-folding filesystems agree), with
+// the names the export itself uses left free.
+struct ExportNames {
+  index_of: map.Map<i64, usize>,
+  segments: []str,
+}
+
+fn name_reserved(parent_id: i64, lower: str) bool {
+  if bytes.equal(lower, "_container.dcf") { return true }
+  return parent_id == 0 && (bytes.equal(lower, "models") || bytes.equal(lower, "workspace.dcf"))
+}
+
+fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
+  names := ExportNames{ segments: mem.push_array<str>(arena, nodes.len) }
+  map.init(&names.index_of, arena, nodes.len)
+  used: map.Map<[]const u8, bool>
+  map.init(&used, arena, nodes.len)
+  for i in 0..nodes.len {
+    n := nodes[i]
+    map.insert(&names.index_of, n.id, i)
+    parent: i64 = 0
+    if n.parent_id.valid { parent = n.parent_id.value }
+    base := sanitize_filename(arena, n.title)
+    name := base
+    attempt: i64 = 0
+    for {
+      lower := strings.ascii_lower(arena, name)
+      key := strings.format(arena, "{}/{}", parent, lower)
+      if !name_reserved(parent, lower) && !map.contains(&used, key) {
+        map.insert(&used, key, true)
+        break
+      }
+      attempt += 1
+      if attempt == 1 {
+        name = strings.format(arena, "{} ({})", base, n.id)
+      } else {
+        name = strings.format(arena, "{} ({}-{})", base, n.id, attempt)
+      }
+    }
+    names.segments[i] = name
+  }
+  return names
+}
+
+fn container_rel_path(arena: *mem.Arena, nodes: []const Node, names: *const ExportNames, container_id: i64) str {
   parts := array.make<str>(arena)
   cur_id := container_id
   guard: i32 = 0
-  for cur_id > 0 && guard < 16 {
-    found := false
-    for n in nodes {
-      if n.id == cur_id {
-        array.push(&parts, sanitize_filename(arena, n.title))
-        if n.parent_id.valid {
-          cur_id = n.parent_id.value
-        } else {
-          cur_id = 0
-        }
-        found = true
-        break
-      }
+  for cur_id > 0 && guard < 64 {
+    idx := map.get(&names.index_of, cur_id)
+    if idx == nil { break }
+    n := nodes[idx.*]
+    array.push(&parts, names.segments[idx.*])
+    if n.parent_id.valid {
+      cur_id = n.parent_id.value
+    } else {
+      cur_id = 0
     }
-    if !found { break }
     guard += 1
   }
   b := strings.make_builder(arena, 128)
@@ -68,12 +130,102 @@ fn container_rel_path(arena: *mem.Arena, nodes: []const Node, container_id: i64)
   return strings.bytes(&b)
 }
 
+// A frontmatter value that reads back as exactly v: written bare when that
+// is unambiguous, else as a double-quoted string with backslash escapes, so
+// newlines, a `---` line or surrounding spaces cannot break the block.
+fn frontmatter_value(arena: *mem.Arena, v: str, force_quote: bool) str {
+  quote := force_quote || v.len != bytes.trim(v).len || bytes.starts_with(v, "\"")
+  for i in 0..v.len {
+    if v[i] < 0x20 || v[i] == 0x7f { quote = true }
+  }
+  if !quote { return v }
+  b := strings.make_builder(arena, v.len + 8)
+  strings.push_byte(&b, '"')
+  digits := "0123456789abcdef"
+  for i in 0..v.len {
+    c := v[i]
+    if c == '"' {
+      strings.push(&b, "\\\"")
+    } else if c == '\\' {
+      strings.push(&b, "\\\\")
+    } else if c == '\n' {
+      strings.push(&b, "\\n")
+    } else if c == '\r' {
+      strings.push(&b, "\\r")
+    } else if c == '\t' {
+      strings.push(&b, "\\t")
+    } else if c < 0x20 || c == 0x7f {
+      strings.push(&b, "\\u00")
+      strings.push_byte(&b, digits[c >> 4])
+      strings.push_byte(&b, digits[c & 15])
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  strings.push_byte(&b, '"')
+  return strings.bytes(&b)
+}
+
+fn hex_value(c: u8) u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return 255
+}
+
+// Reverses frontmatter_value for a quoted value; quoted reports whether it was.
+fn frontmatter_unquote(arena: *mem.Arena, v: str, quoted: *bool) str {
+  quoted.* = false
+  if v.len < 2 || v[0] != '"' || v[v.len - 1] != '"' { return v }
+  quoted.* = true
+  inner := v[1..v.len - 1]
+  b := strings.make_builder(arena, inner.len)
+  i: usize = 0
+  for i < inner.len {
+    c := inner[i]
+    if c != '\\' || i + 1 >= inner.len {
+      strings.push_byte(&b, c)
+      i += 1
+      continue
+    }
+    e := inner[i + 1]
+    i += 2
+    if e == 'n' {
+      strings.push_byte(&b, '\n')
+    } else if e == 'r' {
+      strings.push_byte(&b, '\r')
+    } else if e == 't' {
+      strings.push_byte(&b, '\t')
+    } else if e == 'u' && i + 4 <= inner.len && inner[i] == '0' && inner[i + 1] == '0' {
+      hi := hex_value(inner[i + 2])
+      lo := hex_value(inner[i + 3])
+      if hi < 16 && lo < 16 {
+        strings.push_byte(&b, hi * 16 + lo)
+        i += 4
+      } else {
+        strings.push(&b, "\\u")
+      }
+    } else {
+      strings.push_byte(&b, e)
+    }
+  }
+  return strings.bytes(&b)
+}
+
+// Whether parse_prop_value would read text as a bool or number.
+fn looks_typed(text: str) bool {
+  v := bytes.trim(text)
+  if bytes.equal(v, "true") || bytes.equal(v, "false") { return true }
+  _ = parse.value<i64>(v) catch { return false }
+  return true
+}
+
 fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
   b := strings.make_builder(arena, 512)
   strings.push(&b, "---\n")
   strings.push_format(&b, "id: {}\n", n.id)
   strings.push_format(&b, "kind: {}\n", n.kind)
-  strings.push_format(&b, "title: {}\n", n.title)
+  strings.push_format(&b, "title: {}\n", frontmatter_value(arena, n.title, false))
 
   mnames := list_node_models(arena, eng, n.id) catch []
   if mnames.len > 0 {
@@ -87,7 +239,9 @@ fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
 
   props := list_props(arena, eng, n.id) catch []
   for p in props {
-    strings.push_format(&b, "{}: {}\n", p.key, p.val_text)
+    // Strings that would read back as a bool or number stay strings.
+    force := bytes.equal(p.val_type, "string") && looks_typed(p.val_text)
+    strings.push_format(&b, "{}: {}\n", p.key, frontmatter_value(arena, p.val_text, force))
   }
 
   strings.push(&b, "---\n")
@@ -128,12 +282,13 @@ pub fn export_workspace_dir(
   nodes := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
-    limit: 10000,
+    limit: NoLimit,
   })
+  names := build_export_names(arena, nodes)
 
   for n in nodes {
     if bytes.equal(n.kind, "container") {
-      rel := container_rel_path(arena, nodes, n.id)
+      rel := container_rel_path(arena, nodes, &names, n.id)
       cdir := strings.format(arena, "{}/{}", dir_path, rel)
       try fs.make_directory_all(cdir)
       cb := strings.make_builder(arena, 256)
@@ -146,17 +301,18 @@ pub fn export_workspace_dir(
   }
 
   // 4. Export Docs & Items as plain .md files inside their parent Container folder
-  for n in nodes {
+  for i in 0..nodes.len {
+    n := nodes[i]
     if bytes.equal(n.kind, "container") { continue }
     target_dir := dir_path
     if n.parent_id.valid {
-      rel := container_rel_path(arena, nodes, n.parent_id.value)
+      rel := container_rel_path(arena, nodes, &names, n.parent_id.value)
       if rel.len > 0 {
         target_dir = strings.format(arena, "{}/{}", dir_path, rel)
         try fs.make_directory_all(target_dir)
       }
     }
-    fname := strings.format(arena, "{}/{}.md", target_dir, sanitize_filename(arena, n.title))
+    fname := strings.format(arena, "{}/{}.md", target_dir, names.segments[i])
     md := format_node_markdown(arena, eng, n)
     try fs.write_all(fname, md)
     report.nodes_exported += 1
@@ -248,7 +404,8 @@ fn import_markdown_file(
         if !has_colon || colon == 0 { continue }
 
         k := bytes.trim(line[..colon])
-        v := bytes.trim(line[colon + 1..])
+        quoted := false
+        v := frontmatter_unquote(arena, bytes.trim(line[colon + 1..]), &quoted)
 
         if bytes.equal(k, "id") {
           node_id = parse.value<i64>(v) catch 0
@@ -267,7 +424,11 @@ fn import_markdown_file(
             mp = cm + 1
           }
         } else if k.len > 0 {
-          array.push(&props, parse_prop_value(k, v))
+          if quoted {
+            array.push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+          } else {
+            array.push(&props, parse_prop_value(k, v))
+          }
         }
       }
     }
@@ -320,7 +481,7 @@ fn ensure_container_by_title(
     workspace_id: workspace_id,
     scope: .Global,
     kind: orm.some<NodeKind>(.Container),
-    limit: 5000,
+    limit: NoLimit,
   })
   for n in all {
     same_parent := (!parent_id.valid && !n.parent_id.valid) ||
@@ -340,6 +501,45 @@ fn ensure_container_by_title(
   return created
 }
 
+struct ContainerMeta {
+  found: bool,
+  id: i64,
+  title: str,
+}
+
+// id and title from a folder's _container.dcf, when it has one.
+fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
+  path := strings.format(arena, "{}/_container.dcf", dir)
+  if !fs.exists(path) { return ContainerMeta{} }
+  src := fs.read_all(arena, path, 1 * mem.MiB) catch { return ContainerMeta{} }
+  root := dcf.parse_value(arena, src) catch { return ContainerMeta{ found: true } }
+  return ContainerMeta{
+    found: true,
+    id: dcf.int64(dcf.get(root, "id")),
+    title: dcf.text(dcf.get(root, "title")),
+  }
+}
+
+// The container a folder stands for: the one its _container.dcf names when
+// it still exists here, else one titled by that file (or the folder name).
+fn import_container(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  dir_name: str,
+  meta: ContainerMeta,
+  report: *SyncReport,
+) Node!io.IoErr {
+  if meta.id > 0 {
+    existing := get_node(arena, eng, workspace_id, meta.id) catch { break Node{} }
+    if existing.id > 0 && bytes.equal(existing.kind, "container") { return existing }
+  }
+  title := dir_name
+  if bytes.trim(meta.title).len > 0 { title = meta.title }
+  return try ensure_container_by_title(arena, eng, workspace_id, parent_id, title, report)
+}
+
 fn walk_import_dir(
   arena: *mem.Arena,
   eng: *Engine,
@@ -353,12 +553,16 @@ fn walk_import_dir(
   for entry in entries {
     name := entry.name
     if name.len == 0 || name[0] == '.' { continue }
-    if is_root && bytes.equal(name, "models") { continue }
     full := strings.format(arena, "{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
 
     if fs.is_directory(info) {
-      cont := try ensure_container_by_title(arena, eng, workspace_id, parent_container_id, name, report)
+      meta := read_container_meta(arena, full)
+      // The root models/ folder holds schemas; an exported container is
+      // never written there (it gets "models (id)"), but one placed there by
+      // hand is recognised by its _container.dcf.
+      if is_root && bytes.equal(name, "models") && !meta.found { continue }
+      cont := try import_container(arena, eng, workspace_id, parent_container_id, name, meta, report)
       try walk_import_dir(arena, eng, workspace_id, full, orm.some<i64>(cont.id), false, report)
     } else if bytes.ends_with(name, ".md") {
       raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }

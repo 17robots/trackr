@@ -440,39 +440,56 @@ pub fn update_node(arena: *mem.Arena, eng: *Engine, in: UpdateNode) Node!io.IoEr
   view_mode := existing.view_mode
   if in.view_mode.valid { view_mode = in.view_mode.value }
 
-  next_parent := existing.parent_id
-  if in.set_parent {
-    if in.parent_id.valid {
-      pid := in.parent_id.value
-      if pid == in.id {
-        set_last_error(eng, "cannot move a node inside itself")
-        fail .InvalidInput
-      }
-      cur_id := pid
-      hops: i64 = 0
-      for hops < 128 {
-        anc := get_node(arena, eng, in.workspace_id, cur_id) catch {
-          set_last_error(eng, "target parent not found")
-          fail .InvalidInput
-        }
-        if anc.id == in.id {
-          set_last_error(eng, "cannot move a node inside its own descendant")
-          fail .InvalidInput
-        }
-        if !anc.parent_id.valid { break }
-        cur_id = anc.parent_id.value
-        hops += 1
-      }
-      next_parent = orm.some<i64>(pid)
-    } else {
-      next_parent = orm.none<i64>()
-    }
-  }
+  next_parent := try next_parent_for(arena, eng, in, existing)
   now := now_iso(arena)
 
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
 
+  try write_node_row(arena, eng, in, next_parent, title, body_md, view_mode, now)
+  try emit_event(arena, eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
+  try orm.commit(arena, &tx)
+
+  return try get_node(arena, eng, in.workspace_id, in.id)
+}
+
+// The parent a node ends up under after `in`, checking that a move is legal.
+fn next_parent_for(arena: *mem.Arena, eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!io.IoErr {
+  if !in.set_parent { return existing.parent_id }
+  if !in.parent_id.valid { return orm.none<i64>() }
+  pid := in.parent_id.value
+  if pid == in.id {
+    set_last_error(eng, "cannot move a node inside itself")
+    fail .InvalidInput
+  }
+  cur_id := pid
+  hops: i64 = 0
+  for hops < 128 {
+    anc := get_node(arena, eng, in.workspace_id, cur_id) catch {
+      set_last_error(eng, "target parent not found")
+      fail .InvalidInput
+    }
+    if anc.id == in.id {
+      set_last_error(eng, "cannot move a node inside its own descendant")
+      fail .InvalidInput
+    }
+    if !anc.parent_id.valid { break }
+    cur_id = anc.parent_id.value
+    hops += 1
+  }
+  return orm.some<i64>(pid)
+}
+
+fn write_node_row(
+  arena: *mem.Arena,
+  eng: *Engine,
+  in: UpdateNode,
+  next_parent: orm.Null<i64>,
+  title: str,
+  body_md: str,
+  view_mode: str,
+  now: str,
+) !io.IoErr {
   if next_parent.valid {
     _ = try orm.exec_sql(
       arena,
@@ -499,10 +516,141 @@ pub fn update_node(arena: *mem.Arena, eng: *Engine, in: UpdateNode) Node!io.IoEr
       in.id,
     )
   }
-  try emit_event(arena, eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
+}
+
+// Applies one PATCH (node fields, models, props set and props removed) in a
+// single transaction: it all lands or none of it does. Node fields that do
+// not change leave the row, its updated_at and node.updated alone.
+pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr {
+  clear_last_error(eng)
+  upd := in.update
+  ws_id := upd.workspace_id
+  node_id := upd.id
+  existing := try get_node(arena, eng, ws_id, node_id)
+
+  title := existing.title
+  if upd.title.valid { title = upd.title.value }
+  body_md := existing.body_md
+  if upd.body_md.valid { body_md = upd.body_md.value }
+  view_mode := existing.view_mode
+  if upd.view_mode.valid { view_mode = upd.view_mode.value }
+  next_parent := try next_parent_for(arena, eng, upd, existing)
+  same_parent := next_parent.valid == existing.parent_id.valid &&
+    (!next_parent.valid || next_parent.value == existing.parent_id.value)
+  node_changed := !same_parent || !bytes.equal(title, existing.title) ||
+    !bytes.equal(body_md, existing.body_md) || !bytes.equal(view_mode, existing.view_mode)
+
+  scope := orm.some<i64>(node_id)
+  model_names: []const str = try list_node_models(arena, eng, node_id)
+  model_ids := array.make<i64>(arena)
+  if in.set_models {
+    for name in in.models {
+      m := resolve_model_for_scope(arena, eng, ws_id, scope, name) catch {
+        set_last_error(eng, strings.format(arena, "unknown model \"{}\"", name))
+        fail .InvalidInput
+      }
+      array.push(&model_ids, m.id)
+    }
+    model_names = in.models
+  }
+
+  // Validate the props the node ends up with against its (new) models.
+  writes := in.props
+  if in.props.len > 0 && model_names.len > 0 {
+    existing_props := try list_props(arena, eng, node_id)
+    combined := array.make<PropInput>(arena)
+    for ep in existing_props {
+      if contains_key(in.delete_keys, ep.key) || prop_inputs_have(in.props, ep.key) { continue }
+      array.push(&combined, stored_prop_to_input(ep))
+    }
+    for p in in.props {
+      array.push(&combined, p)
+    }
+    writes = try validate_props_for_scope(arena, eng, ws_id, scope, model_names, combined.items)
+  }
+  for p in in.props {
+    if bytes.trim(p.key).len == 0 {
+      set_last_error(eng, "property keys cannot be empty")
+      fail .InvalidInput
+    }
+  }
+
+  befores := mem.push_array<str>(arena, in.props.len)
+  for i in 0..in.props.len {
+    befores[i] = current_prop_text(arena, eng, node_id, in.props[i].key)
+  }
+  deletes := array.make<str>(arena)
+  delete_befores := array.make<str>(arena)
+  for k in in.delete_keys {
+    if bytes.trim(k).len == 0 { continue }
+    row := orm.one_sql<PropTextRow>(
+      arena,
+      &eng.db,
+      "SELECT val_text FROM node_props WHERE node_id = {} AND key = {}",
+      node_id,
+      k,
+    ) catch { continue }
+    array.push(&deletes, k)
+    array.push(&delete_befores, row.val_text)
+  }
+
+  now := now_iso(arena)
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+
+  if node_changed {
+    try write_node_row(arena, eng, upd, next_parent, title, body_md, view_mode, now)
+    try emit_event(arena, eng, ws_id, "node.updated", scope, upd.actor, "{}")
+  }
+  if in.set_models {
+    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
+    for mid in model_ids.items {
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
+        node_id,
+        mid,
+      )
+    }
+  }
+  for i in 0..deletes.items.len {
+    k := deletes.items[i]
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "DELETE FROM node_props WHERE workspace_id = {} AND node_id = {} AND key = {}",
+      ws_id,
+      node_id,
+      k,
+    )
+    try emit_event(arena, eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(arena, k, delete_befores.items[i], ""))
+  }
+  for wp in writes {
+    try upsert_prop_in_tx(arena, eng, ws_id, node_id, wp)
+  }
+  for i in 0..in.props.len {
+    k := in.props[i].key
+    after := current_prop_text(arena, eng, node_id, k)
+    try emit_event(arena, eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(arena, k, befores[i], after))
+  }
   try orm.commit(arena, &tx)
 
-  return try get_node(arena, eng, in.workspace_id, in.id)
+  return try get_node(arena, eng, ws_id, node_id)
+}
+
+fn contains_key(keys: []const str, key: str) bool {
+  for k in keys {
+    if bytes.equal(k, key) { return true }
+  }
+  return false
+}
+
+fn prop_inputs_have(props: []const PropInput, key: str) bool {
+  for p in props {
+    if bytes.equal(p.key, key) { return true }
+  }
+  return false
 }
 
 pub fn delete_node(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, actor: str) !io.IoErr {
@@ -754,6 +902,21 @@ fn make_fts_query(arena: *mem.Arena, raw: str) str {
   return strings.bytes(&b)
 }
 
+// `%text%` for `LIKE ... ESCAPE '\'`, matching %, _ and \ in text literally.
+fn like_contains_pattern(arena: *mem.Arena, text: str) str {
+  b := strings.make_builder(arena, text.len + 8)
+  strings.push_byte(&b, '%')
+  for i in 0..text.len {
+    c := text[i]
+    if c == '%' || c == '_' || c == '\\' {
+      strings.push_byte(&b, '\\')
+    }
+    strings.push_byte(&b, c)
+  }
+  strings.push_byte(&b, '%')
+  return strings.bytes(&b)
+}
+
 pub fn search_nodes(
   arena: *mem.Arena,
   eng: *const Engine,
@@ -765,13 +928,13 @@ pub fn search_nodes(
   if trimmed.len == 0 { return [] }
   limit := limit_in
   if limit <= 0 || limit > 200 { limit = 50 }
-  pattern := strings.format(arena, "%{}%", trimmed)
+  pattern := like_contains_pattern(arena, trimmed)
   fts_q := make_fts_query(arena, trimmed)
   if fts_q.len > 0 {
     fts_rows := orm.query_sql<Node>(
       arena,
       &eng.db,
-      "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.id IN (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH {}) OR np.val_text LIKE {}) ORDER BY CASE WHEN n.title LIKE {} THEN 0 ELSE 1 END, COALESCE((SELECT bm25(nodes_fts) FROM nodes_fts WHERE rowid = n.id AND nodes_fts MATCH {}), 0.0) ASC, n.id ASC LIMIT {}",
+      "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.id IN (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH {}) OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, COALESCE((SELECT bm25(nodes_fts) FROM nodes_fts WHERE rowid = n.id AND nodes_fts MATCH {}), 0.0) ASC, n.id ASC LIMIT {}",
       workspace_id,
       fts_q,
       pattern,
@@ -784,7 +947,7 @@ pub fn search_nodes(
   return try orm.query_sql<Node>(
     arena,
     &eng.db,
-    "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.title LIKE {} OR n.body_md LIKE {} OR np.val_text LIKE {}) ORDER BY CASE WHEN n.title LIKE {} THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
+    "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
     workspace_id,
     pattern,
     pattern,

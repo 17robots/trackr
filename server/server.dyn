@@ -1,6 +1,10 @@
 // Trackr HTTP Server (thin transport layer wrapping core/).
-// Exposes versioned /api/v1 endpoints with CORS for local, self-hosted,
-// desktop WebView, and mobile clients.
+// Exposes versioned /api/v1 endpoints for local, self-hosted, desktop
+// WebView, and mobile clients. Cross-origin access is limited to the
+// server's own origin, loopback origins and an opt-in allowlist.
+//
+// Every handler allocates from its own OS-page arena (mem.arena_alloc), not
+// the worker's fixed request arena, so a big workspace cannot exhaust it.
 
 use "core/bytes"
 use "core/io"
@@ -14,8 +18,10 @@ use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/net/socket"
+use "std/process"
 use "std/sync"
 use "std/thread/posix"
+use "std/time"
 use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -25,7 +31,17 @@ pub const Version: str = "0.1.0-dev"
 struct ServerApp {
   engine: *core.Engine,
   lock: sync.Mutex,
+  // UTC day (seconds / 86400) of the last daily-backup check, under lock.
+  backup_day: i64,
 }
+
+// Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
+// lowercase without a trailing slash. Set once before serving.
+allowed_origins: []const str
+
+// The Origin of the request this worker is handling, when it is allowed;
+// send_json reflects it in Access-Control-Allow-Origin.
+thread_local cors_origin: []const u8
 
 routes: [37]http.Route<ServerApp> = [
   http.get("/", handle_root),
@@ -67,17 +83,85 @@ routes: [37]http.Route<ServerApp> = [
   http.get("/api/v1/blobs/:hash", handle_get_blob),
 ]
 
+fn ascii_equal_ci(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    x := a[i]
+    y := b[i]
+    if x >= 'A' && x <= 'Z' { x = x + 32 }
+    if y >= 'A' && y <= 'Z' { y = y + 32 }
+    if x != y { return false }
+  }
+  return true
+}
+
+fn strip_scheme(origin: str) str {
+  if bytes.starts_with(origin, "http://") { return origin[7..] }
+  if bytes.starts_with(origin, "https://") { return origin[8..] }
+  return ""
+}
+
+// host[:port] names a loopback host: 127.0.0.1, localhost or [::1].
+fn is_loopback_authority(authority: str) bool {
+  host_end: usize = 0
+  if bytes.starts_with(authority, "[") {
+    for host_end < authority.len && authority[host_end] != ']' { host_end += 1 }
+    if host_end == authority.len { return false }
+    host_end += 1
+  } else {
+    for host_end < authority.len && authority[host_end] != ':' { host_end += 1 }
+  }
+  host := authority[..host_end]
+  rest := authority[host_end..]
+  if rest.len > 0 {
+    if rest[0] != ':' || rest.len == 1 { return false }
+    for i in 1..rest.len {
+      if rest[i] < '0' || rest[i] > '9' { return false }
+    }
+  }
+  return bytes.equal(host, "127.0.0.1") || ascii_equal_ci(host, "localhost") || bytes.equal(host, "[::1]")
+}
+
+// Whether a browser page at origin may call this API: the server's own
+// origin (Host), a loopback origin, or one from the allowlist.
+pub fn origin_allowed(origin: str, host: str) bool {
+  if origin.len == 0 { return false }
+  for a in allowed_origins {
+    if ascii_equal_ci(a, origin) { return true }
+  }
+  authority := strip_scheme(origin)
+  if authority.len == 0 || bytes.contains(authority, "/") { return false }
+  if host.len > 0 && ascii_equal_ci(authority, host) { return true }
+  return is_loopback_authority(authority)
+}
+
+// Appends the CORS headers for the current request to headers[n..].
+fn add_cors_headers(headers: []http.Header, n: usize) usize {
+  count := n
+  headers[count] = http.Header{ name: "Vary", value: "Origin" }
+  count += 1
+  if cors_origin.len > 0 {
+    headers[count] = http.Header{ name: "Access-Control-Allow-Origin", value: cors_origin }
+    headers[count + 1] = http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" }
+    headers[count + 2] = http.Header{ name: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, X-Trackr-Actor, X-Trackr-Token" }
+    count += 3
+  }
+  return count
+}
+
 fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
-  headers: [4]http.Header = [
-    http.Header{ name: "Cache-Control", value: "no-store" },
-    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-    http.Header{ name: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, X-Trackr-Actor" },
-  ]
+  code := status
+  if bytes.equal(body, EncodeFailed) {
+    console.eprintln("trackr: response for status {} could not be encoded; answering 500", status)
+    code = 500
+  }
+  headers: [5]http.Header
+  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+  n := add_cors_headers(headers[..], 1)
   try http.respond(res, body, http.ResponseOptions{
-    status: status,
+    status: code,
     content_type: "application/json",
-    headers: headers[..],
+    headers: headers[..n],
   })
 }
 
@@ -129,7 +213,8 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
     try send_json(res, 204, "")
     return
   }
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   _ = app
   // Serve built frontend assets from web/dist for non-API GET requests (single-binary local serving!)
   if bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
@@ -200,7 +285,8 @@ fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 
 fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   workspaces := core.list_workspaces(arena, app.engine) catch []
@@ -209,7 +295,8 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 
 fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   list := core.list_backups(arena, app.engine) catch []
@@ -218,10 +305,11 @@ fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *Serv
 
 fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  info := core.create_backup(arena, app.engine, 7) catch {
+  info := core.create_backup_kind(arena, app.engine, .Manual, BackupsKept) catch {
     msg := core.last_error(app.engine)
     if msg.len == 0 { msg = "failed to create backup" }
     try send_json(res, 500, encode_error(arena, msg))
@@ -232,7 +320,8 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
 
 fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   workspaces := core.list_workspaces(arena, app.engine) catch {
@@ -243,7 +332,8 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
 }
 
 fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   doc := json.parse(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
@@ -266,7 +356,8 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -312,7 +403,8 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -329,7 +421,8 @@ fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_list_models(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -344,7 +437,8 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -392,7 +486,8 @@ fn parse_scope_query(arena: *mem.Arena, req: *const http.Request) orm.Null<i64> 
 }
 
 fn handle_model_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -416,7 +511,8 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -437,7 +533,8 @@ fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -470,7 +567,8 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -481,19 +579,19 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
     try send_json(res, 404, encode_error(arena, "workspace not found"))
     return
   }
-  headers: [2]http.Header = [
-    http.Header{ name: "Cache-Control", value: "no-store" },
-    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-  ]
+  headers: [5]http.Header
+  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+  n := add_cors_headers(headers[..], 1)
   try http.respond(res, bp, http.ResponseOptions{
     status: 200,
     content_type: "text/plain; charset=utf-8",
-    headers: headers[..],
+    headers: headers[..n],
   })
 }
 
 fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -503,7 +601,7 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
   nodes := core.query_collection(arena, app.engine, core.CollectionQuery{
     workspace_id: ws_id,
     scope: .Global,
-    limit: 5000,
+    limit: core.NoLimit,
   }) catch {
     try send_json(res, 500, encode_error(arena, "failed to query nodes"))
     return
@@ -512,7 +610,8 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_create_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -562,7 +661,8 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -581,7 +681,8 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
 }
 
 fn handle_update_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -622,15 +723,17 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
     }
   }
 
-  props := parse_props_object(arena, doc, "props")
-  null_prop_keys := parse_null_prop_keys(arena, doc, "props")
   models_v := json.object_get(doc, "models")
-  has_models := json.is_array(models_v)
-  next_models := parse_str_array(arena, doc, "models")
 
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  node := core.update_node(arena, app.engine, upd) catch {
+  node := core.patch_node(arena, app.engine, core.PatchNode{
+    update: upd,
+    set_models: json.is_array(models_v),
+    models: parse_str_array(arena, doc, "models"),
+    props: parse_props_object(arena, doc, "props"),
+    delete_keys: parse_null_prop_keys(arena, doc, "props"),
+  }) catch {
     msg := core.last_error(app.engine)
     if msg.len > 0 {
       try send_json(res, 422, encode_error(arena, msg))
@@ -639,28 +742,12 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
     }
     return
   }
-  if has_models {
-    core.set_node_models(arena, app.engine, ws_id, node_id, next_models) catch {
-      try send_json(res, 422, encode_error(arena, "unknown model"))
-      return
-    }
-  }
-  for k in null_prop_keys {
-    core.delete_prop(arena, app.engine, ws_id, node_id, k, request_actor(req)) catch {}
-  }
-  for p in props {
-    core.set_prop(arena, app.engine, ws_id, node_id, p, request_actor(req)) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "invalid property" }
-      try send_json(res, 422, encode_error(arena, msg))
-      return
-    }
-  }
   try send_json(res, 200, encode_node(arena, app.engine, node))
 }
 
 fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -679,7 +766,8 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -730,7 +818,8 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
 }
 
 fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -745,7 +834,8 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
 }
 
 fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -764,7 +854,8 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -805,7 +896,8 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -828,7 +920,8 @@ fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -866,7 +959,8 @@ fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -886,7 +980,8 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_list_events(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -909,7 +1004,8 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -918,9 +1014,9 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "empty file upload"))
     return
   }
-  fbuf := mem.push_bytes(arena, 512)
-  raw_fname := http.query_or(req, "filename", fbuf, "file") catch "file"
-  fname := decode_url_segment(arena, raw_fname)
+  // query_or decodes the value; decoding again would turn 100%25 into 100%.
+  fbuf := mem.push_bytes(arena, 1024)
+  fname := http.query_or(req, "filename", fbuf, "file") catch "file"
 
   nbuf := mem.push_bytes(arena, 64)
   nstr := http.query_or(req, "node_id", nbuf, "") catch ""
@@ -944,7 +1040,8 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -966,7 +1063,8 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -985,7 +1083,8 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   hash := http.param(req, "hash") catch {
     try send_json(res, 400, encode_error(arena, "missing hash"))
     return
@@ -995,17 +1094,22 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     return
   }
 
-  mime: str = "application/octet-stream"
+  abuf := mem.push_bytes(arena, 32)
+  astr := http.query_or(req, "att", abuf, "") catch ""
+  att_id := parse.value<i64>(astr) catch 0
+
+  mime: str = ""
   fname: str = hash
   fpath: str = ""
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
     fpath = core.blob_file_path(arena, app.engine, hash) catch ""
-    meta := core.get_blob_meta_by_hash(arena, app.engine, hash) catch { break core.Attachment{} }
-    if meta.mime_type.len > 0 { mime = meta.mime_type }
+    meta := core.get_blob_meta_by_hash(arena, app.engine, hash, att_id) catch { break core.Attachment{} }
+    mime = core.normalize_mime_type(arena, meta.mime_type)
     if meta.filename.len > 0 { fname = meta.filename }
   }
+  if mime.len == 0 { mime = "application/octet-stream" }
   if fpath.len == 0 || !fs.exists(fpath) {
     try send_json(res, 404, encode_error(arena, "blob not found"))
     return
@@ -1022,46 +1126,70 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     return
   }
 
-  // Dedicated temporary arena so multi-MB files don't exhaust the 1 MiB worker request arena
-  file_arena := mem.arena_alloc(fsize + 64 * mem.KiB)
-  defer mem.arena_release(file_arena)
-  data := fs.read_all(file_arena, fpath, max_bytes) catch {
+  data := fs.read_all(arena, fpath, max_bytes) catch {
     try send_json(res, 500, encode_error(arena, "failed to read blob"))
     return
   }
 
-  disp := strings.format(arena, "inline; filename=\"{}\"", core.sanitize_blob_filename(arena, fname))
-  // Sandbox SVG/HTML payloads so uploaded files can never execute scripts on Trackr's origin
-  if bytes.equal(mime, "image/svg+xml") || bytes.equal(mime, "text/html") {
-    headers: [5]http.Header = [
-      http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" },
-      http.Header{ name: "Content-Disposition", value: disp },
-      http.Header{ name: "Content-Security-Policy", value: "sandbox" },
-      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-      http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-    ]
-    try http.respond(res, data, http.ResponseOptions{
-      status: 200,
-      content_type: mime,
-      headers: headers[..],
-    })
-    return
+  // Only allowlisted types render inline unsandboxed. Everything else gets
+  // the sandbox CSP, and types that can carry script are downloads, so an
+  // upload can never run script on Trackr's origin.
+  disposition: str = "inline"
+  if core.blob_active(mime) { disposition = "attachment" }
+  disp := strings.format(arena, "{}; filename=\"{}\"", disposition, core.sanitize_blob_filename(arena, fname))
+  headers: [8]http.Header
+  headers[0] = http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" }
+  headers[1] = http.Header{ name: "Content-Disposition", value: disp }
+  headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+  n: usize = 3
+  if !core.blob_inline_safe(mime) {
+    headers[n] = http.Header{ name: "Content-Security-Policy", value: "sandbox" }
+    n += 1
   }
-
-  headers: [4]http.Header = [
-    http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" },
-    http.Header{ name: "Content-Disposition", value: disp },
-    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-  ]
+  n = add_cors_headers(headers[..], n)
   try http.respond(res, data, http.ResponseOptions{
     status: 200,
     content_type: mime,
-    headers: headers[..],
+    headers: headers[..n],
   })
 }
 
+pub const BackupsKept: usize = 7
+
+// Takes the daily snapshot the first time a request arrives on a new UTC day,
+// so a server left running keeps getting daily backups.
+fn ensure_daily_backup_today(app: *ServerApp) {
+  day := time.realtime_now().seconds / 86400
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  if app.backup_day == day { return }
+  app.backup_day = day
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+  if core.ensure_daily_backup(scratch, app.engine, BackupsKept) {
+    console.println("created daily backup snapshot in {}", core.backups_dir(app.engine))
+  }
+}
+
+// Sets cors_origin for req; false when it carries an Origin that is not allowed.
+fn accept_origin(req: *const http.Request) bool {
+  cors_origin = ""
+  head := req.raw[..req.header_length]
+  origin := bytes.trim(http.header(head, "Origin") catch "")
+  if origin.len == 0 { return true }
+  host := bytes.trim(http.header(head, "Host") catch "")
+  if !origin_allowed(origin, host) { return false }
+  cors_origin = origin
+  return true
+}
+
 fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<ServerApp>) !io.IoErr {
+  defer cors_origin = ""
+  if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+    try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
+    return
+  }
+  ensure_daily_backup_today(table.state)
   if bytes.equal(req.method, "OPTIONS") {
     try send_json(res, 204, "")
     return
@@ -1069,7 +1197,29 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
   try http.dispatch(table, res, req)
 }
 
-pub fn serve_http(engine: *core.Engine, port: u16) !io.IoErr {
+fn handle_too_large(res: *http.Response, req: *const http.Request) !io.IoErr {
+  defer cors_origin = ""
+  _ = accept_origin(req)
+  try send_json(res, 413, "{\"error\":\"request body too large (limit 16 MiB)\"}")
+}
+
+// Parses a comma-separated origin list into lowercase entries without a
+// trailing slash.
+fn push_origins(arena: *mem.Arena, out: *array.Array<str>, list: str) {
+  start: usize = 0
+  for start <= list.len {
+    end := start
+    for end < list.len && list[end] != ',' { end += 1 }
+    item := bytes.trim(list[start..end])
+    for item.len > 0 && item[item.len - 1] == '/' { item = item[..item.len - 1] }
+    if item.len > 0 { array.push(out, strings.ascii_lower(arena, item)) }
+    start = end + 1
+  }
+}
+
+// allow_origins: extra origins (each may be a comma-separated list) allowed
+// cross-origin on top of TRACKR_ALLOW_ORIGINS, loopback and the server itself.
+pub fn serve_http(engine: *core.Engine, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
   spawner := posix.spawner()
   router := http.router(routes[..], &app)
@@ -1084,15 +1234,25 @@ pub fn serve_http(engine: *core.Engine, port: u16) !io.IoErr {
   config.upload_count = 4
   config.overflow_send_size = 32 * mem.MiB
   config.overflow_send_count = 4
+  config.on_too_large = handle_too_large
 
   workers: [2]evented.Worker
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
   defer mem.arena_release(arena)
 
-  // Automatic daily snapshot on server startup (keeps latest 7 snapshots in <db>.backups/)
-  if core.ensure_daily_backup(arena, engine, 7) {
-    console.println("created daily backup snapshot in {}", core.backups_dir(engine))
+  origins := array.make<str>(arena)
+  push_origins(arena, &origins, process.environment_or(arena, "TRACKR_ALLOW_ORIGINS", ""))
+  for o in allow_origins {
+    push_origins(arena, &origins, o)
   }
+  allowed_origins = origins.items
+  for o in allowed_origins {
+    console.println("allowing cross-origin requests from {}", o)
+  }
+
+  // Daily snapshot now, then again on the first request of each new day
+  // (keeps the latest 7 daily snapshots in <db>.backups/)
+  ensure_daily_backup_today(&app)
 
   try start_automation_worker(arena, &app)
   console.println("trackr server listening on http://127.0.0.1:{}", port)
