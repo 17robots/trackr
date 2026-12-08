@@ -7,6 +7,7 @@ import {
   type ModelForm,
   type TrackrNode,
 } from "./api";
+import { ContainerAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { ReportsPanel } from "./ReportsPanel";
 import {
   parseBulkImportText,
@@ -18,6 +19,7 @@ export type ContainerSettingsTab =
   | "general"
   | "models"
   | "import"
+  | "automations"
   | "outputs";
 
 export interface ContainerSettingsViewProps {
@@ -56,6 +58,10 @@ export interface ContainerSettingsViewProps {
     entries: ImportedEntry[],
     opts: { targetModel?: string; targetCollectionTag?: string },
   ) => Promise<void>;
+
+  // Automations: the same rows as the Automations page, for this container.
+  automationProps: AutomationsPageProps;
+  onOpenAutomations: () => void;
 
   // Outputs
   outputs: ContainerOutputDef[];
@@ -123,6 +129,12 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
     { id: "general", icon: "≡", label: "General" },
     { id: "models", icon: "❖", label: "Models", count: () => props.models.length },
     { id: "import", icon: "⇥", label: "Import" },
+    {
+      id: "automations",
+      icon: "▷",
+      label: "Automations",
+      count: () => props.automationProps.automations.filter((a) => a.containerId === props.container.id).length,
+    },
     { id: "outputs", icon: "▤", label: "Reports", count: () => props.outputs.length },
   ];
 
@@ -518,7 +530,12 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           </div>
         </Show>
 
-        {/* ================= 4. REPORTS ================= */}
+        {/* ================= 4. AUTOMATIONS ================= */}
+        <Show when={props.section === "automations"}>
+          <ContainerAutomations {...props.automationProps} onOpenAll={props.onOpenAutomations} />
+        </Show>
+
+        {/* ================= 5. REPORTS ================= */}
         <Show when={props.section === "outputs"}>
           <ReportsPanel
             container={props.container}

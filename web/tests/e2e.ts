@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { encodeFlatDcf, parseFlatDcf } from "../src/api";
+import { encodeOutputConfig } from "../src/reports";
 import { CdpClient, findChromeBinary, waitForHttp } from "./cdp";
 
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
@@ -140,6 +141,9 @@ async function run() {
     const targets = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as any[];
     const pageTarget = targets.find((t) => t.type === "page") ?? targets[0];
     const cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+    // Never let the browser reach the user's own Trackr server.
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setBlockedURLs", { urls: ["*127.0.0.1:7331*", "*localhost:7331*"] });
 
     // Pre-configure Trackr vault URL in localStorage so it connects directly to our ephemeral server
     await cdp.navigate(baseUrl);
@@ -3328,6 +3332,185 @@ async function run() {
       const beta = await getNode(b.id);
       assert(/!\[e64-shot\.png\]\([^)]+\)/.test(alpha.body_md) && !alpha.body_md.includes("uploading"), `the image should replace the placeholder in E64 Alpha: ${JSON.stringify(alpha.body_md)}`);
       assert(beta.body_md === "Beta text\n", `E64 Beta should be untouched: ${JSON.stringify(beta.body_md)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // A Markdown report with a date param: items dated on or after `start`.
+    const r71Spec = {
+      version: 2,
+      params: [{ id: "p1", key: "start", label: "Start", type: "date", defaultValue: "2026-01-01" }],
+      sources: [{ id: "s1", name: "work", collectionTag: "r_work", dateField: "day", startDateParam: "start" }],
+      style: { pageSize: "letter", orientation: "portrait", margins: "normal", theme: "clean", fontFamily: "sans", fontSize: 11, accentColor: "#000", currencySymbol: "$", showPageNumbers: false },
+      blocks: [
+        { id: "b1", kind: "text", markdown: "Hours since {{start}}" },
+        { id: "b2", kind: "items", sourceId: "s1", fields: "", showBody: false, layout: "sections" },
+      ],
+    } as const;
+
+    await test("71. [R] A report step built in the editor takes a date from an input; a palette run attaches the file and downloads it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "R71 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "R71 Timesheets", kind: "doc", parent_id: hub.id, props: { _surface: "doc" } })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "R71 January task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-01-02" } });
+      await post(`${wsPath}/nodes`, { title: "R71 March task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-03-02" } });
+      const report = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "output",
+        config_dcf: encodeOutputConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+      })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        const choose = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
+        const field = (root, label) => Array.from(root.querySelectorAll('.field')).find(f => f.querySelector('label span')?.textContent === label);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        const pageEl = await waitFor('.auto-page');
+        if (!pageEl) return { step: 'page' };
+        button(pageEl, 'New automation').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        type(ed.querySelector('.model-identity-grid input'), 'R71 Report');
+        button(ed, '+ Field').click();
+        await sleep(50);
+        const row = ed.querySelector('.auto-input-row');
+        type(row.querySelector('input'), 'Start');
+        choose(row.querySelector('select'), 'date');
+        ed.querySelector('.auto-step-head button[title="Remove step"]').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-add-steps'), 'Generate a report').click();
+        await sleep(50);
+        const step = ed.querySelector('.auto-step');
+        if (!step) return { step: 'add-step', steps: Array.from(ed.querySelectorAll('.auto-add-steps button')).map(b => b.textContent) };
+        const saveOptions = Array.from(field(step, 'Save the file').querySelectorAll('option')).map(o => o.value);
+        choose(field(step, 'Report').querySelector('select'), '${report.id}');
+        await sleep(80);
+        const paramRows = Array.from(step.querySelectorAll('.auto-report-params .auto-pair-row:not(.auto-pair-head)'));
+        const paramLabel = paramRows[0]?.querySelector('.auto-param-name')?.textContent ?? null;
+        type(paramRows[0].querySelector('input'), '{{input.start}}');
+        choose(field(step, 'Save the file').querySelector('select'), 'page');
+        await sleep(50);
+        choose(field(step, 'Page').querySelector('select'), '${page.id}');
+        const vars = Array.from(ed.querySelectorAll('.auto-var')).map(v => v.textContent);
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.auto-editor'); i++) await sleep(100);
+        if (document.querySelector('.auto-editor')) return { step: 'save', error: document.querySelector('.auto-editor .error-banner')?.textContent };
+
+        // Run it from the palette, catching the download.
+        const files = [];
+        const names = [];
+        const realCreate = URL.createObjectURL;
+        const realClick = HTMLAnchorElement.prototype.click;
+        URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
+        HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+        try {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+          const input = await waitFor('.cmd-input');
+          if (!input) return { step: 'palette' };
+          type(input, 'Run: R71 Report');
+          await sleep(120);
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+          let prompt = null;
+          for (let i = 0; i < 50 && !prompt; i++) {
+            await sleep(100);
+            prompt = Array.from(document.querySelectorAll('form.modal')).find(f => (f.querySelector('h3')?.textContent || '').includes('R71 Report'));
+          }
+          if (!prompt) return { step: 'prompt' };
+          await sleep(150);
+          type(prompt.querySelector('input[type=date]'), '2026-02-01');
+          await sleep(50);
+          prompt.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          for (let i = 0; i < 150 && names.length === 0; i++) await sleep(100);
+          if (names.length === 0) return { step: 'download', toast: document.querySelector('.toast-pill')?.textContent ?? null, promptError: document.querySelector('form.modal .error-banner')?.textContent ?? null };
+          const downloaded = files.length ? await files[files.length - 1].text() : null;
+
+          // The history links the file.
+          button(document.querySelector('.auto-tabs'), 'History').click();
+          await sleep(100);
+          const entry = Array.from(document.querySelectorAll('.run-log-entry')).find(e => e.textContent.includes('R71 Report'));
+          entry?.querySelector('.run-log-row')?.click();
+          await sleep(100);
+          const link = entry?.querySelector('a.run-log-file');
+          return { step: 'done', saveOptions, paramLabel, vars, names, downloaded, href: link?.getAttribute('href') ?? null, linkName: link?.getAttribute('download') ?? null };
+        } finally {
+          URL.createObjectURL = realCreate;
+          HTMLAnchorElement.prototype.click = realClick;
+        }
+      })()`);
+      assert(res.step === "done", `Report step flow failed: ${JSON.stringify(res)} ${cdp.errors.join("; ")}`);
+      assert(JSON.stringify(res.saveOptions) === JSON.stringify(["page", "download"]), `A manual run offers no item to attach to: ${JSON.stringify(res.saveOptions)}`);
+      assert(typeof res.paramLabel === "string" && res.paramLabel.startsWith("Start") && res.paramLabel.includes("default 2026-01-01"), `Param row: ${JSON.stringify(res.paramLabel)}`);
+      assert(res.vars.includes("{{steps.<n>.file_url}}"), `Values help lists the file: ${JSON.stringify(res.vars)}`);
+
+      const atts = ((await api("GET", `${wsPath}/blobs?node_id=${page.id}`)) as { attachments: any[] }).attachments;
+      const r71Runs = ((await api("GET", `${wsPath}/automation-runs?limit=5`)) as { runs: any[] }).runs.filter((r) => r.automation_name === "R71 Report");
+      assert(atts.length === 1 && atts[0].filename === "r71-hours.md", `The file should be attached to the page: ${JSON.stringify({ atts, runs: r71Runs })}`);
+      const content = await (await fetch(`${baseUrl}${atts[0].url}`)).text();
+      assert(content.includes("Hours since 2026-02-01") && content.includes("R71 March task") && !content.includes("R71 January task"), `The input should reach the report's date param: ${content}`);
+      assert(res.names.length === 1 && res.names[0] === "r71-hours.md" && res.downloaded === content, `The run from the app should download the file: ${JSON.stringify({ names: res.names, downloaded: res.downloaded })}`);
+      assert(res.href?.includes(atts[0].hash) && res.linkName === "r71-hours.md", `The history should link the file: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("72. [R] Container Settings lists the container's automations and opens the full page", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "R72 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const other = (await post(`${wsPath}/nodes`, { title: "R72 Elsewhere", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "R72 Mine", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
+      await post(`${wsPath}/containers/${other.id}/blocks`, automationBlock({ name: "R72 Theirs", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        const tabs = await waitFor('.csettings-tabs');
+        if (!tabs) return { step: 'settings' };
+        const tab = Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Automations'));
+        if (!tab) return { step: 'tab' };
+        const badge = tab.querySelector('.csettings-badge')?.textContent ?? null;
+        tab.click();
+        await waitFor('.auto-settings');
+        await sleep(100);
+        const rows = Array.from(document.querySelectorAll('.auto-settings .auto-row-title strong')).map(e => e.textContent);
+        const newBtn = Array.from(document.querySelectorAll('.auto-settings button')).find(b => b.textContent.includes('New automation'));
+        newBtn?.click();
+        const editor = Boolean(await waitFor('.auto-editor'));
+        document.querySelector('.auto-editor .modal-head .icon-btn')?.click();
+        for (let i = 0; i < 20 && document.querySelector('.auto-editor'); i++) await sleep(50);
+        Array.from(document.querySelectorAll('.auto-settings button')).find(b => b.textContent.includes('All automations, history and secrets'))?.click();
+        const page = Boolean(await waitFor('.auto-page'));
+        return { step: 'done', badge, rows, editor, page };
+      })()`);
+      assert(res.step === "done", `Settings flow failed: ${JSON.stringify(res)}`);
+      assert(res.badge === "1" && JSON.stringify(res.rows) === JSON.stringify(["R72 Mine"]), `Only this container's automations: ${JSON.stringify(res)}`);
+      assert(res.editor && res.page, `New automation and the full page should open: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("73. [R] The palette's Open Automations opens the Automations page", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "R73 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const before = Boolean(document.querySelector('.auto-page'));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        let input = null;
+        for (let i = 0; i < 30 && !input; i++) { await sleep(100); input = document.querySelector('.cmd-input'); }
+        if (!input) return { step: 'palette' };
+        input.value = 'Open Automations';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(120);
+        const top = document.querySelector('.cmd-item.active .cmd-item-label, .cmd-item .cmd-item-label')?.textContent?.trim() ?? null;
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        let page = false;
+        for (let i = 0; i < 40 && !page; i++) { await sleep(100); page = Boolean(document.querySelector('.auto-page')); }
+        return { step: 'done', before, top, page };
+      })()`);
+      assert(res.step === "done" && !res.before && res.page, `Open Automations should open the page: ${JSON.stringify(res)}`);
+      assert(res.top === "Open Automations", `It should be the top match: ${JSON.stringify(res)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

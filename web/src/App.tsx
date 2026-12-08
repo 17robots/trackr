@@ -14,6 +14,7 @@ import {
   parseTemplateBlock,
   resolveCollectionNodes,
   resolveDefaultProps,
+  resolveBlobUrl,
   resolveModelsForScope,
   TrackrClient,
   type Attachment,
@@ -94,9 +95,11 @@ const MoveParentModal = lazy(() => import("./modals/MoveParentModal"), {
   export: "MoveParentModal",
 });
 import { isCanvasPageNode } from "./canvasDiagram";
+import type { AutomationsPageProps, ReportOption } from "./AutomationsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
   encodeOutputConfig,
+  OUTPUT_KIND_META,
   parseOutputBlock,
   type ContainerOutputDef,
   type ImportedEntry,
@@ -941,6 +944,7 @@ export function App() {
     setGlobalError,
     markLocalMutation: () => markLocalMutation(),
     afterRun: () => void reloadWorkspaceData(),
+    fileUrl: (url) => resolveBlobUrl(activeUrl(), url),
   });
   const automations = autoActions.automations;
   const triggerAutomationById = (id: number) => autoActions.runById(id);
@@ -959,9 +963,51 @@ export function App() {
   const automationContainers = createMemo(() => allContainers().map((c) => ({ value: String(c.id), label: c.title })));
   const automationHookUrl = (a: Automation) => `${activeUrl().replace(/\/+$/, "")}/api/v1/workspaces/${workspace()?.id ?? 0}/hooks/${a.id}`;
   const automationFormUrl = (a: Automation) => `${window.location.origin}${window.location.pathname}#form=${a.id}`;
-  function openAutomationEditor(initial: Automation | null) {
+  /** containerId: where a new automation lives (default: the active container). */
+  function openAutomationEditor(initial: Automation | null, containerId?: number) {
     void autoActions.refreshSecrets();
-    setAutoModal({ open: true, initial });
+    setAutoModal({ open: true, initial, containerId });
+  }
+  /** Pages and containers a report file can be attached to. */
+  const automationPages = createMemo(() =>
+    nodes()
+      .filter((n) => (n.kind === "doc" || n.kind === "container") && !isTemplateNode(n))
+      .map((n) => {
+        const parent = n.parent_id !== null ? nodesById().get(n.parent_id) : undefined;
+        return { value: String(n.id), label: parent ? `${n.title} · ${parent.title}` : n.title };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  );
+  /** Props of the Automations page and of Container Settings → Automations, for one container. */
+  function automationPageProps(containerId: () => number | null): AutomationsPageProps {
+    return {
+      get automations() { return automations(); },
+      get runs() { return autoActions.runs(); },
+      get secrets() { return autoActions.secrets(); },
+      get containerId() { return containerId(); },
+      containerTitle: (id) => nodesById().get(id)?.title,
+      hookUrl: automationHookUrl,
+      formUrl: automationFormUrl,
+      fileUrl: (url) => resolveBlobUrl(activeUrl(), url),
+      onMount: () => {
+        void autoActions.refreshRuns();
+        void autoActions.refreshSecrets();
+      },
+      onNew: () => openAutomationEditor(null, containerId() ?? undefined),
+      onEdit: (a) => openAutomationEditor(a),
+      onRun: (a) => autoActions.runById(a.id),
+      onToggle: (a) => void autoActions.toggle(a),
+      onDelete: (a) => void autoActions.remove(a),
+      onOpenForm: (a) => openIntakeForm(a),
+      onOpenItem: (id) => {
+        const n = nodesById().get(id);
+        if (n) openNode(n);
+        else showToast("That item no longer exists");
+      },
+      onSaveSecret: (name, value) => autoActions.saveSecret(name, value),
+      onDeleteSecret: (name) => void autoActions.removeSecret(name),
+      onNotify: (msg) => showToast(msg),
+    };
   }
 
   const templates = createMemo((): ContainerTemplate[] =>
@@ -1123,6 +1169,23 @@ export function App() {
   const [settingsSection, setSettingsSection] = createSignal<ContainerSettingsTab>("general");
 
   const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
+  /** Reports a generate_report step can render: the editing container's first, then the rest by name. */
+  const automationReports = createMemo((): ReportOption[] => {
+    const here = autoModal()?.initial?.containerId ?? autoModal()?.containerId ?? activeContainerId();
+    return allBlocks()
+      .map(parseOutputBlock)
+      .filter((r): r is ContainerOutputDef => r !== null)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        kind: r.kind,
+        kindLabel: OUTPUT_KIND_META[r.kind].shortLabel,
+        params: r.docSpec?.params ?? [],
+        containerId: r.containerId,
+        containerTitle: nodesById().get(r.containerId)?.title ?? "?",
+      }))
+      .sort((a, b) => Number(b.containerId === here) - Number(a.containerId === here) || a.name.localeCompare(b.name));
+  });
   const runAutoPrompt = autoActions.runPrompt;
   const setRunAutoPrompt = autoActions.setRunPrompt;
   /** A report to open in the Studio once Container Settings → Reports shows. */
@@ -3324,6 +3387,7 @@ export function App() {
       onDeleteOutput: deleteContainerOutput,
       get openStudioFor() { return studioRequest(); },
       onStudioOpened: () => setStudioRequest(null),
+      automationProps: automationPageProps(() => container().id),
     } satisfies Partial<ContainerSettingsViewProps>;
   }
 
@@ -3724,6 +3788,10 @@ export function App() {
                         <ContainerSettingsView
                           {...sharedSettingsProps(displayedNode)}
                           onBackToContainer={() => setNodeSettingsId(null)}
+                          onOpenAutomations={() => {
+                            setNodeSettingsId(null);
+                            setContainerTab("automations");
+                          }}
                           onDeleteContainer={async () => {
                             const target = displayedNode();
                             setNodeSettingsId(null);
@@ -3937,33 +4005,7 @@ export function App() {
                 {/* TAB 3: AUTOMATIONS (server-run: trigger -> steps; history; secrets) */}
                 <Show when={containerTab() === "automations"}>
                   <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading automations...</span></div>}>
-                  <AutomationsPage
-                    automations={automations()}
-                    runs={autoActions.runs()}
-                    secrets={autoActions.secrets()}
-                    containerId={activeContainerId()}
-                    containerTitle={(id) => nodesById().get(id)?.title}
-                    hookUrl={automationHookUrl}
-                    formUrl={automationFormUrl}
-                    onMount={() => {
-                      void autoActions.refreshRuns();
-                      void autoActions.refreshSecrets();
-                    }}
-                    onNew={() => openAutomationEditor(null)}
-                    onEdit={(a) => openAutomationEditor(a)}
-                    onRun={(a) => autoActions.runById(a.id)}
-                    onToggle={(a) => void autoActions.toggle(a)}
-                    onDelete={(a) => void autoActions.remove(a)}
-                    onOpenForm={openIntakeForm}
-                    onOpenItem={(id) => {
-                      const n = nodesById().get(id);
-                      if (n) openNode(n);
-                      else showToast("That item no longer exists");
-                    }}
-                    onSaveSecret={autoActions.saveSecret}
-                    onDeleteSecret={(name) => void autoActions.removeSecret(name)}
-                    onNotify={showToast}
-                  />
+                  <AutomationsPage {...automationPageProps(activeContainerId)} />
                   </Loading>
                 </Show>
 
@@ -3973,6 +4015,7 @@ export function App() {
                   <ContainerSettingsView
                     {...sharedSettingsProps(cur)}
                     onBackToContainer={() => setContainerTab("layout")}
+                    onOpenAutomations={() => setContainerTab("automations")}
                     canvasBlocks={blocks()}
                     onRenameContainer={async (nextTitle) => {
                       const ws = workspace();
@@ -4197,6 +4240,7 @@ export function App() {
                         <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading hub settings...</span></div>}>
                           <ContainerSettingsView
                             {...sharedSettingsProps(() => sDisplayedNode()!)}
+                            onOpenAutomations={() => patchTabById(sTab().id, { containerTab: "automations" })}
                             onBackToContainer={() =>
                               patchTabById(sTab().id, { containerTab: "layout" })
                             }
@@ -4553,9 +4597,11 @@ export function App() {
               collections={automationCollections()}
               models={[...new Set(models().map((m) => m.name))].sort()}
               secrets={autoActions.secrets().map((x) => x.name)}
+              reports={automationReports()}
+              pages={automationPages()}
               onClose={() => setAutoModal(null)}
               onSave={async (draft, existing) => {
-                const saved = await autoActions.save(draft, existing, activeContainerId() ?? rootContainers()[0]?.id ?? 0);
+                const saved = await autoActions.save(draft, existing, am().containerId ?? activeContainerId() ?? rootContainers()[0]?.id ?? 0);
                 if (saved) showToast(`Saved “${saved.name}”`);
                 return saved !== null;
               }}
@@ -4674,6 +4720,7 @@ export function App() {
             setSettingsSection("models");
             setContainerTab("settings");
           }}
+          onOpenAutomations={() => setContainerTab("automations")}
           onRunAutomation={(a) => triggerAutomationById(a.id)}
           onOpenIntakeForm={openIntakeForm}
           onInstantNewDoc={(title) => void instantCreateDoc(title)}

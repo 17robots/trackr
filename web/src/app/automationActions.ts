@@ -1,5 +1,6 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type AutomationRun, type ContainerBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
+import { downloadFile } from "../exporting";
 import {
   encodeAutomationConfig,
   hasLegacyBlocks,
@@ -26,10 +27,12 @@ export interface AutomationActionsDeps {
   markLocalMutation: () => void;
   /** Called after a run from this tab, so its changes show without waiting for the event sync. */
   afterRun: () => void;
+  /** The full URL of a file a run stored (run log `file.url`). */
+  fileUrl: (url: string) => string;
 }
 
 export function createAutomationActions(deps: AutomationActionsDeps) {
-  const { client, workspace, allBlocks, setAllBlocks, showToast, setGlobalError, markLocalMutation, afterRun } = deps;
+  const { client, workspace, allBlocks, setAllBlocks, showToast, setGlobalError, markLocalMutation, afterRun, fileUrl } = deps;
 
   // Unchanged blocks keep their object identity across reloads, so caching the
   // parse keeps open forms and lists from rebuilding (and losing focus).
@@ -114,8 +117,23 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
+  /** Downloads the files a run made (generate_report steps); fetched first so it works across origins. */
+  async function downloadRunFiles(result: AutomationRun) {
+    for (const st of result.steps) {
+      if (!st.file) continue;
+      try {
+        const res = await fetch(fileUrl(st.file.url));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        downloadFile(st.file.filename, new Uint8Array(await res.arrayBuffer()), st.file.mime || "application/octet-stream");
+      } catch (e) {
+        showToast(`Could not download ${st.file.filename}: ${errorText(e)}`);
+      }
+    }
+  }
+
   /**
-   * Runs now on the server and reports the result. Form and webhook
+   * Runs now on the server and reports the result. Files it made are
+   * downloaded right away, since someone here asked for the run. Form and webhook
    * automations that require a token get it from inputs[RUN_TOKEN_KEY] (the
    * run prompt and the form ask for it) or from the page link's ?token=.
    */
@@ -129,6 +147,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       ownRunIds.add(result.id);
       setRuns((prev) => [result, ...prev.filter((r) => r.id !== result.id)].slice(0, 200));
       showToast(result.status === "ok" ? result.summary || `Ran “${a.name}”` : `“${a.name}” failed: ${result.summary}`);
+      void downloadRunFiles(result);
       afterRun();
       return result;
     } catch (e) {

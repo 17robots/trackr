@@ -122,6 +122,8 @@ export function CommandPaletteModal(props: {
   onEditModel: (m: Model) => void;
   onOpenModelBase: (name: string) => void;
   onGoToModels: () => void;
+  /** Opens the active container's Automations page. */
+  onOpenAutomations: () => void;
   onRunAutomation: (a: Automation) => void;
   onOpenIntakeForm: (a: Automation) => void;
   onInstantNewDoc: (title?: string) => void;
@@ -729,6 +731,16 @@ export function CommandPaletteModal(props: {
           shortcut: "E",
           keywords: "layout lock edit grid",
           run: props.onToggleEditLayout,
+        },
+        {
+          id: "cmd:open-automations",
+          group: "Workspace",
+          icon: "▷",
+          label: "Open Automations",
+          hint: `${props.automations.length}`,
+          shortcut: "3",
+          keywords: "automations workflows triggers runs history secrets webhooks forms",
+          run: props.onOpenAutomations,
         },
         {
           id: "cmd:save-tpl",

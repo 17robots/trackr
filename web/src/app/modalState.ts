@@ -44,6 +44,8 @@ export interface ModelModalState {
 export interface AutoModalState {
   open: true;
   initial: Automation | null;
+  /** Where a new automation is saved; default the active container. */
+  containerId?: number;
 }
 
 export interface PeekState {

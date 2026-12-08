@@ -50,6 +50,22 @@ Behind a reverse proxy, forward the original `Host` header (or allow the public
 origin) so the app's own writes are not rejected. The CLI and MCP server send no
 `Origin` header and are unaffected.
 
+### Reports in automations (needs bun)
+
+The **Generate a report** automation step renders a saved report on the server
+with the web app's own renderer (`web/scripts/render-report.ts`), so the server
+needs [bun](https://bun.sh) and must run from this folder (as `just serve`
+does). It looks for bun in `TRACKR_BUN`, then on `PATH`, then at
+`~/.local/share/mise/installs/bun/latest/bin/bun`. Without it the step fails
+with a clear message in the run history; nothing else is affected.
+
+A render may take up to 60 seconds. The database lock is not held meanwhile;
+only the thread running that automation waits. For event and schedule triggers
+that is the background automation worker. For a run started from the app it is
+one of the server's two HTTP workers, so requests on that worker's connections
+wait too (as they do for a slow webhook step) while the other worker keeps
+serving.
+
 ## AI / MCP Integration
 
 Trackr includes a stdio **Model Context Protocol (MCP)** server at `mcp/trackr-mcp.ts` so AI assistants (Claude Code, Antigravity, Codex, Cursor, etc.) can search, read, create, update, embed collections, and upload attachments directly into your running Trackr server (with all writes audited as `actor: "ai"` in `events_log`).

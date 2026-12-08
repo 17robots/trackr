@@ -2564,6 +2564,24 @@ tr:hover .inline-rename-btn,
   color: var(--danger);
 }
 
+.run-log-file {
+  margin-left: auto;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+/* Report step: one row per report param */
+.auto-param-name {
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-pair-row.removed .auto-param-name {
+  color: var(--danger);
+}
+
 @media (max-width: 720px) {
   .auto-row-main {
     flex-wrap: wrap;

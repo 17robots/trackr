@@ -8,6 +8,8 @@ import {
   importPreset,
   misplacedSecretSteps,
   needsToken,
+  reportParamRows,
+  reportStepIssues,
   RUN_TOKEN_KEY,
   runsByHand,
   secretRefs,
@@ -21,17 +23,29 @@ import {
   type AutomationStep,
   type AutomationTrigger,
   type InputType,
+  type ReportChoice,
+  type ReportSaveTo,
   type ScheduleEvery,
   type StepKind,
   type TriggerKind,
 } from "./automations/model";
 import { writeClipboardText } from "./clipboardText";
+import type { ContainerOutputKind } from "./reports";
 
 /* --- Shared bits --- */
 
 export interface PickOption {
   value: string;
   label: string;
+}
+
+/** A saved report a generate_report step can render. */
+export interface ReportOption extends ReportChoice {
+  kind: ContainerOutputKind;
+  /** The format, e.g. "Markdown" (OUTPUT_KIND_META). */
+  kindLabel: string;
+  containerId: number;
+  containerTitle: string;
 }
 
 function inputDefaults(a: Automation): Record<string, string> {
@@ -318,7 +332,7 @@ function fromEditorState(s: EditorState): AutomationDraft {
   };
 }
 
-function validate(d: AutomationDraft): string | null {
+function validate(d: AutomationDraft, reports: ReportChoice[]): string | null {
   if (!d.name) return "Give the automation a name.";
   if (d.steps.length === 0) return "Add at least one step.";
   if (d.trigger.kind === "schedule" && d.trigger.every === "week" && !d.trigger.days) return "Pick at least one weekday.";
@@ -342,6 +356,10 @@ function validate(d: AutomationDraft): string | null {
     if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
     if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
     if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;
+    if (s.kind === "generate_report") {
+      const problem = reportStepIssues(s, reports, itemTrigger).errors[0];
+      if (problem) return `${n}: ${problem}.`;
+    }
     if (s.kind === "send_webhook" && s.preset === "generic" && s.body?.trim()) {
       // Template markers are replaced on the server; check the rest is JSON.
       try {
@@ -474,6 +492,10 @@ export interface AutomationEditorProps {
   collections: PickOption[];
   models: string[];
   secrets: string[];
+  /** Reports the generate_report step can render; this container's first. */
+  reports: ReportOption[];
+  /** Pages a report file can be attached to. */
+  pages: PickOption[];
   onClose: () => void;
   onSave: (draft: AutomationDraft, existing: Automation | null) => Promise<boolean>;
   onNotify: (msg: string) => void;
@@ -506,15 +528,26 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const vars = createMemo(() => {
     const draft = liveDraft();
     const hasCreated = draft.steps.some((st) => st.kind === "create_item");
-    return templateVars(draft, hasCreated);
+    const hasReport = draft.steps.some((st) => st.kind === "generate_report");
+    return templateVars(draft, hasCreated, hasReport);
   });
+
+  /** Report steps whose report, or one of its params, was removed since. */
+  const reportWarnings = createMemo(() =>
+    liveDraft().steps.flatMap((st, i) =>
+      st.kind === "generate_report" ? reportStepIssues(st, props.reports, itemScoped()).warnings.map((w) => `Step ${i + 1}: ${w}.`) : [],
+    ),
+  );
 
   function setTrigger(fn: (t: AutomationTrigger) => void) {
     setS((st) => {
       fn(st.trigger);
       // Without an item trigger there is no "item that started the run".
       if (st.trigger.kind !== "item_created" && st.trigger.kind !== "prop_changed") {
-        for (const step of st.steps) if (step.kind === "update_item" && (step.target ?? "item") === "item") step.target = "created";
+        for (const step of st.steps) {
+          if (step.kind === "update_item" && (step.target ?? "item") === "item") step.target = "created";
+          if (step.kind === "generate_report" && step.saveTo === "item") step.saveTo = "download";
+        }
       }
     });
   }
@@ -538,6 +571,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
       const step = blankStep(kind);
       if (kind === "update_item") step.target = itemScoped() ? "item" : "created";
       if (kind === "create_item" && asksInputs() && st.inputs.length > 0) step.title = `{{input.${st.inputs[0].id}}}`;
+      if (kind === "generate_report" && itemScoped()) step.saveTo = "item";
       st.steps.push(toEditStep(step));
     });
   }
@@ -565,7 +599,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
     const draft = fromEditorState(snapshot(s));
-    const problem = validate(draft);
+    const problem = validate(draft, props.reports);
     if (problem) {
       setError(problem);
       return;
@@ -825,6 +859,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   containers={props.containers}
                   collections={props.collections}
                   models={props.models}
+                  reports={props.reports}
+                  pages={props.pages}
                   set={(fn) => setStep(i(), fn)}
                   applyPreset={(p) => applyPreset(i(), p)}
                 />
@@ -857,6 +893,9 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             {misplacedSecrets().length === 1 ? "Step" : "Steps"} {misplacedSecrets().join(", ")}: secrets are only filled in a webhook or import URL and headers. Anywhere else {"{{secret.…}}"} is left empty, so it can't leak into items or messages.
           </div>
         </Show>
+        <Show when={reportWarnings().length > 0}>
+          <div class="auto-warning">{reportWarnings().join(" ")}</div>
+        </Show>
         <Show when={missingSecrets().length > 0}>
           <div class="auto-warning">
             Not set up yet: {missingSecrets().map((n) => `secret.${n}`).join(", ")}. Add {missingSecrets().length === 1 ? "it" : "them"} under Automations → Secrets, or runs will fail.
@@ -886,10 +925,18 @@ function StepFields(props: {
   containers: PickOption[];
   collections: PickOption[];
   models: string[];
+  reports: ReportOption[];
+  pages: PickOption[];
   set: (fn: (s: EditStep) => void) => void;
   applyPreset: (p: Partial<AutomationStep>) => void;
 }) {
   const st = () => props.step;
+  const report = () => props.reports.find((r) => r.id === st().reportId);
+  const reportOptions = (): PickOption[] => [
+    { value: "", label: "Choose a report…" },
+    ...props.reports.map((r) => ({ value: String(r.id), label: `${r.name} (${r.kindLabel}) · ${r.containerTitle}` })),
+  ];
+  const paramRows = () => reportParamRows(report()?.params ?? [], st().params);
   const where = (fromSteps: boolean) => (
     <div class="field-grid">
       <Select
@@ -1031,6 +1078,98 @@ function StepFields(props: {
       <Show when={st().kind === "notify"}>
         <TextField label="Message" value={st().message ?? ""} placeholder="Created {{created.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />
       </Show>
+
+      <Show when={st().kind === "generate_report"}>
+        <Select
+          label="Report"
+          value={String(st().reportId ?? "")}
+          options={reportOptions()}
+          onChange={(v) =>
+            props.set((s) => {
+              s.reportId = v ? Number(v) : undefined;
+              s.params = {};
+            })
+          }
+        />
+        <Show when={report()}>
+          {(r) => (
+            <div class="muted auto-hint">
+              {r().kind === "pdf"
+                ? "PDF reports can't be printed on the server, so this makes the print-ready HTML page: open it and choose Print → Save as PDF."
+                : `Makes a ${r().kindLabel} file.`}
+            </div>
+          )}
+        </Show>
+        <Show when={paramRows().length > 0}>
+          <div class="auto-pairs auto-report-params">
+            <div class="auto-pair-row auto-pair-head">
+              <span>Param</span>
+              <span>Value (empty = the default)</span>
+              <span />
+            </div>
+            <For each={paramRows()} keyed={(row) => row.key}>
+              {(row) => (
+                <div class={row().removed ? "auto-pair-row removed" : "auto-pair-row"}>
+                  <span class="auto-param-name" title={row().key}>
+                    {row().label} <span class="muted">{row().removed ? "no longer in the report" : `${row().type}${row().defaultValue ? ` · default ${row().defaultValue}` : ""}`}</span>
+                  </span>
+                  <input
+                    class="input compact"
+                    value={row().template}
+                    placeholder={row().defaultValue || "{{input.…}}"}
+                    onInput={(e) => {
+                      const v = e.currentTarget.value;
+                      props.set((s) => void (s.params = { ...(s.params ?? {}), [row().key]: v }));
+                    }}
+                  />
+                  <Show when={row().removed} fallback={<span />}>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Remove"
+                      onClick={() =>
+                        props.set((s) => {
+                          const { [row().key]: _gone, ...rest } = s.params ?? {};
+                          s.params = rest;
+                        })
+                      }
+                    >
+                      ×
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <div class="field-grid">
+          <Select
+            label="Save the file"
+            value={st().saveTo ?? "download"}
+            options={[
+              ...(props.itemScoped ? [{ value: "item", label: "Attach to the item that started the run" }] : []),
+              { value: "page", label: "Attach to a page…" },
+              { value: "download", label: "Download only" },
+            ]}
+            onChange={(v) => props.set((s) => void (s.saveTo = v as ReportSaveTo))}
+          />
+          <Show when={st().saveTo === "page"}>
+            <Select
+              label="Page"
+              value={String(st().pageId ?? "")}
+              options={[{ value: "", label: "Choose a page…" }, ...props.pages]}
+              onChange={(v) => props.set((s) => void (s.pageId = v ? Number(v) : undefined))}
+            />
+          </Show>
+          <TextField label="Filename" hint="optional" value={st().filename ?? ""} placeholder="the report's name" onInput={(v) => props.set((s) => void (s.filename = v))} />
+        </div>
+        <div class="muted auto-hint">
+          {st().saveTo === "download"
+            ? "The file is kept with the run: download it from the history. Runs you start here download it right away."
+            : "The file is also linked from the run history. Runs you start here download it right away."}{" "}
+          Values can't use secrets: the file may be shared.
+        </div>
+      </Show>
     </div>
   );
 }
@@ -1045,6 +1184,8 @@ export interface AutomationsPageProps {
   containerTitle: (id: number) => string | undefined;
   hookUrl: (a: Automation) => string;
   formUrl: (a: Automation) => string;
+  /** The full URL of a file a run stored (run log `file.url`). */
+  fileUrl: (url: string) => string;
   onMount: () => void;
   onNew: () => void;
   onEdit: (a: Automation) => void;
@@ -1120,12 +1261,38 @@ export function AutomationsPage(props: AutomationsPageProps) {
       </Show>
 
       <Show when={tab() === "history"}>
-        <RunHistory runs={props.runs} automations={props.automations} onOpenItem={props.onOpenItem} />
+        <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} />
       </Show>
 
       <Show when={tab() === "secrets"}>
         <SecretsPanel secrets={props.secrets} onSave={props.onSaveSecret} onDelete={props.onDeleteSecret} />
       </Show>
+    </div>
+  );
+}
+
+/** Container Settings → Automations: this container's automations, with a way to the full page. */
+export function ContainerAutomations(props: AutomationsPageProps & { onOpenAll: () => void }) {
+  onSettled(() => props.onMount());
+  const here = () => props.automations.filter((a) => a.containerId === props.containerId);
+  return (
+    <div class="csettings-stack auto-settings">
+      <div class="row" style="justify-content: space-between">
+        <div class="muted" style="font-size: 13px">
+          When something happens, Trackr runs these steps on the server, even with this window closed.
+        </div>
+        <button type="button" class="btn primary" onClick={props.onNew}>
+          + New automation
+        </button>
+      </div>
+      <Show when={here().length > 0} fallback={<div class="empty-state muted">No automations live in this container yet.</div>}>
+        <div class="auto-list">
+          <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
+        </div>
+      </Show>
+      <button type="button" class="ghost-tool auto-open-all" style="align-self: flex-start" onClick={props.onOpenAll}>
+        All automations, history and secrets →
+      </button>
     </div>
   );
 }
@@ -1255,7 +1422,7 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
   );
 }
 
-function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; onOpenItem: (id: number) => void }) {
+function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; fileUrl: (url: string) => string; onOpenItem: (id: number) => void }) {
   const [filter, setFilter] = createSignal("");
   const [open, setOpen] = createSignal<number | null>(null);
   const shown = () => (filter() ? props.runs.filter((r) => String(r.automation_id) === filter()) : props.runs);
@@ -1299,6 +1466,13 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; o
                             {i() + 1}. {STEP_META[st.kind as StepKind]?.label ?? st.kind}
                           </span>
                           <span>{st.message}</span>
+                          <Show when={st.file}>
+                            {(f) => (
+                              <a class="ghost-tool run-log-file" href={props.fileUrl(f().url)} download={f().filename}>
+                                ↓ Download
+                              </a>
+                            )}
+                          </Show>
                         </div>
                       )}
                     </For>

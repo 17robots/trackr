@@ -1730,10 +1730,20 @@ export function resolveBlobUrl(baseUrl: string | undefined, url: string): string
   return trimmed;
 }
 
+/** A file a step stored (generate_report): an attachment, served at `url`. */
+export interface AutomationRunFile {
+  id: number;
+  url: string;
+  filename: string;
+  mime: string;
+  size: number;
+}
+
 export interface AutomationRunStep {
   kind: string;
   ok: boolean;
   message: string;
+  file?: AutomationRunFile;
 }
 
 /** One recorded automation run (server-side history). */
