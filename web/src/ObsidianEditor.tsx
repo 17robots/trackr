@@ -182,6 +182,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   ) {
     if (!props.onUploadFile || !view || files.length === 0) return;
     const uploadNodeId = props.currentNode?.id;
+    // Read now: once the upload ends this editor may be gone and its props unreadable.
+    const finishElsewhere = props.onFinishUploadInNode;
     const baseFrom = replaceRange ? replaceRange.from : view.state.selection.main.from;
     const baseTo = replaceRange ? replaceRange.to : view.state.selection.main.to;
     const placeholder =
@@ -216,11 +218,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     // the page it started on, not in whatever the editor shows now.
     if (!cmView || currentNodeId() !== uploadNodeId) {
       if (uploadNodeId !== undefined) {
-        try {
-          props.onFinishUploadInNode?.(uploadNodeId, placeholder, replacement);
-        } catch {
-          // The page view closed with the editor; the placeholder stays in its saved text.
-        }
+        finishElsewhere?.(uploadNodeId, placeholder, replacement);
       }
       return;
     }

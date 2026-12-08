@@ -1181,3 +1181,9 @@ export function findAllMatchesInText(
   }
   return out;
 }
+
+/** Puts a finished upload's link where its placeholder was, or at the end when the placeholder is gone. */
+export function swapUploadPlaceholder(body: string, placeholder: string, replacement: string): string {
+  if (body.includes(placeholder)) return body.replace(placeholder, () => replacement);
+  return replacement ? `${body.trimEnd()}\n\n${replacement}\n` : body;
+}

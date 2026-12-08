@@ -3292,6 +3292,45 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("64. [E] A paste upload still finishes in its page after that page's tab is closed", async () => {
+      const a = (await post(`${wsPath}/nodes`, { title: "E64 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Alpha text\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E64 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta text\n" })) as any;
+      // Alpha is the only tab, so closing it unmounts the page view mid-upload.
+      await openTabs([a.id]);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const realFetch = window.fetch;
+        window.fetch = async (input, init) => {
+          if (String(input).includes('/blobs?')) await sleep(1500);
+          return realFetch(input, init);
+        };
+        try {
+          const host = document.querySelector('.obsidian-cm-host');
+          host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'end', vimInsert: 'i' } }));
+          await sleep(150);
+          const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+          const dt = new DataTransfer();
+          dt.items.add(new File([png], 'e64-shot.png', { type: 'image/png' }));
+          document.querySelector('.page-editor-wrap .cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          await sleep(100);
+          const placeholderShown = document.querySelector('.page-editor-wrap .cm-content').textContent.includes('uploading e64-shot.png');
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', altKey: true, bubbles: true, cancelable: true }));
+          for (let i = 0; i < 30 && document.querySelector('.page-title-input'); i++) await sleep(100);
+          const titleAfterClose = document.querySelector('.page-title-input')?.value ?? null;
+          await sleep(2500);
+          return { placeholderShown, titleAfterClose };
+        } finally {
+          window.fetch = realFetch;
+        }
+      })()`);
+      assert(res.placeholderShown && res.titleAfterClose === null, `paste/close setup failed: ${JSON.stringify(res)}`);
+      const alpha = await getNode(a.id);
+      const beta = await getNode(b.id);
+      assert(/!\[e64-shot\.png\]\([^)]+\)/.test(alpha.body_md) && !alpha.body_md.includes("uploading"), `the image should replace the placeholder in E64 Alpha: ${JSON.stringify(alpha.body_md)}`);
+      assert(beta.body_md === "Beta text\n", `E64 Beta should be untouched: ${JSON.stringify(beta.body_md)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

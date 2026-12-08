@@ -9,6 +9,7 @@ import {
   serializeMarkdownTable,
   slugifyHeading,
   splitMarkdownTableRow,
+  swapUploadPlaceholder,
   wikilinkUnsafeTitleChars,
 } from "../src/markdownHelpers";
 
@@ -188,5 +189,15 @@ describe("[E] body save queue", () => {
     void q.save("1:5", "a", send);
     void q.save("1:6", "b", send);
     expect(sends.map((s) => s.body)).toEqual(["a", "b"]);
+  });
+});
+
+describe("Upload placeholders", () => {
+  test("the link replaces its placeholder literally, or is appended when the placeholder is gone", () => {
+    const ph = "*(uploading a.png…)*";
+    expect(swapUploadPlaceholder(`One ${ph} two`, ph, "![a](/b/$&.png)")).toBe("One ![a](/b/$&.png) two");
+    expect(swapUploadPlaceholder("Edited away  \n", ph, "![a](/b/1)")).toBe("Edited away\n\n![a](/b/1)\n");
+    expect(swapUploadPlaceholder(`Failed ${ph}`, ph, "")).toBe("Failed ");
+    expect(swapUploadPlaceholder("Nothing here", ph, "")).toBe("Nothing here");
   });
 });

@@ -57,7 +57,7 @@ import { shallowArrayEqual } from "./reactive";
 import { parseHttpUrl } from "./collectionEngine";
 import { exportPage } from "./exporting";
 import { savePageSnapshot } from "./pageHistory";
-import { replaceEmbedMarkerWithText } from "./markdownHelpers";
+import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
@@ -161,6 +161,8 @@ export interface NodePageViewProps {
   onMoveToCollection?: (node: TrackrNode) => void;
   blobBaseUrl?: string;
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
+  /** Finishes an upload in a page this view no longer shows (or after it closed). */
+  onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
   onListAttachments?: (nodeId: number) => Promise<Attachment[]>;
   onDeleteAttachment?: (attachmentId: number) => Promise<boolean>;
   docBlocks?: ContainerBlock[];
@@ -588,9 +590,13 @@ export function NodePageView(props: NodePageViewProps) {
   // Unsaved edits are saved when the page closes or the window unloads, not just on blur.
   const flushOnUnload = () => flushDrafts();
   window.addEventListener("beforeunload", flushOnUnload);
+  // Read once: an upload can finish after this view is gone, when props can't be read.
+  const finishUploadInApp = props.onFinishUploadInNode;
+  let disposed = false;
   onCleanup(() => {
     window.removeEventListener("beforeunload", flushOnUnload);
     flushDrafts(lastLoadedNode);
+    disposed = true;
   });
 
   createEffect(
@@ -1195,18 +1201,21 @@ export function NodePageView(props: NodePageViewProps) {
 
   // An upload pasted into a page that is no longer open lands in that page's saved body.
   function finishUploadInNode(nodeId: number, placeholder: string, replacement: string) {
-    const swap = (body: string) =>
-      body.includes(placeholder)
-        ? body.replace(placeholder, () => replacement)
-        : replacement
-          ? `${body.trimEnd()}\n\n${replacement}\n`
-          : body;
+    const swap = (body: string) => swapUploadPlaceholder(body, placeholder, replacement);
+    if (disposed) {
+      finishUploadInApp?.(nodeId, placeholder, replacement);
+      return;
+    }
     if (nodeId === (props.node as TrackrNode | null)?.id && nodeId === lastLoadedNodeId) {
       const next = swap(displayBody());
       if (next !== displayBody()) {
         setBodyDraft(next);
         flushBody(next);
       }
+      return;
+    }
+    if (finishUploadInApp) {
+      finishUploadInApp(nodeId, placeholder, replacement);
       return;
     }
     const target = props.allNodes.find((n) => n.id === nodeId);

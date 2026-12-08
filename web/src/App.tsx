@@ -34,7 +34,7 @@ import { createAutomationActions } from "./app/automationActions";
 import type { Automation } from "./automations/model";
 import { CollectionViews } from "./CollectionViews";
 import type { PaletteMode } from "./CommandPalette";
-import { parseWikilinkRef, rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "./markdownHelpers";
+import { parseWikilinkRef, rewriteWikilinksInMarkdown, swapUploadPlaceholder, wikilinkUnsafeTitleChars } from "./markdownHelpers";
 import type { ContainerSettingsTab, ContainerSettingsViewProps } from "./ContainerSettingsView";
 import { GridCanvas, type GridCanvasProps } from "./GridCanvas";
 import { createAppKeyHandler } from "./app/keyboard";
@@ -2466,6 +2466,26 @@ export function App() {
     );
   }
 
+  // An upload that ends after its page closed or changed: swap the placeholder in that
+  // page's newest text (unsaved text first, else the server copy) and save it.
+  async function finishUploadInNode(nodeId: number, placeholder: string, replacement: string) {
+    const ws = workspace();
+    if (!ws) return;
+    let current = bodySaves.latestBody(`${ws.id}:${nodeId}`);
+    if (current === undefined) {
+      try {
+        current = (await client().getNode(ws.id, nodeId)).body_md;
+      } catch {
+        current = nodesById().get(nodeId)?.body_md;
+      }
+      // Text typed while the page was being fetched wins over the server copy.
+      current = bodySaves.latestBody(`${ws.id}:${nodeId}`) ?? current;
+    }
+    if (current === undefined || workspace()?.id !== ws.id) return;
+    const next = swapUploadPlaceholder(current, placeholder, replacement);
+    if (next !== current) await saveBody(ws.id, nodeId, next);
+  }
+
   async function handleQuickBodyChange(node: TrackrNode, nextBody: string) {
     const ws = workspace();
     if (!ws || nextBody === node.body_md) return;
@@ -3207,6 +3227,7 @@ export function App() {
       onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
       onUpdateTitle: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
       onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
+      onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
       onUpdateProp: ((n, k, v) => void handleQuickPropChange(n, k, v)) satisfies NodePageViewProps["onUpdateProp"],
       onSaveAsTemplate: (n: TrackrNode) => void handleSavePageAsTemplate(n),
       onToggleDefaultTemplate: (n: TrackrNode) => void handleToggleDefaultTemplateNode(n),
