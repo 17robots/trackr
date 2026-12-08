@@ -17,17 +17,13 @@ import {
   onCleanup,
   onSettled,
   Show,
-  type Element as SolidElement,
 } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
-  getNodeTitleMap,
   isImageMime,
   isTemplateNode,
   type Attachment,
-  type BacklinkEntry,
-  type PageTemplate,
   type TrackrNode,
 } from "./api";
 import { EMBED_MARKER_RE, formatEmbedMarker } from "./docEmbeds";
@@ -40,72 +36,34 @@ import {
   slugifyHeading,
   toggleCalloutFoldLine,
 } from "./markdownHelpers";
-import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "./vaultGraph";
 import {
   duplicateLinesDown,
   handleSmartBackspace,
   handleSmartEnter,
   indentListLine,
   moveLinesVertically,
-  toggleLinePrefix,
   toggleTaskLine,
   toggleWrapSelection,
   wrapAsLink,
 } from "./editor/commands";
+import { BacklinksPanel, DocOutline, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { makeEmbedBlockExtension } from "./editor/embedBlocks";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
+import {
+  createWikilinkHover,
+  ImageLightbox,
+  SelectionToolbar,
+  WikilinkHoverCard,
+} from "./editor/Overlays";
 import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./editor/slashCommands";
 import { setPendingTableFocus } from "./editor/tableWidget";
+import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 import { ensureVimExCommands, setActiveVimWriteHandler } from "./editor/vim";
 
-export type ObsidianMode = "live" | "source" | "preview";
-
-export interface ObsidianEditorProps {
-  value: string;
-  mode: ObsidianMode;
-  onModeChange: (next: ObsidianMode) => void;
-  onBlur?: () => void;
-  expanded?: boolean;
-  compact?: boolean;
-  placeholder?: string;
-  allNodes?: TrackrNode[];
-  currentNode?: TrackrNode;
-  backlinks?: BacklinkEntry[];
-  onLinkUnlinkedMention?: (sourceNode: TrackrNode, nextBody: string) => void;
-  pageTemplates?: PageTemplate[];
-  blobBaseUrl?: string;
-  onUploadFile?: (file: File) => Promise<Attachment | null>;
-  embedBlockIds?: number[];
-  renderEmbed?: (
-    blockId: number,
-    nav: { exitUp: () => void; exitDown: () => void },
-  ) => SolidElement;
-  onEmbedCollection?: (
-    viewType?: "table" | "board" | "calendar",
-  ) => Promise<number | null> | void;
-  onEmbedContainer?: () => Promise<number | null> | void;
-  onEmbedSubPage?: () => Promise<number | null> | void;
-  onEmbedColumns?: () => Promise<number | null> | void;
-  onEmbedSection?: () => Promise<number | null> | void;
-  onEmbedButton?: () => Promise<number | null> | void;
-  onEmbedCanvas?: () => Promise<number | null> | void;
-  onOpenEmbedMenu?: () => void;
-  onDropNodesIntoEditor?: (nodeIds: number[]) => Promise<number[]>;
-  onExitUp?: () => void;
-  onExitDown?: () => void;
-  onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
-  onClickTag?: (tag: string) => void;
-  scrollToHeading?: string | null;
-  vimMode?: boolean;
-  onVimStatusChange?: (info: { mode: string; line: number; col: number }) => void;
-  onOpenNode?: (node: TrackrNode) => void;
-  onOpenNodeNewTab?: (node: TrackrNode) => void;
-  onChange: (next: string) => void;
-  onSave: (next: string) => void;
-}
+export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 
 /* ============================================================================
  * Main ObsidianEditor Component (Live Preview + Source + Reading + Backlinks)
@@ -817,12 +775,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     });
   }
 
-  const [backlinksOpen, setBacklinksOpen] = createSignal(true);
-  const [unlinkedOpen, setUnlinkedOpen] = createSignal(false);
-  const unlinkedMentions = createMemo(() => {
-    if (!unlinkedOpen() || !props.expanded || !props.currentNode || !props.allNodes) return [];
-    return findUnlinkedMentions(props.currentNode, props.allNodes, 20);
-  });
   const [lightbox, setLightbox] = createSignal<{ src: string; alt: string } | null>(null);
   const [dropActive, setDropActive] = createSignal(false);
   const [uploadingCount, setUploadingCount] = createSignal(0);
@@ -905,66 +857,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   }
 
   // Wikilink hover card preview (works in Live Preview & Read mode!)
-  const [hoverCard, setHoverCard] = createSignal<{
-    node: TrackrNode;
-    left: number;
-    top: number;
-  } | null>(null);
-  let hoverShowTimer: number | undefined;
-  let hoverHideTimer: number | undefined;
-
-  function clearHoverTimers() {
-    if (hoverShowTimer !== undefined) {
-      window.clearTimeout(hoverShowTimer);
-      hoverShowTimer = undefined;
-    }
-    if (hoverHideTimer !== undefined) {
-      window.clearTimeout(hoverHideTimer);
-      hoverHideTimer = undefined;
-    }
-  }
-
-  function handleWrapMouseOver(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest?.(
-      ".cm-wikilink, .md-wikilink",
-    ) as HTMLElement | null;
-    if (!el || !props.allNodes) return;
-    const rawTarget = (
-      el.dataset.target ||
-      el.textContent ||
-      ""
-    )
-      .replace(/^\[\[|\]\]$/g, "")
-      .split("|")[0]
-      .trim()
-      .toLowerCase();
-    if (!rawTarget) return;
-    const found = getNodeTitleMap(props.allNodes).get(rawTarget);
-    if (!found) return;
-    clearHoverTimers();
-    const rect = el.getBoundingClientRect();
-    hoverShowTimer = window.setTimeout(() => {
-      setHoverCard({
-        node: found,
-        left: Math.min(Math.max(12, rect.left), window.innerWidth - 320),
-        top: Math.min(rect.bottom + 8, window.innerHeight - 210),
-      });
-    }, 220);
-  }
-
-  function handleWrapMouseOut(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest?.(".cm-wikilink, .md-wikilink");
-    if (!el) return;
-    if (hoverShowTimer !== undefined) {
-      window.clearTimeout(hoverShowTimer);
-      hoverShowTimer = undefined;
-    }
-    hoverHideTimer = window.setTimeout(() => {
-      setHoverCard(null);
-    }, 180);
-  }
-
-  onCleanup(clearHoverTimers);
+  const hover = createWikilinkHover(props);
 
   const wikiMatches = (): TrackrNode[] => {
     const s = wikiSuggest();
@@ -1334,7 +1227,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   }
 
   let wrapEl: HTMLDivElement | undefined;
-  const [outlineOpen, setOutlineOpen] = createSignal(false);
   const docHeadings = createMemo(() => extractDocumentHeadings(props.value));
 
   function jumpToHeading(headingQuery: string, exactLineIdx?: number) {
@@ -2297,38 +2189,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         wrapEl = el;
       }}
       class={dropActive() ? "obsidian-wrap editor-drop-active" : "obsidian-wrap"}
-      onMouseOver={handleWrapMouseOver}
-      onMouseOut={handleWrapMouseOut}
+      onMouseOver={hover.handleWrapMouseOver}
+      onMouseOut={hover.handleWrapMouseOut}
     >
       {/* Collapsible Document Outline / Table of Contents (auto-appears when doc has 2+ headings) */}
-      <Show when={!props.compact && docHeadings().length >= 2}>
-        <div class="md-outline-bar">
-          <button
-            type="button"
-            class={outlineOpen() ? "md-outline-toggle active" : "md-outline-toggle"}
-            onClick={() => setOutlineOpen(!outlineOpen())}
-          >
-            <span>{outlineOpen() ? "▾" : "▸"}</span>
-            <span>Outline</span>
-            <span class="muted">({docHeadings().length})</span>
-          </button>
-          <Show when={outlineOpen()}>
-            <div class="md-outline-list">
-              <For each={docHeadings()}>
-                {(h) => (
-                  <button
-                    type="button"
-                    class={`md-outline-item md-outline-h${h.level}`}
-                    onClick={() => jumpToHeading(h.text, h.lineIdx)}
-                  >
-                    {h.text}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </Show>
+      <DocOutline
+        compact={props.compact}
+        headings={docHeadings()}
+        onJump={(text, lineIdx) => jumpToHeading(text, lineIdx)}
+      />
       <input
         ref={(el) => {
           fileInputEl = el;
@@ -2601,95 +2470,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       </Show>
 
       {/* Floating Selection Formatting Toolbar */}
-      <Show when={selectionBar()}>
-        {(bar) => (
-          <div
-            class="editor-selection-bar"
-            style={{
-              position: "fixed",
-              left: `${bar().left}px`,
-              top: `${bar().top}px`,
-              "z-index": "96",
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Bold (⌘B)"
-              onClick={() => cmView && toggleWrapSelection(cmView, "**")}
-            >
-              <strong>B</strong>
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Italic (⌘I)"
-              onClick={() => cmView && toggleWrapSelection(cmView, "*")}
-            >
-              <em>I</em>
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Strikethrough (⌘⇧X)"
-              onClick={() => cmView && toggleWrapSelection(cmView, "~~")}
-            >
-              <span style="text-decoration: line-through">S</span>
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Inline code (⌘`)"
-              onClick={() => cmView && toggleWrapSelection(cmView, "`")}
-            >
-              {"</>"}
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Highlight (⌘⇧H)"
-              onClick={() => cmView && toggleWrapSelection(cmView, "==")}
-            >
-              ≡
-            </button>
-            <span class="sel-bar-sep" />
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Heading 1"
-              onClick={() => cmView && toggleLinePrefix(cmView, "# ")}
-            >
-              H1
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Heading 2"
-              onClick={() => cmView && toggleLinePrefix(cmView, "## ")}
-            >
-              H2
-            </button>
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Quote"
-              onClick={() => cmView && toggleLinePrefix(cmView, "> ")}
-            >
-              ❝
-            </button>
-            <span class="sel-bar-sep" />
-            <button
-              type="button"
-              class="sel-bar-btn"
-              title="Link (⌘K)"
-              onClick={() => cmView && wrapAsLink(cmView)}
-            >
-              ↗
-            </button>
-          </div>
-        )}
-      </Show>
+      <SelectionToolbar bar={selectionBar()} run={(command) => cmView && command(cmView)} />
 
       {/* Caret-Anchored Floating [[Wikilink]] Autocomplete Menu (+ Create on-the-fly!) */}
       <Show
@@ -2753,70 +2534,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       </Show>
 
       {/* Wikilink Hover Card Preview */}
-      <Show when={hoverCard()}>
-        {(hc) => {
-          const targetNode = () => hc().node;
-          const visibleProps = () =>
-            Object.entries(targetNode().props)
-              .filter(
-                ([k, v]) =>
-                  !k.startsWith("_") &&
-                  k !== "icon" &&
-                  k !== "full_width" &&
-                  k !== "layout_locked" &&
-                  String(v).trim() !== "",
-              )
-              .slice(0, 4);
-          const excerpt = () =>
-            targetNode()
-              .body_md.replace(/^#+\s*/gm, "")
-              .replace(/\s+/g, " ")
-              .trim()
-              .slice(0, 200);
-          return (
-            <div
-              class="wikilink-hover-card"
-              style={{
-                position: "fixed",
-                left: `${hc().left}px`,
-                top: `${hc().top}px`,
-                "z-index": "98",
-              }}
-              onMouseEnter={() => {
-                if (hoverHideTimer !== undefined) {
-                  window.clearTimeout(hoverHideTimer);
-                  hoverHideTimer = undefined;
-                }
-              }}
-              onMouseLeave={() => setHoverCard(null)}
-              onClick={() => {
-                const n = targetNode();
-                setHoverCard(null);
-                props.onOpenNode?.(n);
-              }}
-            >
-              <div class="wikilink-hover-head">
-                <span class="wikilink-hover-title">{targetNode().title}</span>
-                <span class="pill">{targetNode().models[0] ?? targetNode().kind}</span>
-              </div>
-              <Show when={visibleProps().length > 0}>
-                <div class="wikilink-hover-props">
-                  <For each={visibleProps()}>
-                    {([k, v]) => (
-                      <span class="wikilink-hover-prop">
-                        <span class="muted">{k}:</span> {String(v)}
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <Show when={excerpt()}>
-                <div class="wikilink-hover-excerpt">{excerpt()}</div>
-              </Show>
-            </div>
-          );
-        }}
-      </Show>
+      <WikilinkHoverCard hover={hover} onOpenNode={props.onOpenNode} />
 
       {/* Caret-Anchored Floating / Slash Command Menu */}
       <Show when={slashSuggest() && slashMatches().length > 0}>
@@ -2880,167 +2598,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       </Show>
 
       {/* Backlinks Footer (visible in expanded docs when references exist) */}
-      <Show when={props.expanded && (props.backlinks?.length ?? 0) > 0}>
-        <div class="backlinks-panel">
-          <button
-            type="button"
-            class="backlinks-toggle"
-            onClick={() => setBacklinksOpen(!backlinksOpen())}
-          >
-            <span>{backlinksOpen() ? "▾" : "▸"}</span>
-            <span>Backlinks ({props.backlinks!.length})</span>
-          </button>
-          <Show when={backlinksOpen()}>
-            <div class="backlinks-list">
-              <For each={props.backlinks!}>
-                {(bl) => (
-                  <button
-                    type="button"
-                    class="backlink-chip"
-                    title="Click to open · Ctrl/⌘-click for new tab"
-                    onClick={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(bl.node);
-                      } else {
-                        props.onOpenNode?.(bl.node);
-                      }
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1 && props.onOpenNodeNewTab) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(bl.node);
-                      }
-                    }}
-                  >
-                    <span class="base-view-icon">{bl.via === "relation" ? "⇄" : "↵"}</span>
-                    <span>{bl.node.title}</span>
-                    <span class="muted" style="font-size: 11px">
-                      {bl.detail}
-                    </span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </Show>
+      <BacklinksPanel
+        expanded={props.expanded}
+        backlinks={props.backlinks}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+      />
 
       {/* Unlinked Mentions Footer (computed lazily when expanded — 0ms cost on open/save) */}
-      <Show
-        when={
-          props.expanded &&
-          Boolean(props.currentNode && props.currentNode.title.trim().length >= 3) &&
-          (props.allNodes?.length ?? 0) > 1
-        }
-      >
-        <div class="backlinks-panel unlinked-panel">
-          <button
-            type="button"
-            class="backlinks-toggle"
-            onClick={() => setUnlinkedOpen(!unlinkedOpen())}
-          >
-            <span>{unlinkedOpen() ? "▾" : "▸"}</span>
-            <span>
-              Unlinked Mentions{unlinkedOpen() ? ` (${unlinkedMentions().length})` : ""}
-            </span>
-          </button>
-          <Show when={unlinkedOpen()}>
-            <Show
-              when={unlinkedMentions().length > 0}
-              fallback={
-                <div class="muted" style="font-size: 12px; padding: 6px 2px">
-                  No unlinked mentions found.
-                </div>
-              }
-            >
-            <div class="unlinked-list">
-              <For each={unlinkedMentions()}>
-                {(um) => (
-                  <div class="unlinked-row">
-                    <div class="unlinked-row-main">
-                      <button
-                        type="button"
-                        class="unlinked-title-btn"
-                        onClick={(e) => {
-                          if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                            props.onOpenNodeNewTab(um.node);
-                          } else {
-                            props.onOpenNode?.(um.node);
-                          }
-                        }}
-                      >
-                        {um.node.title}
-                      </button>
-                      <span class="unlinked-snippet">{um.snippet}</span>
-                    </div>
-                    <Show when={props.onLinkUnlinkedMention && props.currentNode}>
-                      <button
-                        type="button"
-                        class="ghost-tool"
-                        title={`Wrap "${um.matchText}" in [[${props.currentNode!.title}]]`}
-                        onClick={() => {
-                          const nextBody = linkUnlinkedMentionInBody(
-                            um.node.body_md,
-                            um,
-                            props.currentNode!.title,
-                          );
-                          if (nextBody !== um.node.body_md) {
-                            props.onLinkUnlinkedMention!(um.node, nextBody);
-                          }
-                        }}
-                      >
-                        Link
-                      </button>
-                    </Show>
-                  </div>
-                )}
-              </For>
-            </div>
-            </Show>
-          </Show>
-        </div>
-      </Show>
+      <UnlinkedMentionsPanel
+        expanded={props.expanded}
+        currentNode={props.currentNode}
+        allNodes={props.allNodes}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onLinkUnlinkedMention={props.onLinkUnlinkedMention}
+      />
       {/* Image Lightbox Modal */}
-      <Show when={lightbox()}>
-        {(lb) => (
-          <div
-            class="image-lightbox-backdrop"
-            tabindex={-1}
-            onClick={() => setLightbox(null)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setLightbox(null);
-            }}
-          >
-            <div class="image-lightbox-card" onClick={(e) => e.stopPropagation()}>
-              <div class="image-lightbox-head">
-                <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
-                <div class="row-actions" style="gap: 8px">
-                  <a
-                    class="ghost-btn small"
-                    href={lb().src}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    ↗ Open
-                  </a>
-                  <button
-                    type="button"
-                    class="ghost-btn small"
-                    onClick={() => setLightbox(null)}
-                    aria-label="Close image preview"
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-              <div class="image-lightbox-body">
-                <img src={lb().src} alt={lb().alt || "Image"} />
-              </div>
-            </div>
-          </div>
-        )}
-      </Show>
+      <ImageLightbox lightbox={lightbox()} onClose={() => setLightbox(null)} />
     </div>
   );
 }
