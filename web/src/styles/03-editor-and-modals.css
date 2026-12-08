@@ -481,6 +481,7 @@ select option {
   justify-content: center;
   z-index: 80;
   padding: 20px;
+  animation: none;
 }
 
 .modal {
@@ -705,6 +706,8 @@ td.inline-cell.editing {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  animation: none;
+  transform-origin: top center;
 }
 
 .backlinks-panel {
@@ -790,6 +793,7 @@ td.inline-cell.editing {
   box-shadow: 0 12px 32px var(--shadow);
   z-index: 95;
   pointer-events: auto;
+  animation: fadeUp 80ms ease;
 }
 
 .toast-undo-btn {
@@ -1240,11 +1244,6 @@ tr:hover .inline-rename-btn,
 .nstroke-pink { stroke: var(--n-pink-dot); }
 .nstroke-red { stroke: var(--n-red-dot); }
 
-/* 3x2 grid for all 6 View Layout Pills */
-.layout-pills {
-  grid-template-columns: repeat(3, 1fr);
-}
-
 /* --- Multi-Source Collection Picker --- */
 
 .sources-box {
@@ -1586,6 +1585,9 @@ tr:hover .inline-rename-btn,
   gap: 16px;
   padding: 6px 4px;
   animation: fadeUp 160ms ease;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
 }
 
 .chart-summary-row {
@@ -1604,9 +1606,11 @@ tr:hover .inline-rename-btn,
   display: flex;
   align-items: flex-end;
   gap: 14px;
-  height: 230px;
+  height: auto;
   padding: 12px 10px 4px;
   overflow-x: auto;
+  flex: 1;
+  min-height: 140px;
 }
 
 .chart-vcol {
@@ -1675,6 +1679,8 @@ tr:hover .inline-rename-btn,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1;
+  justify-content: center;
 }
 
 .chart-hrow {
@@ -1730,12 +1736,16 @@ tr:hover .inline-rename-btn,
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-height: 150px;
 }
 
 .chart-svg {
   width: 100%;
-  height: 210px;
+  height: 100%;
   display: block;
+  flex: 1;
+  min-height: 140px;
 }
 
 .chart-axis {
@@ -1804,13 +1814,16 @@ tr:hover .inline-rename-btn,
   gap: 28px;
   flex-wrap: wrap;
   padding: 8px 6px;
+  flex: 1;
+  justify-content: center;
 }
 
 .chart-donut-svg-box {
   position: relative;
-  width: 196px;
-  height: 196px;
+  width: clamp(160px, 32%, 250px);
+  height: auto;
   flex-shrink: 0;
+  aspect-ratio: 1;
 }
 
 .chart-donut-svg {
@@ -1920,17 +1933,6 @@ tr:hover .inline-rename-btn,
   }
 }
 
-.base-popover,
-.vault-popover,
-.wikilink-suggest {
-  animation: none;
-  transform-origin: top center;
-}
-
-.toast-pill {
-  animation: fadeUp 80ms ease;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1938,48 +1940,6 @@ tr:hover .inline-rename-btn,
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
-}
-
-/* --- Full-Size Fluid Charts (fills whatever dimensions the Grid Block has!) --- */
-
-.chart-view {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-}
-
-.chart-bars-vertical {
-  flex: 1;
-  height: auto;
-  min-height: 140px;
-}
-
-.chart-bars-horizontal {
-  flex: 1;
-  justify-content: center;
-}
-
-.chart-line-wrap {
-  flex: 1;
-  min-height: 150px;
-}
-
-.chart-svg {
-  flex: 1;
-  height: 100%;
-  min-height: 140px;
-}
-
-.chart-donut-wrap {
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-}
-
-.chart-donut-svg-box {
-  width: clamp(160px, 32%, 250px);
-  height: auto;
-  aspect-ratio: 1;
 }
 
 /* --- Timeline / Gantt View --- */
@@ -2450,6 +2410,7 @@ tr:hover .inline-rename-btn,
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: none;
 }
 
 .cmd-input-row {
@@ -2603,7 +2564,7 @@ tr:hover .inline-rename-btn,
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
+  height: 38px;
   padding: 0 12px 0 8px;
   background: var(--sidebar);
   border-bottom: 1px solid var(--border);
@@ -3236,6 +3197,9 @@ tr:hover .inline-rename-btn,
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 999px;
+}
+
+.tpl-choice-meta {
   color: var(--muted);
   background: var(--subtle-bg);
 }
