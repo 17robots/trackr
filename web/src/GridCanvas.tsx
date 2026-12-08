@@ -490,6 +490,50 @@ export function GridCanvas(props: GridCanvasProps) {
     });
   }
 
+  function collectionTemplatesFor(colBlk: ContainerBlock): CollectionItemTemplate[] {
+    const nodeTpls: CollectionItemTemplate[] = props.allNodes
+      .filter((n) => collectionTemplateBlockId(n) === colBlk.id)
+      .map((n) => ({
+        id: `node_${n.id}`,
+        name: n.title,
+        icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "¶",
+        props: n.props,
+        body_md: n.body_md,
+        nodeId: n.id,
+      }));
+    return [...nodeTpls, ...parseCollectionTemplates(cfgOf(colBlk))];
+  }
+
+  // One Create form for every "add to this collection" entry point (New button,
+  // Shift+N inside the collection, Shift+N on a focused or collapsed block).
+  function openCreateFormForCollection(
+    colBlk: ContainerBlock,
+    extraInitialProps?: Record<string, PropValue>,
+    opts?: { useDefaultTemplate?: boolean },
+  ) {
+    const c = cfgOf(colBlk);
+    const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
+    const colTag = (c.collection_tag || "").trim();
+    const mergedInit: Record<string, PropValue> = {
+      ...(extraInitialProps ?? {}),
+      ...(!isContCol && colTag ? { _collection: colTag } : {}),
+    };
+    const defId = (c.default_template_id || "").trim();
+    props.onCreateChild({
+      kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
+      parentId: colBlk.container_id,
+      parentLabel: c.title || undefined,
+      model: isContCol ? undefined : c.model || undefined,
+      collectionFields: isContCol ? undefined : parseCollectionFields(c),
+      extraFields: parseCsvList(c.extra_fields),
+      initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
+      itemTemplates: isContCol ? undefined : collectionTemplatesFor(colBlk),
+      defaultTemplateId: !isContCol ? defId || undefined : undefined,
+      startBlank: opts?.useDefaultTemplate === false,
+      collectionBlockId: isContCol ? undefined : colBlk.id,
+    });
+  }
+
   function triggerAddNewForCollectionBlock(b: ContainerBlock): boolean {
     let colBlk: ContainerBlock | null = null;
     if (b.kind === "collection" || b.kind === "containers") {
@@ -501,36 +545,7 @@ export function GridCanvas(props: GridCanvasProps) {
       }
     }
     if (!colBlk) return false;
-    const c = cfgOf(colBlk);
-    const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
-    const defId = (c.default_template_id || "").trim();
-    if (defId && !isContCol && props.onCreateItemFromTemplate) {
-      const nodeTpls: CollectionItemTemplate[] = props.allNodes
-        .filter((n) => collectionTemplateBlockId(n) === colBlk!.id)
-        .map((n) => ({
-          id: `node_${n.id}`,
-          name: n.title,
-          icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "¶",
-          props: n.props,
-          body_md: n.body_md,
-          nodeId: n.id,
-        }));
-      const allTpls = [...nodeTpls, ...parseCollectionTemplates(c)];
-      const def = allTpls.find((t) => t.id === defId) ?? null;
-      if (def) {
-        props.onCreateItemFromTemplate(colBlk, def);
-        return true;
-      }
-    }
-    const colTag = (c.collection_tag || "").trim();
-    props.onCreateChild({
-      kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
-      parentId: colBlk.container_id,
-      model: isContCol ? undefined : c.model || undefined,
-      collectionFields: isContCol ? undefined : parseCollectionFields(c),
-      extraFields: parseCsvList(c.extra_fields),
-      initialProps: !isContCol && colTag ? { _collection: colTag } : undefined,
-    });
+    openCreateFormForCollection(colBlk);
     return true;
   }
 
@@ -1529,21 +1544,7 @@ export function GridCanvas(props: GridCanvasProps) {
         : undefined,
     );
 
-    const collectionTemplates = (): CollectionItemTemplate[] => {
-      const blkId = liveBlock().id;
-      const nodeTpls: CollectionItemTemplate[] = props.allNodes
-        .filter((n) => collectionTemplateBlockId(n) === blkId)
-        .map((n) => ({
-          id: `node_${n.id}`,
-          name: n.title,
-          icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "¶",
-          props: n.props,
-          body_md: n.body_md,
-          nodeId: n.id,
-        }));
-      const cfgTpls = parseCollectionTemplates(cfg());
-      return [...nodeTpls, ...cfgTpls];
-    };
+    const collectionTemplates = (): CollectionItemTemplate[] => collectionTemplatesFor(liveBlock());
     const defaultTplId = () => (cfg().default_template_id || "").trim();
     const defaultTpl = () => {
       const id = defaultTplId();
@@ -1552,30 +1553,7 @@ export function GridCanvas(props: GridCanvasProps) {
     const openCreateModalForCollection = (
       extraInitialProps?: Record<string, PropValue>,
       opts?: { useDefaultTemplate?: boolean },
-    ) => {
-      const mergedInit: Record<string, PropValue> = {
-        ...(extraInitialProps ?? {}),
-        ...(!isContainerCollection() && colTag() ? { _collection: colTag() } : {}),
-      };
-      const tpls = isContainerCollection() ? undefined : collectionTemplates();
-      return props.onCreateChild({
-        kind: isContainerCollection()
-          ? "container"
-          : cfg().item_kind === "doc"
-            ? "doc"
-            : "item",
-        parentId: liveBlock().container_id,
-        parentLabel: cfg().title || undefined,
-        model: isContainerCollection() ? undefined : cfg().model || undefined,
-        collectionFields: isContainerCollection() ? undefined : localFieldSpecs(),
-        extraFields: extraFields(),
-        initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
-        itemTemplates: tpls,
-        defaultTemplateId: !isContainerCollection() ? defaultTplId() || undefined : undefined,
-        startBlank: opts?.useDefaultTemplate === false,
-        collectionBlockId: isContainerCollection() ? undefined : liveBlock().id,
-      });
-    };
+    ) => openCreateFormForCollection(liveBlock(), extraInitialProps, opts);
 
     const canCollapse = () => !expanded && !isFullPageDb();
     const isCollapsed = () => canCollapse() && cfgOf(menuTarget()).collapsed === "true";

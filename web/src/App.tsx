@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, lazy, Loading, onSettled, Show } from "solid-js";
 import { stripEmbedMarker } from "./docEmbeds";
 import {
   BUILTIN_PAGE_TEMPLATES,
@@ -3119,8 +3119,16 @@ export function App() {
             setActiveTabId(id);
             setSplitTabId(null);
           }
-          // Honor direct URL deep-link (#node/<id>) if present on initial load
+          // Honor direct URL deep-link (#node/<id>) if present on initial load.
+          // Read the hash first: flushing runs the title/hash sync effect, which rewrites it.
+          // Solid batches writes, so flush before openNode reads the nodes and tabs set above.
           const hashNodeId = parseNodeIdFromHash(window.location.hash);
+          if (hashNodeId !== null) suppressHashPush = true;
+          try {
+            flush();
+          } finally {
+            suppressHashPush = false;
+          }
           if (hashNodeId !== null && liveIds.has(hashNodeId)) {
             const hashTarget = nRes.nodes.find((n) => n.id === hashNodeId);
             if (hashTarget) {

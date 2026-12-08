@@ -83,10 +83,23 @@ class CdpClient {
     return cdp;
   }
 
-  send(method: string, params: Record<string, unknown> = {}): Promise<any> {
+  send(method: string, params: Record<string, unknown> = {}, timeoutMs = 30000): Promise<any> {
     const id = this.nextId++;
     return new Promise((res, rej) => {
-      this.pending.set(id, { resolve: res, reject: rej });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rej(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v: any) => {
+          clearTimeout(timer);
+          res(v);
+        },
+        reject: (e: any) => {
+          clearTimeout(timer);
+          rej(e);
+        },
+      });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -1798,14 +1811,14 @@ async function run() {
         kind: "container",
         view_mode: "grid",
       })) as { id: number };
-      await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
+      const tasksBlk = (await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\n',
         x: 0,
         y: 0,
         w: 12,
         h: 6,
-      });
+      })) as { id: number };
       await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Probe One",
         kind: "item",
@@ -1942,6 +1955,52 @@ async function run() {
         shiftN.heading.includes("Tasks") && shiftN.hash === `#node/${hub.id}`,
         `Shift+N on focused collection block should open its Create modal: ${JSON.stringify(shiftN)}`,
       );
+
+      // Shift+N on a collapsed collection block with a default template opens the
+      // same Create form (default pre-selected) instead of creating an item directly.
+      const tplNode = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Bug Report",
+        kind: "item",
+        parent_id: hub.id,
+        props: { _collection_template: String(tasksBlk.id), severity: "high" },
+        body_md: "Steps to reproduce",
+      })) as { id: number };
+      await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
+        id: tasksBlk.id,
+        kind: "collection",
+        config_dcf:
+          'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\ncollapsed = "true"\n' +
+          `default_template_id = "node_${tplNode.id}"\n`,
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      });
+      const countBefore = (await listNodes()).length;
+      await cdp.navigate("about:blank");
+      await cdp.navigate(`${baseUrl}/#node/${hub.id}`);
+      const collapsed = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        await sleep(1200);
+        const hasBaseWrap = Boolean(document.querySelector('.base-wrap'));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+        await sleep(150);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(400);
+        const heading = document.querySelector('.modal h3')?.textContent?.trim() || '';
+        const active = document.querySelector('.tpl-choice.active .tpl-choice-name')?.textContent?.trim() || '';
+        document.querySelector('.modal .icon-btn')?.click();
+        await sleep(150);
+        return { hasBaseWrap, heading, active };
+      })()`);
+      const countAfter = (await listNodes()).length;
+      assert(
+        !collapsed.hasBaseWrap &&
+          collapsed.heading.includes("Tasks") &&
+          collapsed.active === "Bug Report" &&
+          countAfter === countBefore,
+        `Collapsed block Shift+N should open the Create form with the default template: ${JSON.stringify({ ...collapsed, countBefore, countAfter })}`,
+      );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -2022,6 +2081,50 @@ async function run() {
       assert(res.afterWrapLeft === res.names[res.names.length - 1], `Alt+← from Blank should wrap to the last template: ${r}`);
       assert(res.markedBeforeEdit && !res.markedAfterEdit, `Editing a template field should clear its mark: ${r}`);
       assert(res.pageHash === `#node/${fixture.pageId}`, `Alt+arrows must not navigate the browser: ${r}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("21. Deep link #node/<id> on load opens that page even when other tabs were restored", async () => {
+      const post = async (path: string, body: unknown) => {
+        const r = await fetch(`${baseUrl}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
+        return r.json();
+      };
+      const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Link Hub",
+        kind: "container",
+        view_mode: "grid",
+      })) as { id: number };
+      const doc = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Linked Doc",
+        kind: "doc",
+        parent_id: hub.id,
+        body_md: "# Linked Doc\n",
+        props: { _surface: "doc" },
+      })) as { id: number };
+      const titleAt = async (url: string) => {
+        await cdp.navigate("about:blank");
+        await cdp.navigate(url);
+        return cdp.eval<string>(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 50; i++) {
+            if (document.title && !document.title.startsWith('Trackr')) break;
+            await sleep(100);
+          }
+          await sleep(600);
+          return document.title + ' @ ' + location.hash;
+        })()`);
+      };
+      const first = await titleAt(`${baseUrl}/#node/${hub.id}`);
+      const second = await titleAt(`${baseUrl}/#node/${doc.id}`);
+      const third = await titleAt(`${baseUrl}/#node/${fixture.pageId}`);
+      assert(first.startsWith("Link Hub") && first.endsWith(`#node/${hub.id}`), `Hub deep link failed: ${first}`);
+      assert(second.startsWith("Linked Doc") && second.endsWith(`#node/${doc.id}`), `Doc deep link failed: ${second}`);
+      assert(third.startsWith("E2E World") && third.endsWith(`#node/${fixture.pageId}`), `Page deep link failed: ${third}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
