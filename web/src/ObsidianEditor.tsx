@@ -1015,246 +1015,129 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
         ]
       : [];
+    // Each embed item clears the typed `/query`, asks the parent to create the
+    // block, then inserts its marker where the query was.
+    const embedItem = (
+      id: string,
+      label: string,
+      hint: string,
+      icon: string,
+      keywords: string,
+      create: () => Promise<number | null> | void,
+    ): SlashCommandItem => ({
+      id,
+      category: "Blocks",
+      label,
+      hint,
+      icon,
+      keywords,
+      insert: () => ({ text: "" }),
+      action: () => {
+        const cur = slashSuggest();
+        setSlashSuggest(null);
+        const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
+        if (range && cmView) {
+          cmView.dispatch({
+            changes: { from: range.from, to: range.to, insert: "" },
+            selection: { anchor: range.from },
+          });
+        }
+        const res = create();
+        if (res && typeof (res as Promise<number | null>).then === "function") {
+          void (res as Promise<number | null>).then((blockId) => {
+            if (blockId && cmView) {
+              const pos = range
+                ? Math.min(range.from, cmView.state.doc.length)
+                : cmView.state.selection.main.head;
+              insertEmbedMarkerAt(blockId, { from: pos, to: pos });
+            }
+          });
+        }
+      },
+    });
     const embedItems: SlashCommandItem[] = [
       ...(props.onEmbedCollection
         ? [
-            {
-              id: "embed_collection",
-              category: "Blocks" as const,
-              label: "Collection",
-              hint: "Inline base",
-              icon: "⊞",
-              keywords: "collection base database table board calendar embed",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedCollection?.("table");
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range ? Math.min(range.from, cmView.state.doc.length) : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_collection",
+              "Collection",
+              "Inline base",
+              "⊞",
+              "collection base database table board calendar embed",
+              () => props.onEmbedCollection?.("table"),
+            ),
           ]
         : []),
       ...(props.onEmbedContainer
         ? [
-            {
-              id: "embed_container",
-              category: "Blocks" as const,
-              label: "Container",
-              hint: "Sub-container",
-              icon: "▣",
-              keywords: "container folder subpage space embed nested",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedContainer?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range ? Math.min(range.from, cmView.state.doc.length) : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_container",
+              "Container",
+              "Sub-container",
+              "▣",
+              "container folder subpage space embed nested",
+              () => props.onEmbedContainer?.(),
+            ),
           ]
         : []),
       ...(props.onEmbedSubPage
         ? [
-            {
-              id: "embed_subpage",
-              category: "Blocks" as const,
-              label: "Sub-page",
-              hint: "New linked doc",
-              icon: "¶",
-              keywords: "page subpage doc link nested note separate",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedSubPage?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range
-                        ? Math.min(range.from, cmView.state.doc.length)
-                        : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_subpage",
+              "Sub-page",
+              "New linked doc",
+              "¶",
+              "page subpage doc link nested note separate",
+              () => props.onEmbedSubPage?.(),
+            ),
           ]
         : []),
       ...(props.onEmbedColumns
         ? [
-            {
-              id: "embed_columns",
-              category: "Blocks" as const,
-              label: "Columns",
-              hint: "Side-by-side",
-              icon: "◫",
-              keywords: "columns layout side by side grid two three split",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedColumns?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range
-                        ? Math.min(range.from, cmView.state.doc.length)
-                        : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_columns",
+              "Columns",
+              "Side-by-side",
+              "◫",
+              "columns layout side by side grid two three split",
+              () => props.onEmbedColumns?.(),
+            ),
           ]
         : []),
       ...(props.onEmbedSection
         ? [
-            {
-              id: "embed_section",
-              category: "Blocks" as const,
-              label: "Section",
-              hint: "Collapsible",
-              icon: "▾",
-              keywords: "section toggle collapsible fold group",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedSection?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range
-                        ? Math.min(range.from, cmView.state.doc.length)
-                        : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_section",
+              "Section",
+              "Collapsible",
+              "▾",
+              "section toggle collapsible fold group",
+              () => props.onEmbedSection?.(),
+            ),
           ]
         : []),
       ...(props.onEmbedButton
         ? [
-            {
-              id: "embed_button",
-              category: "Blocks" as const,
-              label: "Button",
-              hint: "Action / Automation",
-              icon: "▷",
-              keywords: "button action trigger automation output run",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedButton?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range
-                        ? Math.min(range.from, cmView.state.doc.length)
-                        : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_button",
+              "Button",
+              "Action / Automation",
+              "▷",
+              "button action trigger automation output run",
+              () => props.onEmbedButton?.(),
+            ),
           ]
         : []),
       ...(props.onEmbedCanvas
         ? [
-            {
-              id: "embed_canvas",
-              category: "Blocks" as const,
-              label: "Canvas Diagram",
-              hint: "Spatial board",
-              icon: "◇",
-              keywords: "canvas diagram whiteboard spatial flowchart mindmap graph",
-              insert: () => ({ text: "" }),
-              action: () => {
-                const cur = slashSuggest();
-                setSlashSuggest(null);
-                const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
-                if (range && cmView) {
-                  cmView.dispatch({
-                    changes: { from: range.from, to: range.to, insert: "" },
-                    selection: { anchor: range.from },
-                  });
-                }
-                const res = props.onEmbedCanvas?.();
-                if (res && typeof (res as Promise<number | null>).then === "function") {
-                  void (res as Promise<number | null>).then((blockId) => {
-                    if (blockId && cmView) {
-                      const pos = range
-                        ? Math.min(range.from, cmView.state.doc.length)
-                        : cmView.state.selection.main.head;
-                      insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-                    }
-                  });
-                }
-              },
-            },
+            embedItem(
+              "embed_canvas",
+              "Canvas Diagram",
+              "Spatial board",
+              "◇",
+              "canvas diagram whiteboard spatial flowchart mindmap graph",
+              () => props.onEmbedCanvas?.(),
+            ),
           ]
         : []),
       ...(props.onOpenEmbedMenu
