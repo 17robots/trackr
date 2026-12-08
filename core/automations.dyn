@@ -1,0 +1,1153 @@
+// Automations: "when something happens, do these steps".
+//
+// An automation is a container block of kind "automation" whose config holds
+// `automation_json` (version 2):
+//
+//   {
+//     "version": 2, "name": "...", "description": "...", "enabled": true,
+//     "trigger": { "kind": "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule", ... },
+//     "inputs": [ { "id": "name", "label": "Name", "type": "text", "choices": [], "required": false, "default": "" } ],
+//     "steps":  [ { "kind": "create_item" | "update_item" | "send_webhook" | "import_url" | "notify", ... } ]
+//   }
+//
+// Trigger fields:
+//   item_created / prop_changed: containerId (0 = anywhere, else inside that
+//     container at any depth), collection (the item's _collection tag), model;
+//     prop_changed also has prop (required) and to ("" = any new value).
+//   schedule: every ("minutes" | "hour" | "day" | "week"), interval (minutes,
+//     at least 5), at ("HH:MM" local time; for "hour" the minute, "45"),
+//     days ("mon,wed,fri" for week).
+//   form / webhook: secret (optional): callers must send that secret's value
+//     as the X-Trackr-Token header or ?token= query.
+//
+// Templates: every text field may use {{...}}:
+//   input.NAME, item.title / item.id / item.body / item.PROP (the item that
+//   triggered the run), created.title / created.id / created.PROP (the last
+//   item a step created), change.key / change.from / change.to (prop_changed),
+//   today (YYYY-MM-DD, local), now (ISO time), automation (its name),
+//   secret.NAME.
+//
+// Automation writes use the actor "automation:<id>". Events from that actor
+// never trigger automations, so automations cannot loop.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/sync"
+use "std/time"
+use zone "std/time/zone"
+use http "std/net/http"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+pub const RunHistoryLimit: i64 = 500
+pub const ImportLimitDefault: i64 = 100
+pub const ImportLimitMax: i64 = 1000
+
+// --- Storage ---
+
+pub fn ensure_automation_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS secrets (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, name))",
+  )
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS automation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, automation_id INTEGER NOT NULL, automation_name TEXT NOT NULL, trigger_kind TEXT NOT NULL, status TEXT NOT NULL, item_id INTEGER, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', steps_json TEXT NOT NULL DEFAULT '[]')",
+  )
+  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS automation_cursor (workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL)",
+  )
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS automation_schedule (automation_id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL)",
+  )
+}
+
+// --- Secrets ---
+
+pub struct SecretInfo {
+  name: str,
+  updated_at: str,
+}
+
+struct SecretRow {
+  name: str,
+  value: str,
+}
+
+// Secret names are short identifiers: letters, digits, '_', '-' and '.'.
+pub fn valid_secret_name(name: str) bool {
+  if name.len == 0 || name.len > 64 { return false }
+  for c in name {
+    ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+    if !ok { return false }
+  }
+  return true
+}
+
+// Secret names and when they changed. Values never leave the server.
+pub fn list_secrets(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []SecretInfo!io.IoErr {
+  return try orm.query_sql<SecretInfo>(
+    arena,
+    &eng.db,
+    "SELECT name, updated_at FROM secrets WHERE workspace_id = {} ORDER BY name",
+    workspace_id,
+  )
+}
+
+pub fn set_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str, value: str) !io.IoErr {
+  if !valid_secret_name(name) { fail .InvalidInput }
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO secrets (workspace_id, name, value, updated_at) VALUES ({}, {}, {}, {}) ON CONFLICT(workspace_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    workspace_id,
+    name,
+    value,
+    now_iso(arena),
+  )
+}
+
+pub fn delete_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM secrets WHERE workspace_id = {} AND name = {}", workspace_id, name)
+}
+
+// One secret's value, or "" when it is not set. Server-side use only.
+pub fn secret_value(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, name: str) str {
+  row := orm.one_sql<SecretRow>(
+    arena,
+    &eng.db,
+    "SELECT name, value FROM secrets WHERE workspace_id = {} AND name = {}",
+    workspace_id,
+    name,
+  ) catch { return "" }
+  return row.value
+}
+
+fn load_secrets(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []SecretRow {
+  return orm.query_sql<SecretRow>(
+    arena,
+    &eng.db,
+    "SELECT name, value FROM secrets WHERE workspace_id = {}",
+    workspace_id,
+  ) catch { return [] }
+}
+
+// --- Run history ---
+
+pub struct AutomationRun {
+  id: i64,
+  workspace_id: i64,
+  automation_id: i64,
+  automation_name: str,
+  trigger_kind: str,
+  status: str,
+  item_id: orm.Null<i64>,
+  started_at: str,
+  finished_at: str,
+  summary: str,
+  steps_json: str,
+}
+
+// Newest first. automation_id 0 lists every automation's runs.
+pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, automation_id: i64, since_id: i64, limit: i64) []AutomationRun!io.IoErr {
+  cap := limit
+  if cap <= 0 || cap > 200 { cap = 50 }
+  if automation_id > 0 {
+    return try orm.query_sql<AutomationRun>(
+      arena,
+      &eng.db,
+      "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND automation_id = {} AND id > {} ORDER BY id DESC LIMIT {}",
+      workspace_id,
+      automation_id,
+      since_id,
+      cap,
+    )
+  }
+  return try orm.query_sql<AutomationRun>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND id > {} ORDER BY id DESC LIMIT {}",
+    workspace_id,
+    since_id,
+    cap,
+  )
+}
+
+fn insert_run(arena: *mem.Arena, eng: *Engine, run: AutomationRun) i64!io.IoErr {
+  if run.item_id.valid {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+      run.workspace_id,
+      run.automation_id,
+      run.automation_name,
+      run.trigger_kind,
+      run.status,
+      run.item_id.value,
+      run.started_at,
+      run.finished_at,
+      run.summary,
+      run.steps_json,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json) VALUES ({}, {}, {}, {}, {}, NULL, {}, {}, {}, {})",
+      run.workspace_id,
+      run.automation_id,
+      run.automation_name,
+      run.trigger_kind,
+      run.status,
+      run.started_at,
+      run.finished_at,
+      run.summary,
+      run.steps_json,
+    )
+  }
+  id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+  _ = orm.exec_sql(
+    arena,
+    &eng.db,
+    "DELETE FROM automation_runs WHERE workspace_id = {} AND id <= {}",
+    run.workspace_id,
+    id_row.id - RunHistoryLimit,
+  ) catch 0
+  return id_row.id
+}
+
+// --- Event cursor and schedule state ---
+
+struct SeqRow {
+  last_seq: i64,
+}
+
+struct LastRunRow {
+  last_run: i64,
+}
+
+// The last event sequence automations have handled. A workspace seen for the
+// first time starts at its newest event, so history is never replayed.
+pub fn automation_cursor(arena: *mem.Arena, eng: *Engine, workspace_id: i64) i64 {
+  row := orm.one_sql<SeqRow>(
+    arena,
+    &eng.db,
+    "SELECT last_seq FROM automation_cursor WHERE workspace_id = {}",
+    workspace_id,
+  ) catch {
+    top := orm.one_sql<SeqRow>(
+      arena,
+      &eng.db,
+      "SELECT COALESCE(MAX(seq), 0) AS last_seq FROM events_log WHERE workspace_id = {}",
+      workspace_id,
+    ) catch { break SeqRow{ last_seq: 0 } }
+    set_automation_cursor(arena, eng, workspace_id, top.last_seq)
+    break top
+  }
+  return row.last_seq
+}
+
+pub fn set_automation_cursor(arena: *mem.Arena, eng: *Engine, workspace_id: i64, seq: i64) {
+  _ = orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO automation_cursor (workspace_id, last_seq) VALUES ({}, {}) ON CONFLICT(workspace_id) DO UPDATE SET last_seq = excluded.last_seq",
+    workspace_id,
+    seq,
+  ) catch 0
+}
+
+// Unix seconds of an automation's last scheduled run, or -1 when never seen.
+pub fn schedule_last_run(arena: *mem.Arena, eng: *const Engine, automation_id: i64) i64 {
+  row := orm.one_sql<LastRunRow>(
+    arena,
+    &eng.db,
+    "SELECT last_run FROM automation_schedule WHERE automation_id = {}",
+    automation_id,
+  ) catch { return -1 }
+  return row.last_run
+}
+
+pub fn set_schedule_last_run(arena: *mem.Arena, eng: *Engine, automation_id: i64, unix: i64) {
+  _ = orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO automation_schedule (automation_id, last_run) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET last_run = excluded.last_run",
+    automation_id,
+    unix,
+  ) catch 0
+}
+
+// --- Definitions ---
+
+pub struct AutomationDef {
+  block_id: i64,
+  container_id: i64,
+  name: str,
+  enabled: bool,
+  trigger_kind: str,
+  trigger: *const json.Value,
+  inputs: *const json.Value,
+  steps: *const json.Value,
+}
+
+// Parses a version-2 automation block. Older blocks fail with InvalidInput
+// until the web app migrates them.
+pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io.IoErr {
+  if !bytes.equal(blk.kind, "automation") { fail .InvalidInput }
+  cfg := dcf.parse_value(arena, blk.config_dcf) catch { fail .InvalidInput }
+  raw := dcf.text(dcf.get(cfg, "automation_json"))
+  doc := json.parse(arena, raw) catch { fail .InvalidInput }
+  version := json.get<i64>(doc, "version") catch 0
+  if version != 2 { fail .InvalidInput }
+  enabled := json.get<bool>(doc, "enabled") catch true
+  trigger := json.object_get(doc, "trigger")
+  return AutomationDef{
+    block_id: blk.id,
+    container_id: blk.container_id,
+    name: json.get<str>(doc, "name") catch "Automation",
+    enabled: enabled,
+    trigger_kind: json.get<str>(trigger, "kind") catch "manual",
+    trigger: trigger,
+    inputs: json.object_get(doc, "inputs"),
+    steps: json.object_get(doc, "steps"),
+  }
+}
+
+// Every parseable automation in a workspace.
+pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []AutomationDef {
+  blocks := list_all_blocks(arena, eng, workspace_id) catch { return [] }
+  out := array.make<AutomationDef>(arena)
+  for blk in blocks {
+    if !bytes.equal(blk.kind, "automation") { continue }
+    def := parse_automation(arena, blk) catch { continue }
+    array.push(&out, def)
+  }
+  return out.items
+}
+
+// --- JSON and template helpers ---
+
+// A JSON value as plain text: strings unquoted, numbers as written, objects
+// and arrays as compact JSON, null and missing as "".
+pub fn json_value_text(arena: *mem.Arena, v: *const json.Value) str {
+  case json.kind(v) {
+    .String => { return json.as<str>(v) catch v.text }
+    .Number => { return v.text }
+    .Bool => {
+      if v.boolean { return "true" }
+      return "false"
+    }
+    .Array, .Object => { return json.encode(arena, v) }
+    _ => { return "" }
+  }
+}
+
+// Follows a dotted path ("user.login", "items.0.id") from v.
+pub fn json_path(v: *const json.Value, path: str) *const json.Value {
+  cur := v
+  rest := bytes.trim(path)
+  for rest.len > 0 {
+    dot := bytes.find_byte(rest, '.') catch rest.len
+    part := rest[..dot]
+    if json.is_array(cur) {
+      idx := parse.value<usize>(part) catch { return json.object_get(cur, part) }
+      cur = json.at(cur, idx)
+    } else {
+      cur = json.object_get(cur, part)
+    }
+    if dot >= rest.len { break }
+    rest = rest[dot + 1..]
+  }
+  return cur
+}
+
+pub struct ItemView {
+  valid: bool,
+  id: i64,
+  title: str,
+  body: str,
+  props: []NodeProp,
+}
+
+pub struct TemplateScope {
+  automation: str,
+  inputs: *const json.Value,
+  item: ItemView,
+  created: ItemView,
+  change_key: str,
+  change_from: str,
+  change_to: str,
+  today: str,
+  now: str,
+  secrets: []SecretRow,
+}
+
+fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
+  if !item.valid { return "" }
+  if bytes.equal(field, "id") { return strings.format(arena, "{}", item.id) }
+  if bytes.equal(field, "title") { return item.title }
+  if bytes.equal(field, "body") { return item.body }
+  for p in item.props {
+    if bytes.equal(p.key, field) { return p.val_text }
+  }
+  return ""
+}
+
+fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str {
+  if bytes.equal(expr, "automation") { return scope.automation }
+  if bytes.equal(expr, "today") { return scope.today }
+  if bytes.equal(expr, "now") { return scope.now }
+  if bytes.starts_with(expr, "input.") { return json_value_text(arena, json.object_get(scope.inputs, expr[6..])) }
+  if bytes.starts_with(expr, "item.") { return item_field(arena, &scope.item, expr[5..]) }
+  if bytes.starts_with(expr, "created.") { return item_field(arena, &scope.created, expr[8..]) }
+  if bytes.equal(expr, "change.key") { return scope.change_key }
+  if bytes.equal(expr, "change.from") { return scope.change_from }
+  if bytes.equal(expr, "change.to") { return scope.change_to }
+  if bytes.starts_with(expr, "secret.") {
+    name := expr[7..]
+    for s in scope.secrets {
+      if bytes.equal(s.name, name) { return s.value }
+    }
+  }
+  return ""
+}
+
+// Expands {{...}} in tpl. With json_escape, each inserted value is escaped
+// for use inside a JSON string ("title": "{{item.title}}").
+pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope, json_escape: bool) str {
+  if !bytes.contains(tpl, "{{") { return tpl }
+  b := strings.make_builder(arena, tpl.len + 64)
+  i: usize = 0
+  for i < tpl.len {
+    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
+      j := i + 2
+      found := false
+      for j + 1 < tpl.len {
+        if tpl[j] == '}' && tpl[j + 1] == '}' {
+          found = true
+          break
+        }
+        j += 1
+      }
+      if found {
+        value := template_value(arena, scope, bytes.trim(tpl[i + 2..j]))
+        if json_escape {
+          quoted := json.write_string(arena, value)
+          if quoted.len >= 2 { strings.push(&b, quoted[1..quoted.len - 1]) }
+        } else {
+          strings.push(&b, value)
+        }
+        i = j + 2
+        continue
+      }
+    }
+    strings.push_byte(&b, tpl[i])
+    i += 1
+  }
+  return strings.bytes(&b)
+}
+
+// A property value typed from its text: true/false, plain numbers, or text.
+pub fn prop_from_text(key: str, text: str) PropInput {
+  t := bytes.trim(text)
+  if bytes.equal(t, "true") || bytes.equal(t, "false") {
+    return PropInput{ key: key, val_type: .Bool, val_text: t, val_bool: orm.some<bool>(bytes.equal(t, "true")), val_dcf: t }
+  }
+  if looks_numeric(t) {
+    num := parse.value<f64>(t) catch {
+      return PropInput{ key: key, val_type: .String, val_text: t, val_dcf: t }
+    }
+    return PropInput{ key: key, val_type: .Float, val_text: t, val_num: orm.some<f64>(num), val_dcf: t }
+  }
+  return PropInput{ key: key, val_type: .String, val_text: t, val_dcf: t }
+}
+
+// -?digits(.digits)?, without leading zeros that would lose meaning ("007").
+fn looks_numeric(t: str) bool {
+  if t.len == 0 || t.len > 24 { return false }
+  i: usize = 0
+  if t[0] == '-' { i = 1 }
+  if i >= t.len { return false }
+  if t[i] == '0' && i + 1 < t.len && t[i + 1] != '.' { return false }
+  digits := 0
+  dot := false
+  for i < t.len {
+    c := t[i]
+    if c >= '0' && c <= '9' {
+      digits += 1
+    } else if c == '.' && !dot && digits > 0 {
+      dot = true
+    } else {
+      return false
+    }
+    i += 1
+  }
+  return digits > 0 && t[t.len - 1] != '.'
+}
+
+// --- Item scope matching ---
+
+fn item_view(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) ItemView {
+  if id <= 0 { return ItemView{} }
+  node := get_node(arena, eng, workspace_id, id) catch { return ItemView{} }
+  props := list_props(arena, eng, id) catch []
+  return ItemView{ valid: true, id: node.id, title: node.title, body: node.body_md, props: props }
+}
+
+fn prop_text(props: []NodeProp, key: str) str {
+  for p in props {
+    if bytes.equal(p.key, key) { return p.val_text }
+  }
+  return ""
+}
+
+fn inside_container(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool {
+  cur := node.parent_id
+  hops := 0
+  for cur.valid && hops < 64 {
+    if cur.value == container_id { return true }
+    parent := get_node(arena, eng, workspace_id, cur.value) catch { return false }
+    cur = parent.parent_id
+    hops += 1
+  }
+  return false
+}
+
+// Whether an item event falls inside a trigger's scope (container, collection, model).
+pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool {
+  node := get_node(arena, eng, workspace_id, node_id) catch { return false }
+  if bytes.equal(node.kind, "container") { return false }
+  container_id := json.get<i64>(trigger, "containerId") catch 0
+  if container_id > 0 && !inside_container(arena, eng, workspace_id, node, container_id) { return false }
+  collection := bytes.trim(json.get<str>(trigger, "collection") catch "")
+  if collection.len > 0 {
+    props := list_props(arena, eng, node_id) catch []
+    if !bytes.equal(prop_text(props, "_collection"), collection) { return false }
+  }
+  model := bytes.trim(json.get<str>(trigger, "model") catch "")
+  if model.len > 0 {
+    names := list_node_models(arena, eng, node_id) catch []
+    has := false
+    for n in names {
+      if bytes.equal(n, model) { has = true }
+    }
+    if !has { return false }
+  }
+  return true
+}
+
+// --- Schedules ---
+
+fn parse_hhmm(text: str) [2]u8 {
+  t := bytes.trim(text)
+  colon := bytes.find_byte(t, ':') catch t.len
+  h := parse.value<u8>(t[..colon]) catch 9
+  m: u8 = 0
+  if colon < t.len { m = parse.value<u8>(t[colon + 1..]) catch 0 }
+  if h > 23 { h = 9 }
+  if m > 59 { m = 0 }
+  return [h, m]
+}
+
+const day_keys: [7]str = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+// The latest moment at or before now (unix seconds) when the schedule should
+// have run, or -1 when it has none (for example a week schedule with no days).
+pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, now_unix: i64, last_run: i64) i64 {
+  every := json.get<str>(trigger, "every") catch "day"
+  if bytes.equal(every, "minutes") {
+    interval := json.get<i64>(trigger, "interval") catch 60
+    if interval < 5 { interval = 5 }
+    slot := last_run + interval * 60
+    if slot <= now_unix { return slot }
+    return last_run
+  }
+  hm := parse_hhmm(json.get<str>(trigger, "at") catch "09:00")
+  local_now := zone.local(tz, time.Instant{ seconds: now_unix })
+  if bytes.equal(every, "hour") {
+    // "at" is the minute past each hour: "45" or ":45".
+    at := bytes.trim(json.get<str>(trigger, "at") catch "0")
+    colon := bytes.find_byte(at, ':') catch at.len
+    if colon < at.len { at = at[colon + 1..] }
+    minute := parse.value<u8>(at) catch 0
+    if minute > 59 { minute = 0 }
+    dt := local_now.value
+    dt.minute = minute
+    dt.second = 0
+    dt.nanosecond = 0
+    slot := zone.instant_of_local(tz, &dt).seconds
+    if slot > now_unix { slot -= 3600 }
+    return slot
+  }
+  days := json.get<str>(trigger, "days") catch ""
+  for back in 0..8 {
+    day := time.date_time(time.Instant{ seconds: now_unix - #cast(i64, back) * 86400 }, local_now.offset)
+    day.hour = hm[0]
+    day.minute = hm[1]
+    day.second = 0
+    day.nanosecond = 0
+    if bytes.equal(every, "week") {
+      wd := #cast(usize, time.weekday(&day))
+      if !bytes.contains(days, day_keys[wd]) { continue }
+    }
+    slot := zone.instant_of_local(tz, &day).seconds
+    if slot <= now_unix { return slot }
+  }
+  return -1
+}
+
+// --- Running ---
+
+pub struct RunRequest {
+  workspace_id: i64,
+  def: AutomationDef,
+  trigger_kind: str,
+  item_id: i64,
+  inputs: *const json.Value,
+  change_key: str,
+  change_from: str,
+  change_to: str,
+}
+
+struct StepLog {
+  kind: str,
+  ok: bool,
+  message: str,
+}
+
+struct Runner {
+  arena: *mem.Arena,
+  eng: *Engine,
+  lock: *sync.Mutex,
+  req: RunRequest,
+  actor: str,
+  scope: TemplateScope,
+  logs: array.Array<StepLog>,
+  failed: bool,
+  notices: array.Array<str>,
+}
+
+fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
+  array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: message })
+  if !ok { r.failed = true }
+}
+
+fn tpl(r: *Runner, text: str) str {
+  return render_template(r.arena, text, &r.scope, false)
+}
+
+fn rendered_props(r: *Runner, step: *const json.Value) []PropInput {
+  out := array.make<PropInput>(r.arena)
+  obj := json.object_get(step, "props")
+  if !json.is_object(obj) { return out.items }
+  ch := obj.first
+  for ch != nil {
+    key := bytes.trim(ch.key)
+    if key.len > 0 {
+      array.push(&out, prop_from_text(key, tpl(r, json_value_text(r.arena, ch))))
+    }
+    ch = ch.next
+  }
+  return out.items
+}
+
+fn step_container(r: *Runner, step: *const json.Value) i64 {
+  cid := json.get<i64>(step, "containerId") catch 0
+  if cid > 0 { return cid }
+  return r.req.def.container_id
+}
+
+fn step_create_item(r: *Runner, step: *const json.Value) {
+  title := bytes.trim(tpl(r, json.get<str>(step, "title") catch ""))
+  if title.len == 0 { title = "New item" }
+  body := tpl(r, json.get<str>(step, "body") catch "")
+  kind := parse_node_kind(json.get<str>(step, "nodeKind") catch "item")
+  props := array.make<PropInput>(r.arena)
+  for p in rendered_props(r, step) {
+    if p.val_text.len > 0 { array.push(&props, p) }
+  }
+  collection := bytes.trim(json.get<str>(step, "collection") catch "")
+  if collection.len > 0 {
+    array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
+  }
+  models := array.make<str>(r.arena)
+  model := bytes.trim(json.get<str>(step, "model") catch "")
+  if model.len > 0 { array.push(&models, model) }
+
+  sync.lock(r.lock)
+  created := create_node(r.arena, r.eng, CreateNode{
+    workspace_id: r.req.workspace_id,
+    parent_id: orm.some<i64>(step_container(r, step)),
+    kind: kind,
+    title: title,
+    body_md: body,
+    models: models.items,
+    props: props.items,
+    actor: r.actor,
+  }) catch {
+    msg := strings.format(r.arena, "Could not create \"{}\": {}", title, last_error(r.eng))
+    sync.unlock(r.lock)
+    log_step(r, "create_item", false, msg)
+    return
+  }
+  r.scope.created = item_view(r.arena, r.eng, r.req.workspace_id, created.id)
+  sync.unlock(r.lock)
+  log_step(r, "create_item", true, strings.format(r.arena, "Created \"{}\" (#{})", created.title, created.id))
+}
+
+fn step_update_item(r: *Runner, step: *const json.Value) {
+  target := json.get<str>(step, "target") catch "item"
+  view := r.scope.item
+  if bytes.equal(target, "created") { view = r.scope.created }
+  if !view.valid {
+    if bytes.equal(target, "created") {
+      log_step(r, "update_item", false, "No item to update: no earlier step created one")
+    } else {
+      log_step(r, "update_item", false, "No item to update: this run was not started by an item")
+    }
+    return
+  }
+  title_tpl := json.get<str>(step, "title") catch ""
+  props := rendered_props(r, step)
+
+  sync.lock(r.lock)
+  if bytes.trim(title_tpl).len > 0 {
+    _ = update_node(r.arena, r.eng, UpdateNode{
+      workspace_id: r.req.workspace_id,
+      id: view.id,
+      title: orm.some<str>(bytes.trim(tpl(r, title_tpl))),
+      actor: r.actor,
+    }) catch { break Node{} }
+  }
+  changed := 0
+  for p in props {
+    if p.val_text.len == 0 {
+      delete_prop(r.arena, r.eng, r.req.workspace_id, view.id, p.key, r.actor) catch { continue }
+    } else {
+      set_prop(r.arena, r.eng, r.req.workspace_id, view.id, p, r.actor) catch { continue }
+    }
+    changed += 1
+  }
+  fresh := item_view(r.arena, r.eng, r.req.workspace_id, view.id)
+  sync.unlock(r.lock)
+  if bytes.equal(target, "created") { r.scope.created = fresh } else { r.scope.item = fresh }
+  log_step(r, "update_item", true, strings.format(r.arena, "Updated \"{}\" ({} field(s))", fresh.title, changed))
+}
+
+fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header {
+  out := array.make<http.Header>(r.arena)
+  if json_body { array.push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
+  array.push(&out, http.Header{ name: "User-Agent", value: "trackr" })
+  hs := json.object_get(step, "headers")
+  if json.is_array(hs) {
+    for i in 0..json.count(hs) {
+      h := json.at(hs, i)
+      name := bytes.trim(json.get<str>(h, "name") catch "")
+      if name.len == 0 { continue }
+      array.push(&out, http.Header{ name: name, value: bytes.trim(tpl(r, json.get<str>(h, "value") catch "")) })
+    }
+  }
+  return out.items
+}
+
+fn step_send_webhook(r: *Runner, step: *const json.Value) {
+  url := bytes.trim(tpl(r, json.get<str>(step, "url") catch ""))
+  if url.len == 0 {
+    log_step(r, "send_webhook", false, "No URL set")
+    return
+  }
+  preset := json.get<str>(step, "preset") catch "generic"
+  body: str = ""
+  if bytes.equal(preset, "slack") || bytes.equal(preset, "discord") {
+    msg := tpl(r, json.get<str>(step, "message") catch "")
+    if bytes.trim(msg).len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
+    w := json.writer(mem.push_bytes(r.arena, msg.len * 2 + 64))
+    json.object_begin(&w)
+    if bytes.equal(preset, "slack") { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
+    json.object_end(&w)
+    body = json.finish(&w) catch "{}"
+  } else {
+    raw := json.get<str>(step, "body") catch ""
+    if bytes.trim(raw).len == 0 {
+      raw = "{\"automation\": \"{{automation}}\", \"item\": {\"id\": \"{{item.id}}\", \"title\": \"{{item.title}}\"}, \"created\": {\"id\": \"{{created.id}}\", \"title\": \"{{created.title}}\"}}"
+    }
+    body = render_template(r.arena, raw, &r.scope, true)
+    if !json.valid(body) {
+      log_step(r, "send_webhook", false, "The body is not valid JSON after filling in the template")
+      return
+    }
+  }
+  headers := rendered_headers(r, step, true)
+  resp := http.client_request(r.arena, url, "POST", headers, body) catch {
+    log_step(r, "send_webhook", false, strings.format(r.arena, "Could not reach {}", host_of(url)))
+    return
+  }
+  if resp.status < 200 || resp.status >= 300 {
+    log_step(r, "send_webhook", false, strings.format(r.arena, "{} answered {}", host_of(url), resp.status))
+    return
+  }
+  log_step(r, "send_webhook", true, strings.format(r.arena, "Sent to {} ({})", host_of(url), resp.status))
+}
+
+// "https://hooks.slack.com/services/..." -> "hooks.slack.com", so logs never show full URLs (they often hold tokens).
+fn host_of(url: str) str {
+  rest := url
+  scheme := bytes.find(url, "://") catch url.len
+  if scheme < url.len { rest = url[scheme + 3..] }
+  end := bytes.find_byte(rest, '/') catch rest.len
+  q := bytes.find_byte(rest[..end], '?') catch end
+  return rest[..q]
+}
+
+struct SourceRow {
+  node_id: i64,
+}
+
+fn existing_imported(r: *Runner, container_id: i64, key: str) i64 {
+  row := orm.one_sql<SourceRow>(
+    r.arena,
+    &r.eng.db,
+    "SELECT p.node_id AS node_id FROM node_props p JOIN nodes n ON n.id = p.node_id WHERE p.workspace_id = {} AND p.key = '_source_key' AND p.val_text = {} AND n.parent_id = {} LIMIT 1",
+    r.req.workspace_id,
+    key,
+    container_id,
+  ) catch { return 0 }
+  return row.node_id
+}
+
+fn step_import_url(r: *Runner, step: *const json.Value) {
+  url := bytes.trim(tpl(r, json.get<str>(step, "url") catch ""))
+  if url.len == 0 {
+    log_step(r, "import_url", false, "No URL set")
+    return
+  }
+  headers := rendered_headers(r, step, false)
+  resp := http.client_request(r.arena, url, "GET", headers, "") catch {
+    log_step(r, "import_url", false, strings.format(r.arena, "Could not reach {}", host_of(url)))
+    return
+  }
+  if resp.status < 200 || resp.status >= 300 {
+    log_step(r, "import_url", false, strings.format(r.arena, "{} answered {}", host_of(url), resp.status))
+    return
+  }
+  doc := json.parse(r.arena, resp.body) catch {
+    log_step(r, "import_url", false, "The response is not JSON")
+    return
+  }
+  items := json_path(doc, json.get<str>(step, "itemsPath") catch "")
+  if !json.is_array(items) {
+    log_step(r, "import_url", false, "Expected a JSON list of records (check 'Records at')")
+    return
+  }
+  title_field := json.get<str>(step, "titleField") catch "title"
+  key_field := json.get<str>(step, "keyField") catch "id"
+  collection := bytes.trim(json.get<str>(step, "collection") catch "")
+  model := bytes.trim(json.get<str>(step, "model") catch "")
+  limit := json.get<i64>(step, "limit") catch ImportLimitDefault
+  if limit <= 0 || limit > ImportLimitMax { limit = ImportLimitDefault }
+  container_id := step_container(r, step)
+  mapping := json.object_get(step, "props")
+
+  created := 0
+  updated := 0
+  skipped := 0
+  n := json.count(items)
+  for i in 0..n {
+    if #cast(i64, i) >= limit { break }
+    rec := json.at(items, i)
+    title := bytes.trim(json_value_text(r.arena, json_path(rec, title_field)))
+    if title.len == 0 {
+      skipped += 1
+      continue
+    }
+    key := bytes.trim(json_value_text(r.arena, json_path(rec, key_field)))
+    props := array.make<PropInput>(r.arena)
+    if json.is_object(mapping) {
+      ch := mapping.first
+      for ch != nil {
+        prop := bytes.trim(ch.key)
+        field := json_value_text(r.arena, ch)
+        if prop.len > 0 && field.len > 0 {
+          val := json_value_text(r.arena, json_path(rec, field))
+          if val.len > 0 { array.push(&props, prop_from_text(prop, val)) }
+        }
+        ch = ch.next
+      }
+    }
+    if collection.len > 0 {
+      array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
+    }
+    if key.len > 0 {
+      array.push(&props, PropInput{ key: "_source_key", val_type: .String, val_text: key, val_dcf: key })
+    }
+
+    sync.lock(r.lock)
+    existing: i64 = 0
+    if key.len > 0 { existing = existing_imported(r, container_id, key) }
+    if existing > 0 {
+      _ = update_node(r.arena, r.eng, UpdateNode{
+        workspace_id: r.req.workspace_id,
+        id: existing,
+        title: orm.some<str>(title),
+        actor: r.actor,
+      }) catch { break Node{} }
+      for p in props.items {
+        set_prop(r.arena, r.eng, r.req.workspace_id, existing, p, r.actor) catch {}
+      }
+      updated += 1
+    } else {
+      models := array.make<str>(r.arena)
+      if model.len > 0 { array.push(&models, model) }
+      ok := true
+      _ = create_node(r.arena, r.eng, CreateNode{
+        workspace_id: r.req.workspace_id,
+        parent_id: orm.some<i64>(container_id),
+        kind: .Item,
+        title: title,
+        models: models.items,
+        props: props.items,
+        actor: r.actor,
+      }) catch {
+        ok = false
+        break Node{}
+      }
+      if ok { created += 1 } else { skipped += 1 }
+    }
+    sync.unlock(r.lock)
+  }
+  log_step(r, "import_url", true, strings.format(r.arena, "Imported from {}: {} new, {} updated, {} skipped", host_of(url), created, updated, skipped))
+}
+
+fn step_notify(r: *Runner, step: *const json.Value) {
+  msg := bytes.trim(tpl(r, json.get<str>(step, "message") catch ""))
+  if msg.len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
+  array.push(&r.notices, msg)
+  log_step(r, "notify", true, msg)
+}
+
+fn local_today_and_now(arena: *mem.Arena) [2]str {
+  instant := time.realtime_now()
+  tz := zone.system(arena) catch zone.utc()
+  local := zone.local(&tz, instant)
+  today := strings.format(arena, "{}-{}-{}", local.value.year, two(arena, local.value.month), two(arena, local.value.day))
+  utc := time.date_time(instant, 0)
+  return [today, time.format_iso8601(arena, &utc)]
+}
+
+fn two(arena: *mem.Arena, v: u8) str {
+  if v < 10 { return strings.format(arena, "0{}", v) }
+  return strings.format(arena, "{}", v)
+}
+
+fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
+  size: usize = 64
+  for l in logs { size += l.message.len * 2 + 64 }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.array_begin(&w)
+  for l in logs {
+    json.object_begin(&w)
+    json.field(&w, "kind", l.kind)
+    json.field(&w, "ok", l.ok)
+    json.field(&w, "message", l.message)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  return json.finish(&w) catch "[]"
+}
+
+// Runs every step of an automation and records the run. The caller must not
+// hold lock: steps take it around database work and release it for network calls.
+pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: RunRequest) AutomationRun {
+  clock := local_today_and_now(arena)
+  sync.lock(lock)
+  secrets := load_secrets(arena, eng, req.workspace_id)
+  item := item_view(arena, eng, req.workspace_id, req.item_id)
+  sync.unlock(lock)
+
+  inputs := req.inputs
+  if inputs == nil { inputs = &json.Nil }
+  r := Runner{
+    arena: arena,
+    eng: eng,
+    lock: lock,
+    req: req,
+    actor: strings.format(arena, "automation:{}", req.def.block_id),
+    scope: TemplateScope{
+      automation: req.def.name,
+      inputs: inputs,
+      item: item,
+      change_key: req.change_key,
+      change_from: req.change_from,
+      change_to: req.change_to,
+      today: clock[0],
+      now: clock[1],
+      secrets: secrets,
+    },
+    logs: array.make<StepLog>(arena),
+    notices: array.make<str>(arena),
+  }
+
+  steps := req.def.steps
+  if json.is_array(steps) {
+    for i in 0..json.count(steps) {
+      if r.failed { break }
+      step := json.at(steps, i)
+      kind := json.get<str>(step, "kind") catch ""
+      if bytes.equal(kind, "create_item") { step_create_item(&r, step) }
+      else if bytes.equal(kind, "update_item") { step_update_item(&r, step) }
+      else if bytes.equal(kind, "send_webhook") { step_send_webhook(&r, step) }
+      else if bytes.equal(kind, "import_url") { step_import_url(&r, step) }
+      else if bytes.equal(kind, "notify") { step_notify(&r, step) }
+      else { log_step(&r, kind, false, strings.format(arena, "Unknown step \"{}\"", kind)) }
+    }
+  }
+
+  status: str = "ok"
+  if r.failed { status = "error" }
+  summary: str = ""
+  if r.notices.items.len > 0 {
+    summary = r.notices.items[r.notices.items.len - 1]
+  } else if r.logs.items.len > 0 {
+    summary = r.logs.items[r.logs.items.len - 1].message
+    for l in r.logs.items {
+      if !l.ok {
+        summary = l.message
+        break
+      }
+    }
+  } else {
+    summary = "No steps to run"
+  }
+  item_id := orm.none<i64>()
+  if req.item_id > 0 { item_id = orm.some<i64>(req.item_id) }
+  run := AutomationRun{
+    workspace_id: req.workspace_id,
+    automation_id: req.def.block_id,
+    automation_name: req.def.name,
+    trigger_kind: req.trigger_kind,
+    status: status,
+    item_id: item_id,
+    started_at: clock[1],
+    finished_at: now_iso(arena),
+    summary: summary,
+    steps_json: encode_step_logs(arena, r.logs.items),
+  }
+  sync.lock(lock)
+  run.id = insert_run(arena, eng, run) catch 0
+  sync.unlock(lock)
+  return run
+}
+
+// --- Event and schedule dispatch ---
+
+struct ChangePayload {
+  key: str,
+  from: str,
+  to: str,
+}
+
+fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
+  doc := json.parse(arena, payload) catch { return ChangePayload{} }
+  return ChangePayload{
+    key: json.get<str>(doc, "key") catch "",
+    from: json.get<str>(doc, "from") catch "",
+    to: json.get<str>(doc, "to") catch "",
+  }
+}
+
+// Handles new events for one workspace: runs every enabled automation whose
+// item_created / prop_changed trigger matches. Returns how many runs happened.
+pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 {
+  sync.lock(lock)
+  since := automation_cursor(arena, eng, workspace_id)
+  events := list_events(arena, eng, workspace_id, since, 200) catch []
+  autos := list_automations(arena, eng, workspace_id)
+  sync.unlock(lock)
+  if events.len == 0 { return 0 }
+
+  runs: i64 = 0
+  last := since
+  for ev in events {
+    last = ev.seq
+    if bytes.starts_with(ev.actor, "automation") || !ev.node_id.valid { continue }
+    is_created := bytes.equal(ev.event_type, "node.created")
+    is_prop := bytes.equal(ev.event_type, "prop.updated")
+    if !is_created && !is_prop { continue }
+    change := ChangePayload{}
+    if is_prop { change = parse_change(arena, ev.payload_json) }
+    for def in autos {
+      if !def.enabled { continue }
+      if is_created && !bytes.equal(def.trigger_kind, "item_created") { continue }
+      if is_prop {
+        if !bytes.equal(def.trigger_kind, "prop_changed") { continue }
+        want_key := bytes.trim(json.get<str>(def.trigger, "prop") catch "")
+        if want_key.len == 0 || !bytes.equal(want_key, change.key) { continue }
+        want_to := bytes.trim(json.get<str>(def.trigger, "to") catch "")
+        if want_to.len > 0 && !bytes.equal(want_to, bytes.trim(change.to)) { continue }
+        if bytes.equal(change.from, change.to) { continue }
+      }
+      sync.lock(lock)
+      in_scope := item_in_scope(arena, eng, workspace_id, def.trigger, ev.node_id.value)
+      sync.unlock(lock)
+      if !in_scope { continue }
+      _ = run_automation(arena, eng, lock, RunRequest{
+        workspace_id: workspace_id,
+        def: def,
+        trigger_kind: def.trigger_kind,
+        item_id: ev.node_id.value,
+        change_key: change.key,
+        change_from: change.from,
+        change_to: change.to,
+      })
+      runs += 1
+    }
+  }
+  sync.lock(lock)
+  set_automation_cursor(arena, eng, workspace_id, last)
+  sync.unlock(lock)
+  return runs
+}
+
+// Runs every enabled schedule trigger that is due. A schedule seen for the
+// first time starts counting from now instead of running at once.
+pub fn dispatch_schedules(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 {
+  tz := zone.system(arena) catch zone.utc()
+  sync.lock(lock)
+  autos := list_automations(arena, eng, workspace_id)
+  sync.unlock(lock)
+  runs: i64 = 0
+  for def in autos {
+    if !def.enabled || !bytes.equal(def.trigger_kind, "schedule") { continue }
+    sync.lock(lock)
+    last := schedule_last_run(arena, eng, def.block_id)
+    if last < 0 { set_schedule_last_run(arena, eng, def.block_id, now_unix) }
+    sync.unlock(lock)
+    if last < 0 { continue }
+    slot := latest_schedule_slot(def.trigger, &tz, now_unix, last)
+    if slot <= last { continue }
+    sync.lock(lock)
+    set_schedule_last_run(arena, eng, def.block_id, now_unix)
+    sync.unlock(lock)
+    _ = run_automation(arena, eng, lock, RunRequest{
+      workspace_id: workspace_id,
+      def: def,
+      trigger_kind: "schedule",
+    })
+    runs += 1
+  }
+  return runs
+}

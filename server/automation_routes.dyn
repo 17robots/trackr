@@ -1,0 +1,299 @@
+// Automation HTTP routes and the background worker that runs event and
+// schedule triggers. The engine itself lives in core/automations.dyn.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/sync"
+use "std/time"
+use posix "std/thread/posix"
+use core "../core"
+
+// --- Encoding ---
+
+fn write_run(w: *json.Writer, run: *const core.AutomationRun) {
+  json.object_begin(w)
+  json.field(w, "id", run.id)
+  json.field(w, "automation_id", run.automation_id)
+  json.field(w, "automation_name", run.automation_name)
+  json.field(w, "trigger", run.trigger_kind)
+  json.field(w, "status", run.status)
+  json.key(w, "item_id")
+  if run.item_id.valid { json.integer(w, run.item_id.value) } else { json.null(w) }
+  json.field(w, "started_at", run.started_at)
+  json.field(w, "finished_at", run.finished_at)
+  json.field(w, "summary", run.summary)
+  json.key(w, "steps")
+  if json.valid(run.steps_json) { json.raw(w, run.steps_json) } else { json.raw(w, "[]") }
+  json.object_end(w)
+}
+
+fn run_size(run: *const core.AutomationRun) usize {
+  return run.automation_name.len * 2 + run.summary.len * 2 + run.steps_json.len + 512
+}
+
+fn encode_run(arena: *mem.Arena, run: *const core.AutomationRun) []const u8 {
+  w := json.writer(mem.push_bytes(arena, run_size(run)))
+  write_run(&w, run)
+  return json.finish(&w) catch "{}"
+}
+
+fn encode_runs(arena: *mem.Arena, runs: []const core.AutomationRun) []const u8 {
+  size: usize = 64
+  for r in runs { size += run_size(&r) }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.key(&w, "runs")
+  json.array_begin(&w)
+  for r in runs { write_run(&w, &r) }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"runs\":[]}"
+}
+
+// --- Running from HTTP ---
+
+fn load_automation(app: *ServerApp, arena: *mem.Arena, ws_id: i64, id: i64) core.AutomationDef!io.IoErr {
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  blk := try core.get_block(arena, app.engine, ws_id, id)
+  return try core.parse_automation(arena, blk)
+}
+
+// The first required input left empty, or "".
+fn missing_input(arena: *mem.Arena, def: *const core.AutomationDef, inputs: *const json.Value) str {
+  if !json.is_array(def.inputs) { return "" }
+  for i in 0..json.count(def.inputs) {
+    spec := json.at(def.inputs, i)
+    if !(json.get<bool>(spec, "required") catch false) { continue }
+    id := json.get<str>(spec, "id") catch ""
+    if bytes.trim(core.json_value_text(arena, json.object_get(inputs, id))).len == 0 {
+      label := json.get<str>(spec, "label") catch id
+      if label.len == 0 { return id }
+      return label
+    }
+  }
+  return ""
+}
+
+fn respond_run(res: *http.Response, arena: *mem.Arena, app: *ServerApp, ws_id: i64, def: core.AutomationDef, trigger: str, item_id: i64, inputs: *const json.Value) !io.IoErr {
+  if !def.enabled {
+    try send_json(res, 409, encode_error(arena, "this automation is paused"))
+    return
+  }
+  missing := missing_input(arena, &def, inputs)
+  if missing.len > 0 {
+    try send_json(res, 400, encode_error(arena, strings.format(arena, "\"{}\" is required", missing)))
+    return
+  }
+  run := core.run_automation(arena, app.engine, &app.lock, core.RunRequest{
+    workspace_id: ws_id,
+    def: def,
+    trigger_kind: trigger,
+    item_id: item_id,
+    inputs: inputs,
+  })
+  try send_json(res, 200, encode_run(arena, &run))
+}
+
+// POST /workspaces/:ws/automations/:id/run  {"inputs": {...}, "item_id": 12}
+// Runs any enabled automation now, from the app (Run button, palette, canvas button, form).
+fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid automation id"))
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  def := load_automation(app, arena, ws_id, id) catch {
+    try send_json(res, 404, encode_error(arena, "automation not found (or not yet upgraded)"))
+    return
+  }
+  item_id := json.get<i64>(body, "item_id") catch 0
+  trigger := "manual"
+  if bytes.equal(def.trigger_kind, "form") { trigger = "form" }
+  try respond_run(res, arena, app, ws_id, def, trigger, item_id, json.object_get(body, "inputs"))
+}
+
+// POST /workspaces/:ws/hooks/:id  — for outside callers. Only automations with
+// a webhook or form trigger accept it. The JSON body (or its "inputs" member)
+// becomes {{input.*}}. When the trigger names a secret, the caller must send
+// its value as X-Trackr-Token or ?token=.
+fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid hook id"))
+    return
+  }
+  def := load_automation(app, arena, ws_id, id) catch {
+    try send_json(res, 404, encode_error(arena, "automation not found"))
+    return
+  }
+  if !bytes.equal(def.trigger_kind, "webhook") && !bytes.equal(def.trigger_kind, "form") {
+    try send_json(res, 404, encode_error(arena, "this automation does not accept webhooks"))
+    return
+  }
+  secret_name := bytes.trim(json.get<str>(def.trigger, "secret") catch "")
+  if secret_name.len > 0 {
+    expected := ""
+    sync.lock(&app.lock)
+    expected = core.secret_value(arena, app.engine, ws_id, secret_name)
+    sync.unlock(&app.lock)
+    sent := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
+    if sent.len == 0 {
+      qbuf := mem.push_bytes(arena, 256)
+      sent = http.query_or(req, "token", qbuf, "") catch ""
+    }
+    if expected.len == 0 || !constant_time_equal(sent, expected) {
+      try send_json(res, 401, encode_error(arena, "missing or wrong token"))
+      return
+    }
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  inputs := json.object_get(body, "inputs")
+  if !json.is_object(inputs) { inputs = body }
+  try respond_run(res, arena, app, ws_id, def, def.trigger_kind, 0, inputs)
+}
+
+fn constant_time_equal(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  diff: u8 = 0
+  for i in 0..a.len { diff |= a[i] ^ b[i] }
+  return diff == 0
+}
+
+// GET /workspaces/:ws/automation-runs?automation=ID&since=RUN_ID&limit=N
+fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  abuf := mem.push_bytes(arena, 32)
+  automation := parse.value<i64>(http.query_or(req, "automation", abuf, "0") catch "0") catch 0
+  sbuf := mem.push_bytes(arena, 32)
+  since := parse.value<i64>(http.query_or(req, "since", sbuf, "0") catch "0") catch 0
+  lbuf := mem.push_bytes(arena, 32)
+  limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  runs := core.list_automation_runs(arena, app.engine, ws_id, automation, since, limit) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list runs"))
+    return
+  }
+  try send_json(res, 200, encode_runs(arena, runs))
+}
+
+// --- Secrets ---
+
+fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  infos := core.list_secrets(arena, app.engine, ws_id) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list secrets"))
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, 256 + infos.len * 160))
+  json.object_begin(&w)
+  json.key(&w, "secrets")
+  json.array_begin(&w)
+  for s in infos {
+    json.object_begin(&w)
+    json.field(&w, "name", s.name)
+    json.field(&w, "updated_at", s.updated_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch "{\"secrets\":[]}")
+}
+
+// PUT /workspaces/:ws/secrets/:name  {"value": "..."}
+fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  name := http.param(req, "name") catch ""
+  if !core.valid_secret_name(name) {
+    try send_json(res, 400, encode_error(arena, "secret names use letters, digits, _ - and ."))
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  value := json.get<str>(body, "value") catch ""
+  if value.len == 0 || value.len > 8192 {
+    try send_json(res, 400, encode_error(arena, "value is required"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.set_secret(arena, app.engine, ws_id, name, value) catch {
+    try send_json(res, 500, encode_error(arena, "failed to save secret"))
+    return
+  }
+  try send_json(res, 200, "{\"ok\":true}")
+}
+
+fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  name := http.param(req, "name") catch ""
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  core.delete_secret(arena, app.engine, ws_id, name) catch {
+    try send_json(res, 500, encode_error(arena, "failed to delete secret"))
+    return
+  }
+  try send_json(res, 200, "{\"ok\":true}")
+}
+
+// --- Background worker ---
+
+// Every second: run item_created / prop_changed automations for new events.
+// Every 30 seconds: run due schedules. Each pass gets its own arena.
+fn automation_worker(app: *ServerApp) isize {
+  ticks: i64 = 0
+  for {
+    arena := mem.arena_alloc(0)
+    sync.lock(&app.lock)
+    workspaces := core.list_workspaces(arena, app.engine) catch []
+    sync.unlock(&app.lock)
+    now := time.realtime_now().seconds
+    for ws in workspaces {
+      _ = core.dispatch_events(arena, app.engine, &app.lock, ws.id)
+      if ticks % 30 == 0 {
+        _ = core.dispatch_schedules(arena, app.engine, &app.lock, ws.id, now)
+      }
+    }
+    mem.arena_release(arena)
+    ticks += 1
+    time.sleep(time.Second)
+  }
+  return 0
+}
+
+pub fn start_automation_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
+  _ = try posix.spawn<ServerApp>(arena, 1 * mem.MiB, automation_worker, app)
+}

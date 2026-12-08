@@ -27,7 +27,7 @@ struct ServerApp {
   lock: sync.Mutex,
 }
 
-routes: [32]http.Route<ServerApp> = [
+routes: [37]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -55,6 +55,11 @@ routes: [32]http.Route<ServerApp> = [
   http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
   http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
   http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
+  http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
+  http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
+  http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
+  http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
+  http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
   http.get("/api/v1/workspaces/:ws/events", handle_list_events),
   http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
   http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
@@ -822,170 +827,6 @@ fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *Serv
   try send_json(res, 200, "{\"deleted\":true}")
 }
 
-fn expand_hook_tpl(arena: *mem.Arena, tpl: str, payload: *const json.Value) str {
-  if !bytes.contains(tpl, "{{") { return tpl }
-  b := strings.make_builder(arena, tpl.len + 32)
-  i: usize = 0
-  for i < tpl.len {
-    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
-      j := i + 2
-      found := false
-      for j + 1 < tpl.len {
-        if tpl[j] == '}' && tpl[j + 1] == '}' {
-          found = true
-          break
-        }
-        j += 1
-      }
-      if found {
-        expr := bytes.trim(tpl[i + 2..j])
-        if bytes.starts_with(expr, "input.") {
-          key := expr[6..]
-          v := json.object_get(payload, key)
-          if json.is_string(v) || json.is_number(v) {
-            strings.push(&b, v.text)
-          } else if json.is_bool(v) {
-            if v.boolean { strings.push(&b, "true") } else { strings.push(&b, "false") }
-          }
-        }
-        i = j + 2
-        continue
-      }
-    }
-    strings.push_byte(&b, tpl[i])
-    i += 1
-  }
-  return strings.bytes(&b)
-}
-
-fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  hook_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid hook id"))
-    return
-  }
-
-  payload := json.parse(arena, req.body) catch {
-    break json.parse(arena, "{}") catch nil
-  }
-
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-
-  blk := core.get_block(arena, app.engine, ws_id, hook_id) catch {
-    try send_json(res, 404, encode_error(arena, "automation hook not found"))
-    return
-  }
-  if !bytes.equal(blk.kind, "automation") {
-    try send_json(res, 404, encode_error(arena, "block is not an automation"))
-    return
-  }
-
-  cfg_val := dcf.parse_value(arena, blk.config_dcf) catch {
-    try send_json(res, 500, encode_error(arena, "invalid automation config"))
-    return
-  }
-  auto_raw := dcf.text(dcf.get(cfg_val, "automation_json"))
-  auto_doc := json.parse(arena, auto_raw) catch {
-    try send_json(res, 500, encode_error(arena, "invalid automation_json"))
-    return
-  }
-
-  auto_name := json.get<str>(auto_doc, "name") catch "Automation"
-  steps := json.object_get(auto_doc, "steps")
-  created_ids := array.make<i64>(arena)
-  last_container := orm.some<i64>(blk.container_id)
-
-  if json.is_array(steps) {
-    nsteps := json.count(steps)
-    for si in 0..nsteps {
-      step := json.at(steps, si)
-      skind := json.get<str>(step, "kind") catch ""
-      if bytes.equal(skind, "create_container") {
-        raw_t := json.get<str>(step, "title") catch "New Container"
-        title := expand_hook_tpl(arena, raw_t, payload)
-        if bytes.trim(title).len == 0 { title = "New Container" }
-        cid := json.get<i64>(step, "containerId") catch 0
-        pid := last_container
-        if cid > 0 { pid = orm.some<i64>(cid) }
-        cnode := core.create_node(arena, app.engine, core.CreateNode{
-          workspace_id: ws_id,
-          parent_id: pid,
-          kind: .Container,
-          title: title,
-          actor: "webhook",
-        }) catch { continue }
-        array.push(&created_ids, cnode.id)
-        last_container = orm.some<i64>(cnode.id)
-      } else if bytes.equal(skind, "create_item") {
-        raw_t := json.get<str>(step, "title") catch "Webhook Item"
-        title := expand_hook_tpl(arena, raw_t, payload)
-        if bytes.trim(title).len == 0 { title = "Webhook Item" }
-        raw_b := json.get<str>(step, "body") catch ""
-        body := expand_hook_tpl(arena, raw_b, payload)
-        nk := json.get<str>(step, "nodeKind") catch "item"
-        mname := json.get<str>(step, "model") catch ""
-        cid := json.get<i64>(step, "containerId") catch 0
-        pid := last_container
-        if cid > 0 { pid = orm.some<i64>(cid) }
-
-        models := array.make<str>(arena)
-        if mname.len > 0 { array.push(&models, mname) }
-
-        props := array.make<core.PropInput>(arena)
-        pobj := json.object_get(step, "props")
-        if json.is_object(pobj) {
-          ch := pobj.first
-          for ch != nil {
-            if json.is_string(ch) {
-              val_s := expand_hook_tpl(arena, ch.text, payload)
-              if val_s.len > 0 {
-                array.push(&props, core.PropInput{
-                  key: ch.key,
-                  val_type: .String,
-                  val_text: val_s,
-                  val_dcf: val_s,
-                })
-              }
-            }
-            ch = ch.next
-          }
-        }
-
-        created := core.create_node(arena, app.engine, core.CreateNode{
-          workspace_id: ws_id,
-          parent_id: pid,
-          kind: core.parse_node_kind(nk),
-          title: title,
-          body_md: body,
-          models: models.items,
-          props: props.items,
-          actor: "webhook",
-        }) catch { continue }
-        array.push(&created_ids, created.id)
-      }
-    }
-  }
-
-  w := json.writer(mem.push_bytes(arena, 8 * mem.KiB))
-  json.object_begin(&w)
-  json.field(&w, "ok", true)
-  json.field(&w, "automation", auto_name)
-  json.key(&w, "created_ids")
-  json.array_begin(&w)
-  for id in created_ids.items {
-    json.integer(&w, id)
-  }
-  json.array_end(&w)
-  json.object_end(&w)
-  out := json.finish(&w) catch "{\"ok\":true}"
-  try send_json(res, 200, out)
-}
-
 fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
@@ -1253,6 +1094,7 @@ pub fn serve_http(engine: *core.Engine, port: u16) !io.IoErr {
     console.println("created daily backup snapshot in {}", core.backups_dir(engine))
   }
 
+  try start_automation_worker(arena, &app)
   console.println("trackr server listening on http://127.0.0.1:{}", port)
   if router.failed { fail router.failure }
   try evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, port), config, cors_dispatch, &router)

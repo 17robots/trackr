@@ -69,6 +69,9 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     ) catch 0
   }
 
+  // Automations: secrets, run history, event cursor and schedule state.
+  try ensure_automation_tables(arena, db)
+
   // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
   if db.dialect == .Sqlite {

@@ -9,6 +9,7 @@ use "heap/container/array"
 use "heap/mem"
 use "heap/strings"
 use "std/time"
+use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
 
@@ -544,9 +545,38 @@ fn upsert_prop_in_tx(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id
   )
 }
 
+struct PropTextRow {
+  val_text: str,
+}
+
+// The stored text of one property, or "" when the node does not have it.
+fn current_prop_text(arena: *mem.Arena, eng: *const Engine, node_id: i64, key: str) str {
+  row := orm.one_sql<PropTextRow>(
+    arena,
+    &eng.db,
+    "SELECT val_text FROM node_props WHERE node_id = {} AND key = {}",
+    node_id,
+    key,
+  ) catch { return "" }
+  return row.val_text
+}
+
+// prop.updated payload: which key changed and its text before and after.
+// Automations match prop_changed triggers on it.
+fn prop_event_payload(arena: *mem.Arena, key: str, from: str, to: str) str {
+  w := json.writer(mem.push_bytes(arena, key.len + from.len + to.len + 256))
+  json.object_begin(&w)
+  json.field(&w, "key", key)
+  json.field(&w, "from", from)
+  json.field(&w, "to", to)
+  json.object_end(&w)
+  return json.finish(&w) catch "{}"
+}
+
 pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, actor: str) !io.IoErr {
   clear_last_error(eng)
   _ = try get_node(arena, eng, workspace_id, node_id)
+  before := current_prop_text(arena, eng, node_id, p.key)
 
   // Merge with existing props and re-validate against attached Models if any.
   mnames := try list_node_models(arena, eng, node_id)
@@ -569,7 +599,8 @@ pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64
     for vp in validated {
       try upsert_prop_in_tx(arena, eng, workspace_id, node_id, vp)
     }
-    try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, "{}")
+    after := current_prop_text(arena, eng, node_id, p.key)
+    try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, p.key, before, after))
     try orm.commit(arena, &tx)
     return
   }
@@ -577,7 +608,8 @@ pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   try upsert_prop_in_tx(arena, eng, workspace_id, node_id, p)
-  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, "{}")
+  after := current_prop_text(arena, eng, node_id, p.key)
+  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, p.key, before, after))
   try orm.commit(arena, &tx)
 }
 
@@ -585,6 +617,7 @@ pub fn delete_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: 
   clear_last_error(eng)
   if bytes.trim(key).len == 0 { return }
   _ = try get_node(arena, eng, workspace_id, node_id)
+  before := current_prop_text(arena, eng, node_id, key)
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   _ = try orm.exec_sql(
@@ -595,7 +628,7 @@ pub fn delete_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: 
     node_id,
     key,
   )
-  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, "{}")
+  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, key, before, ""))
   try orm.commit(arena, &tx)
 }
 
