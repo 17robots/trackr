@@ -238,10 +238,14 @@ export function QuickCaptureModal(props: {
     return null;
   });
 
-  // When destination switches to/from a collection, adapt createKind cleanly
+  // When destination switches to/from a different collection, adapt createKind cleanly
+  let lastQuickColId: number | null = activeCollection()?.block.id ?? null;
   createEffect(
-    () => activeCollection(),
-    (col) => {
+    () => activeCollection()?.block.id ?? null,
+    (colId) => {
+      if (colId === lastQuickColId) return;
+      lastQuickColId = colId;
+      const col = activeCollection();
       if (col) {
         setCreateKind(col.itemKind === "doc" ? "page" : "item");
       } else if (createKind() === "item") {

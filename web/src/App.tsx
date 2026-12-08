@@ -135,6 +135,22 @@ import { TabBar, type SaveStatus } from "./TabBar";
 import { buildNodeHash, parseNodeIdFromHash } from "./paletteHelpers";
 import { createTabManager } from "./app/useTabManager";
 import {
+  cloneNodeLayoutBlocks,
+  instantiateTemplateSpecsToContainer,
+  remapEmbedMarkersInBody,
+} from "./app/templateCloning";
+import {
+  collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
+  collectionDefaultFullWidthForNode as resolveCollectionDefaultFullWidth,
+  collectionDefaultSurfaceForNode as resolveCollectionDefaultSurface,
+  collectionFieldsForNode as resolveCollectionFields,
+  effectiveFullWidthForNode as resolveEffectiveFullWidth,
+  isLayoutSurfaceForNode,
+  owningCollectionsForNode as resolveOwningCollections,
+  siblingsForNode as resolveSiblingsForNode,
+  templateContextLabelForNode as resolveTemplateContextLabel,
+} from "./app/nodeInheritance";
+import {
   buildTabPickerCandidates,
   buildTabSpecForNode,
   computeTabDisplayInfo,
@@ -303,7 +319,7 @@ export function App() {
     { equals: shallowArrayEqual },
   );
   const nonTemplateNodes = createMemo(
-    () => nodes().filter((n) => !isTemplateNode(n) && !isOrphanedCollectionItem(n)),
+    () => nodes().filter((n) => !isTemplateNode(n)),
     { equals: shallowArrayEqual },
   );
   const allDocs = createMemo(
@@ -664,7 +680,11 @@ export function App() {
     const byId = nodesById();
     const allNodesList = nodes();
     return allBlocks()
-      .filter((b) => b.kind === "collection")
+      .filter((b) => {
+        if (b.kind !== "collection") return false;
+        const owner = byId.get(b.container_id);
+        return !owner || !isTemplateNode(owner);
+      })
       .map((b) => {
         const cfg = parseFlatDcf(b.config_dcf);
         const modelsRaw = (cfg.models || cfg.model || "")
@@ -708,10 +728,7 @@ export function App() {
   }
 
   function collectionBadgeLabelForNode(node: TrackrNode): string {
-    const cols = owningCollectionsForNode(node);
-    if (cols.length === 0) return "";
-    const firstTitle = (parseFlatDcf(cols[0].config_dcf).title || "Collection").trim();
-    return cols.length > 1 ? `${firstTitle} +${cols.length - 1}` : firstTitle;
+    return resolveCollectionBadgeLabel(node, allBlocks());
   }
 
   function remapNodeIdEverywhere(oldId: number, newId: number) {
@@ -1286,6 +1303,7 @@ export function App() {
     let defTplBody = "";
     let defTplProps: Record<string, PropValue> = {};
     let defTplModels: string[] = [];
+    let defTplNodeId: number | undefined;
     if (targetCol && opts.templateId === undefined) {
       const colCfg = parseFlatDcf(targetCol.block.config_dcf);
       const defId = (colCfg.default_template_id || "").trim();
@@ -1293,6 +1311,7 @@ export function App() {
         const hit = (targetCol.templates ?? []).find((t) => t.id === defId);
         if (hit) {
           const liveNode = hit.nodeId ? nodes().find((n) => n.id === hit.nodeId) : undefined;
+          defTplNodeId = liveNode?.id;
           defTplBody = liveNode ? liveNode.body_md : hit.body_md;
           defTplModels = liveNode && liveNode.models.length > 0 ? liveNode.models : [];
           const rawP: Record<string, PropValue> = {
@@ -1318,7 +1337,7 @@ export function App() {
       ...opts.props,
     };
 
-    const created = await client().createNode(ws.id, {
+    let created = await client().createNode(ws.id, {
       title: opts.title,
       kind: desiredKind,
       parent_id: destParentId,
@@ -1326,7 +1345,28 @@ export function App() {
       models: defTplModels.length > 0 ? defTplModels : modelsToAttach,
       props: mergedProps,
     });
-    setNodes([...nodes(), created]);
+    let extraNodes: TrackrNode[] = [];
+    if (defTplNodeId) {
+      const cloned = await cloneNodeLayoutBlocks({
+        client: client(),
+        workspaceId: ws.id,
+        sourceNodeId: defTplNodeId,
+        targetNodeId: created.id,
+        allBlocks: allBlocks(),
+        allNodes: nodes(),
+      });
+      if (cloned.createdBlocks.length > 0) {
+        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+      }
+      extraNodes = cloned.createdNodes;
+      if (cloned.blockIdMap.size > 0 && created.body_md) {
+        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+        if (remappedBody !== created.body_md) {
+          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
+        }
+      }
+    }
+    setNodes([...nodes(), created, ...extraNodes]);
     recordRecent(created.id);
 
     const destLabel = targetCol
@@ -1626,7 +1666,6 @@ export function App() {
       nodes: nodes(),
       allBlocks: allBlocks(),
       collections: workspaceCollections(),
-      isOrphanedCollectionItem,
     });
   }
 
@@ -1905,11 +1944,8 @@ export function App() {
       .filter((t): t is ContainerTemplate => t !== null),
   );
 
-  function isLayoutSurface(n: TrackrNode): boolean {
-    const surface = String(n.props?._surface ?? "").trim();
-    if (surface === "doc") return false;
-    if (surface === "grid") return true;
-    return n.kind === "container";
+  function isLayoutSurface(n: TrackrNode, sourceBlockId?: number): boolean {
+    return isLayoutSurfaceForNode(n, allBlocks(), sourceBlockId);
   }
 
   function canvasBlocksForNode(nodeId: number): ContainerBlock[] {
@@ -1944,18 +1980,43 @@ export function App() {
     if (isCanvasPageNode(node)) return;
     setNodeSettingsId(null);
     setExpandedBlockId(null);
+    const colSurface = collectionDefaultSurfaceForNode(node);
+    const defaultSurface: "doc" | "grid" =
+      colSurface ?? (node.kind === "container" ? "grid" : "doc");
+    const savedSurface = target === defaultSurface ? "" : target;
+    const staysSidebarContainer = node.kind === "container" || savedSurface === "grid";
+
     if (target === "grid") {
-      const parentContId = nearestSidebarContainerParentId(node);
-      if (parentContId !== null) {
-        setExpanded({ ...expanded(), [parentContId]: true });
+      if (staysSidebarContainer) {
+        const parentContId = nearestSidebarContainerParentId(node);
+        if (parentContId !== null) {
+          setExpanded({ ...expanded(), [parentContId]: true });
+        }
+        // Update focused pane's tab immediately so switching feels instantaneous
+        patchFocusedPaneTab({
+          containerId: node.id,
+          openNodeId: null,
+          containerTab: "layout",
+          expandedBlockId: null,
+        });
+      } else if (focusedTab()?.containerId === node.id) {
+        const fallbackParentId =
+          nearestSidebarContainerParentId(node) ??
+          rootContainers().find((c) => c.id !== node.id)?.id ??
+          activeContainerId();
+        patchFocusedPaneTab({
+          containerId: fallbackParentId ?? undefined,
+          openNodeId: node.id,
+          containerTab: "layout",
+          expandedBlockId: null,
+        });
+      } else {
+        patchFocusedPaneTab({
+          openNodeId: node.id,
+          containerTab: "layout",
+          expandedBlockId: null,
+        });
       }
-      // Update focused pane's tab immediately so switching feels instantaneous
-      patchFocusedPaneTab({
-        containerId: node.id,
-        openNodeId: null,
-        containerTab: "layout",
-        expandedBlockId: null,
-      });
     } else if (node.kind !== "container" && focusedTab()?.containerId === node.id) {
       const fallbackParentId =
         nearestSidebarContainerParentId(node) ??
@@ -1970,10 +2031,10 @@ export function App() {
     }
     showToast(
       target === "grid"
-        ? `Switched "${node.title}" → Container / Layout view (Alt+L)`
-        : `Switched "${node.title}" → Page view (Alt+L)`,
+        ? `Switched "${node.title}" → Container / Layout view (Alt+Shift+L)`
+        : `Switched "${node.title}" → Page view (Alt+Shift+L)`,
     );
-    await handleQuickPropChange(node, "_surface", target);
+    await handleQuickPropChange(node, "_surface", savedSurface);
   }
 
   function toggleCurrentNodeSurface() {
@@ -1992,9 +2053,12 @@ export function App() {
   }
 
   const [nodeSettingsId, setNodeSettingsId] = createSignal<number | null>(null);
+  let lastSettingsNavKey = `${activeContainerId() ?? ""}:${openNodeId() ?? ""}`;
   createEffect(
-    () => [activeContainerId(), openNodeId()] as const,
-    () => {
+    () => `${activeContainerId() ?? ""}:${openNodeId() ?? ""}`,
+    (key) => {
+      if (key === lastSettingsNavKey) return;
+      lastSettingsNavKey = key;
       setNodeSettingsId(null);
     },
   );
@@ -2168,6 +2232,9 @@ export function App() {
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
     itemTemplates?: CollectionItemTemplate[];
+    defaultTemplateId?: string;
+    startBlank?: boolean;
+    collectionBlockId?: number;
   } | null>(null);
   const [modelModal, setModelModal] = createSignal<{
     open: true;
@@ -2182,12 +2249,29 @@ export function App() {
     sourceBlockId?: number;
   } | null>(null);
 
+  let peekReturnFocusEl: HTMLElement | null = null;
+  let lastPeekFocusState: readonly [number | null, number | null] = [null, openNodeId()];
   createEffect(
-    () => [peekState(), openNodeId()] as const,
-    ([peek, openId], prev) => {
-      if (!prev) return;
-      const closedPeek = prev[0] !== null && peek === null;
-      const closedPage = prev[1] !== null && openId === null;
+    () => [peekState()?.nodeId ?? null, openNodeId()] as const,
+    ([peekId, openId]) => {
+      const [prevPeekId, prevOpenId] = lastPeekFocusState;
+      if (peekId === prevPeekId && openId === prevOpenId) return;
+      lastPeekFocusState = [peekId, openId];
+      const closedPeek = prevPeekId !== null && peekId === null;
+      const closedPage = prevOpenId !== null && openId === null;
+      if (closedPeek && openId === null) {
+        const ret = peekReturnFocusEl;
+        peekReturnFocusEl = null;
+        if (ret && ret.isConnected) {
+          queueMicrotask(() => {
+            if (!document.querySelector(".peek-backdrop, .modal-backdrop")) {
+              ret.focus({ preventScroll: true });
+            }
+          });
+        }
+      } else if (peekId === null) {
+        peekReturnFocusEl = null;
+      }
       if (closedPeek || closedPage) {
         queueMicrotask(() => {
           window.dispatchEvent(new CustomEvent("trackr:restore-calendar-focus"));
@@ -3093,6 +3177,23 @@ export function App() {
     if (next) openContainer(next);
   }
 
+  function kbdFocusedCollectionBlock(): ContainerBlock | null {
+    const el = document.querySelector(
+      ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]",
+    );
+    if (!(el instanceof HTMLElement)) return null;
+    const bid = Number(el.dataset.blockId || 0);
+    const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
+    if (!blk) return null;
+    if (blk.kind === "collection" || blk.kind === "containers") return blk;
+    if (blk.kind === "container") {
+      const linkedId = Number(parseFlatDcf(blk.config_dcf).container_id || 0);
+      const linked = linkedId > 0 ? nodes().find((n) => n.id === linkedId) : undefined;
+      if (linked?.view_mode === "database") return blk;
+    }
+    return null;
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
     const low = (e.key || "").toLowerCase();
@@ -3235,8 +3336,8 @@ export function App() {
       swapSplitPanes();
       return;
     }
-    // Alt+L -> Instant Page ↔ Container / Layout view toggle on any node
-    if (e.altKey && !e.shiftKey && !mod && (low === "l" || e.code === "KeyL")) {
+    // Alt+Shift+L -> Instant Page ↔ Container / Layout view toggle on any node (keeps Alt+h/j/k/l free for moving blocks!)
+    if (e.altKey && e.shiftKey && !mod && (low === "l" || e.code === "KeyL")) {
       e.preventDefault();
       e.stopPropagation();
       toggleCurrentNodeSurface();
@@ -3423,7 +3524,8 @@ export function App() {
         vimMode() &&
         e.target instanceof HTMLElement &&
         e.target.closest(".cm-editor") &&
-        !e.target.closest(".cm-embed-slot")
+        !e.target.closest(".cm-embed-slot") &&
+        (peekState() === null || Boolean(e.target.closest(".peek-panel")))
       ) {
         return;
       }
@@ -3449,7 +3551,32 @@ export function App() {
       else if (blueprintModal() !== null) setBlueprintModal(null);
       else if (vaultOpen()) setVaultOpen(false);
       else if (document.querySelector(".modal-backdrop")) return;
-      else if (isTypingTarget(e.target)) {
+      else if (peekState() !== null) {
+        // When a Peek Card / Side Peek overlay is open, only typing targets, popovers, or embedded
+        // collections inside `.peek-panel` may intercept Escape — never background collections behind it.
+        const targetEl = e.target instanceof HTMLElement ? e.target : null;
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (targetEl && targetEl.closest(".peek-panel") && isTypingTarget(targetEl)) {
+          if (!targetEl.closest(".base-wrap, .page-prop-add-box, .editor-find-bar")) {
+            e.preventDefault();
+            targetEl.blur();
+          }
+          return;
+        }
+        if (
+          document.querySelector(
+            ".peek-panel .editor-find-bar, .peek-panel .base-popover, .peek-panel .opt-cell-popover, .peek-panel .col-menu-popover, .peek-panel .add-prop-popover, .peek-panel .row-context-popover, .peek-panel .tpl-menu-popover, .tab-context-menu",
+          )
+        ) {
+          return;
+        }
+        if (activeEl && activeEl.closest(".peek-panel .base-wrap")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setPeekState(null);
+      } else if (isTypingTarget(e.target)) {
         // Let inline inputs / cell editors / quick-add / property-add inputs exit cleanly before closing Peek/Page/Expanded Collection
         const el = e.target as HTMLElement | null;
         if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar")) {
@@ -3471,8 +3598,7 @@ export function App() {
       ) {
         // Let inline Collection handle Escape (unfocus & exit back to Page/Container)
         return;
-      } else if (peekState() !== null) setPeekState(null);
-      else if (openNodeId() !== null) setOpenNodeId(null);
+      } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {
         setExpandedBlockId(null);
       } else if (activeContainer()?.view_mode === "database") {
@@ -3770,6 +3896,12 @@ export function App() {
       }
     }
 
+    // A keyboard-focused Collection block on the Layout canvas owns n / a / i / Shift+N:
+    // GridCanvas routes them into that collection instead of creating a Page in the container.
+    if (!e.altKey && (low === "n" || low === "a" || low === "i") && kbdFocusedCollectionBlock()) {
+      return;
+    }
+
     // Single-key quick actions
     if (!e.shiftKey) {
       if (low === "n" && activeContainer()) {
@@ -3999,12 +4131,20 @@ export function App() {
   );
 
   function workspaceCollections(excludeBlockId?: number) {
+    const byId = nodesById();
+    const activeHostId = activeLayoutHostNode()?.id ?? null;
     return allBlocks()
-      .filter(
-        (b) =>
-          (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") &&
-          b.id !== excludeBlockId,
-      )
+      .filter((b) => {
+        if (
+          (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "containers") ||
+          b.id === excludeBlockId
+        ) {
+          return false;
+        }
+        const owner = byId.get(b.container_id);
+        if (owner && isTemplateNode(owner) && owner.id !== activeHostId) return false;
+        return true;
+      })
       .map((b) => {
         const cfg = parseFlatDcf(b.config_dcf);
         const cont = nodes().find((n) => n.id === b.container_id);
@@ -4078,7 +4218,7 @@ export function App() {
 
   async function handleMaterializeAutoBase(nextViews: SavedBaseView[], nextActiveId: string) {
     const ws = workspace();
-    const cur = activeContainer();
+    const cur = activeLayoutHostNode();
     if (!ws || !cur) return;
     const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
     const cfg = encodeFlatDcf({
@@ -4600,70 +4740,79 @@ export function App() {
     return [...custom, ...BUILTIN_PAGE_TEMPLATES];
   };
 
-  function owningCollectionsForNode(node: TrackrNode): ContainerBlock[] {
-    const tplBlkId = collectionTemplateBlockId(node);
-    if (tplBlkId !== null) {
-      const tplBlk = allBlocks().find((b) => b.id === tplBlkId);
-      return tplBlk ? [tplBlk] : [];
-    }
-    const colTag = String(node.props._collection ?? "").trim();
-    if (colTag) {
-      return allBlocks().filter(
-        (b) => b.kind === "collection" && parseFlatDcf(b.config_dcf).collection_tag === colTag,
-      );
-    }
-    // Standalone container documents (with a canvas doc tile or without a matching doc-collection)
-    // should never inherit properties from unrelated item tables in the same container!
-    if (node.kind === "doc") {
-      const hasDocTile = allBlocks().some(
-        (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
-      );
-      if (hasDocTile) return [];
-    }
-    return allBlocks().filter((b) => {
-      if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
-      const cfg = parseFlatDcf(b.config_dcf);
-      if ((cfg.collection_tag || "").trim()) return false;
-      const expectedKind =
-        cfg.item_kind === "doc"
-          ? "doc"
-          : cfg.item_kind === "container"
-            ? "container"
-            : "item";
-      if (node.kind !== expectedKind) return false;
-      const modelsFilter = (cfg.models || cfg.model || "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (modelsFilter.length > 0 && !modelsFilter.some((m) => node.models.includes(m))) {
-        return false;
-      }
-      return true;
-    });
-  }
+  const owningCollectionsForNode = (node: TrackrNode) =>
+    resolveOwningCollections(node, allBlocks());
 
-  function collectionFieldsForNode(node: TrackrNode): CollectionFieldSpec[] {
-    const out: CollectionFieldSpec[] = [];
-    const seen = new Set<string>();
-    for (const blk of owningCollectionsForNode(node)) {
+  const collectionFieldsForNode = (node: TrackrNode) =>
+    resolveCollectionFields(node, allBlocks());
+
+  const collectionDefaultSurfaceForNode = (
+    node: TrackrNode | null | undefined,
+    sourceBlockId?: number,
+  ) => resolveCollectionDefaultSurface(node, allBlocks(), sourceBlockId);
+
+  const collectionDefaultFullWidthForNode = (
+    node: TrackrNode | null | undefined,
+    sourceBlockId?: number,
+  ) => resolveCollectionDefaultFullWidth(node, allBlocks(), sourceBlockId);
+
+  const effectiveFullWidthForNode = (
+    node: TrackrNode | null | undefined,
+    sourceBlockId?: number,
+  ) => resolveEffectiveFullWidth(node, allBlocks(), sourceBlockId);
+
+  const templateContextLabelForNode = (node: TrackrNode) =>
+    resolveTemplateContextLabel(node, allBlocks());
+
+  const isTemplateNodeDefault = (node: TrackrNode): boolean => {
+    const colBlkId = collectionTemplateBlockId(node);
+    if (colBlkId !== null) {
+      const blk = allBlocks().find((b) => b.id === colBlkId);
+      if (!blk) return false;
       const cfg = parseFlatDcf(blk.config_dcf);
-      for (const spec of parseCollectionFields(cfg)) {
-        if (!seen.has(spec.name)) {
-          seen.add(spec.name);
-          out.push(spec);
-        }
-      }
+      return (cfg.default_template_id || "").trim() === `node_${node.id}`;
     }
-    return out;
+    if (isPageTemplateNode(node)) {
+      return defaultPageTemplateId() === `node_${node.id}`;
+    }
+    return false;
+  };
+
+  async function handleSetCollectionDefaultTemplate(blockId: number, tplId: string | null) {
+    const blk = allBlocks().find((b) => b.id === blockId);
+    if (!blk) return;
+    const nextCfg = parseFlatDcf(blk.config_dcf);
+    nextCfg.default_template_id = tplId ?? "";
+    await commitBlock({ ...blk, config_dcf: encodeFlatDcf(nextCfg) });
+    if (tplId) {
+      const liveMatch = tplId.startsWith("node_")
+        ? nodes().find((n) => n.id === Number(tplId.slice(5)))
+        : undefined;
+      const cfgMatch = parseCollectionTemplates(nextCfg).find((t) => t.id === tplId);
+      const tplLabel = liveMatch?.title || cfgMatch?.name || "template";
+      showToast(`Set "${tplLabel}" as default template for "${nextCfg.title || "Collection"}"`);
+    } else {
+      showToast(`Cleared default template for "${nextCfg.title || "Collection"}"`);
+    }
   }
 
-  function templateContextLabelForNode(node: TrackrNode): string | undefined {
-    const tplBlkId = collectionTemplateBlockId(node);
-    if (tplBlkId !== null) {
-      const blk = allBlocks().find((b) => b.id === tplBlkId);
-      if (blk) return parseFlatDcf(blk.config_dcf).title || "Collection";
+  async function handleToggleDefaultTemplateNode(node: TrackrNode) {
+    const colBlkId = collectionTemplateBlockId(node);
+    const tplId = `node_${node.id}`;
+    if (colBlkId !== null) {
+      const already = isTemplateNodeDefault(node);
+      await handleSetCollectionDefaultTemplate(colBlkId, already ? null : tplId);
+      return;
     }
-    return undefined;
+    if (isPageTemplateNode(node)) {
+      const already = defaultPageTemplateId() === tplId;
+      setDefaultPageTemplate(already ? null : tplId);
+      showToast(
+        already
+          ? `Removed "${node.title}" as default page template`
+          : `Set "${node.title}" as default page template`,
+      );
+    }
   }
 
   async function handleSavePageAsTemplate(node: TrackrNode) {
@@ -4671,20 +4820,76 @@ export function App() {
     if (!ws) return;
     try {
       const tplTitle = node.title.trim() || "Untitled Template";
-      const created = await client().createNode(ws.id, {
+      const ownerCol = owningCollectionsForNode(node)[0] ?? null;
+      const baseProps: Record<string, PropValue> = { ...node.props };
+      delete baseProps._collection;
+      delete baseProps._collection_template;
+      delete baseProps._page_template;
+      delete baseProps._trashed;
+      delete baseProps._trashed_at;
+      if (isLayoutSurface(node) && !baseProps._surface) {
+        baseProps._surface = "grid";
+      }
+
+      const tplProps: Record<string, PropValue> = ownerCol
+        ? {
+            ...baseProps,
+            _collection_template: String(ownerCol.id),
+          }
+        : {
+            _page_template: "true",
+            ...(typeof baseProps.icon === "string" && baseProps.icon.trim()
+              ? { icon: baseProps.icon.trim() }
+              : {}),
+            ...(typeof baseProps._surface === "string" && baseProps._surface.trim()
+              ? { _surface: baseProps._surface.trim() }
+              : {}),
+            ...(baseProps.full_width !== undefined && baseProps.full_width !== ""
+              ? { full_width: baseProps.full_width }
+              : {}),
+          };
+
+      let created = await client().createNode(ws.id, {
         title: tplTitle,
-        kind: "doc",
-        parent_id: null,
+        kind: ownerCol ? node.kind : "doc",
+        parent_id: ownerCol ? ownerCol.container_id : null,
+        models: ownerCol ? node.models : [],
         body_md: node.body_md,
-        props: {
-          _page_template: "true",
-          ...(typeof node.props.icon === "string" && node.props.icon.trim()
-            ? { icon: node.props.icon.trim() }
-            : {}),
-        },
+        props: tplProps,
       });
-      setNodes([...nodes(), created]);
-      showToast(`Saved "${tplTitle}" as a Page Template`);
+
+      const cloned = await cloneNodeLayoutBlocks({
+        client: client(),
+        workspaceId: ws.id,
+        sourceNodeId: node.id,
+        targetNodeId: created.id,
+        allBlocks: allBlocks(),
+        allNodes: nodes(),
+      });
+
+      if (cloned.blockIdMap.size > 0 && created.body_md) {
+        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+        if (remappedBody !== created.body_md) {
+          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
+        }
+      }
+
+      setNodes([...nodes(), created, ...cloned.createdNodes]);
+      if (cloned.createdBlocks.length > 0) {
+        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+      }
+      const colLabel = ownerCol
+        ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim()
+        : "";
+      const blkNote =
+        cloned.createdBlocks.length > 0
+          ? ` (${cloned.createdBlocks.length} layout ${cloned.createdBlocks.length === 1 ? "block" : "blocks"})`
+          : "";
+      showToast(
+        ownerCol
+          ? `Saved "${tplTitle}" as a template in "${colLabel}"${blkNote}`
+          : `Saved "${tplTitle}" as a Page / Layout Template${blkNote}`,
+      );
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -4692,21 +4897,51 @@ export function App() {
 
   async function handleCreateDocFromTemplate(tpl: PageTemplate) {
     const ws = workspace();
-    const cur = activeContainer();
+    const cur = activeLayoutHostNode();
     if (!ws || !cur) return;
     try {
+      const liveTplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
       const dateStamp = new Date().toLocaleDateString();
       const title = tpl.titlePrefix ? `${tpl.titlePrefix}${dateStamp}` : `${tpl.name} (${dateStamp})`;
-      const created = await client().createNode(ws.id, {
+      const initProps: Record<string, PropValue> = {};
+      if (tpl.icon) initProps.icon = tpl.icon;
+      if (liveTplNode) {
+        const surf = String(liveTplNode.props._surface ?? "").trim();
+        if (surf === "grid" || surf === "doc") initProps._surface = surf;
+        if (liveTplNode.props.full_width !== undefined && liveTplNode.props.full_width !== "") {
+          initProps.full_width = liveTplNode.props.full_width;
+        }
+      }
+      let created = await client().createNode(ws.id, {
         title,
         kind: "doc",
         parent_id: cur.id,
-        body_md: tpl.body_md,
-        props: tpl.icon ? { icon: tpl.icon } : undefined,
+        body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
+        props: Object.keys(initProps).length > 0 ? initProps : undefined,
       });
-      setNodes([...nodes(), created]);
+      const extraNodes: TrackrNode[] = [];
+      const extraBlocks: ContainerBlock[] = [];
+      if (liveTplNode) {
+        const cloned = await cloneNodeLayoutBlocks({
+          client: client(),
+          workspaceId: ws.id,
+          sourceNodeId: liveTplNode.id,
+          targetNodeId: created.id,
+          allBlocks: allBlocks(),
+          allNodes: nodes(),
+        });
+        extraNodes.push(...cloned.createdNodes);
+        extraBlocks.push(...cloned.createdBlocks);
+        if (cloned.blockIdMap.size > 0 && created.body_md) {
+          const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+          if (remappedBody !== created.body_md) {
+            created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
+          }
+        }
+      }
       if (cur.view_mode !== "database") {
-        const nextRowY = blocks().reduce((acc, b) => Math.max(acc, b.y + 1), 0);
+        const curBlocks = canvasBlocksForNode(cur.id);
+        const nextRowY = curBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
           kind: "doc",
           config_dcf: encodeFlatDcf({ title: created.title, node_id: String(created.id) }),
@@ -4715,7 +4950,11 @@ export function App() {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), docBlock]);
+        extraBlocks.push(docBlock);
+      }
+      setNodes([...nodes(), created, ...extraNodes]);
+      if (extraBlocks.length > 0) {
+        setAllBlocks([...allBlocks(), ...extraBlocks]);
       }
       openNode(created);
       showToast(`Created page from "${tpl.name}"`);
@@ -5044,7 +5283,7 @@ export function App() {
         ...(extraProps ?? {}),
         ...(colTag ? { _collection: colTag } : {}),
       };
-      const created = await client().createNode(ws.id, {
+      let created = await client().createNode(ws.id, {
         title: tpl.titlePrefix ? `${tpl.titlePrefix}${tplTitle}` : tplTitle,
         kind: cfg.item_kind === "doc" ? "doc" : "item",
         parent_id: fresh.container_id,
@@ -5052,7 +5291,26 @@ export function App() {
         props: propsOut,
         body_md: tplBody,
       });
-      setNodes([...nodes(), created]);
+      const cloned = liveTplNode
+        ? await cloneNodeLayoutBlocks({
+            client: client(),
+            workspaceId: ws.id,
+            sourceNodeId: liveTplNode.id,
+            targetNodeId: created.id,
+            allBlocks: allBlocks(),
+            allNodes: nodes(),
+          })
+        : { createdBlocks: [], createdNodes: [], blockIdMap: new Map<number, number>() };
+      if (cloned.blockIdMap.size > 0 && created.body_md) {
+        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+        if (remappedBody !== created.body_md) {
+          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
+        }
+      }
+      setNodes([...nodes(), created, ...cloned.createdNodes]);
+      if (cloned.createdBlocks.length > 0) {
+        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+      }
       const openMode: OpenDisplayMode =
         cfg.open_in === "side" || cfg.open_in === "full"
           ? (cfg.open_in as OpenDisplayMode)
@@ -5252,39 +5510,21 @@ export function App() {
     return ps ? (nodes().find((n) => n.id === ps.nodeId) ?? null) : null;
   };
 
-  function siblingsForNode(node: TrackrNode, sourceBlockId?: number): TrackrNode[] {
-    const srcBlk = sourceBlockId
-      ? allBlocks().find((b) => b.id === sourceBlockId && b.kind === "collection")
-      : owningCollectionsForNode(node)[0];
-    if (!srcBlk) return [];
-    const cfg = parseFlatDcf(srcBlk.config_dcf);
-    const colTag = (cfg.collection_tag || "").trim() || String(node.props._collection ?? "").trim();
-    const modelFilter = (cfg.model || "").trim();
-    const expectedKind =
-      cfg.item_kind === "doc"
-        ? "doc"
-        : cfg.item_kind === "container"
-          ? "container"
-          : "item";
-    return nodes().filter((n) => {
-      if (n.kind === "container" || isTemplateNode(n)) return false;
-      if (n.parent_id !== node.parent_id) return false;
-      if (colTag) return String(n.props._collection ?? "").trim() === colTag;
-      if (n.kind !== expectedKind) return false;
-      if (modelFilter) return n.models.includes(modelFilter);
-      return true;
-    });
-  }
+  const siblingsForNode = (node: TrackrNode, sourceBlockId?: number) =>
+    resolveSiblingsForNode(node, nodes(), allBlocks(), sourceBlockId);
 
   function openNodeFromCollection(
     node: TrackrNode,
     block: ContainerBlock,
     mode: OpenDisplayMode,
   ) {
-    if (node.kind === "container" || mode === "full") {
+    if (node.kind === "container" || isLayoutSurface(node, block.id) || mode === "full") {
       setPeekState(null);
       openNode(node);
       return;
+    }
+    if (peekState() === null && document.activeElement instanceof HTMLElement) {
+      peekReturnFocusEl = document.activeElement;
     }
     setPeekState({ nodeId: node.id, mode, sourceBlockId: block.id });
   }
@@ -5293,16 +5533,6 @@ export function App() {
     const ps = peekState();
     const pn = peekNode();
     if (!ps || !pn) return;
-    if (ps.sourceBlockId) {
-      const blk = allBlocks().find((b) => b.id === ps.sourceBlockId);
-      if (blk) {
-        const cfg = parseFlatDcf(blk.config_dcf);
-        if (cfg.open_in !== nextMode) {
-          cfg.open_in = nextMode;
-          void commitBlock({ ...blk, config_dcf: encodeFlatDcf(cfg) }, false);
-        }
-      }
-    }
     if (nextMode === "full") {
       setPeekState(null);
       openNode(pn);
@@ -5523,6 +5753,22 @@ export function App() {
     }
   }
 
+  async function confirmAndEmptyTrash() {
+    const list = trashedNodes();
+    if (list.length === 0) {
+      showToast("Trash is already empty");
+      return;
+    }
+    const ok = await askConfirm({
+      title: "Empty Trash?",
+      message: `Permanently delete ${list.length} item${list.length === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      confirmLabel: "Empty Trash",
+      danger: true,
+    });
+    if (!ok) return;
+    await emptyTrash();
+  }
+
   async function emptyTrash() {
     const ws = workspace();
     const list = trashedNodes();
@@ -5591,7 +5837,7 @@ export function App() {
 
   async function applyBlockState(wsId: number, containerId: number, b: ContainerBlock) {
     setAllBlocks(allBlocks().map((x) => (x.id === b.id ? b : x)));
-    const saved = await client().upsertBlock(wsId, containerId, {
+    const saved = await client().upsertBlock(wsId, b.container_id || containerId, {
       id: b.id,
       kind: b.kind,
       config_dcf: b.config_dcf,
@@ -5603,6 +5849,7 @@ export function App() {
     const cur = allBlocks().find((x) => x.id === saved.id);
     if (
       !cur ||
+      cur.container_id !== saved.container_id ||
       cur.x !== saved.x ||
       cur.y !== saved.y ||
       cur.w !== saved.w ||
@@ -5614,12 +5861,16 @@ export function App() {
     }
   }
 
-  async function applyBlocksState(wsId: number, containerId: number, updates: ContainerBlock[]) {
+  async function applyBlocksState(
+    wsId: number,
+    fallbackContainerId: number,
+    updates: ContainerBlock[],
+  ) {
     const byId = new Map(updates.map((b) => [b.id, b]));
     setAllBlocks(allBlocks().map((x) => byId.get(x.id) ?? x));
     const saved = await Promise.all(
       updates.map((b) =>
-        client().upsertBlock(wsId, containerId, {
+        client().upsertBlock(wsId, b.container_id || fallbackContainerId, {
           id: b.id,
           kind: b.kind,
           config_dcf: b.config_dcf,
@@ -5635,6 +5886,7 @@ export function App() {
       const cur = curMap.get(s.id);
       return (
         !cur ||
+        cur.container_id !== s.container_id ||
         cur.x !== s.x ||
         cur.y !== s.y ||
         cur.w !== s.w ||
@@ -5651,33 +5903,33 @@ export function App() {
 
   async function commitBlocks(updates: ContainerBlock[], label = "Rearrange layout") {
     const ws = workspace();
-    const cur = activeContainer();
-    if (!ws || !cur || updates.length === 0) return;
+    const fallbackHostId =
+      updates[0]?.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+    if (!ws || !fallbackHostId || updates.length === 0) return;
     const prevSnaps = updates
       .map((u) => allBlocks().find((x) => x.id === u.id))
       .filter((x): x is ContainerBlock => Boolean(x))
       .map((x) => ({ ...x }));
     const nextSnaps = updates.map((x) => ({ ...x }));
     try {
-      await applyBlocksState(ws.id, cur.id, nextSnaps);
+      await applyBlocksState(ws.id, fallbackHostId, nextSnaps);
       if (prevSnaps.length > 0) {
         pushHistory({
           label,
-          undo: () => applyBlocksState(ws.id, cur.id, prevSnaps),
-          redo: () => applyBlocksState(ws.id, cur.id, nextSnaps),
+          undo: () => applyBlocksState(ws.id, fallbackHostId, prevSnaps),
+          redo: () => applyBlocksState(ws.id, fallbackHostId, nextSnaps),
         });
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
-      await refreshContainerBlocks(ws.id, cur.id);
+      await refreshContainerBlocks(ws.id, fallbackHostId);
     }
   }
 
   async function commitBlock(b: ContainerBlock, recordHistory = true) {
     const ws = workspace();
-    const cur = activeContainer();
-    if (!ws || !cur) return;
-    const hostId = b.container_id || cur.id;
+    const hostId = b.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+    if (!ws || !hostId) return;
     const before = allBlocks().find((x) => x.id === b.id);
     try {
       await applyBlockState(ws.id, hostId, b);
@@ -5701,8 +5953,8 @@ export function App() {
 
   async function handleSaveDocBlock(b: ContainerBlock, body: string) {
     const ws = workspace();
-    const cur = activeContainer();
-    if (!ws || !cur) return;
+    const hostId = b.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+    if (!ws || !hostId) return;
     const cfg = parseFlatDcf(b.config_dcf);
     const nodeId = Number(cfg.node_id || 0);
     try {
@@ -5731,7 +5983,7 @@ export function App() {
         const created = await client().createNode(ws.id, {
           title: cfg.title || "Notes",
           kind: "doc",
-          parent_id: cur.id,
+          parent_id: hostId,
           body_md: body,
         });
         setNodes([...nodes(), created]);
@@ -5799,10 +6051,6 @@ export function App() {
     });
     setAllBlocks([...allBlocks(), created]);
     setAddBlockKind(null);
-  }
-
-  function isOrphanedCollectionItem(_n: TrackrNode): boolean {
-    return false;
   }
 
   async function handleDeleteBlock(blockId: number) {
@@ -6238,6 +6486,7 @@ export function App() {
     models?: string[];
     body_md?: string;
     props?: Record<string, PropValue>;
+    templateNodeId?: number;
   }) {
     const ws = workspace();
     const cur = activeContainer();
@@ -6264,7 +6513,7 @@ export function App() {
     setNodes([...nodes(), optimistic]);
     markLocalMutation();
     try {
-      const created = await client().createNode(ws.id, {
+      let created = await client().createNode(ws.id, {
         title: cleanTitle,
         kind: opts.kind,
         parent_id: targetParent,
@@ -6272,7 +6521,31 @@ export function App() {
         body_md: opts.body_md ?? "",
         props: finalProps,
       });
-      setNodes(nodes().map((n) => (n.id === tempId ? created : n)));
+      let extraNodes: TrackrNode[] = [];
+      if (opts.templateNodeId) {
+        const cloned = await cloneNodeLayoutBlocks({
+          client: client(),
+          workspaceId: ws.id,
+          sourceNodeId: opts.templateNodeId,
+          targetNodeId: created.id,
+          allBlocks: allBlocks(),
+          allNodes: nodes(),
+        });
+        if (cloned.createdBlocks.length > 0) {
+          setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+        }
+        extraNodes = cloned.createdNodes;
+        if (cloned.blockIdMap.size > 0 && created.body_md) {
+          const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+          if (remappedBody !== created.body_md) {
+            created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
+          }
+        }
+      }
+      setNodes([
+        ...nodes().map((n) => (n.id === tempId ? created : n)),
+        ...extraNodes,
+      ]);
       showToast(`Added "${created.title}"`);
       fireReactiveTriggers("node.created", created);
     } catch (e) {
@@ -6296,6 +6569,7 @@ export function App() {
         const stripped = { ...cfg };
         delete stripped.node_id;
         return {
+          source_id: b.id,
           kind: b.kind,
           config_dcf: encodeFlatDcf(stripped),
           x: b.x,
@@ -6310,6 +6584,7 @@ export function App() {
         const stripped = { ...cfg };
         delete stripped.container_id;
         return {
+          source_id: b.id,
           kind: b.kind,
           config_dcf: encodeFlatDcf(stripped),
           x: b.x,
@@ -6319,6 +6594,7 @@ export function App() {
         };
       }
       return {
+        source_id: b.id,
         kind: b.kind,
         config_dcf: b.config_dcf,
         x: b.x,
@@ -6360,44 +6636,14 @@ export function App() {
     const ws = workspace();
     const tpl = templates().find((t) => t.id === templateId);
     if (!ws || !tpl) return;
-    const newNodes: TrackrNode[] = [];
-    const newBlocks: ContainerBlock[] = [];
-    for (const spec of tpl.blocks) {
-      let cfgDcf = spec.config_dcf;
-      if (spec.kind === "doc") {
-        const docNode = await client().createNode(ws.id, {
-          title: spec.doc_title || parseFlatDcf(cfgDcf).title || "Notes",
-          kind: "doc",
-          parent_id: containerId,
-          body_md: spec.doc_body ?? "",
-        });
-        newNodes.push(docNode);
-        const cfg = parseFlatDcf(cfgDcf);
-        cfg.node_id = String(docNode.id);
-        cfgDcf = encodeFlatDcf(cfg);
-      } else if (spec.kind === "container") {
-        const cfg = parseFlatDcf(cfgDcf);
-        const sub = await client().createNode(ws.id, {
-          title: cfg.title || "Container",
-          kind: "container",
-          parent_id: containerId,
-        });
-        newNodes.push(sub);
-        cfg.container_id = String(sub.id);
-        cfgDcf = encodeFlatDcf(cfg);
-      }
-      const blk = await client().upsertBlock(ws.id, containerId, {
-        kind: spec.kind,
-        config_dcf: cfgDcf,
-        x: spec.x,
-        y: spec.y,
-        w: spec.w,
-        h: spec.h,
-      });
-      newBlocks.push(blk);
-    }
-    if (newNodes.length > 0) setNodes([...nodes(), ...newNodes]);
-    if (newBlocks.length > 0) setAllBlocks([...allBlocks(), ...newBlocks]);
+    const cloned = await instantiateTemplateSpecsToContainer({
+      client: client(),
+      workspaceId: ws.id,
+      targetNodeId: containerId,
+      specs: tpl.blocks,
+    });
+    if (cloned.createdNodes.length > 0) setNodes([...nodes(), ...cloned.createdNodes]);
+    if (cloned.createdBlocks.length > 0) setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
   }
 
   async function runAutomationNow(
@@ -6964,7 +7210,6 @@ export function App() {
         childContainers={childContainers}
         nodeIconOf={nodeIconOf}
         isPinned={isPinned}
-        isOrphanedCollectionItem={isOrphanedCollectionItem}
         onOpenNode={openNode}
         onOpenNodeNewTab={openNodeInNewTab}
         onOpenContainer={(c) => void openContainer(c)}
@@ -7318,6 +7563,7 @@ export function App() {
                       formsByModel={formsForScope(displayedNode().id)}
                       collectionFields={collectionFieldsForNode(displayedNode())}
                       pageTemplates={pageTemplates()}
+                      defaultFullWidth={collectionDefaultFullWidthForNode(displayedNode())}
                       paneActive={splitTabId() ? activePane() === "primary" : true}
                       siblingNodes={siblingsForNode(displayedNode())}
                       onSelectSibling={(next) => openNode(next)}
@@ -7364,6 +7610,8 @@ export function App() {
                       onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
                       onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
                       templateContextLabel={templateContextLabelForNode(displayedNode())}
+                      isDefaultTemplate={isTemplateNodeDefault(displayedNode())}
+                      onToggleDefaultTemplate={(n) => void handleToggleDefaultTemplateNode(n)}
                       onUseTemplate={(n) => void handleUseTemplateNode(n)}
                       isPinned={isPinned(displayedNode().id)}
                       onTogglePin={(n) => togglePin(n.id, n.title)}
@@ -7444,14 +7692,37 @@ export function App() {
                 <Show when={showLayoutCanvas()}>
                   <GridCanvas
                     container={displayedNode()}
+                    defaultFullWidth={collectionDefaultFullWidthForNode(displayedNode())}
                     blocks={canvasBlocksForNode(displayedNode().id)}
                     allBlocks={allBlocks()}
                     allNodes={nodes()}
                     formsByModel={formsForScope(displayedNode().id)}
+                    collectionFields={collectionFieldsForNode(displayedNode())}
+                    onAddCollectionProperty={
+                      owningCollectionsForNode(displayedNode()).length > 0
+                        ? handleAddCollectionPropertyFromPage
+                        : undefined
+                    }
                     onSaveContainerBody={(nextBody) =>
                       void handleQuickBodyChange(displayedNode(), nextBody)
                     }
                     onSwitchToPage={() => void handleSwitchSurface(displayedNode(), "doc")}
+                    onSaveAsTemplate={() => void handleSavePageAsTemplate(displayedNode())}
+                    templateContextLabel={templateContextLabelForNode(displayedNode())}
+                    isDefaultTemplate={isTemplateNodeDefault(displayedNode())}
+                    onToggleDefaultTemplate={() =>
+                      void handleToggleDefaultTemplateNode(displayedNode())
+                    }
+                    onUseTemplate={() => void handleUseTemplateNode(displayedNode())}
+                    onDoneTemplate={() => {
+                      const target = displayedNode();
+                      if (openNodeId() === target.id) {
+                        setOpenNodeId(null);
+                      } else if (target.parent_id !== null) {
+                        const parent = nodesById().get(target.parent_id);
+                        if (parent) openNode(parent);
+                      }
+                    }}
                     editMode={editLayout()}
                     vimMode={vimMode()}
                     paneActive={splitTabId() ? activePane() === "primary" : true}
@@ -7519,12 +7790,16 @@ export function App() {
                       } else {
                         setCreateModal({
                           parentId: targetParent.id,
-                          parentLabel: targetParent.title,
+                          parentLabel: opts.parentLabel || targetParent.title,
                           defaultKind: opts.kind,
                           collectionModel: opts.model,
                           collectionFields: opts.collectionFields,
                           extraFields: opts.extraFields,
                           initialProps: opts.initialProps,
+                          itemTemplates: opts.itemTemplates,
+                          defaultTemplateId: opts.defaultTemplateId,
+                          startBlank: opts.startBlank,
+                          collectionBlockId: opts.collectionBlockId,
                         });
                       }
                     }}
@@ -8137,10 +8412,17 @@ export function App() {
                           {(sc) => (
                             <GridCanvas
                               container={sc()}
+                              defaultFullWidth={collectionDefaultFullWidthForNode(sc())}
                               blocks={sBlocks()}
                               allBlocks={allBlocks()}
                               allNodes={nodes()}
                               formsByModel={formsForScope(sc().id)}
+                              collectionFields={collectionFieldsForNode(sc())}
+                              onAddCollectionProperty={
+                                owningCollectionsForNode(sc()).length > 0
+                                  ? handleAddCollectionPropertyFromPage
+                                  : undefined
+                              }
                               onSaveContainerBody={(nextBody) =>
                                 void handleQuickBodyChange(sc(), nextBody)
                               }
@@ -8148,6 +8430,16 @@ export function App() {
                                 setActivePane("split");
                                 void handleSwitchSurface(sc(), "doc");
                               }}
+                              onSaveAsTemplate={() => void handleSavePageAsTemplate(sc())}
+                              templateContextLabel={templateContextLabelForNode(sc())}
+                              isDefaultTemplate={isTemplateNodeDefault(sc())}
+                              onToggleDefaultTemplate={() =>
+                                void handleToggleDefaultTemplateNode(sc())
+                              }
+                              onUseTemplate={() => void handleUseTemplateNode(sc())}
+                              onDoneTemplate={() =>
+                                patchTabById(sTab().id, { openNodeId: null })
+                              }
                               onOpenContainerSettings={() => {
                                 setActivePane("split");
                                 setSettingsSection("general");
@@ -8213,12 +8505,16 @@ export function App() {
                                 } else {
                                   setCreateModal({
                                     parentId: targetParent.id,
-                                    parentLabel: targetParent.title,
+                                    parentLabel: opts.parentLabel || targetParent.title,
                                     defaultKind: opts.kind,
                                     collectionModel: opts.model,
                                     collectionFields: opts.collectionFields,
                                     extraFields: opts.extraFields,
                                     initialProps: opts.initialProps,
+                                    itemTemplates: opts.itemTemplates,
+                                    defaultTemplateId: opts.defaultTemplateId,
+                                    startBlank: opts.startBlank,
+                                    collectionBlockId: opts.collectionBlockId,
                                   });
                                 }
                               }}
@@ -8263,6 +8559,10 @@ export function App() {
                           formsByModel={formsForScope(spn().id)}
                           collectionFields={collectionFieldsForNode(spn())}
                           pageTemplates={pageTemplates()}
+                          defaultFullWidth={collectionDefaultFullWidthForNode(
+                            spn(),
+                            sTab().expandedBlockId ?? undefined,
+                          )}
                           paneActive={activePane() === "split"}
                           siblingNodes={siblingsForNode(spn(), sTab().expandedBlockId ?? undefined)}
                           onSelectSibling={(next) =>
@@ -8333,6 +8633,10 @@ export function App() {
                           onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
                           onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
                           templateContextLabel={templateContextLabelForNode(spn())}
+                          isDefaultTemplate={isTemplateNodeDefault(spn())}
+                          onToggleDefaultTemplate={(n) =>
+                            void handleToggleDefaultTemplateNode(n)
+                          }
                           onUseTemplate={(n) => void handleUseTemplateNode(n)}
                           collectionBadgeLabel={collectionBadgeLabelForNode(spn())}
                           onMoveToCollection={(n) => setMoveNodeTarget(n)}
@@ -8416,10 +8720,18 @@ export function App() {
           onClick={() => setPeekState(null)}
         >
           <div
+            tabindex={-1}
+            ref={(el) => {
+              queueMicrotask(() => {
+                if (el.isConnected && !el.contains(document.activeElement)) {
+                  el.focus({ preventScroll: true });
+                }
+              });
+            }}
             class={[
               "peek-panel",
               peekState()!.mode === "side" ? "side" : "center",
-              peekNode()?.props.full_width === true || peekNode()?.props.full_width === "true"
+              effectiveFullWidthForNode(peekNode(), peekState()?.sourceBlockId)
                 ? "full-width"
                 : "",
             ]
@@ -8435,6 +8747,10 @@ export function App() {
               collectionFields={collectionFieldsForNode(peekNode()!)}
               pageTemplates={pageTemplates()}
               displayMode={peekState()!.mode}
+              defaultFullWidth={collectionDefaultFullWidthForNode(
+                peekNode()!,
+                peekState()!.sourceBlockId,
+              )}
               onChangeDisplayMode={handleChangePeekMode}
               siblingNodes={siblingsForNode(peekNode()!, peekState()!.sourceBlockId)}
               onSelectSibling={(next) => {
@@ -8472,6 +8788,8 @@ export function App() {
               onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
               onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
               templateContextLabel={templateContextLabelForNode(peekNode()!)}
+              isDefaultTemplate={isTemplateNodeDefault(peekNode()!)}
+              onToggleDefaultTemplate={(n) => void handleToggleDefaultTemplateNode(n)}
               onUseTemplate={(n) => void handleUseTemplateNode(n)}
               isPinned={isPinned(peekNode()!.id)}
               onTogglePin={(n) => togglePin(n.id, n.title)}
@@ -8795,7 +9113,21 @@ export function App() {
       </Show>
 
       <Show when={createModal()}>
-        {(cm) => (
+        {(cm) => {
+          const tplBlockCounts = () => {
+            const out: Record<number, number> = {};
+            const tpls = cm().itemTemplates ?? [];
+            if (tpls.length === 0) return out;
+            const nodeIds = new Set(tpls.map((t) => t.nodeId).filter((id): id is number => Boolean(id)));
+            if (nodeIds.size === 0) return out;
+            for (const b of allBlocks()) {
+              if (nodeIds.has(b.container_id) && isCanvasBlock(b)) {
+                out[b.container_id] = (out[b.container_id] ?? 0) + 1;
+              }
+            }
+            return out;
+          };
+          return (
           <CreateNodeModal
             defaultKind={cm().defaultKind}
             collectionModel={cm().collectionModel}
@@ -8803,6 +9135,14 @@ export function App() {
             extraFields={cm().extraFields}
             initialProps={cm().initialProps}
             itemTemplates={cm().itemTemplates}
+            defaultTemplateId={cm().defaultTemplateId}
+            startBlank={cm().startBlank}
+            templateBlockCounts={tplBlockCounts()}
+            onSetDefaultTemplate={
+              cm().collectionBlockId
+                ? (nextId) => void handleSetCollectionDefaultTemplate(cm().collectionBlockId!, nextId)
+                : undefined
+            }
             parentLabel={cm().parentLabel}
             formsByModel={formsByModel()}
             allNodes={nodes()}
@@ -8813,23 +9153,90 @@ export function App() {
               if (!ws) return;
               setModalError("");
               try {
-                const created = await client().createNode(ws.id, {
+                const tpl = data.template ?? null;
+                const liveTplNode = tpl?.nodeId
+                  ? nodes().find((n) => n.id === tpl.nodeId)
+                  : undefined;
+                const tplMetaProps: Record<string, PropValue> = {};
+                if (tpl) {
+                  const srcProps = liveTplNode ? liveTplNode.props : (tpl.props ?? {});
+                  for (const key of [
+                    "_surface",
+                    "full_width",
+                    "icon",
+                    "page_view",
+                    "source_format",
+                  ]) {
+                    if (srcProps[key] !== undefined) tplMetaProps[key] = srcProps[key];
+                  }
+                  if (tpl.icon && tplMetaProps.icon === undefined) {
+                    tplMetaProps.icon = tpl.icon;
+                  }
+                }
+                const finalProps: Record<string, PropValue> = {
+                  ...tplMetaProps,
+                  ...data.props,
+                };
+                delete finalProps._collection_template;
+                delete finalProps._page_template;
+
+                const finalModels = data.model
+                  ? [data.model]
+                  : liveTplNode && liveTplNode.models.length > 0
+                    ? liveTplNode.models
+                    : [];
+
+                let created = await client().createNode(ws.id, {
                   title: data.title,
                   kind: data.kind,
                   parent_id: cm().parentId,
                   body_md: data.body_md,
-                  models: data.model ? [data.model] : [],
-                  props: data.props,
+                  models: finalModels,
+                  props: finalProps,
                 });
-                setNodes([...nodes(), created]);
+
+                let extraNodes: TrackrNode[] = [];
+                if (liveTplNode) {
+                  const cloned = await cloneNodeLayoutBlocks({
+                    client: client(),
+                    workspaceId: ws.id,
+                    sourceNodeId: liveTplNode.id,
+                    targetNodeId: created.id,
+                    allBlocks: allBlocks(),
+                    allNodes: nodes(),
+                  });
+                  if (cloned.createdBlocks.length > 0) {
+                    setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+                  }
+                  extraNodes = cloned.createdNodes;
+                  if (cloned.blockIdMap.size > 0 && created.body_md) {
+                    const remappedBody = remapEmbedMarkersInBody(
+                      created.body_md,
+                      cloned.blockIdMap,
+                    );
+                    if (remappedBody !== created.body_md) {
+                      created = await client().updateNode(ws.id, created.id, {
+                        body_md: remappedBody,
+                      });
+                    }
+                  }
+                }
+
+                setNodes([...nodes(), created, ...extraNodes]);
                 if (!opts?.keepOpen) setCreateModal(null);
+                showToast(
+                  tpl
+                    ? `Created "${created.title}" from "${tpl.name}"`
+                    : `Created "${created.title}"`,
+                );
                 fireReactiveTriggers("node.created", created);
               } catch (e) {
                 setModalError(e instanceof Error ? e.message : String(e));
               }
             }}
           />
-        )}
+          );
+        }}
       </Show>
 
       <Show when={addBlockKind()}>
@@ -9086,6 +9493,9 @@ export function App() {
             openGraphView(cur);
           }}
           onOpenVaultHealth={() => openVaultHealthView()}
+          trashCount={trashedNodes().length + orphanedNodesList().length}
+          onOpenTrash={() => setTrashOpen(true)}
+          onEmptyTrash={() => void confirmAndEmptyTrash()}
           onNavBack={navJumpBack}
           onNavForward={navJumpForward}
           recentIds={recentIds()}

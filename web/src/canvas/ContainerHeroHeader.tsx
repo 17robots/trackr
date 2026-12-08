@@ -1,11 +1,12 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { PropValue, TrackrNode } from "../api";
+import { isTemplateNode, type PropValue, type TrackrNode } from "../api";
 import { CURATED_ICONS } from "../NodePageView";
 
 export interface ContainerHeroHeaderProps {
   container: TrackrNode;
   parentContainer: TrackrNode | null;
   isFullPageDb: boolean;
+  defaultFullWidth?: boolean;
   editMode?: boolean;
   isPinned?: boolean;
   onOpenNode: (node: TrackrNode) => void;
@@ -16,6 +17,7 @@ export interface ContainerHeroHeaderProps {
   onToggleEditMode?: () => void;
   onTogglePin?: () => void;
   onSwitchToPage?: () => void;
+  onSaveAsTemplate?: () => void;
 }
 
 export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
@@ -65,8 +67,18 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
     return typeof raw === "string" ? raw : "";
   };
 
-  const isFullWidth = () =>
-    props.container.props.full_width === true || props.container.props.full_width === "true";
+  const isFullWidth = () => {
+    const raw = props.container.props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    return props.defaultFullWidth === true;
+  };
+
+  function setWidthPref(nextFull: boolean) {
+    if (isFullWidth() === nextFull) return;
+    const colDefault = props.defaultFullWidth === true;
+    props.onQuickPropChange(props.container, "full_width", nextFull === colDefault ? "" : nextFull);
+  }
 
   return (
     <>
@@ -175,7 +187,7 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
             <button
               type="button"
               class="ghost-tool"
-              title="Switch to Page view — text-first Markdown with inline embeds (Alt+L)"
+              title="Switch to Page view — text-first Markdown with inline embeds (Alt+Shift+L)"
               onClick={() => props.onSwitchToPage?.()}
             >
               ¶ Page
@@ -244,24 +256,45 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
                       </span>
                     </button>
                   </Show>
+                  <Show when={props.onSaveAsTemplate && !isTemplateNode(props.container)}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        props.onSaveAsTemplate?.();
+                      }}
+                    >
+                      <span class="base-view-icon">✦</span>
+                      <span class="popover-item-label">Save as template</span>
+                    </button>
+                  </Show>
                 </div>
                 <Show when={!props.isFullPageDb}>
                   <div class="popover-sep" />
                   <div class="popover-label">View</div>
                   <div class="popover-list">
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() =>
-                        props.onQuickPropChange(props.container, "full_width", !isFullWidth())
-                      }
-                    >
-                      <span class="base-view-icon">{isFullWidth() ? "⇥" : "↔"}</span>
-                      <span class="popover-item-label">Full width</span>
-                      <Show when={isFullWidth()}>
-                        <span class="popover-check">✓</span>
-                      </Show>
-                    </button>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Width</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={!isFullWidth() ? "ghost-pill active" : "ghost-pill"}
+                          title="Standard centered width"
+                          onClick={() => setWidthPref(false)}
+                        >
+                          Standard
+                        </button>
+                        <button
+                          type="button"
+                          class={isFullWidth() ? "ghost-pill active" : "ghost-pill"}
+                          title="Full width layout"
+                          onClick={() => setWidthPref(true)}
+                        >
+                          Full
+                        </button>
+                      </div>
+                    </div>
                     <Show when={props.onToggleEditMode}>
                       <button
                         type="button"

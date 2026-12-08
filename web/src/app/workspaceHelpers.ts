@@ -163,7 +163,6 @@ export function buildTabPickerCandidates(opts: {
   nodes: TrackrNode[];
   allBlocks: ContainerBlock[];
   collections: { block: ContainerBlock; title: string; containerTitle: string }[];
-  isOrphanedCollectionItem: (n: TrackrNode) => boolean;
 }): PickerCandidate[] {
   const q = opts.rawQuery.trim().toLowerCase();
   const out: PickerCandidate[] = [];
@@ -188,8 +187,7 @@ export function buildTabPickerCandidates(opts: {
   const visibleNodes = opts.nodes.filter(
     (n) =>
       (n.kind === "container" || n.kind === "doc" || n.kind === "item") &&
-      !isTemplateNode(n) &&
-      !opts.isOrphanedCollectionItem(n),
+      !isTemplateNode(n),
   );
   const containers = visibleNodes
     .filter((n) => isSidebarContainer(n))

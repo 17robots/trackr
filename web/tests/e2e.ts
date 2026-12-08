@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseFlatDcf } from "../src/api";
 
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
 const BINARY_PATH = join(TRACKR_ROOT, "build", "trackr");
@@ -231,7 +232,9 @@ async function run() {
   };
 
   let passed = 0;
+  const only = process.env.E2E_ONLY;
   const test = async (name: string, fn: () => Promise<void>) => {
+    if (only && !only.split(",").some((n) => name.startsWith(`${n}.`))) return;
     const t0 = performance.now();
     await fn();
     passed++;
@@ -349,7 +352,7 @@ async function run() {
       assert(res.r1 !== res.r2 && res.r2.includes("Gamma"), `j/k row stepping failed: ${JSON.stringify(res)}`);
     });
 
-    await test("4. Page ⋯ menu opens & closes on Esc; Alt+L toggles Page ↔ Layout cleanly", async () => {
+    await test("4. Page ⋯ menu opens & closes on Esc; Alt+Shift+L toggles Page ↔ Layout (Alt+l stays free for block move)", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         document.querySelector('.page-more-anchor button')?.click();
@@ -359,18 +362,26 @@ async function run() {
         await sleep(60);
         const closed = !document.querySelector('.page-more-popover');
 
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
         const nowLayout = Boolean(document.querySelector('.container-hero-title'));
         const layoutTitle = document.querySelector('.container-hero-title')?.value || null;
 
+        // Plain Alt+l must NOT switch back to Page view (reserved for moving blocks right in Layout view)
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const stillLayoutAfterAltL = Boolean(document.querySelector('.container-hero-title'));
+
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
         const backToPage = Boolean(document.querySelector('.page-title-input'));
-        return { open, closed, nowLayout, layoutTitle, backToPage };
+        return { open, closed, nowLayout, layoutTitle, stillLayoutAfterAltL, backToPage };
       })()`);
       assert(res.open && res.closed, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
-      assert(res.nowLayout && res.layoutTitle === "E2E World" && res.backToPage, `Alt+L failed: ${JSON.stringify(res)}`);
+      assert(
+        res.nowLayout && res.layoutTitle === "E2E World" && res.stillLayoutAfterAltL && res.backToPage,
+        `Alt+Shift+L / Alt+l separation failed: ${JSON.stringify(res)}`,
+      );
     });
 
     await test("5. Tab lifecycle (Alt+T blank tab, Alt+[/] switch, Alt+W closes to blank tab)", async () => {
@@ -798,10 +809,36 @@ async function run() {
         await sleep(80);
         const expandedStored = localStorage.getItem('trackr.propsCollapsed.v1');
 
-        // Click ⤢ expand button -> should promote Peek Card to Full Page
-        peekExpandBtn?.click();
+        // Toggle Width: Standard -> Full in Peek Card ⋯ menu and confirm panel widens + persists to Full Page
+        const moreBtn = document.querySelector('.peek-panel .page-more-anchor button');
+        moreBtn?.click();
+        await sleep(100);
+        const fullWidthPill = Array.from(document.querySelectorAll('.peek-panel .page-more-popover .ghost-pill')).find(b => b.textContent?.trim() === 'Full');
+        fullWidthPill?.click();
+        await sleep(160);
+        const peekIsFullWidth = Boolean(document.querySelector('.peek-panel.full-width'));
+        // Close ⋯ menu before pressing Ctrl+Enter
+        moreBtn?.click();
+        await sleep(80);
+
+        // Press Ctrl+Enter while focused inside Peek Card's CodeMirror editor -> should temporarily open in Full Page
+        const cmContent = document.querySelector('.peek-panel .cm-content');
+        if (cmContent) {
+          cmContent.focus();
+          cmContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+        } else {
+          peekExpandBtn?.click();
+        }
         await sleep(220);
-        const peekClosedAfterExpand = !document.querySelector('.peek-panel');
+        const peekClosedAfterCtrlEnter = !document.querySelector('.peek-panel');
+        const fullPageOpenAfterCtrlEnter = Boolean(document.querySelector('.node-page-shell:not(.peek-center):not(.peek-side)'));
+        const fullPageIsFullWidth = Boolean(document.querySelector('.node-page-inner.full-width'));
+
+        // Pressing Shift+W on Full Page toggles Full -> Standard width without closing the tab!
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'W', code: 'KeyW', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(140);
+        const shiftWToggledBackToStandard = !document.querySelector('.node-page-inner.full-width') && Boolean(document.querySelector('.node-page-shell'));
 
         return {
           fullToolbarModePills,
@@ -813,7 +850,11 @@ async function run() {
           selectUpdated,
           collapsedStored,
           expandedStored,
-          peekClosedAfterExpand,
+          peekIsFullWidth,
+          peekClosedAfterCtrlEnter,
+          fullPageOpenAfterCtrlEnter,
+          fullPageIsFullWidth,
+          shiftWToggledBackToStandard,
         };
       })()`);
 
@@ -833,7 +874,1154 @@ async function run() {
         res.collapsedStored === "1" && res.expandedStored === "0",
         `Props collapse state should persist in localStorage: ${JSON.stringify(res)}`,
       );
-      assert(res.peekClosedAfterExpand, `Clicking ⤢ should expand Peek Card to Full Page: ${JSON.stringify(res)}`);
+      assert(
+        res.peekIsFullWidth && res.fullPageIsFullWidth && res.shiftWToggledBackToStandard,
+        `Width: Standard / Full toggle and Shift+W shortcut should work on both Peek Card and Full Page: ${JSON.stringify(res)}`,
+      );
+      assert(
+        res.peekClosedAfterCtrlEnter && res.fullPageOpenAfterCtrlEnter,
+        `Pressing Ctrl+Enter inside Peek Card should temporarily open Full Page: ${JSON.stringify(res)}`,
+      );
+
+      // Verify Collection-level "Page width: Full" applies to entries in that collection automatically
+      const colWidthRes = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Open E2E World (which owns the e2e_col collection containing Alpha/Beta/Gamma) and switch to Layout view (Alt+Shift+L)
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp) {
+          inp.value = 'E2E World';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(320);
+        // Switch E2E World to Layout view so collection block ⋯ menu is visible
+        if (!document.querySelector('.base-wrap .block-dots-btn')) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          await sleep(300);
+        }
+        const dotsBtn = document.querySelector('.base-wrap .block-dots-btn');
+        dotsBtn?.click();
+        await sleep(140);
+        // Second .doc-mode-pills inside BlockContextMenu is "Page width: Standard | Full"
+        const pillGroups = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
+        const widthGroup = pillGroups[1];
+        const fullWidthBtn = widthGroup
+          ? Array.from(widthGroup.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Full')
+          : null;
+        fullWidthBtn?.click();
+        await sleep(220);
+        // Close block menu and open "Beta" (which has no per-item full_width override) via Ctrl+O
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp2 = document.querySelector('.cmd-input');
+        if (inp2) {
+          inp2.value = 'Beta';
+          inp2.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(320);
+        const inheritedFullPage = Boolean(document.querySelector('.node-page-inner.full-width'));
+        // Switch Beta to Peek Card ('1') -> should also inherit Full width from collection!
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', bubbles: true, cancelable: true }));
+        await sleep(240);
+        const inheritedPeekCard = Boolean(document.querySelector('.peek-panel.full-width'));
+        // Focus a background collection element behind the peek card and press Escape -> Peek Card MUST still close!
+        const bgWrap = document.querySelector('.base-wrap');
+        if (bgWrap instanceof HTMLElement) {
+          bgWrap.setAttribute('tabindex', '-1');
+          bgWrap.focus();
+        }
+        const targetForEsc = document.activeElement || document.body;
+        targetForEsc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(160);
+        const peekClosedOnEsc = !document.querySelector('.peek-panel');
+        return {
+          hasDots: Boolean(dotsBtn),
+          clickedColFullWidth: Boolean(fullWidthBtn),
+          inheritedFullWidth: inheritedFullPage && inheritedPeekCard,
+          inheritedFullPage,
+          inheritedPeekCard,
+          peekClosedOnEsc,
+        };
+      })()`);
+      assert(
+        colWidthRes.clickedColFullWidth && colWidthRes.inheritedFullWidth && colWidthRes.peekClosedOnEsc,
+        `Collection-level Page width: Full & Esc closing Peek Card failed: ${JSON.stringify(colWidthRes)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("13. Container notes (Shift+T): empty Esc cancels cleanly, and opening a new line survives autosave without reverting", async () => {
+      const res = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Navigate to E2E Hub container
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp) {
+          inp.value = 'E2E Hub';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(320);
+
+        // Press Shift+T to open container notes, then Esc immediately -> should collapse back cleanly
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(220);
+        const openedByShiftT = Boolean(document.querySelector('.space-intro-wrap'));
+        const activeBeforeEsc = document.activeElement?.className || document.activeElement?.tagName || '';
+        const textBeforeEsc = document.querySelector('.space-intro-wrap .cm-content')?.textContent || '';
+        const escTarget = document.activeElement || document.body;
+        escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(180);
+        const activeAfterEsc = document.activeElement?.className || document.activeElement?.tagName || '';
+        const collapsedOnEmptyEsc = !document.querySelector('.space-intro-wrap');
+
+        // Re-open with Shift+T and focus editor
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(240);
+        const cm = document.querySelector('.space-intro-wrap .cm-content');
+        if (cm instanceof HTMLElement) cm.focus();
+        return { openedByShiftT, collapsedOnEmptyEsc, activeBeforeEsc, activeAfterEsc, textBeforeEsc };
+      })()`);
+      assert(
+        res.openedByShiftT && res.collapsedOnEmptyEsc,
+        `Shift+T open / empty Esc cancel failed: ${JSON.stringify(res)}`,
+      );
+
+      // Use real CDP keyboard input (works in Vim mode: 'i' enters Insert mode, type text, press Enter to open a new line)
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", text: "i" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI" });
+      await Bun.sleep(60);
+      await cdp.send("Input.insertText", { text: "Overview" });
+      await Bun.sleep(40);
+      const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor'))`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await Bun.sleep(100);
+      const fatRightAfterEnter = await cdp.eval(`Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor'))`);
+      // Wait past 600ms autosave debounce and verify the opened newline is NOT undone AND Vim stays in INSERT mode!
+      await Bun.sleep(800);
+      const afterSave = await cdp.eval(`(() => ({
+        stillOpenAfterAutosave: Boolean(document.querySelector('.space-intro-wrap')),
+        lineCountAfterAutosave: document.querySelectorAll('.space-intro-wrap .cm-line').length,
+        fatAfterAutosave: Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor')),
+      }))()`);
+      assert(
+        afterSave.stillOpenAfterAutosave && afterSave.lineCountAfterAutosave >= 2,
+        `Container notes autosave undid opened newline: ${JSON.stringify({ fatBeforeEnter, fatRightAfterEnter, ...afterSave })}`,
+      );
+      assert(
+        !fatBeforeEnter && !fatRightAfterEnter && !afterSave.fatAfterAutosave,
+        `Hitting Enter in Insert mode unexpectedly reverted to Vim Normal mode: ${JSON.stringify({ fatBeforeEnter, fatRightAfterEnter, ...afterSave })}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("14. Inline '/' collection filter opens top match on Enter, Peek Card auto-focuses, and internal columns stay hidden", async () => {
+      const res = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Open E2E World -> Layout view (has Articles collection with Alpha, Beta, Gamma)
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp) {
+          inp.value = 'E2E World';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(320);
+        if (!document.querySelector('.base-wrap')) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          await sleep(300);
+        }
+
+        // Verify no internal _* or page_view column headers leaked into table
+        const headers = Array.from(document.querySelectorAll('.base-wrap table thead th')).map(th => th.textContent?.trim().toLowerCase() || '');
+        const hasLeakedCol = headers.some(h => h.includes('_surface') || h.includes('page_view') || h.includes('source_format'));
+
+        // Focus collection, press '/' to open inline quick filter, filter for "Gamma", press Enter -> opens Gamma in Peek Card
+        const baseWrap = document.querySelector('.base-wrap');
+        if (baseWrap instanceof HTMLElement) {
+          baseWrap.focus();
+          baseWrap.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', bubbles: true, cancelable: true }));
+        }
+        await sleep(140);
+        const searchInp = document.querySelector('.base-inline-search input');
+        let filteredRows = -1;
+        if (searchInp instanceof HTMLInputElement) {
+          searchInp.value = 'Gamma';
+          searchInp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          filteredRows = document.querySelectorAll('.base-wrap table tbody tr:not(.table-quick-add-row):not(.table-summary-row)').length;
+          searchInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(280);
+        const peekEl = document.querySelector('.peek-panel');
+        const peekTitle = peekEl?.querySelector('.page-title-input')?.value || '';
+        const focusInsidePeek = Boolean(peekEl && peekEl.contains(document.activeElement));
+
+        return { headerCount: headers.length, hasLeakedCol, hasSearchInp: Boolean(searchInp), filteredRows, hasPeek: Boolean(peekEl), peekTitle, focusInsidePeek };
+      })()`);
+      assert(res.headerCount > 0 && !res.hasLeakedCol, `Leaked internal column header in collection table: ${JSON.stringify(res)}`);
+      assert(
+        res.hasSearchInp && res.filteredRows === 1,
+        `Inline '/' collection filter failed to narrow rows: ${JSON.stringify(res)}`,
+      );
+      assert(
+        res.hasPeek && res.peekTitle === "Gamma" && res.focusInsidePeek,
+        `Enter in collection filter should open top match in focused Peek Card: ${JSON.stringify(res)}`,
+      );
+
+      // Verify Ctrl+O -> "trash" opens Trash modal, and Ctrl+P -> "empty trash" finds Empty Trash command
+      const trashPaletteRes = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Close Peek Card first
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(120);
+        // Ctrl+O -> type "trash" -> Enter -> TrashModal opens
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp instanceof HTMLInputElement) {
+          inp.value = 'trash';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(220);
+        const trashHeading = document.querySelector('.modal h3')?.textContent?.trim() || '';
+        // Close Trash modal via Esc
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(120);
+        // Ctrl+P -> type "empty trash" -> Empty Trash command listed
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const pInp = document.querySelector('.cmd-input');
+        let emptyTrashCmdFound = false;
+        if (pInp instanceof HTMLInputElement) {
+          pInp.value = 'empty trash';
+          pInp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          const labels = Array.from(document.querySelectorAll('.cmd-item')).map(el => el.textContent?.trim() || '');
+          emptyTrashCmdFound = labels.some(t => t.includes('Empty Trash'));
+        }
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return { trashHeading, emptyTrashCmdFound };
+      })()`);
+      assert(
+        trashPaletteRes.trashHeading === "Trash" && trashPaletteRes.emptyTrashCmdFound,
+        `Ctrl+O Trash navigation / Ctrl+P Empty Trash command failed: ${JSON.stringify(trashPaletteRes)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("15. Collection Default view (Page | Layout): items inherit Layout view, Alt+Shift+L overrides & clears cleanly", async () => {
+      const res = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Ensure we are on E2E World in Layout view where the collection block lives
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp instanceof HTMLInputElement) {
+          inp.value = 'E2E World';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(280);
+        if (!document.querySelector('.base-wrap .block-dots-btn')) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          await sleep(280);
+        }
+        // Open collection ⋯ menu -> click "▣ Layout" in the third .doc-mode-pills ("Default view")
+        document.querySelector('.base-wrap .block-dots-btn')?.click();
+        await sleep(140);
+        const pillGroups = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
+        const surfaceGroup = pillGroups[2];
+        const layoutBtn = surfaceGroup
+          ? Array.from(surfaceGroup.querySelectorAll('button')).find(b => b.textContent?.includes('Layout'))
+          : null;
+        layoutBtn?.click();
+        await sleep(200);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+
+        // Open Gamma directly from the collection table -> should open in full-pane Layout view (NOT Peek Card)
+        const clickGammaOpen = () => {
+          const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
+          const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
+          const openBtn = gammaRow?.querySelector('.table-open-pill');
+          if (openBtn instanceof HTMLElement) { openBtn.click(); return true; }
+          return false;
+        };
+        const clickedGamma1 = clickGammaOpen();
+        await sleep(320);
+        const openedInLayout = Boolean(document.querySelector('.notion-page-root')) && !document.querySelector('.peek-panel');
+        const layoutTitle = document.querySelector('.container-hero-title')?.value || document.querySelector('.container-hero-title')?.textContent?.trim() || '';
+        const layoutInheritedFullWidth = Boolean(document.querySelector('.notion-page-root.full-width'));
+        // Ensure Layout view keeps Gamma's properties visible (if collapsed from Test 12, press 'p' to expand!)
+        const hasLayoutPropsWrap = Boolean(document.querySelector('.layout-props-wrap'));
+        if (document.querySelector('.layout-props-wrap.props-collapsed')) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true, cancelable: true }));
+          await sleep(100);
+        }
+        const layoutPropKeys = Array.from(document.querySelectorAll('.layout-props-wrap .page-prop-key')).map(el => el.textContent?.trim() || '');
+        const layoutShowsStatusProp = layoutPropKeys.includes('status');
+        // Keyboard navigation into Layout view properties: press 'k' -> focuses property row with .item-row-focused!
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true }));
+        await sleep(100);
+        const layoutPropFocusedOnK = Boolean(document.querySelector('.layout-props-wrap .page-prop-row.item-row-focused'));
+        // Compact intro editor must NOT render the 96px .obsidian-tail-pad gap
+        const hasCompactTailGap = Boolean(document.querySelector('.space-intro-wrap .obsidian-tail-pad'));
+
+        // Press Alt+Shift+L -> overrides just Gamma to Page view
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(280);
+        const overriddenToPage = Boolean(document.querySelector('.node-page-inner')) && !document.querySelector('.notion-page-root');
+
+        // Press Alt+Shift+L again -> returns Gamma to Layout view and clears per-item override
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(280);
+        const backToLayout = Boolean(document.querySelector('.notion-page-root'));
+
+        // Regression test: rearranging blocks on a Layout-view item (openNodeId) MUST keep them on THAT item, NEVER move them to activeContainer!
+        const metaR = await (await fetch('/api/v1/meta')).json();
+        const wid = metaR.workspaces[0].id;
+        const allNodesR = (await (await fetch('/api/v1/workspaces/' + wid + '/nodes')).json()).nodes || [];
+        const gammaNodeId = Number(allNodesR.find(n => n.title === 'Gamma')?.id || 0);
+        if (gammaNodeId > 0) {
+          await fetch('/api/v1/workspaces/' + wid + '/containers/' + gammaNodeId + '/blocks', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'section', config_dcf: 'title = SecA', x: 0, y: 0, w: 12, h: 2 }),
+          });
+          await fetch('/api/v1/workspaces/' + wid + '/containers/' + gammaNodeId + '/blocks', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'section', config_dcf: 'title = SecB', x: 0, y: 1, w: 12, h: 2 }),
+          });
+          location.reload();
+        }
+        return {
+          clickedLayoutDefault: Boolean(layoutBtn),
+          clickedGamma1,
+          openedInLayout,
+          layoutTitle,
+          layoutInheritedFullWidth,
+          hasLayoutPropsWrap,
+          layoutPropKeys,
+          layoutShowsStatusProp,
+          layoutPropFocusedOnK,
+          hasCompactTailGap,
+          overriddenToPage,
+          backToLayout,
+          gammaNodeId,
+        };
+      })()`);
+      assert(
+        res.clickedLayoutDefault &&
+          res.openedInLayout &&
+          res.layoutTitle === "Gamma" &&
+          res.layoutInheritedFullWidth &&
+          res.hasLayoutPropsWrap &&
+          res.layoutShowsStatusProp &&
+          res.layoutPropFocusedOnK &&
+          !res.hasCompactTailGap &&
+          res.overriddenToPage &&
+          res.backToLayout &&
+          res.gammaNodeId > 0,
+        `Collection Default view (Page | Layout) failed: ${JSON.stringify(res)}`,
+      );
+      // Wait for reload on Gamma, rearrange SecA down via j -> Alt+j (triggers commitBlocks!), and assert SecA & SecB stay on Gamma!
+      await Bun.sleep(900);
+      const rearrangeRes = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Focus first block (SecA) and press Alt+j to swap with SecB via commitBlocks
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', bubbles: true, cancelable: true }));
+        await sleep(120);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', altKey: true, bubbles: true, cancelable: true }));
+        await sleep(320);
+        const metaR = await (await fetch('/api/v1/meta')).json();
+        const wid = metaR.workspaces[0].id;
+        const gammaBlocks = (await (await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks')).json()).blocks || [];
+        // Delete test sections cleanly so Gamma stays clean
+        for (const b of gammaBlocks) {
+          await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks/' + b.id, { method: 'DELETE' });
+        }
+        // Go back to E2E World, verify plain container hides empty props, collapse/expand table, and switch Default view back to Page
+        document.querySelector('.container-back-row button')?.click();
+        await sleep(300);
+        const plainContainerHidesEmptyProps = !document.querySelector('.layout-props-wrap');
+        document.querySelector('.base-wrap .doc-col-fold-btn')?.click();
+        await sleep(160);
+        const collapsedInLayout = Boolean(document.querySelector('.layout-col-collapsed-bar')) && !document.querySelector('.base-wrap table');
+        document.querySelector('.layout-col-collapsed-bar .doc-embedded-collapsed-main')?.click();
+        await sleep(160);
+        const expandedInLayout = !document.querySelector('.layout-col-collapsed-bar') && Boolean(document.querySelector('.base-wrap table'));
+        document.querySelector('.base-wrap .block-dots-btn')?.click();
+        await sleep(140);
+        const pillGroups2 = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
+        const pageBtn = pillGroups2[2]
+          ? Array.from(pillGroups2[2].querySelectorAll('button')).find(b => b.textContent?.includes('Page'))
+          : null;
+        pageBtn?.click();
+        await sleep(200);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+        const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
+        const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
+        gammaRow?.querySelector('.table-open-pill')?.click();
+        await sleep(280);
+        const backToInheritedPage = Boolean(document.querySelector('.peek-panel .node-page-inner') || document.querySelector('.node-page-inner'));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return {
+          gammaBlockCountAfterRearrange: gammaBlocks.length,
+          plainContainerHidesEmptyProps,
+          collapsedInLayout,
+          expandedInLayout,
+          backToInheritedPage,
+        };
+      })()`);
+      assert(
+        rearrangeRes.gammaBlockCountAfterRearrange === 2 &&
+          rearrangeRes.plainContainerHidesEmptyProps &&
+          rearrangeRes.collapsedInLayout &&
+          rearrangeRes.expandedInLayout &&
+          rearrangeRes.backToInheritedPage,
+        `Layout-view commitBlocks ownership / collapse / Page revert failed: ${JSON.stringify(rearrangeRes)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("16. True 1-key i/a/o into Vim Insert mode on Peek Cards + Alt+h/l Table column reorder & Shift+W toggle", async () => {
+      // Ensure the E2E collection has at least 2 property columns (status + priority) so Alt+h/l visibly reorders columns
+      const nodesResp = (await (
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
+      ).json()) as { nodes?: { id: number; title: string }[] };
+      const gammaNode = (nodesResp.nodes ?? []).find((n) => n.title === "Gamma");
+      if (gammaNode) {
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes/${gammaNode.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ props: { status: "Ready", priority: "High", _collection: "e2e_col" } }),
+        });
+      }
+      await cdp.eval(`location.reload()`);
+      await Bun.sleep(900);
+
+      const res = await cdp.eval(`(async () => {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        // Ensure we are on E2E World with the collection table visible
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        await sleep(160);
+        const inp = document.querySelector('.cmd-input');
+        if (inp instanceof HTMLInputElement) {
+          inp.value = 'E2E World';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(100);
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        await sleep(280);
+
+        // 1. Test Alt+l / Alt+h inside Table column headers to reorder columns via keyboard
+        const getHeaders = () =>
+          Array.from(document.querySelectorAll('.base-wrap table thead th[data-col-name]'))
+            .map(th => th.getAttribute('data-col-name') || '');
+        const beforeCols = getHeaders();
+        let afterRightCols = [];
+        let afterLeftCols = [];
+        let focusKeptOnHeader = false;
+        if (beforeCols.length >= 2) {
+          const firstBtn = document.querySelector('.base-wrap table thead th[data-col-name] .table-col-th-btn');
+          if (firstBtn instanceof HTMLElement) {
+            firstBtn.focus();
+            firstBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
+            await sleep(180);
+            afterRightCols = getHeaders();
+            const movedBtn = document.activeElement;
+            focusKeptOnHeader = Boolean(movedBtn?.classList?.contains('table-col-th-btn') && movedBtn.closest('th')?.getAttribute('data-col-name') === beforeCols[0]);
+            movedBtn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', code: 'KeyH', altKey: true, bubbles: true, cancelable: true }));
+            await sleep(180);
+            afterLeftCols = getHeaders();
+          }
+        }
+
+        // 2. Test Shift+W inside focused collection toggles collection default Page width indicator (↔ Full <-> ↔ Std)
+        const baseWrap = document.querySelector('.base-wrap');
+        if (baseWrap instanceof HTMLElement) baseWrap.focus();
+        await sleep(80);
+        const widthBtnBefore = Array.from(document.querySelectorAll('.base-header-right .ghost-tool'))
+          .find(b => b.textContent?.includes('↔'))?.textContent?.trim() || '';
+        baseWrap?.dispatchEvent(new KeyboardEvent('keydown', { key: 'W', code: 'KeyW', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(180);
+        const widthBtnAfter = Array.from(document.querySelectorAll('.base-header-right .ghost-tool'))
+          .find(b => b.textContent?.includes('↔'))?.textContent?.trim() || '';
+
+        // 3. Open Gamma in Peek Card (Vim mode is ON from Test 11) and verify 1-key i, a, o drop straight into INSERT mode!
+        const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
+        const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
+        gammaRow?.querySelector('.table-open-pill')?.click();
+        await sleep(300);
+
+        const getVimBar = () =>
+          document.querySelector('.peek-panel .vim-bottom-bar')?.textContent?.trim() || '';
+
+        // Single keypress 'i' -> should drop straight into INSERT mode!
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
+        await sleep(180);
+        const fatAfterI = Boolean(document.querySelector('.peek-panel .cm-fat-cursor'));
+        const barAfterI = getVimBar();
+
+        // Exit Insert -> Normal -> blur back to Peek Card
+        const cm1 = document.querySelector('.peek-panel .cm-content');
+        cm1?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+        cm1?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+
+        // Single keypress 'a' -> should drop straight into INSERT mode at end!
+        document.querySelector('.peek-panel')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true }));
+        await sleep(180);
+        const barAfterA = getVimBar();
+
+        // Exit Insert -> Normal -> blur back to Peek Card
+        const cm2 = document.querySelector('.peek-panel .cm-content');
+        cm2?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+        cm2?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+
+        // Single keypress 'o' -> should drop straight into INSERT mode!
+        document.querySelector('.peek-panel')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', bubbles: true, cancelable: true }));
+        await sleep(180);
+        const barAfterO = getVimBar();
+
+        return {
+          beforeCols,
+          afterRightCols,
+          afterLeftCols,
+          focusKeptOnHeader,
+          widthBtnBefore,
+          widthBtnAfter,
+          fatAfterI,
+          barAfterI,
+          barAfterA,
+          barAfterO,
+        };
+      })()`);
+      assert(
+        res.beforeCols.length >= 2 &&
+          res.afterRightCols[1] === res.beforeCols[0] &&
+          res.afterLeftCols[0] === res.beforeCols[0] &&
+          res.focusKeptOnHeader,
+        `Alt+h/l Table column reorder failed: ${JSON.stringify(res)}`,
+      );
+      assert(
+        Boolean(res.widthBtnBefore) && Boolean(res.widthBtnAfter) && res.widthBtnBefore !== res.widthBtnAfter,
+        `Collection Shift+W width toggle failed: ${JSON.stringify(res)}`,
+      );
+      assert(
+        !res.fatAfterI &&
+          res.barAfterI.includes("INSERT") &&
+          res.barAfterA.includes("INSERT") &&
+          res.barAfterO.includes("INSERT"),
+        `1-key i/a/o into Vim Insert mode failed: ${JSON.stringify(res)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("17. Layout template with saved sub-collections clones fresh tags & remaps union refs", async () => {
+      // Seed a Layout collection template on `fixture.colBlockId` with 2 saved sub-collections:
+      // 1) local `Peoples` (`collection_tag = tpl_peoples`)
+      // 2) union `World Overview` (`source_collections = "<peoplesBlkId>"`)
+      const post = async (path: string, body: unknown) => {
+        const r = await fetch(`${baseUrl}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
+        return r.json();
+      };
+      const tplNode = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "World Hub",
+        kind: "item",
+        parent_id: fixture.pageId,
+        props: {
+          _collection_template: String(fixture.colBlockId),
+          _surface: "grid",
+          full_width: true,
+          status: "draft",
+        },
+        body_md: "Template notes",
+      })) as { id: number };
+
+      const peoplesBlk = (await post(
+        `/api/v1/workspaces/${fixture.wsId}/containers/${tplNode.id}/blocks`,
+        {
+          kind: "collection",
+          config_dcf:
+            'title = "Peoples"\nscope = "local"\ncollection_tag = "tpl_peoples"\nview = "table"\n',
+          x: 0,
+          y: 0,
+          w: 6,
+          h: 6,
+        },
+      )) as { id: number };
+
+      const overviewBlk = (await post(
+        `/api/v1/workspaces/${fixture.wsId}/containers/${tplNode.id}/blocks`,
+        {
+          kind: "collection",
+          config_dcf:
+            'title = "World Overview"\nscope = "local"\nview = "table"\nsource_collections = "' +
+            String(peoplesBlk.id) +
+            '"\n',
+          x: 6,
+          y: 0,
+          w: 6,
+          h: 6,
+        },
+      )) as { id: number };
+      assert(overviewBlk.id > 0, "Failed to seed overview block on layout template");
+
+      // Reload so the client fetches the new layout template node and its blocks
+      await cdp.navigate(baseUrl);
+      const uiRes = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.sidebar-tree')) break;
+          await sleep(100);
+        }
+        // Navigate to E2E World page
+        const worldBtn = Array.from(document.querySelectorAll('.tree-row')).find(
+          (el) => el.textContent && el.textContent.includes('E2E World')
+        );
+        worldBtn?.click();
+        await sleep(350);
+
+        // Open New ▾ template dropdown on Articles collection
+        const caret = document.querySelector('.tpl-menu-trigger');
+        caret?.click();
+        await sleep(200);
+
+        // Click Edit (✎) on "World Hub" template -> should open in Layout view with Layout Template banner
+        const editBtn = Array.from(document.querySelectorAll('.tpl-menu-popover button')).find(
+          (el) => (el.getAttribute('title') || '').includes('World Hub') && (el.getAttribute('title') || '').startsWith('Edit ')
+        );
+        editBtn?.click();
+        await sleep(450);
+
+        const bannerText = document.querySelector('.template-edit-banner')?.textContent?.trim() || '';
+        const tplBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
+          (el) => el.textContent?.trim() || ''
+        );
+
+        // Click "Use template" button in the Layout Template banner
+        const useBtn = document.querySelector('.template-edit-banner .btn.primary');
+        useBtn?.click();
+        await sleep(600);
+
+        const newHeroTitle = document.querySelector('.container-hero-title')?.value || '';
+        const newHasLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
+        const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
+        const clonedBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
+          (el) => el.textContent?.trim() || ''
+        );
+
+        return {
+          bannerText,
+          tplBlockTitles,
+          newHeroTitle,
+          newHasLayoutRoot,
+          newHasBanner,
+          clonedBlockTitles,
+        };
+      })()`);
+
+      assert(
+        uiRes.bannerText.includes("Layout Template"),
+        `Expected Layout Template banner, got: ${JSON.stringify(uiRes)}`,
+      );
+      assert(
+        uiRes.tplBlockTitles.some((t: string) => t.includes("Peoples")) &&
+          uiRes.tplBlockTitles.some((t: string) => t.includes("World Overview")),
+        `Template layout should show saved sub-collections: ${JSON.stringify(uiRes)}`,
+      );
+      assert(
+        uiRes.newHasLayoutRoot &&
+          !uiRes.newHasBanner &&
+          uiRes.newHeroTitle === "World Hub" &&
+          uiRes.clonedBlockTitles.some((t: string) => t.includes("Peoples")) &&
+          uiRes.clonedBlockTitles.some((t: string) => t.includes("World Overview")),
+        `Instantiated Layout template item missing layout or sub-collections: ${JSON.stringify(uiRes)}`,
+      );
+
+      // Verify backend state: the newly instantiated item owns 2 cloned blocks with fresh collection_tag & remapped source_collections
+      const nodesResp = (await (
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
+      ).json()) as { nodes: any[] };
+      const nodes = nodesResp.nodes || [];
+      const createdItem = nodes.find(
+        (n) =>
+          n.id !== tplNode.id &&
+          n.title === "World Hub" &&
+          n.props?._collection === "e2e_col" &&
+          !n.props?._collection_template,
+      );
+      assert(createdItem, `Expected newly created World Hub item in e2e_col`);
+
+      const blocksResp = (await (
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/blocks`)
+      ).json()) as { blocks: any[] };
+      const allBlocks = blocksResp.blocks || [];
+      const itemBlocks = allBlocks.filter((b) => b.container_id === createdItem.id);
+      assert(itemBlocks.length === 2, `Expected 2 cloned blocks on new item, got ${itemBlocks.length}`);
+
+      const parsedItemBlocks = itemBlocks.map((b) => ({
+        block: b,
+        cfg: parseFlatDcf(String(b.config_dcf || "")),
+      }));
+      const clonedPeoples = parsedItemBlocks.find((x) => x.cfg.title === "Peoples");
+      const clonedOverview = parsedItemBlocks.find((x) => x.cfg.title === "World Overview");
+      assert(
+        clonedPeoples && clonedOverview,
+        `Missing cloned Peoples or Overview block: ${JSON.stringify(parsedItemBlocks)}`,
+      );
+
+      assert(
+        Boolean(clonedPeoples.cfg.collection_tag) &&
+          clonedPeoples.cfg.collection_tag !== "tpl_peoples",
+        `Expected fresh isolated collection_tag, got: ${JSON.stringify(clonedPeoples.cfg)}`,
+      );
+      assert(
+        clonedOverview.cfg.source_collections === String(clonedPeoples.block.id),
+        `Expected Overview source_collections to remap to ${clonedPeoples.block.id}, got: ${JSON.stringify(clonedOverview.cfg)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("18. Default template + Shift+N modal pre-fills properties, switches templates & clones layout blocks", async () => {
+      // Seed a second template ("Character Sheet") on Articles with distinct default props
+      const post = async (path: string, body: unknown) => {
+        const r = await fetch(`${baseUrl}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
+        return r.json();
+      };
+      await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Character Sheet",
+        kind: "item",
+        parent_id: fixture.pageId,
+        props: {
+          _collection_template: String(fixture.colBlockId),
+          status: "active",
+          role: "Hero",
+        },
+        body_md: "Character bio",
+      });
+
+      await cdp.navigate(`${baseUrl}/#node/${fixture.pageId}`);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const setInputVal = (el, val) => {
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          desc.set.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.sidebar-tree')) break;
+          await sleep(100);
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.base-wrap .tpl-menu-trigger')) break;
+          await sleep(100);
+        }
+
+        // Find the collection whose New ▾ menu lists "World Hub", and star it as the default template
+        let baseWrap = null;
+        let starBtn = null;
+        for (const wrap of Array.from(document.querySelectorAll('.base-wrap'))) {
+          wrap.querySelector('.tpl-menu-trigger')?.click();
+          await sleep(200);
+          starBtn = Array.from(document.querySelectorAll('.tpl-menu-popover button')).find(
+            (el) => (el.getAttribute('title') || '').includes('Set "World Hub" as default')
+          ) || null;
+          if (starBtn) {
+            baseWrap = wrap;
+            break;
+          }
+          wrap.querySelector('.tpl-menu-trigger')?.click();
+          await sleep(120);
+        }
+        starBtn?.click();
+        await sleep(250);
+        baseWrap?.focus();
+        await sleep(120);
+
+        // Press Shift+N on the collection -> should open CreateNodeModal pre-selected on ★ World Hub
+        baseWrap?.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(250);
+
+        const activeTplOnOpen = document.querySelector('.create-modal-tpl-bar .tpl-choice.active')?.textContent?.trim() || '';
+        const getFieldVal = (labelName) => {
+          const fields = Array.from(document.querySelectorAll('.modal .field'));
+          const hit = fields.find(f => f.querySelector('label span')?.textContent?.trim() === labelName);
+          return hit?.querySelector('input, select')?.value || '';
+        };
+        const setFieldVal = (labelName, val) => {
+          const fields = Array.from(document.querySelectorAll('.modal .field'));
+          const hit = fields.find(f => f.querySelector('label span')?.textContent?.trim() === labelName);
+          const inp = hit?.querySelector('input');
+          if (inp) setInputVal(inp, val);
+        };
+
+        const statusOnOpen = getFieldVal('status');
+        const bodyOnOpen = document.querySelector('.modal textarea')?.value || '';
+
+        // Switch template inside Shift+N modal to "Character Sheet"
+        const charChip = Array.from(document.querySelectorAll('.create-modal-tpl-bar button')).find(
+          (b) => b.textContent && b.textContent.includes('Character Sheet')
+        );
+        charChip?.click();
+        await sleep(150);
+        const statusAfterChar = getFieldVal('status');
+        const roleAfterChar = getFieldVal('role');
+        const bodyAfterChar = document.querySelector('.modal textarea')?.value || '';
+
+        // Switch back to "World Hub", fill title + override status, and submit!
+        const worldChip = Array.from(document.querySelectorAll('.create-modal-tpl-bar button')).find(
+          (b) => b.textContent && b.textContent.includes('World Hub')
+        );
+        worldChip?.click();
+        await sleep(150);
+
+        const titleInp = document.querySelector('.modal input[placeholder*="Title"]');
+        if (titleInp) setInputVal(titleInp, 'Aethelgard');
+        setFieldVal('status', 'published');
+        await sleep(80);
+
+        const createBtn = document.querySelector('.modal button[type="submit"]');
+        createBtn?.click();
+        await sleep(600);
+
+        const modalClosed = !document.querySelector('.modal-backdrop');
+        return {
+          activeTplOnOpen,
+          statusOnOpen,
+          bodyOnOpen,
+          statusAfterChar,
+          roleAfterChar,
+          bodyAfterChar,
+          modalClosed,
+        };
+      })()`);
+
+      assert(
+        res.activeTplOnOpen.includes("World Hub") && res.activeTplOnOpen.includes("default"),
+        `Shift+N should pre-select default template World Hub: ${JSON.stringify(res)}`,
+      );
+      assert(
+        res.statusOnOpen === "draft" && res.bodyOnOpen === "Template notes",
+        `Shift+N should pre-fill default template props & body: ${JSON.stringify(res)}`,
+      );
+      assert(
+        res.statusAfterChar === "active" &&
+          res.roleAfterChar === "Hero" &&
+          res.bodyAfterChar === "Character bio",
+        `Switching template in Shift+N should update pre-filled props & body: ${JSON.stringify(res)}`,
+      );
+      assert(res.modalClosed, `Shift+N modal should close after Create`);
+
+      // Verify backend: "Aethelgard" has overridden status="published", _surface="grid", and 2 cloned sub-collection blocks!
+      const nodesResp = (await (
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
+      ).json()) as { nodes: any[] };
+      const created = (nodesResp.nodes || []).find((n) => n.title === "Aethelgard");
+      assert(created, `Expected created item "Aethelgard"`);
+      assert(
+        created.props?.status === "published" &&
+          created.props?._surface === "grid" &&
+          created.props?._collection === "e2e_col",
+        `Aethelgard props mismatch: ${JSON.stringify(created.props)}`,
+      );
+
+      const blocksResp = (await (
+        await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/blocks`)
+      ).json()) as { blocks: any[] };
+      const itemBlocks = (blocksResp.blocks || []).filter((b) => b.container_id === created.id);
+      assert(
+        itemBlocks.length === 2,
+        `Expected 2 cloned layout blocks on Aethelgard created via Shift+N, got ${itemBlocks.length}`,
+      );
+      const parsed = itemBlocks.map((b) => ({ block: b, cfg: parseFlatDcf(String(b.config_dcf || "")) }));
+      const peoples = parsed.find((x) => x.cfg.title === "Peoples");
+      const overview = parsed.find((x) => x.cfg.title === "World Overview");
+      assert(
+        peoples &&
+          overview &&
+          peoples.cfg.collection_tag &&
+          peoples.cfg.collection_tag !== "tpl_peoples" &&
+          overview.cfg.source_collections === String(peoples.block.id),
+        `Cloned layout blocks from Shift+N failed isolation/remapping: ${JSON.stringify(parsed)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("19. Plain n inside a focused collection adds an item to that collection, never a new Page", async () => {
+      const post = async (path: string, body: unknown) => {
+        const r = await fetch(`${baseUrl}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error(`POST ${path} failed: ${r.status} ${await r.text()}`);
+        return r.json();
+      };
+      const listNodes = async () =>
+        ((await (await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)).json()) as any).nodes as any[];
+      const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "N Probe Hub",
+        kind: "container",
+        view_mode: "grid",
+      })) as { id: number };
+      await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      });
+      await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Probe One",
+        kind: "item",
+        parent_id: hub.id,
+        props: { _collection: "nprobe" },
+      });
+
+      const probeDoc = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "N Probe Doc",
+        kind: "doc",
+        parent_id: hub.id,
+        body_md: "# N Probe Doc\n",
+        props: { _surface: "doc" },
+      })) as { id: number };
+      const docCol = (await post(`/api/v1/workspaces/${fixture.wsId}/containers/${probeDoc.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Notes"\nscope = "local"\ncollection_tag = "nprobe_doc"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      })) as { id: number };
+      await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes/${probeDoc.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body_md: `# N Probe Doc\n\nProse.\n\n:::trackr-embed ${docCol.id}:::\n` }),
+      });
+      await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
+        title: "Probe Note",
+        kind: "item",
+        parent_id: probeDoc.id,
+        props: { _collection: "nprobe_doc" },
+      });
+
+      const scenario = async (label: string, url: string, focusJs: string) => {
+        const before = (await listNodes()).length;
+        await cdp.navigate("about:blank");
+        await cdp.navigate(url);
+        const r = await cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 50; i++) {
+            if (document.querySelector('.base-wrap')) break;
+            await sleep(100);
+          }
+          await sleep(900);
+          ${focusJs}
+          await sleep(150);
+          const hashBefore = location.hash;
+          const target = document.activeElement || document.body;
+          target.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', bubbles: true, cancelable: true }));
+          await sleep(500);
+          const ae = document.activeElement;
+          return {
+            hashBefore,
+            hashAfter: location.hash,
+            focusTag: ae?.tagName || '',
+            focusPlaceholder: ae?.getAttribute?.('placeholder') || '',
+            focusInBase: Boolean(ae?.closest?.('.base-wrap')),
+          };
+        })()`);
+        const after = await listNodes();
+        const newDocs = after.slice(before).filter((n: any) => n.kind === "doc").length;
+        return { label, newDocs, created: after.length - before, ...r };
+      };
+
+      const qo = `const qo = async () => {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+          await sleep(220);
+          const input = document.querySelector('.cmd-input');
+          input.value = 'N Probe Doc';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(150);
+          Array.from(document.querySelectorAll('.cmd-item')).find(
+            el => el.querySelector('.cmd-item-label')?.textContent?.trim() === 'N Probe Doc'
+          )?.click();
+          for (let i = 0; i < 40; i++) {
+            if (document.querySelector('.cm-embed-slot .base-wrap tbody tr')) break;
+            await sleep(100);
+          }
+          await sleep(300);
+        };
+        await qo();`;
+      const results = [] as any[];
+      results.push(await scenario(
+        "layout block j-focused",
+        `${baseUrl}/#node/${hub.id}`,
+        `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));`,
+      ));
+      results.push(await scenario(
+        "layout collection row clicked",
+        `${baseUrl}/#node/${hub.id}`,
+        `document.querySelector('.base-wrap tbody tr')?.click();`,
+      ));
+      results.push(await scenario(
+        "doc embed row clicked",
+        `${baseUrl}/#node/${hub.id}`,
+        `${qo}
+        document.querySelector('.cm-embed-slot .base-wrap tbody tr')?.click();`,
+      ));
+      results.push(await scenario(
+        "doc embed wrapper focused",
+        `${baseUrl}/#node/${hub.id}`,
+        `${qo}
+        document.querySelector('.cm-embed-slot .base-wrap')?.focus();`,
+      ));
+      for (const r of results) {
+        assert(r.newDocs === 0 && r.hashAfter === r.hashBefore, `n created a new Page (${r.label}): ${JSON.stringify(r)}`);
+        assert(
+          r.focusInBase && r.focusPlaceholder.toLowerCase().startsWith("new item"),
+          `n should focus the collection's inline quick-add (${r.label}): ${JSON.stringify(r)}`,
+        );
+      }
+
+      // Shift+N on a keyboard-focused collection block opens that collection's Create modal
+      await cdp.navigate("about:blank");
+      await cdp.navigate(`${baseUrl}/#node/${hub.id}`);
+      const shiftN = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50; i++) {
+          if (document.querySelector('.base-wrap')) break;
+          await sleep(100);
+        }
+        await sleep(900);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+        await sleep(150);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(400);
+        const heading = document.querySelector('.modal h3')?.textContent?.trim() || '';
+        document.querySelector('.modal .icon-btn')?.click();
+        await sleep(150);
+        return { heading, hash: location.hash };
+      })()`);
+      assert(
+        shiftN.heading.includes("Tasks") && shiftN.hash === `#node/${hub.id}`,
+        `Shift+N on focused collection block should open its Create modal: ${JSON.stringify(shiftN)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("20. Shift+N template picker: Alt+number / Alt+arrows switch, summary line, template-filled fields marked", async () => {
+      await cdp.navigate("about:blank");
+      await cdp.navigate(`${baseUrl}/#node/${fixture.pageId}`);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50; i++) {
+          if (document.querySelector('.base-wrap .base-add-btn')) break;
+          await sleep(100);
+        }
+        await sleep(500);
+        const wrap = Array.from(document.querySelectorAll('.base-wrap')).find(w => w.textContent.includes('Articles')) || document.querySelector('.base-wrap');
+        wrap.focus();
+        wrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
+        await sleep(400);
+        const title = document.querySelector('.modal input[placeholder*="Title"]');
+        const alt = async (key, code) => {
+          (document.activeElement || title).dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, bubbles: true, cancelable: true }));
+          await sleep(120);
+        };
+        const active = () => document.querySelector('.tpl-choice.active .tpl-choice-name')?.textContent?.trim() || '';
+        const summary = () => document.querySelector('.create-modal-tpl-fills')?.textContent?.trim() || '';
+        const field = (name) => Array.from(document.querySelectorAll('.modal .field')).find(f => f.querySelector('label span')?.textContent?.trim() === name);
+        const names = Array.from(document.querySelectorAll('.tpl-choice .tpl-choice-name')).map(el => el.textContent.trim());
+        const onOpen = { active: active(), summary: summary(), statusMarked: Boolean(field('status')?.classList.contains('from-template')) };
+        const charIdx = names.indexOf('Character Sheet');
+        await alt(String(charIdx), 'Digit' + charIdx);
+        const afterDigit = { active: active(), summary: summary(), focusIsTitle: document.activeElement === title, role: field('role')?.querySelector('input')?.value || '' };
+        await alt('ArrowRight', 'ArrowRight');
+        const afterRight = active();
+        await alt('0', 'Digit0');
+        const afterBlank = { active: active(), summary: summary() };
+        await alt('ArrowLeft', 'ArrowLeft');
+        const afterWrapLeft = active();
+        // Editing a template-filled field clears its "from template" mark
+        const worldIdx = names.indexOf('World Hub');
+        await alt(String(worldIdx), 'Digit' + worldIdx);
+        const statusInp = field('status')?.querySelector('input');
+        const markedBeforeEdit = Boolean(field('status')?.classList.contains('from-template'));
+        if (statusInp) {
+          const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          desc.set.call(statusInp, 'published');
+          statusInp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await sleep(80);
+        const markedAfterEdit = Boolean(field('status')?.classList.contains('from-template'));
+        return { names, onOpen, charIdx, afterDigit, afterRight, afterBlank, afterWrapLeft, markedBeforeEdit, markedAfterEdit, pageHash: location.hash };
+      })()`);
+      if (process.env.E2E_SHOT) {
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        await Bun.write(process.env.E2E_SHOT, Buffer.from(shot.data, "base64"));
+      }
+      await cdp.eval(`(async () => {
+        document.querySelector('.modal')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+      const r = JSON.stringify(res);
+      assert(res.names[0] === "Blank" && res.charIdx > 0, `Picker should list Blank first, then templates: ${r}`);
+      assert(
+        res.onOpen.active === "World Hub" && res.onOpen.summary.startsWith("Fills status") && res.onOpen.statusMarked,
+        `Default template should be selected with a summary and marked fields: ${r}`,
+      );
+      assert(
+        res.afterDigit.active === "Character Sheet" &&
+          res.afterDigit.role === "Hero" &&
+          res.afterDigit.summary.includes("role") &&
+          res.afterDigit.focusIsTitle,
+        `Alt+number should switch template and keep focus in the title: ${r}`,
+      );
+      const expectRight = res.names[(res.charIdx + 1) % res.names.length];
+      assert(res.afterRight === expectRight, `Alt+→ should move to the next template (${expectRight}): ${r}`);
+      assert(
+        res.afterBlank.active === "Blank" && res.afterBlank.summary.startsWith("Starts empty"),
+        `Alt+0 should pick Blank: ${r}`,
+      );
+      assert(res.afterWrapLeft === res.names[res.names.length - 1], `Alt+← from Blank should wrap to the last template: ${r}`);
+      assert(res.markedBeforeEdit && !res.markedAfterEdit, `Editing a template field should clear its mark: ${r}`);
+      assert(res.pageHash === `#node/${fixture.pageId}`, `Alt+arrows must not navigate the browser: ${r}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

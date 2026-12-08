@@ -28,6 +28,7 @@ import { CollectionViews } from "./CollectionViews";
 import { BlockContextMenu } from "./canvas/BlockContextMenu";
 import { CanvasAddBar } from "./canvas/CanvasAddBar";
 import { ContainerHeroHeader } from "./canvas/ContainerHeroHeader";
+import { NodePropertiesPanel } from "./canvas/NodePropertiesPanel";
 import { SlashInsertPopover } from "./canvas/SlashInsertPopover";
 import { UnfiledTray } from "./UnfiledTray";
 import type { OpenDisplayMode } from "./NodePageView";
@@ -52,7 +53,10 @@ export interface GridCanvasProps {
   allBlocks: ContainerBlock[];
   allNodes: TrackrNode[];
   formsByModel: Record<string, ModelForm>;
+  collectionFields?: CollectionFieldSpec[];
+  onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   editMode: boolean; // true = unlocked (default), false = locked
+  defaultFullWidth?: boolean;
   paneActive?: boolean;
   expandedBlockId: number | null;
   onExpandBlock: (blockId: number | null) => void;
@@ -69,6 +73,12 @@ export interface GridCanvasProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   onSwitchToPage?: () => void;
+  onSaveAsTemplate?: () => void;
+  templateContextLabel?: string;
+  isDefaultTemplate?: boolean;
+  onToggleDefaultTemplate?: () => void;
+  onUseTemplate?: () => void;
+  onDoneTemplate?: () => void;
   onMaterializeAutoBase?: (views: SavedBaseView[], activeViewId: string) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onSaveDocBlock: (block: ContainerBlock, body: string) => void;
@@ -85,10 +95,15 @@ export interface GridCanvasProps {
   onCreateChild: (opts: {
     kind: "container" | "doc" | "item";
     parentId?: number;
+    parentLabel?: string;
     model?: string;
     collectionFields?: CollectionFieldSpec[];
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
+    itemTemplates?: CollectionItemTemplate[];
+    defaultTemplateId?: string;
+    startBlank?: boolean;
+    collectionBlockId?: number;
   }) => void;
   onQuickCreate: (opts: {
     title: string;
@@ -98,6 +113,7 @@ export interface GridCanvasProps {
     models?: string[];
     body_md?: string;
     props?: Record<string, PropValue>;
+    templateNodeId?: number;
   }) => Promise<void>;
   onQuickRename: (node: TrackrNode, title: string) => void;
   onDeleteNode?: (node: TrackrNode) => void;
@@ -194,11 +210,64 @@ export function GridCanvas(props: GridCanvasProps) {
   const [spaceIntroOpen, setSpaceIntroOpen] = createSignal(false);
   const [spaceBodyDraft, setSpaceBodyDraft] = createSignal<string | null>(null);
   const [spaceBodyMode, setSpaceBodyMode] = createSignal<ObsidianMode>("live");
+  const [propsCollapsed, setPropsCollapsed] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem("trackr_props_collapsed_v1") === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const [focusedPropSlot, setFocusedPropSlot] = createSignal<number>(-1);
+  function togglePropsCollapsed() {
+    const next = !propsCollapsed();
+    setPropsCollapsed(next);
+    if (next) setFocusedPropSlot(-1);
+    try {
+      localStorage.setItem("trackr_props_collapsed_v1", next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }
+  function focusProperties(edge: "first" | "last" = "last"): boolean {
+    const wrap = canvasRootEl?.querySelector(".layout-props-wrap");
+    if (!(wrap instanceof HTMLElement)) return false;
+    setFocusedBlockId(null);
+    if (propsCollapsed()) {
+      setPropsCollapsed(false);
+      try {
+        localStorage.setItem("trackr_props_collapsed_v1", "0");
+      } catch {
+        // ignore storage errors
+      }
+    }
+    queueMicrotask(() => {
+      const freshWrap = canvasRootEl?.querySelector(".layout-props-wrap");
+      const count = Number(freshWrap?.getAttribute("data-layout-prop-count") ?? "0");
+      const targetSlot = edge === "first" ? 0 : Math.max(0, count - 1);
+      setFocusedPropSlot(targetSlot);
+      queueMicrotask(() => {
+        freshWrap
+          ?.querySelector(`[data-layout-prop-slot="${targetSlot}"]`)
+          ?.scrollIntoView({ block: "nearest" });
+      });
+    });
+    return true;
+  }
+  let spaceIntroWrapEl: HTMLDivElement | undefined;
   const spaceIntroProse = () => stripAllEmbedMarkers(props.container.body_md);
   const hasSpaceIntro = () => spaceIntroOpen() || spaceIntroProse().trim().length > 0;
+  function closeSpaceIntroIfEmpty() {
+    if (!(spaceBodyDraft() ?? spaceIntroProse()).trim()) {
+      setSpaceIntroOpen(false);
+      setSpaceBodyDraft(null);
+    }
+  }
   function focusSpaceIntro(edge: "start" | "end" = "start"): boolean {
     if (!props.onSaveContainerBody) return false;
     setFocusedBlockId(null);
+    setFocusedPropSlot(-1);
     if (!hasSpaceIntro()) {
       setSpaceBodyDraft(spaceIntroProse());
       setSpaceIntroOpen(true);
@@ -223,12 +292,16 @@ export function GridCanvas(props: GridCanvasProps) {
     queueMicrotask(() => tryFocus(6));
     return true;
   }
+  let lastSpaceContainerId: number | null = props.container.id;
   createEffect(
     () => props.container.id,
-    () => {
+    (nextId) => {
+      if (nextId === lastSpaceContainerId) return;
+      lastSpaceContainerId = nextId;
       setSpaceIntroOpen(false);
       setSpaceBodyDraft(null);
       setSpaceBodyMode("live");
+      setFocusedPropSlot(-1);
     },
   );
 
@@ -367,6 +440,7 @@ export function GridCanvas(props: GridCanvasProps) {
   });
 
   function focusBlockById(id: number | null) {
+    if (id !== null) setFocusedPropSlot(-1);
     setFocusedBlockId(id);
     if (id !== null) {
       queueMicrotask(() => {
@@ -460,11 +534,32 @@ export function GridCanvas(props: GridCanvasProps) {
     return true;
   }
 
+  function isCollapsibleCollectionBlock(b: ContainerBlock): boolean {
+    if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
+      return cfgOf(b).display !== "page";
+    }
+    if (b.kind === "container") {
+      const c = cfgOf(b);
+      const linked = linkedContainerForBlock(c);
+      return Boolean(linked && linked.view_mode === "database" && c.inline === "true");
+    }
+    return false;
+  }
+
+  function toggleBlockCollapsed(b: ContainerBlock) {
+    const nextCfg = parseFlatDcf(b.config_dcf);
+    nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
+    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
+  }
+
   function activateFocusedBlock(b: ContainerBlock, shiftKey = false) {
     const cfg = parseFlatDcf(b.config_dcf);
     if (b.kind === "section") {
-      const nextCfg = { ...cfg, collapsed: cfg.collapsed === "true" ? "false" : "true" };
-      props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
+      toggleBlockCollapsed(b);
+      return;
+    }
+    if (isCollapsibleCollectionBlock(b) && !shiftKey && cfg.collapsed === "true") {
+      toggleBlockCollapsed(b);
       return;
     }
     if (b.kind === "doc") {
@@ -699,6 +794,12 @@ export function GridCanvas(props: GridCanvasProps) {
         setBlockMenu(null);
         return;
       }
+      if (spaceIntroOpen() && !(spaceBodyDraft() ?? spaceIntroProse()).trim()) {
+        e.preventDefault();
+        setSpaceIntroOpen(false);
+        setSpaceBodyDraft(null);
+        return;
+      }
       if (focusedBlockId() !== null) {
         setFocusedBlockId(null);
         return;
@@ -783,11 +884,58 @@ export function GridCanvas(props: GridCanvasProps) {
       return;
     }
 
+    // Shift+W -> Toggle Standard / Full width on Layout canvas
+    if (e.shiftKey && !e.altKey && low === "w" && !isFullPageDb()) {
+      e.preventDefault();
+      e.stopPropagation();
+      const nextFull = !isFullWidth();
+      const colDefault = props.defaultFullWidth === true;
+      props.onQuickPropChange(
+        props.container,
+        "full_width",
+        nextFull === colDefault ? "" : nextFull,
+      );
+      return;
+    }
+
+    // p -> Toggle properties section visibility when this layout node has properties
+    if (!e.shiftKey && !e.altKey && low === "p" && !isFullPageDb()) {
+      if (canvasRootEl?.querySelector(".layout-props-wrap")) {
+        e.preventDefault();
+        e.stopPropagation();
+        togglePropsCollapsed();
+        return;
+      }
+    }
+
+    // Shift+P -> Jump directly into Layout view properties
+    if (e.shiftKey && !e.altKey && low === "p" && !isFullPageDb()) {
+      if (focusProperties("first")) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
+
+    // When a property row is focused, NodePropertiesPanel handles j/k/h/l/Enter/Esc
+    if (focusedPropSlot() >= 0) return;
+
     const list = orderedVisibleBlocks();
     if (list.length === 0) {
-      if (!e.altKey && !e.shiftKey && (e.key === "ArrowUp" || low === "k") && hasSpaceIntro()) {
-        e.preventDefault();
-        focusSpaceIntro("end");
+      if (!e.altKey && !e.shiftKey && (e.key === "ArrowUp" || low === "k")) {
+        if (hasSpaceIntro()) {
+          e.preventDefault();
+          focusSpaceIntro("end");
+        } else if (focusProperties("last")) {
+          e.preventDefault();
+        }
+      } else if (!e.altKey && !e.shiftKey && (e.key === "ArrowDown" || low === "j")) {
+        if (focusProperties("first")) {
+          e.preventDefault();
+        } else if (hasSpaceIntro()) {
+          e.preventDefault();
+          focusSpaceIntro("start");
+        }
       }
       return;
     }
@@ -869,6 +1017,7 @@ export function GridCanvas(props: GridCanvasProps) {
     if (e.key === "ArrowUp" || (low === "k" && !e.shiftKey)) {
       e.preventDefault();
       if (gRow < 0) {
+        if (focusProperties("first")) return;
         if (hasSpaceIntro()) {
           focusSpaceIntro("start");
         } else if (list[0]) {
@@ -888,6 +1037,8 @@ export function GridCanvas(props: GridCanvasProps) {
       } else if (hasSpaceIntro()) {
         // Stepping up from the very top row flows seamlessly into the Container's Markdown text
         focusSpaceIntro("end");
+      } else {
+        focusProperties("last");
       }
       return;
     }
@@ -899,7 +1050,10 @@ export function GridCanvas(props: GridCanvasProps) {
         const leftCol = grid[gRow][gCol - 1];
         const target = leftCol[Math.min(gStack, leftCol.length - 1)];
         if (target) focusBlockById(target.id);
-      } else if (curBlk.kind === "section" && cfgOf(curBlk).collapsed !== "true") {
+      } else if (
+        (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk)) &&
+        cfgOf(curBlk).collapsed !== "true"
+      ) {
         e.preventDefault();
         const cfg = parseFlatDcf(curBlk.config_dcf);
         cfg.collapsed = "true";
@@ -916,7 +1070,10 @@ export function GridCanvas(props: GridCanvasProps) {
         const rightCol = grid[gRow][gCol + 1];
         const target = rightCol[Math.min(gStack, rightCol.length - 1)];
         if (target) focusBlockById(target.id);
-      } else if (curBlk.kind === "section" && cfgOf(curBlk).collapsed === "true") {
+      } else if (
+        (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk)) &&
+        cfgOf(curBlk).collapsed === "true"
+      ) {
         e.preventDefault();
         const cfg = parseFlatDcf(curBlk.config_dcf);
         cfg.collapsed = "false";
@@ -927,14 +1084,36 @@ export function GridCanvas(props: GridCanvasProps) {
       }
       return;
     }
-    if (e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
+    // n / a / i -> inline quick-add in the focused collection; Shift+N -> its Create modal
+    if (!e.altKey && (low === "n" || low === "a" || low === "i")) {
+      const colRoot = document.querySelector(`[data-block-id="${curBlk.id}"] .base-wrap`);
+      if (colRoot instanceof HTMLElement) {
+        e.preventDefault();
+        e.stopPropagation();
+        colRoot.dispatchEvent(
+          new CustomEvent("trackr:collection-add", { detail: { mode: e.shiftKey ? "modal" : "quick" } }),
+        );
+        return;
+      }
       if (triggerAddNewForCollectionBlock(curBlk)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
     }
-    if (e.key === "Enter" || (e.key === " " && curBlk.kind === "section")) {
+    if (
+      !e.shiftKey &&
+      !e.altKey &&
+      (low === "z" || e.key === " ") &&
+      (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      toggleBlockCollapsed(curBlk);
+      return;
+    }
+    if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -1370,11 +1549,15 @@ export function GridCanvas(props: GridCanvasProps) {
       const id = defaultTplId();
       return id ? (collectionTemplates().find((t) => t.id === id) ?? null) : null;
     };
-    const openBlankCreateModal = (extraInitialProps?: Record<string, PropValue>) => {
+    const openCreateModalForCollection = (
+      extraInitialProps?: Record<string, PropValue>,
+      opts?: { useDefaultTemplate?: boolean },
+    ) => {
       const mergedInit: Record<string, PropValue> = {
         ...(extraInitialProps ?? {}),
         ...(!isContainerCollection() && colTag() ? { _collection: colTag() } : {}),
       };
+      const tpls = isContainerCollection() ? undefined : collectionTemplates();
       return props.onCreateChild({
         kind: isContainerCollection()
           ? "container"
@@ -1382,14 +1565,88 @@ export function GridCanvas(props: GridCanvasProps) {
             ? "doc"
             : "item",
         parentId: liveBlock().container_id,
+        parentLabel: cfg().title || undefined,
         model: isContainerCollection() ? undefined : cfg().model || undefined,
         collectionFields: isContainerCollection() ? undefined : localFieldSpecs(),
         extraFields: extraFields(),
         initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
+        itemTemplates: tpls,
+        defaultTemplateId: !isContainerCollection() ? defaultTplId() || undefined : undefined,
+        startBlank: opts?.useDefaultTemplate === false,
+        collectionBlockId: isContainerCollection() ? undefined : liveBlock().id,
       });
     };
 
+    const canCollapse = () => !expanded && !isFullPageDb();
+    const isCollapsed = () => canCollapse() && cfgOf(menuTarget()).collapsed === "true";
+    const colDisplayTitle = () =>
+      cfg().title || (isLegacyContainers() ? "Containers" : liveBlock().kind);
+
     return (
+      <Show
+        when={!isCollapsed()}
+        fallback={
+          <div class="doc-embedded-collapsed-bar layout-col-collapsed-bar">
+            <button
+              type="button"
+              class="doc-embedded-collapsed-main"
+              title={`Expand "${colDisplayTitle()}" (z or Space)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleBlockCollapsed(menuTarget());
+              }}
+            >
+              <span class="doc-col-fold-caret">▸</span>
+              <span class="base-view-icon" style="opacity: 0.78">
+                {primaryModel() ? "❖" : "⊞"}
+              </span>
+              <span class="doc-embedded-container-title">{colDisplayTitle()}</span>
+              <span class="muted" style="font-size: 11.5px; flex-shrink: 0">
+                · {nodes().length} {nodes().length === 1 ? "item" : "items"}
+              </span>
+              <Show when={badgeText()}>
+                <span class="subtle-tag">{badgeText()}</span>
+              </Show>
+            </button>
+            <div class="block-actions" style="opacity: 0.75">
+              <button
+                type="button"
+                class="icon-btn"
+                title="Open full-page view (⌘-click for new tab)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const newTab = e.metaKey || e.ctrlKey;
+                  if (hostBlock) {
+                    const target = linkedContainerForBlock(cfgOf(menuTarget()));
+                    if (target) {
+                      if (newTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
+                      else props.onOpenNode(target);
+                    }
+                  } else if (newTab && props.onOpenBlockNewTab) {
+                    props.onOpenBlockNewTab(liveBlock());
+                  } else {
+                    props.onExpandBlock(liveBlock().id);
+                  }
+                }}
+              >
+                ⤢
+              </button>
+              <button
+                type="button"
+                class="icon-btn block-dots-btn"
+                title="Block actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  openBlockMenuAt(menuTarget(), rect.right - 210, rect.bottom + 4);
+                }}
+              >
+                ⋯
+              </button>
+            </div>
+          </div>
+        }
+      >
       <CollectionViews
         sourceBlockId={liveBlock().id}
         nodes={nodes()}
@@ -1408,7 +1665,21 @@ export function GridCanvas(props: GridCanvasProps) {
         headerLeft={
           !expanded ? (
             <span class="block-title notion-db-title">
-              <span>{cfg().title || (isLegacyContainers() ? "Containers" : liveBlock().kind)}</span>
+              <Show when={canCollapse()}>
+                <button
+                  type="button"
+                  class="ghost-tool doc-col-fold-btn"
+                  title="Collapse collection (z or Space)"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleBlockCollapsed(menuTarget());
+                  }}
+                >
+                  ▾
+                </button>
+              </Show>
+              <span>{colDisplayTitle()}</span>
               <Show when={badgeText()}>
                 <Show
                   when={primaryModel() && !isContainerCollection() && props.onEditModel}
@@ -1512,18 +1783,13 @@ export function GridCanvas(props: GridCanvasProps) {
         onAddNew={
           liveBlock().kind === "collection" || isLegacyContainers()
             ? (extraInitialProps) => {
-                const def = defaultTpl();
-                if (def && !isContainerCollection() && props.onCreateItemFromTemplate) {
-                  props.onCreateItemFromTemplate(liveBlock(), def, extraInitialProps);
-                  return;
-                }
-                openBlankCreateModal(extraInitialProps);
+                openCreateModalForCollection(extraInitialProps, { useDefaultTemplate: true });
               }
             : undefined
         }
         onAddBlankNew={
           liveBlock().kind === "collection" || isLegacyContainers()
-            ? () => openBlankCreateModal()
+            ? () => openCreateModalForCollection(undefined, { useDefaultTemplate: false })
             : undefined
         }
         onQuickCreate={
@@ -1552,6 +1818,7 @@ export function GridCanvas(props: GridCanvasProps) {
                   model: isContainerCollection() ? undefined : cfg().model || undefined,
                   models: defModels,
                   body_md: defBody,
+                  templateNodeId: liveDefNode?.id,
                   props: {
                     ...resolveDefaultProps(mergedForm()),
                     ...(def?.icon && !rawDefProps.icon ? { icon: def.icon } : {}),
@@ -1608,6 +1875,13 @@ export function GridCanvas(props: GridCanvasProps) {
           const fresh = liveBlock();
           const nextCfg = parseFlatDcf(fresh.config_dcf);
           nextCfg.open_in = nextMode;
+          props.onCommitBlock({ ...fresh, config_dcf: encodeFlatDcf(nextCfg) });
+        }}
+        itemWidth={cfg().item_width === "full" ? "full" : "standard"}
+        onToggleItemWidth={() => {
+          const fresh = liveBlock();
+          const nextCfg = parseFlatDcf(fresh.config_dcf);
+          nextCfg.item_width = nextCfg.item_width === "full" ? "standard" : "full";
           props.onCommitBlock({ ...fresh, config_dcf: encodeFlatDcf(nextCfg) });
         }}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
@@ -1673,6 +1947,7 @@ export function GridCanvas(props: GridCanvasProps) {
           props.onOpenBlockNewTab ? () => props.onOpenBlockNewTab?.(liveBlock()) : undefined
         }
       />
+      </Show>
     );
   }
 
@@ -1891,7 +2166,7 @@ export function GridCanvas(props: GridCanvasProps) {
       const shownInLocalCollections = new Set<number>();
       const resolvedMap = resolvedCollectionNodesMap();
       for (const blk of props.blocks) {
-        if (blk.kind === "doc") {
+        if (blk.kind === "doc" || blk.kind === "node") {
           const nid = Number(cfgOf(blk).node_id || 0);
           if (nid > 0) placedDocIds.add(nid);
         } else if (blk.kind === "collection" || blk.kind === "hoist") {
@@ -1933,8 +2208,12 @@ export function GridCanvas(props: GridCanvasProps) {
     },
   ];
 
-  const isFullWidth = () =>
-    props.container.props.full_width === true || props.container.props.full_width === "true";
+  const isFullWidth = () => {
+    const raw = props.container.props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    return props.defaultFullWidth === true;
+  };
   const isFullPageDb = () => props.container.view_mode === "database";
   const primaryDbBlock = createMemo(
     () =>
@@ -1956,6 +2235,7 @@ export function GridCanvas(props: GridCanvasProps) {
         container={props.container}
         parentContainer={parentContainer()}
         isFullPageDb={isFullPageDb()}
+        defaultFullWidth={props.defaultFullWidth}
         editMode={props.editMode}
         isPinned={props.isPinned}
         onOpenNode={props.onOpenNode}
@@ -1966,6 +2246,7 @@ export function GridCanvas(props: GridCanvasProps) {
         onToggleEditMode={props.onToggleEditMode}
         onTogglePin={props.onTogglePin}
         onSwitchToPage={props.onSwitchToPage}
+        onSaveAsTemplate={props.onSaveAsTemplate}
       />
     );
   }
@@ -2604,18 +2885,34 @@ export function GridCanvas(props: GridCanvasProps) {
                   <button
                     type="button"
                     class="space-intro-add-btn"
-                    title="Add Markdown notes directly on this hub"
-                    onClick={() => {
-                      setSpaceBodyDraft(spaceIntroProse());
-                      setSpaceIntroOpen(true);
-                    }}
+                    title="Add Markdown notes directly on this hub (Shift+T)"
+                    onClick={() => focusSpaceIntro("start")}
                   >
                     + Add page text
                   </button>
                 </div>
               }
             >
-              <div class="space-intro-wrap">
+              <div
+                class="space-intro-wrap"
+                ref={(el) => {
+                  spaceIntroWrapEl = el;
+                }}
+                onFocusOut={(e) => {
+                  const wrap = spaceIntroWrapEl;
+                  if (!wrap) return;
+                  const nextFocused = e.relatedTarget;
+                  if (nextFocused instanceof Node && wrap.contains(nextFocused)) return;
+                  queueMicrotask(() => {
+                    if (!wrap.contains(document.activeElement)) {
+                      closeSpaceIntroIfEmpty();
+                      if (spaceIntroProse().trim().length > 0) {
+                        setSpaceBodyDraft(null);
+                      }
+                    }
+                  });
+                }}
+              >
                 <Loading fallback={<div class="muted" style="font-size:12px;padding:4px 0">Loading editor...</div>}>
                   <ObsidianEditor
                     value={spaceBodyDraft() ?? spaceIntroProse()}
@@ -2627,17 +2924,33 @@ export function GridCanvas(props: GridCanvasProps) {
                     onOpenWikilink={props.onOpenWikilink}
                     onOpenNode={props.onOpenNode}
                     onOpenNodeNewTab={props.onOpenNodeNewTab}
+                    onExitUp={() => {
+                      closeSpaceIntroIfEmpty();
+                      focusProperties("last");
+                    }}
                     onExitDown={() => {
+                      closeSpaceIntroIfEmpty();
                       const first = orderedVisibleBlocks()[0];
                       if (first) focusBlockById(first.id);
                     }}
                     onModeChange={setSpaceBodyMode}
+                    onBlur={() => {
+                      queueMicrotask(() => {
+                        if (!spaceIntroWrapEl?.contains(document.activeElement)) {
+                          closeSpaceIntroIfEmpty();
+                          if (spaceIntroProse().trim().length > 0) {
+                            setSpaceBodyDraft(null);
+                          }
+                        }
+                      });
+                    }}
                     onChange={(next) => setSpaceBodyDraft(next)}
                     onSave={(next) => {
                       const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
-                      props.onSaveContainerBody?.(merged);
-                      setSpaceBodyDraft(null);
-                      if (!next.trim()) setSpaceIntroOpen(false);
+                      if (merged !== props.container.body_md) {
+                        props.onSaveContainerBody?.(merged);
+                      }
+                      setSpaceBodyDraft(next);
                     }}
                     placeholder="Write notes, overview, or [[wikilinks]] directly on this hub…"
                   />
@@ -2716,7 +3029,85 @@ export function GridCanvas(props: GridCanvasProps) {
           ref={canvasRootEl}
           class={isFullWidth() ? "notion-page-root full-width" : "notion-page-root"}
         >
+          <Show when={isTemplateNode(props.container)}>
+            <div class="template-edit-banner" style="margin-bottom: 12px; border-radius: 9px">
+              <div class="row" style="gap: 8px; min-width: 0">
+                <span class="template-banner-badge">⊞ Layout Template</span>
+                <span class="muted" style="font-size: 12.5px">
+                  {props.templateContextLabel
+                    ? `Editing template in "${props.templateContextLabel}" · Sub-collections, views & columns clone automatically`
+                    : "Editing reusable layout template · Sub-collections, views & columns clone automatically"}
+                </span>
+              </div>
+              <div class="row" style="gap: 6px; flex-shrink: 0">
+                <Show when={props.onToggleDefaultTemplate}>
+                  <button
+                    type="button"
+                    class={props.isDefaultTemplate ? "btn compact active" : "btn compact"}
+                    style={props.isDefaultTemplate ? "color: var(--accent)" : undefined}
+                    title={
+                      props.isDefaultTemplate
+                        ? "Remove as default template for this collection"
+                        : "Set as default template for this collection"
+                    }
+                    onClick={() => props.onToggleDefaultTemplate?.()}
+                  >
+                    {props.isDefaultTemplate ? "★ Default" : "☆ Set default"}
+                  </button>
+                </Show>
+                <Show when={props.onUseTemplate}>
+                  <button
+                    type="button"
+                    class="btn primary compact"
+                    onClick={() => props.onUseTemplate?.()}
+                  >
+                    Use template
+                  </button>
+                </Show>
+                <Show when={props.onDoneTemplate}>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => props.onDoneTemplate?.()}
+                  >
+                    Done
+                  </button>
+                </Show>
+              </div>
+            </div>
+          </Show>
+
           {renderContainerHeader()}
+
+          {/* Properties strip for items, docs, and typed/collection nodes in Layout view */}
+          <NodePropertiesPanel
+            node={props.container}
+            allNodes={props.allNodes}
+            formsByModel={props.formsByModel}
+            collectionFields={props.collectionFields}
+            onUpdateProp={props.onQuickPropChange}
+            onAddCollectionProperty={props.onAddCollectionProperty}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onOpenWikilink={props.onOpenWikilink}
+            collapsed={propsCollapsed()}
+            onToggleCollapsed={togglePropsCollapsed}
+            focusedSlot={focusedPropSlot()}
+            onFocusSlot={(slot) => {
+              if (slot >= 0) setFocusedBlockId(null);
+              setFocusedPropSlot(slot);
+            }}
+            onExitDown={() => {
+              setFocusedPropSlot(-1);
+              if (hasSpaceIntro()) {
+                focusSpaceIntro("start");
+              } else {
+                const first = orderedVisibleBlocks()[0];
+                if (first) focusBlockById(first.id);
+              }
+            }}
+            paneActive={props.paneActive}
+          />
 
           {/* Optional inline Markdown notes on any Hub/Space (unified node parity with Docs) */}
           <Show when={props.onSaveContainerBody}>
@@ -2727,18 +3118,34 @@ export function GridCanvas(props: GridCanvasProps) {
                   <button
                     type="button"
                     class="space-intro-add-btn"
-                    title="Add Markdown notes directly on this hub"
-                    onClick={() => {
-                      setSpaceBodyDraft(spaceIntroProse());
-                      setSpaceIntroOpen(true);
-                    }}
+                    title="Add Markdown notes directly on this hub (Shift+T)"
+                    onClick={() => focusSpaceIntro("start")}
                   >
                     + Add page text
                   </button>
                 </div>
               }
             >
-              <div class="space-intro-wrap">
+              <div
+                class="space-intro-wrap"
+                ref={(el) => {
+                  spaceIntroWrapEl = el;
+                }}
+                onFocusOut={(e) => {
+                  const wrap = spaceIntroWrapEl;
+                  if (!wrap) return;
+                  const nextFocused = e.relatedTarget;
+                  if (nextFocused instanceof Node && wrap.contains(nextFocused)) return;
+                  queueMicrotask(() => {
+                    if (!wrap.contains(document.activeElement)) {
+                      closeSpaceIntroIfEmpty();
+                      if (spaceIntroProse().trim().length > 0) {
+                        setSpaceBodyDraft(null);
+                      }
+                    }
+                  });
+                }}
+              >
                 <Loading fallback={<div class="muted" style="font-size:12px;padding:4px 0">Loading editor...</div>}>
                   <ObsidianEditor
                     value={spaceBodyDraft() ?? spaceIntroProse()}
@@ -2750,17 +3157,33 @@ export function GridCanvas(props: GridCanvasProps) {
                     onOpenWikilink={props.onOpenWikilink}
                     onOpenNode={props.onOpenNode}
                     onOpenNodeNewTab={props.onOpenNodeNewTab}
+                    onExitUp={() => {
+                      closeSpaceIntroIfEmpty();
+                      focusProperties("last");
+                    }}
                     onExitDown={() => {
+                      closeSpaceIntroIfEmpty();
                       const first = orderedVisibleBlocks()[0];
                       if (first) focusBlockById(first.id);
                     }}
                     onModeChange={setSpaceBodyMode}
+                    onBlur={() => {
+                      queueMicrotask(() => {
+                        if (!spaceIntroWrapEl?.contains(document.activeElement)) {
+                          closeSpaceIntroIfEmpty();
+                          if (spaceIntroProse().trim().length > 0) {
+                            setSpaceBodyDraft(null);
+                          }
+                        }
+                      });
+                    }}
                     onChange={(next) => setSpaceBodyDraft(next)}
                     onSave={(next) => {
                       const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
-                      props.onSaveContainerBody?.(merged);
-                      setSpaceBodyDraft(null);
-                      if (!next.trim()) setSpaceIntroOpen(false);
+                      if (merged !== props.container.body_md) {
+                        props.onSaveContainerBody?.(merged);
+                      }
+                      setSpaceBodyDraft(next);
                     }}
                     placeholder="Write notes, overview, or [[wikilinks]] directly on this hub…"
                   />

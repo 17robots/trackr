@@ -1,4 +1,5 @@
 import {
+  isInternalPropKey,
   isTemplateNode,
   type ContainerBlock,
   type PropValue,
@@ -198,7 +199,7 @@ function resolveOutputPropsList(out: ContainerOutputDef, items: TrackrNode[]): s
   const keys = new Set<string>();
   for (const n of items) {
     for (const k of Object.keys(n.props)) {
-      if (!k.startsWith("_")) keys.add(k);
+      if (!isInternalPropKey(k)) keys.add(k);
     }
   }
   return Array.from(keys);

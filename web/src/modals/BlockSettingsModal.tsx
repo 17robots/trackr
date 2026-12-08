@@ -33,6 +33,16 @@ export function BlockSettingsModal(props: {
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">(
     initial.open_in === "side" || initial.open_in === "full" ? initial.open_in : "center",
   );
+  const [itemWidth, setItemWidth] = createSignal<"standard" | "full">(
+    initial.item_width === "full" ? "full" : "standard",
+  );
+  const [itemSurface, setItemSurface] = createSignal<"doc" | "grid">(
+    initial.item_surface === "grid" || initial.item_surface === "doc"
+      ? initial.item_surface
+      : initial.item_kind === "container"
+        ? "grid"
+        : "doc",
+  );
   const [scope, setScope] = createSignal(
     isCustomInit ? "custom" : initial.scope || (props.block.kind === "hoist" ? "subtree" : "local"),
   );
@@ -106,6 +116,8 @@ export function BlockSettingsModal(props: {
       const useCustom = scope() === "custom";
       const mList = itemKind() === "container" ? [] : selectedModels();
       cfg.open_in = openIn();
+      cfg.item_width = itemWidth();
+      cfg.item_surface = itemSurface();
       cfg.scope = useCustom ? "none" : scope();
       cfg.source_containers = useCustom ? sourceContainers().join(",") : "";
       cfg.include_subtrees = useCustom && includeSubtrees() ? "true" : "";
@@ -229,6 +241,62 @@ export function BlockSettingsModal(props: {
                 onClick={() => setOpenIn("full")}
               >
                 ⤢ Full Page
+              </button>
+            </div>
+          </div>
+          <div class="field">
+            <label>
+              <span>Page width</span>
+              <span>
+                {itemWidth() === "full"
+                  ? "Full width for all entries & cards"
+                  : "Standard centered reading width"}
+              </span>
+            </label>
+            <div class="segmented" style="width: 100%">
+              <button
+                type="button"
+                style="flex: 1"
+                class={itemWidth() === "standard" ? "active" : ""}
+                onClick={() => setItemWidth("standard")}
+              >
+                Standard
+              </button>
+              <button
+                type="button"
+                style="flex: 1"
+                class={itemWidth() === "full" ? "active" : ""}
+                onClick={() => setItemWidth("full")}
+              >
+                Full
+              </button>
+            </div>
+          </div>
+          <div class="field">
+            <label>
+              <span>Default view</span>
+              <span>
+                {itemSurface() === "grid"
+                  ? "Container / Layout canvas for all entries"
+                  : "Text-first Page view for all entries"}
+              </span>
+            </label>
+            <div class="segmented" style="width: 100%">
+              <button
+                type="button"
+                style="flex: 1"
+                class={itemSurface() === "doc" ? "active" : ""}
+                onClick={() => setItemSurface("doc")}
+              >
+                ¶ Page
+              </button>
+              <button
+                type="button"
+                style="flex: 1"
+                class={itemSurface() === "grid" ? "active" : ""}
+                onClick={() => setItemSurface("grid")}
+              >
+                ▣ Layout
               </button>
             </div>
           </div>

@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import {
   encodeFlatDcf,
   getNodeByIdMap,
+  isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
   mergeCollectionForm,
@@ -56,7 +57,9 @@ export interface DocEmbeddedBlockProps {
     parentId?: number;
     model?: string;
     models?: string[];
+    body_md?: string;
     props?: Record<string, PropValue>;
+    templateNodeId?: number;
   }) => Promise<void>;
   onQuickRename: (node: TrackrNode, title: string) => void;
   onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
@@ -89,6 +92,9 @@ export interface DocEmbeddedBlockProps {
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
     itemTemplates?: CollectionItemTemplate[];
+    defaultTemplateId?: string;
+    startBlank?: boolean;
+    collectionBlockId?: number;
   }) => void;
 }
 
@@ -163,7 +169,9 @@ export interface DocEmbeddedCollectionsProps {
     parentId?: number;
     model?: string;
     models?: string[];
+    body_md?: string;
     props?: Record<string, PropValue>;
+    templateNodeId?: number;
   }) => Promise<void>;
   onQuickRename: (node: TrackrNode, title: string) => void;
   onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
@@ -196,6 +204,9 @@ export interface DocEmbeddedCollectionsProps {
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
     itemTemplates?: CollectionItemTemplate[];
+    defaultTemplateId?: string;
+    startBlank?: boolean;
+    collectionBlockId?: number;
   }) => void;
 }
 
@@ -1098,16 +1109,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 if (!n?.props) return [];
                 const out: [string, string][] = [];
                 for (const [k, v] of Object.entries(n.props)) {
-                  if (
-                    k.startsWith("_") ||
-                    k === "icon" ||
-                    k === "full_width" ||
-                    k === "source_format" ||
-                    k === "page_view" ||
-                    v === null ||
-                    v === undefined ||
-                    v === ""
-                  ) {
+                  if (isInternalPropKey(k) || v === null || v === undefined || v === "") {
                     continue;
                   }
                   out.push([k, String(v)]);
@@ -1960,6 +1962,32 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             extraFields: parseCsvStrings(cfg().extra_fields),
                             initialProps: nextProps,
                             itemTemplates: collectionTemplates(),
+                            defaultTemplateId: defaultTplId(),
+                            collectionBlockId: block().id,
+                          });
+                        }
+                      : undefined
+                  }
+                  onAddBlankNew={
+                    props.onOpenCreateModal
+                      ? () => {
+                          const nextProps: Record<string, PropValue> = {};
+                          const tag = collectionTag();
+                          if (tag && cfg().scope !== "global") {
+                            nextProps._collection = tag;
+                          }
+                          props.onOpenCreateModal!({
+                            parentId: props.hostNode.id,
+                            parentLabel: title(),
+                            defaultKind: "item",
+                            collectionModel: primaryModel() || undefined,
+                            collectionFields: customFields(),
+                            extraFields: parseCsvStrings(cfg().extra_fields),
+                            initialProps: nextProps,
+                            itemTemplates: collectionTemplates(),
+                            defaultTemplateId: defaultTplId(),
+                            startBlank: true,
+                            collectionBlockId: block().id,
                           });
                         }
                       : undefined
@@ -1967,7 +1995,32 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   onQuickCreate={
                     props.onQuickCreate
                       ? (itemTitle, initialProps) => {
+                          const defId = defaultTplId();
+                          const def = defId
+                            ? collectionTemplates().find((t) => t.id === defId) ?? null
+                            : null;
+                          const liveDefNode =
+                            def?.nodeId
+                              ? props.allNodes.find((n) => n.id === def.nodeId)
+                              : undefined;
+                          const rawDefProps: Record<string, PropValue> = def
+                            ? { ...(liveDefNode ? liveDefNode.props : (def.props ?? {})) }
+                            : {};
+                          delete rawDefProps._collection_template;
+                          delete rawDefProps._page_template;
+                          delete rawDefProps._collection;
+                          const defModels =
+                            liveDefNode && liveDefNode.models.length > 0
+                              ? liveDefNode.models
+                              : undefined;
+                          const defBody = def
+                            ? liveDefNode
+                              ? liveDefNode.body_md
+                              : def.body_md
+                            : undefined;
                           const nextProps: Record<string, PropValue> = {
+                            ...(def?.icon && !rawDefProps.icon ? { icon: def.icon } : {}),
+                            ...rawDefProps,
                             ...(initialProps ?? {}),
                           };
                           const tag = collectionTag();
@@ -1975,11 +2028,13 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             nextProps._collection = tag;
                           }
                           return props.onQuickCreate!({
-                            title: itemTitle,
+                            title: def?.titlePrefix ? `${def.titlePrefix}${itemTitle}` : itemTitle,
                             kind: "item",
                             parentId: props.hostNode.id,
                             model: primaryModel() || undefined,
-                            models: modelNames().length > 0 ? modelNames() : undefined,
+                            models: defModels ?? (modelNames().length > 0 ? modelNames() : undefined),
+                            body_md: defBody,
+                            templateNodeId: liveDefNode?.id,
                             props: nextProps,
                           });
                         }

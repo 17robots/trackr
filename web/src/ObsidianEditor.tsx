@@ -79,6 +79,7 @@ export interface ObsidianEditorProps {
   value: string;
   mode: ObsidianMode;
   onModeChange: (next: ObsidianMode) => void;
+  onBlur?: () => void;
   expanded?: boolean;
   compact?: boolean;
   placeholder?: string;
@@ -2960,7 +2961,28 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     setDocTick((n) => n + 1);
   }
 
-  function emitVimStatus(mode = vimStatus()) {
+  function readLiveVimMode(view: EditorView | undefined): string {
+    if (!view) return vimStatus();
+    const cm = getCM(view);
+    const v = cm?.state?.vim as
+      | {
+          insertMode?: boolean;
+          visualMode?: boolean;
+          visualLine?: boolean;
+          visualBlock?: boolean;
+          mode?: string;
+        }
+      | undefined;
+    if (!v) return vimStatus();
+    if (v.mode === "replace") return "REPLACE";
+    if (v.insertMode) return "INSERT";
+    if (v.visualMode) return v.visualLine ? "V-LINE" : v.visualBlock ? "V-BLOCK" : "VISUAL";
+    return "NORMAL";
+  }
+
+  function emitVimStatus(mode?: string) {
+    const resolved = mode ?? readLiveVimMode(cmView);
+    if (resolved !== vimStatus()) setVimStatus(resolved);
     if (!props.onVimStatusChange) return;
     let line = 1;
     let col = 1;
@@ -2970,7 +2992,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       line = ln.number;
       col = head - ln.from + 1;
     }
-    props.onVimStatusChange({ mode, line, col });
+    props.onVimStatusChange({ mode: resolved, line, col });
   }
 
   function attachVimModeListener(view: EditorView) {
@@ -4107,7 +4129,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       saveTimer = undefined;
       if (dirty) {
         dirty = false;
-        props.onSave(docText);
+        props.onSave(cmView ? cmView.state.doc.toString() : docText);
       }
     }, 600);
   }
@@ -4427,6 +4449,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               if (vimStatus() !== "NORMAL" || !view.state.selection.main.empty) return false;
             }
             view.contentDOM.blur();
+            props.onBlur?.();
             return true;
           },
         },
@@ -4567,6 +4590,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               setSelectionBar(null);
             }, 150);
             flushSave();
+            props.onBlur?.();
           },
           keydown: (e, view) => {
             if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
@@ -4706,14 +4730,42 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       mountCodeMirror();
     }
     const onFocusEdge = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ edge?: "start" | "end" }>).detail;
+      const detail = (
+        ev as CustomEvent<{ edge?: "start" | "end"; vimInsert?: "i" | "a" | "o" }>
+      ).detail;
       const edge = detail?.edge ?? "start";
-      if (cmView) {
-        if (edge === "end") {
-          focusAtBottomOfEditor();
+      const vimInsert = detail?.vimInsert;
+      if (!cmView) return;
+      if (vimInsert === "o") {
+        const doc = cmView.state.doc;
+        if (doc.length > 0) {
+          const end = doc.length;
+          cmView.dispatch({
+            changes: { from: end, to: end, insert: "\n" },
+            selection: { anchor: end + 1 },
+            scrollIntoView: true,
+          });
+          cmView.focus();
         } else {
           cmView.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
           cmView.focus();
+        }
+      } else if (edge === "end") {
+        focusAtBottomOfEditor();
+      } else {
+        cmView.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
+        cmView.focus();
+      }
+      if (vimInsert && props.vimMode) {
+        const cm = getCM(cmView);
+        if (cm && cm.state.vim && !cm.state.vim.insertMode) {
+          try {
+            const key = vimInsert === "a" && cmView.state.doc.length > 0 ? "A" : "i";
+            Vim.handleKey(cm as Parameters<typeof Vim.handleKey>[0], key, "user");
+            emitVimStatus();
+          } catch {
+            // ignore if Vim state is not ready
+          }
         }
       }
     };
@@ -4747,6 +4799,37 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       const mod = e.metaKey || e.ctrlKey;
       const isVimNormal = Boolean(props.vimMode && vimStatus() === "NORMAL");
+
+      // In clean Vim Normal mode (empty selection, no pending operator/count), Escape blurs the editor
+      // so Page / Container / Peek Card Escape shortcuts work seamlessly (Insert/Visual still handled by Vim).
+      if (
+        isVimNormal &&
+        !mod &&
+        !e.shiftKey &&
+        e.key === "Escape" &&
+        cmView.state.selection.main.empty
+      ) {
+        const vimState = getCM(cmView)?.state?.vim as
+          | { inputState?: { operator?: unknown; motion?: unknown; prefixRepeat?: unknown[] } }
+          | undefined;
+        const inp = vimState?.inputState;
+        const hasPendingCmd = Boolean(
+          inp?.operator || inp?.motion || (Array.isArray(inp?.prefixRepeat) && inp.prefixRepeat.length > 0),
+        );
+        if (!hasPendingCmd) {
+          if (selectionBar()) {
+            setSelectionBar(null);
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          cmView.contentDOM.blur();
+          props.onBlur?.();
+          return;
+        }
+      }
 
       // Vim Normal mode: `gd`, `gf`, or `Enter` (or `Ctrl/⌘+Enter`) on a [[wikilink]] opens it!
       if (isVimNormal && props.onOpenWikilink) {
@@ -4885,9 +4968,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   });
 
   // React to mode transitions (live <-> source <-> preview) and embedded block list changes
+  let lastEditorMode: ObsidianMode = props.mode;
+  let lastEmbedIdsKey = (props.embedBlockIds ?? []).join(",");
   createEffect(
     () => ({ mode: props.mode, ids: props.embedBlockIds ?? [] }),
     ({ mode, ids }) => {
+      const idsKey = ids.join(",");
+      if (mode === lastEditorMode && idsKey === lastEmbedIdsKey) return;
+      lastEditorMode = mode;
+      lastEmbedIdsKey = idsKey;
       if (mode === "preview") {
         setWikiSuggest(null);
         destroyCodeMirror();
@@ -4932,6 +5021,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
       const cur = cmView.state.doc.toString();
       if (nextVal !== cur && nextVal !== lastEmittedValue) {
+        // Never clobber an active editor's open newline / trailing whitespace with a trimmed save echo
+        if (cmView.hasFocus && nextVal.trim() === cur.trim()) {
+          lastEmittedValue = nextVal;
+          return;
+        }
         lastEmittedValue = nextVal;
         dirty = false;
         cmView.dispatch({
@@ -4942,10 +5036,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     { defer: true },
   );
 
-  // Reset Vim back to NORMAL mode whenever the user switches to a different node in the same editor instance
+  // Reset Vim back to NORMAL mode ONLY when the user actually switches to a different node ID
+  let lastVimNodeId: number | null = props.currentNode?.id ?? null;
   createEffect(
     () => props.currentNode?.id ?? null,
-    () => {
+    (nextId) => {
+      if (nextId === lastVimNodeId) return;
+      lastVimNodeId = nextId;
       if (!cmView || !props.vimMode) return;
       const cm = getCM(cmView);
       if (cm && cm.state.vim) {
@@ -4961,10 +5058,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     { defer: true },
   );
 
-  // React to Vim mode toggle dynamically
+  // React to Vim mode toggle dynamically (only when the boolean actually flips)
+  let lastVimEnabled = Boolean(props.vimMode);
   createEffect(
     () => Boolean(props.vimMode),
-    () => {
+    (nextEnabled) => {
+      if (nextEnabled === lastVimEnabled) return;
+      lastVimEnabled = nextEnabled;
       syncVimExtension();
     },
     { defer: true },
@@ -5597,51 +5697,53 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             }
           }}
         />
-        <div
-          class="obsidian-tail-pad"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            focusAtBottomOfEditor();
-          }}
-          onDragOver={(e) => {
-            if (activeNodeDrag() && props.onDropNodesIntoEditor) {
-              e.preventDefault();
-              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-              setDropActive(true);
-            }
-          }}
-          onDragLeave={() => setDropActive(false)}
-          onDrop={(e) => {
-            setDropActive(false);
-            const ids = readDraggedNodeIds(e);
-            if (ids.length > 0 && props.onDropNodesIntoEditor) {
+        <Show when={!props.compact}>
+          <div
+            class="obsidian-tail-pad"
+            onMouseDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              clearNodeDrag();
-              void props.onDropNodesIntoEditor(ids).then((createdBlockIds) => {
-                if (!cmView || createdBlockIds.length === 0) return;
-                for (const blkId of createdBlockIds) {
-                  const endPos = cmView.state.doc.length;
-                  insertEmbedMarkerAt(blkId, { from: endPos, to: endPos });
-                }
-              });
-            }
-          }}
-        >
-          <Show
-            when={
-              (props.embedBlockIds?.length ?? 0) > 0 &&
-              (() => {
-                const trimmed = props.value.trimEnd();
-                const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
-                return EMBED_MARKER_RE.test(lastLine);
-              })()
-            }
+              focusAtBottomOfEditor();
+            }}
+            onDragOver={(e) => {
+              if (activeNodeDrag() && props.onDropNodesIntoEditor) {
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                setDropActive(true);
+              }
+            }}
+            onDragLeave={() => setDropActive(false)}
+            onDrop={(e) => {
+              setDropActive(false);
+              const ids = readDraggedNodeIds(e);
+              if (ids.length > 0 && props.onDropNodesIntoEditor) {
+                e.preventDefault();
+                e.stopPropagation();
+                clearNodeDrag();
+                void props.onDropNodesIntoEditor(ids).then((createdBlockIds) => {
+                  if (!cmView || createdBlockIds.length === 0) return;
+                  for (const blkId of createdBlockIds) {
+                    const endPos = cmView.state.doc.length;
+                    insertEmbedMarkerAt(blkId, { from: endPos, to: endPos });
+                  }
+                });
+              }
+            }}
           >
-            <span class="obsidian-tail-hint">Click here to continue writing below…</span>
-          </Show>
-        </div>
+            <Show
+              when={
+                (props.embedBlockIds?.length ?? 0) > 0 &&
+                (() => {
+                  const trimmed = props.value.trimEnd();
+                  const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
+                  return EMBED_MARKER_RE.test(lastLine);
+                })()
+              }
+            >
+              <span class="obsidian-tail-hint">Click here to continue writing below…</span>
+            </Show>
+          </div>
+        </Show>
         <Show when={props.vimMode && !props.onVimStatusChange}>
           <div
             class={`vim-bottom-bar inline-vim-bar mode-${vimStatus().toLowerCase()}`}

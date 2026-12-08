@@ -17,9 +17,9 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 10px;
-  padding: 7px 12px;
+  padding: 9px 15px;
   border-bottom: 1px solid var(--border);
-  min-height: 38px;
+  min-height: var(--block-head-h);
   flex-shrink: 0;
   user-select: none;
 }
@@ -51,14 +51,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 8px;
+  height: var(--tool-h);
+  padding: 0 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: var(--subtle-bg);
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease, border-color 110ms ease;
@@ -85,14 +85,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 8px;
+  height: var(--tool-h);
+  padding: 0 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease, color 110ms ease;
@@ -115,7 +115,7 @@
 }
 
 .base-count {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
   padding: 0 3px;
   font-variant-numeric: tabular-nums;
@@ -158,14 +158,14 @@
 }
 
 .base-add-btn {
-  height: 25px;
-  padding: 0 9px;
+  height: var(--tool-h);
+  padding: 0 12px;
   border-radius: 6px;
   border: none;
   background: var(--accent-soft);
   color: var(--accent);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   cursor: pointer;
   transition: background 110ms ease, color 110ms ease;
@@ -193,7 +193,7 @@
 }
 
 .popover-label {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -214,13 +214,13 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-soft);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
   transition: background 100ms ease, color 100ms ease;
@@ -275,8 +275,8 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 11.5px;
-  padding: 4px 6px;
+  font-size: var(--fs-xs);
+  padding: 5px 8px;
   border-radius: 5px;
   cursor: pointer;
   transition: background 100ms ease, color 100ms ease;
@@ -320,13 +320,13 @@
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 5px 4px;
+  padding: 7px 6px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--card-bg);
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
@@ -363,9 +363,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 8px 10px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-soft);
   cursor: pointer;
 }
@@ -412,10 +412,12 @@
 }
 
 .base-body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 8px 12px 12px;
+  padding: 10px 15px 15px;
   border-radius: 0 0 11px 11px;
 }
 
@@ -444,8 +446,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 12px;
+  padding: 10px 12px;
   border-radius: 7px;
   border: none;
   background: transparent;
@@ -454,6 +456,7 @@
   width: 100%;
   text-align: left;
   font: inherit;
+  font-size: var(--fs-base);
   transition: background 100ms ease;
 }
 
@@ -479,20 +482,22 @@
 
 .table-wrap {
   width: 100%;
-  overflow: visible;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
 }
 
 table.data-table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 
 table.data-table th {
   text-align: left;
-  padding: 7px 10px;
-  font-size: 11px;
+  padding: 10px var(--cell-px);
+  font-size: var(--fs-xs);
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -509,9 +514,13 @@ table.data-table thead th {
 }
 
 table.data-table td {
-  padding: 9px 10px;
+  padding: var(--cell-py) var(--cell-px);
   border-bottom: 1px solid var(--row-sep);
   color: var(--text-soft);
+  scroll-margin-top: 44px;
+  scroll-margin-bottom: 36px;
+  scroll-margin-left: 16px;
+  scroll-margin-right: 16px;
 }
 
 table.data-table tbody tr {
@@ -536,25 +545,30 @@ table.data-table tbody tr:hover td {
 
 .cards-view {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
+  gap: 14px;
   padding-top: 2px;
+}
+
+.cards-view.large {
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-min) + 70px), 1fr));
+  gap: 16px;
 }
 
 .base-card {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 9px;
-  padding: 12px 13px;
+  padding: 15px 16px;
   text-align: left;
   color: var(--text);
   font: inherit;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
   min-width: 0;
-  min-height: 94px;
+  min-height: 118px;
   overflow: hidden;
   transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
 }
@@ -567,19 +581,19 @@ table.data-table tbody tr:hover td {
 
 .base-card-title {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 
 .base-card-excerpt {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
   line-height: 1.45;
 }
 
 .board-view {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(var(--board-min), 1fr));
+  gap: 14px;
   align-items: start;
   padding-top: 2px;
 }
@@ -588,30 +602,31 @@ table.data-table tbody tr:hover td {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 9px;
-  padding: 9px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
 .board-col-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-soft);
-  padding: 1px 3px 4px;
+  padding: 2px 4px 6px;
 }
 
 .board-card {
   background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 9px 11px;
+  padding: 12px 13px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   overflow: hidden;
   cursor: pointer;
@@ -627,6 +642,6 @@ table.data-table tbody tr:hover td {
 
 .board-card-title {
   font-weight: 500;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 

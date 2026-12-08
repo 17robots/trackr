@@ -1,5 +1,6 @@
 import {
   encodeFlatDcf,
+  isInternalPropKey,
   isTemplateNode,
   parseFlatDcf,
   type ContainerBlock,
@@ -472,7 +473,7 @@ export function buildContainerExport(
   const propKeys = new Set<string>();
   for (const n of items) {
     for (const k of Object.keys(n.props)) {
-      if (!k.startsWith("_")) propKeys.add(k);
+      if (!isInternalPropKey(k)) propKeys.add(k);
     }
   }
   const cols = ["title", ...Array.from(propKeys), "body_md"];

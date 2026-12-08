@@ -9,6 +9,7 @@ import {
   formulaExprOf,
   isComputedField,
   isImageMime,
+  isInternalPropKey,
   isMultiSelectField,
   isTemplateNode,
   isTrashedNode,
@@ -128,6 +129,7 @@ export interface NodePageViewProps {
   pageTemplates?: PageTemplate[];
   displayMode?: OpenDisplayMode;
   paneActive?: boolean;
+  defaultFullWidth?: boolean;
   onChangeDisplayMode?: (mode: OpenDisplayMode) => void;
   siblingNodes?: TrackrNode[];
   onSelectSibling?: (node: TrackrNode) => void;
@@ -145,6 +147,8 @@ export interface NodePageViewProps {
   onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
   onSaveAsTemplate?: (node: TrackrNode) => void;
   templateContextLabel?: string;
+  isDefaultTemplate?: boolean;
+  onToggleDefaultTemplate?: (node: TrackrNode) => void;
   onUseTemplate?: (node: TrackrNode) => void;
   isPinned?: boolean;
   onTogglePin?: (node: TrackrNode) => void;
@@ -202,7 +206,9 @@ export interface NodePageViewProps {
     parentId?: number;
     model?: string;
     models?: string[];
+    body_md?: string;
     props?: Record<string, PropValue>;
+    templateNodeId?: number;
   }) => Promise<void>;
   onDeleteItem?: (node: TrackrNode) => void;
   onDuplicateItem?: (node: TrackrNode) => void;
@@ -231,6 +237,9 @@ export interface NodePageViewProps {
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
     itemTemplates?: CollectionItemTemplate[];
+    defaultTemplateId?: string;
+    startBlank?: boolean;
+    collectionBlockId?: number;
   }) => void;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
@@ -545,10 +554,13 @@ export function NodePageView(props: NodePageViewProps) {
     }
   }
 
-  // Reset local drafts & slot highlight cleanly when stepping to a sibling item
+  // Reset local drafts & slot highlight cleanly ONLY when stepping to a different node ID
+  let lastLoadedNodeId: number | null = null;
   createEffect(
     () => props.node.id,
     (nodeId) => {
+      if (nodeId === lastLoadedNodeId) return;
+      lastLoadedNodeId = nodeId;
       setTitleDraft(null);
       setBodyDraft(null);
       setFocusedSlot(-1);
@@ -603,12 +615,21 @@ export function NodePageView(props: NodePageViewProps) {
     return visiblePropCount() + 3;
   }
 
-  function enterTextSegment(_segIdx = 0, edge: "start" | "end" = "start") {
+  function enterTextSegment(
+    _segIdx = 0,
+    edge: "start" | "end" = "start",
+    vimInsert?: "i" | "a" | "o",
+  ) {
     setFocusedSlot(notesSlotIdx());
+    if (vimInsert && noteMode() === "preview") {
+      setNoteMode("live");
+    }
     const focusNow = () => {
       const host = pageRootEl?.querySelector(".obsidian-cm-host");
       if (host instanceof HTMLElement) {
-        host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge } }));
+        host.dispatchEvent(
+          new CustomEvent("trackr:editor-focus-edge", { detail: { edge, vimInsert } }),
+        );
         return true;
       }
       const cm = pageRootEl?.querySelector(".cm-content");
@@ -618,13 +639,12 @@ export function NodePageView(props: NodePageViewProps) {
       }
       return false;
     };
-    queueMicrotask(() => {
-      if (!focusNow()) {
-        requestAnimationFrame(() => {
-          focusNow();
-        });
+    const tryFocus = (attemptsLeft: number) => {
+      if (!focusNow() && attemptsLeft > 0) {
+        requestAnimationFrame(() => tryFocus(attemptsLeft - 1));
       }
-    });
+    };
+    queueMicrotask(() => tryFocus(4));
   }
 
   function focusSlot(idx: number) {
@@ -858,10 +878,22 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    if (low === "i") {
+    if (!e.shiftKey && low === "i") {
       e.preventDefault();
       e.stopPropagation();
-      enterTextSegment(0, "end");
+      enterTextSegment(0, "start", "i");
+      return;
+    }
+    if (!e.shiftKey && low === "a") {
+      e.preventDefault();
+      e.stopPropagation();
+      enterTextSegment(0, "end", "a");
+      return;
+    }
+    if (!e.shiftKey && low === "o") {
+      e.preventDefault();
+      e.stopPropagation();
+      enterTextSegment(0, "end", "o");
       return;
     }
     if (e.shiftKey && low === "t") {
@@ -878,7 +910,13 @@ export function NodePageView(props: NodePageViewProps) {
       setPropsCollapsed(!propsCollapsed());
       return;
     }
-    if (low === "a" || e.key === "+") {
+    if (e.shiftKey && low === "w") {
+      e.preventDefault();
+      e.stopPropagation();
+      setItemFullWidth(!isFullWidth());
+      return;
+    }
+    if ((e.shiftKey && low === "a") || e.key === "+") {
       e.preventDefault();
       e.stopPropagation();
       setPropsCollapsed(false);
@@ -905,7 +943,7 @@ export function NodePageView(props: NodePageViewProps) {
       const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
       setBodyDraft(next);
       flushBody(next);
-      enterTextSegment(0, "end");
+      enterTextSegment(0, "end", "a");
       return;
     }
     if (e.key === "Delete") {
@@ -958,6 +996,21 @@ export function NodePageView(props: NodePageViewProps) {
     }
   }
   onSettled(() => {
+    const onPageCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isPeek() || !props.onChangeDisplayMode) return;
+      if (document.querySelector(".modal-backdrop")) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (t?.closest(".base-popover, .page-prop-add-box")) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        flushTitle();
+        if (bodyDraft() !== null) flushBody(bodyDraft()!);
+        props.onChangeDisplayMode("full");
+      }
+    };
     const onOutsidePointer = (e: PointerEvent) => {
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (moreMenuOpen() && (!t || !t.closest(".page-more-anchor"))) {
@@ -980,9 +1033,11 @@ export function NodePageView(props: NodePageViewProps) {
         setModelPickerOpen(false);
       }
     };
+    window.addEventListener("keydown", onPageCaptureKeyDown, { capture: true });
     window.addEventListener("keydown", onPageKeyDown);
     window.addEventListener("pointerdown", onOutsidePointer);
     return () => {
+      window.removeEventListener("keydown", onPageCaptureKeyDown, { capture: true });
       window.removeEventListener("keydown", onPageKeyDown);
       window.removeEventListener("pointerdown", onOutsidePointer);
     };
@@ -993,8 +1048,17 @@ export function NodePageView(props: NodePageViewProps) {
     return typeof raw === "string" && raw.trim() ? raw.trim() : "";
   };
 
-  const isFullWidth = () =>
-    props.node.props.full_width === true || props.node.props.full_width === "true";
+  const isFullWidth = () => {
+    const raw = props.node.props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    return Boolean(props.defaultFullWidth);
+  };
+
+  function setItemFullWidth(nextFull: boolean) {
+    const colDefault = Boolean(props.defaultFullWidth);
+    props.onUpdateProp(props.node, "full_width", nextFull === colDefault ? "" : nextFull);
+  }
 
   const parentContainer = () =>
     props.node.parent_id !== null
@@ -1023,17 +1087,7 @@ export function NodePageView(props: NodePageViewProps) {
   const customKeys = createMemo(() => {
     const mkeys = new Set(modelFields().map((f) => f.name));
     return Object.keys(props.node.props).filter(
-      (k) =>
-        !mkeys.has(k) &&
-        !k.startsWith("_") &&
-        props.node.props[k] !== "" &&
-        k !== "icon" &&
-        k !== "description" &&
-        k !== "layout_locked" &&
-        k !== "full_width" &&
-        k !== "completed_dates" &&
-        k !== "source_format" &&
-        k !== "page_view",
+      (k) => !mkeys.has(k) && !isInternalPropKey(k) && props.node.props[k] !== "",
     );
   });
 
@@ -1603,8 +1657,8 @@ export function NodePageView(props: NodePageViewProps) {
                 <button
                   type="button"
                   class="ghost-tool peek-expand-btn"
-                  title="Open as full page (3)"
-                  aria-label="Open as full page"
+                  title="Open temporarily in full page (⌘↵ / Ctrl+Enter)"
+                  aria-label="Open temporarily in full page"
                   onClick={() => {
                     flushTitle();
                     if (bodyDraft() !== null) flushBody(bodyDraft()!);
@@ -2081,7 +2135,7 @@ export function NodePageView(props: NodePageViewProps) {
             <button
               type="button"
               class="ghost-tool"
-              title="Switch to Container / Layout view — drag-and-drop multi-column canvas (Alt+L)"
+              title="Switch to Container / Layout view — drag-and-drop multi-column canvas (Alt+Shift+L)"
               onClick={() => {
                 flushTitle();
                 if (bodyDraft() !== null) flushBody(bodyDraft()!);
@@ -2261,23 +2315,35 @@ export function NodePageView(props: NodePageViewProps) {
                       >
                         <span class="base-view-icon">⊞</span>
                         <span class="popover-item-label">Switch to Layout view</span>
-                        <span class="popover-item-meta">Alt+L</span>
+                        <span class="popover-item-meta">Alt+Shift+L</span>
                       </button>
                     </Show>
-                    <Show when={!isPeek()}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          props.onUpdateProp(props.node, "full_width", !isFullWidth());
-                        }}
-                      >
-                        <span class="base-view-icon">{isFullWidth() ? "⇥" : "↔"}</span>
-                        <span class="popover-item-label">Full width</span>
-                        <Show when={isFullWidth()}>
-                          <span class="popover-check">✓</span>
-                        </Show>
-                      </button>
+                    <Show when={!isCanvasPageNode(props.node)}>
+                      <div class="popover-mode-row">
+                        <span class="popover-mode-label">Width</span>
+                        <div class="doc-mode-pills">
+                          <button
+                            type="button"
+                            class={!isFullWidth() ? "ghost-pill active" : "ghost-pill"}
+                            title="Standard centered width (Shift+W)"
+                            onClick={() => {
+                              if (isFullWidth()) setItemFullWidth(false);
+                            }}
+                          >
+                            Standard
+                          </button>
+                          <button
+                            type="button"
+                            class={isFullWidth() ? "ghost-pill active" : "ghost-pill"}
+                            title="Full width layout (Shift+W)"
+                            onClick={() => {
+                              if (!isFullWidth()) setItemFullWidth(true);
+                            }}
+                          >
+                            Full
+                          </button>
+                        </div>
+                      </div>
                     </Show>
                   </div>
 
@@ -2417,6 +2483,21 @@ export function NodePageView(props: NodePageViewProps) {
             </span>
           </div>
           <div class="row" style="gap: 6px; flex-shrink: 0">
+            <Show when={props.onToggleDefaultTemplate}>
+              <button
+                type="button"
+                class={props.isDefaultTemplate ? "btn compact active" : "btn compact"}
+                style={props.isDefaultTemplate ? "color: var(--accent)" : undefined}
+                title={
+                  props.isDefaultTemplate
+                    ? "Remove as default template"
+                    : "Set as default template"
+                }
+                onClick={() => props.onToggleDefaultTemplate?.(props.node)}
+              >
+                {props.isDefaultTemplate ? "★ Default" : "☆ Set default"}
+              </button>
+            </Show>
             <Show when={props.onUseTemplate}>
               <button
                 type="button"

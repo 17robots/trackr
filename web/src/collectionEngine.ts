@@ -1,5 +1,6 @@
 import {
   isComputedField,
+  isInternalPropKey,
   isMultiSelectField,
   relationTargetOf,
   resolveRelationNode,
@@ -106,7 +107,7 @@ export function collectColumns(
   }
   if (modelForm) {
     for (const f of modelForm.fields) {
-      if (!seen.has(f.name)) {
+      if (!isInternalPropKey(f.name) && !seen.has(f.name)) {
         seen.add(f.name);
         cols.push(f.name);
       }
@@ -115,7 +116,7 @@ export function collectColumns(
   if (extraColumns) {
     for (const c of extraColumns) {
       const name = c.trim();
-      if (name && !seen.has(name)) {
+      if (name && !isInternalPropKey(name) && !seen.has(name)) {
         seen.add(name);
         cols.push(name);
       }
@@ -123,14 +124,7 @@ export function collectColumns(
   }
   for (const n of nodes) {
     for (const k of Object.keys(n.props)) {
-      if (
-        k === "layout_locked" ||
-        k === "full_width" ||
-        k === "icon" ||
-        k === "description" ||
-        k === "completed_dates" ||
-        k === "_collection"
-      ) {
+      if (isInternalPropKey(k)) {
         continue;
       }
       if (n.props[k] === "" && !seen.has(k)) continue;

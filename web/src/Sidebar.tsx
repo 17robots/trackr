@@ -38,7 +38,6 @@ export interface SidebarProps {
   childContainers: (parentId: number) => TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
   isPinned: (id: number) => boolean;
-  isOrphanedCollectionItem: (node: TrackrNode) => boolean;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab: (node: TrackrNode) => void;
   onOpenContainer: (container: TrackrNode) => void;
@@ -102,7 +101,7 @@ export function Sidebar(props: SidebarProps) {
       const out: TrackrNode[] = [];
       for (const id of props.recentIds) {
         const n = byId.get(id);
-        if (n && !isTemplateNode(n) && !props.isOrphanedCollectionItem(n)) {
+        if (n && !isTemplateNode(n)) {
           out.push(n);
           if (out.length >= 5) break;
         }

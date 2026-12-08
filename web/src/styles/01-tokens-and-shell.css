@@ -308,10 +308,10 @@ body,
 
 .shell {
   display: grid;
-  grid-template-columns: 248px 1fr;
+  grid-template-columns: var(--sidebar-w) 1fr;
   height: 100vh;
   overflow: hidden;
-  transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: grid-template-columns 210ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .shell.collapsed {
@@ -329,10 +329,13 @@ body,
   min-width: 0;
   overflow: hidden;
   position: relative;
+  transition: opacity 160ms ease;
 }
 
 .shell.collapsed .sidebar {
   border-right: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .sidebar-scroll {
@@ -354,8 +357,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 8px 6px;
-  font-size: 11px;
+  padding: 4px 10px 8px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -363,8 +366,8 @@ body,
 }
 
 .icon-btn {
-  width: 24px;
-  height: 24px;
+  width: var(--icon-btn);
+  height: var(--icon-btn);
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -374,7 +377,7 @@ body,
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1;
   transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
 }
@@ -397,9 +400,9 @@ body,
 .tree-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -407,7 +410,7 @@ body,
   text-align: left;
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   transition: background 110ms ease, color 110ms ease;
 }
 
@@ -518,7 +521,7 @@ body,
 }
 
 .vault-name {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -526,7 +529,7 @@ body,
 }
 
 .vault-url {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -674,14 +677,14 @@ body,
 /* --- Top Bar: Name + Search + Quiet Tabs --- */
 
 .topbar {
-  height: 52px;
+  height: 44px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
-  padding: 0 22px;
+  padding: 0 20px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  background: var(--topbar-bg);
+  gap: 12px;
+  background: var(--bg);
   backdrop-filter: none;
 }
 
@@ -690,7 +693,7 @@ body,
   border: none;
   color: var(--muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   padding: 3px 6px;
   border-radius: 5px;
@@ -707,15 +710,15 @@ body,
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: var(--btn-h);
+  padding: 0 12px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--subtle-bg);
   color: var(--muted);
   cursor: text;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   transition: border-color 120ms ease, background 120ms ease;
 }
 
@@ -734,7 +737,7 @@ body,
   color: var(--text);
   outline: none;
   padding: 0;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 .kbd {
@@ -759,10 +762,10 @@ body,
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 4px 10px;
+  padding: 6px 12px;
   border-radius: 6px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
   transition: background 110ms ease, color 110ms ease;
@@ -784,7 +787,7 @@ body,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 20px 24px 44px;
+  padding: 24px 28px 56px;
 }
 
 /* --- Models Grid & Cards --- */
@@ -824,7 +827,7 @@ body,
 /* --- Grid Blocks --- */
 
 .block-title {
-  font-size: 12.5px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--text);
   display: inline-flex;
@@ -840,11 +843,11 @@ body,
 }
 
 .subtle-tag {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--muted);
   background: var(--pill-bg);
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 5px;
   white-space: nowrap;
 }

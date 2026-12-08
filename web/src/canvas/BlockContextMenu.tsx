@@ -75,6 +75,36 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
   };
 
+  const currentItemWidth = (): "standard" | "full" => {
+    const tb = colTargetBlock();
+    if (!tb) return "standard";
+    return props.cfgOf(tb).item_width === "full" ? "full" : "standard";
+  };
+
+  const setCollectionItemWidth = (nextWidth: "standard" | "full") => {
+    const tb = colTargetBlock();
+    if (!tb) return;
+    const nextCfg = parseFlatDcf(tb.config_dcf);
+    nextCfg.item_width = nextWidth === "full" ? "full" : "standard";
+    props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
+  };
+
+  const currentItemSurface = (): "doc" | "grid" => {
+    const tb = colTargetBlock();
+    if (!tb) return "doc";
+    const c = props.cfgOf(tb);
+    if (c.item_surface === "grid" || c.item_surface === "doc") return c.item_surface;
+    return c.item_kind === "container" ? "grid" : "doc";
+  };
+
+  const setCollectionItemSurface = (nextSurface: "doc" | "grid") => {
+    const tb = colTargetBlock();
+    if (!tb) return;
+    const nextCfg = parseFlatDcf(tb.config_dcf);
+    nextCfg.item_surface = nextSurface;
+    props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
+  };
+
   return (
     <div
       class="base-popover block-context-menu"
@@ -122,8 +152,71 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
               ⤢ Full
             </button>
           </div>
+          <div class="popover-label" style="padding: 6px 2px 0">
+            Page width
+          </div>
+          <div class="doc-mode-pills" style="width: 100%">
+            <button
+              type="button"
+              style="flex: 1"
+              class={currentItemWidth() === "standard" ? "ghost-pill active" : "ghost-pill"}
+              title="Standard centered width for all pages & cards in this collection"
+              onClick={() => setCollectionItemWidth("standard")}
+            >
+              Standard
+            </button>
+            <button
+              type="button"
+              style="flex: 1"
+              class={currentItemWidth() === "full" ? "ghost-pill active" : "ghost-pill"}
+              title="Full width for all pages & cards in this collection"
+              onClick={() => setCollectionItemWidth("full")}
+            >
+              Full
+            </button>
+          </div>
+          <div class="popover-label" style="padding: 6px 2px 0">
+            Default view
+          </div>
+          <div class="doc-mode-pills" style="width: 100%">
+            <button
+              type="button"
+              style="flex: 1"
+              class={currentItemSurface() === "doc" ? "ghost-pill active" : "ghost-pill"}
+              title="Open entries in text-first Page view by default"
+              onClick={() => setCollectionItemSurface("doc")}
+            >
+              ¶ Page
+            </button>
+            <button
+              type="button"
+              style="flex: 1"
+              class={currentItemSurface() === "grid" ? "ghost-pill active" : "ghost-pill"}
+              title="Open entries in Container / Layout canvas view by default"
+              onClick={() => setCollectionItemSurface("grid")}
+            >
+              ▣ Layout
+            </button>
+          </div>
         </div>
         <div class="popover-divider" />
+      </Show>
+
+      <Show when={(isCol() || isLinkedDbInline()) && !props.isFullPageDb}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const target = b();
+            const nextCfg = parseFlatDcf(target.config_dcf);
+            nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
+            props.onClose();
+            props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(nextCfg) });
+          }}
+        >
+          <span>{cfg().collapsed === "true" ? "▾" : "▸"}</span>
+          <span>{cfg().collapsed === "true" ? "Expand table" : "Collapse table"}</span>
+        </button>
       </Show>
 
       <Show

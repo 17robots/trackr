@@ -29,7 +29,7 @@ import {
   parseMarkdownWithFrontmatter,
 } from "../src/vaultTransfer";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRecurrence";
-import { boardGrouping, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
+import { boardGrouping, collectColumns, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
 import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
 import {
   normalizeObsidianWikilinks,
@@ -1364,5 +1364,119 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       { from: 19, to: 25 },
     ]);
     expect(findAllMatchesInText("Alpha [beta] alpha [BETA]", "[beta]", true).length).toBe(1);
+  });
+
+  test("collectColumns hides internal metadata keys (_surface, _collection, page_view, source_format, full_width)", () => {
+    const sampleNodes = [
+      makeNode({
+        id: 10,
+        title: "Work Note",
+        props: {
+          type: "note",
+          category: "faith",
+          _surface: "doc",
+          _collection: "notebook",
+          _page_template: "",
+          page_view: "canvas",
+          source_format: "obsidian_canvas",
+          full_width: true,
+        },
+      }),
+    ];
+    const cols = collectColumns(sampleNodes, undefined, ["_surface", "page_view", "priority"]);
+    expect(cols).toEqual(["priority", "type", "category"]);
+  });
+
+  test("nodeInheritance resolves collection default surface (Page | Layout) & width with per-item overrides", async () => {
+    const {
+      collectionDefaultFullWidthForNode,
+      collectionDefaultSurfaceForNode,
+      effectiveFullWidthForNode,
+      isLayoutSurfaceForNode,
+    } = await import("../src/app/nodeInheritance");
+    const colBlock: ContainerBlock = {
+      id: 50,
+      workspace_id: 1,
+      container_id: 1,
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "Hubs",
+        collection_tag: "hubs",
+        item_surface: "grid",
+        item_width: "full",
+      }),
+      x: 0,
+      y: 0,
+      w: 12,
+      h: 4,
+    };
+    const inherited = makeNode({ id: 2, parent_id: 1, kind: "item", title: "Alpha", props: { _collection: "hubs" } });
+    const overriddenPage = makeNode({
+      id: 3,
+      parent_id: 1,
+      kind: "item",
+      title: "Beta",
+      props: { _collection: "hubs", _surface: "doc", full_width: false },
+    });
+    expect(collectionDefaultSurfaceForNode(inherited, [colBlock])).toBe("grid");
+    expect(isLayoutSurfaceForNode(inherited, [colBlock])).toBe(true);
+    expect(collectionDefaultFullWidthForNode(inherited, [colBlock])).toBe(true);
+    expect(effectiveFullWidthForNode(inherited, [colBlock])).toBe(true);
+    expect(isLayoutSurfaceForNode(overriddenPage, [colBlock])).toBe(false);
+    expect(effectiveFullWidthForNode(overriddenPage, [colBlock])).toBe(false);
+  });
+
+  test("templateCloning isolates local sub-collection tags and remaps section/union/embed refs", async () => {
+    const {
+      prepareClonedBlockConfig,
+      remapClonedBlockRefs,
+      remapEmbedMarkersInBody,
+    } = await import("../src/app/templateCloning");
+
+    const localCfg = prepareClonedBlockConfig(
+      "collection",
+      encodeFlatDcf({ title: "Peoples", scope: "local", collection_tag: "tpl_peoples" }),
+      { targetNodeId: 200, makeTag: () => "col_fresh_1" },
+    );
+    expect(localCfg.collection_tag).toBe("col_fresh_1");
+
+    const globalCfg = prepareClonedBlockConfig(
+      "collection",
+      encodeFlatDcf({ title: "All Worlds", scope: "global", collection_tag: "shared_worlds" }),
+      { targetNodeId: 200, makeTag: () => "col_should_not_use" },
+    );
+    expect(globalCfg.collection_tag).toBe("shared_worlds");
+
+    const docRefCfg = prepareClonedBlockConfig(
+      "collection",
+      encodeFlatDcf({ title: "Docs", doc_node_id: "100" }),
+      { sourceNodeId: 100, targetNodeId: 200 },
+    );
+    expect(docRefCfg.doc_node_id).toBe("200");
+
+    const idMap = new Map<number, number>([
+      [10, 510],
+      [11, 511],
+      [12, 512],
+    ]);
+    const remapped = remapClonedBlockRefs(
+      encodeFlatDcf({
+        title: "Overview",
+        section_id: "10",
+        source_collections: "11, 12, 999",
+        source_containers: "100, 77",
+      }),
+      { blockIdMap: idMap, sourceNodeId: 100, targetNodeId: 200 },
+    );
+    expect(remapped.changed).toBe(true);
+    const parsed = parseFlatDcf(remapped.nextDcf);
+    expect(parsed.section_id).toBe("510");
+    expect(parsed.source_collections).toBe("511,512,999");
+    expect(parsed.source_containers).toBe("200,77");
+
+    const body = "Intro\n\n:::trackr-embed 11:::\n\n:::trackr-embed 999:::\n";
+    expect(remapEmbedMarkersInBody(body, idMap)).toBe(
+      "Intro\n\n:::trackr-embed 511:::\n\n:::trackr-embed 999:::\n",
+    );
   });
 });

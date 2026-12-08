@@ -111,8 +111,6 @@ export interface ModelForm {
 
 export type PropValue = string | number | boolean;
 
-export type ViewMode = "grid" | "list" | "table" | "board" | "doc";
-
 export interface TrackrNode {
   id: number;
   workspace_id: number;
@@ -432,12 +430,29 @@ export interface CollectionFieldSpec {
   defaultValue?: string;
 }
 
+export function isInternalPropKey(key: string): boolean {
+  const k = key.trim();
+  return (
+    !k ||
+    k.startsWith("_") ||
+    k === "layout_locked" ||
+    k === "full_width" ||
+    k === "icon" ||
+    k === "description" ||
+    k === "completed_dates" ||
+    k === "page_view" ||
+    k === "source_format"
+  );
+}
+
 export function parseCollectionFields(cfg: Record<string, string>): CollectionFieldSpec[] {
   if (!cfg.fields_json) return [];
   try {
     const parsed = JSON.parse(cfg.fields_json) as CollectionFieldSpec[];
     if (Array.isArray(parsed)) {
-      return parsed.filter((f) => f && typeof f.name === "string" && f.name.trim().length > 0);
+      return parsed.filter(
+        (f) => f && typeof f.name === "string" && f.name.trim().length > 0 && !isInternalPropKey(f.name),
+      );
     }
   } catch {
     // ignore malformed json
@@ -1408,6 +1423,7 @@ export function isComputedField(field: FormField): boolean {
 // --- Container Blueprints / Templates (persisted as kind = "template" blocks) ---
 
 export interface TemplateBlockSpec {
+  source_id?: number;
   kind: string;
   config_dcf: string;
   x: number;

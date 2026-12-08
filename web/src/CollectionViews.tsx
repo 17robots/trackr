@@ -17,6 +17,7 @@ import {
   formulaExprOf,
   getNodeByIdMap,
   isComputedField,
+  isInternalPropKey,
   isMultiSelectField,
   multiSelectChoicesOf,
   notionColorForValue,
@@ -131,6 +132,8 @@ export interface CollectionProps {
   onSaveTemplates?: (templates: CollectionItemTemplate[]) => void;
   openInMode?: OpenDisplayMode;
   onChangeOpenInMode?: (mode: OpenDisplayMode) => void;
+  itemWidth?: "standard" | "full";
+  onToggleItemWidth?: () => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
   keyboardActive?: boolean;
   onExpandCollection?: () => void;
@@ -320,13 +323,28 @@ export function CollectionViews(props: CollectionProps) {
         ) {
           rootRef.focus({ preventScroll: true });
         }
-        const c = colIdx ?? focusedColIdx();
-        const cellEl =
-          c > 0
-            ? rootRef?.querySelector(`[data-item-id="${id}"] [data-col-idx="${c}"]`)
-            : null;
+        const c = Math.max(0, colIdx ?? focusedColIdx());
+        const cellEl = rootRef?.querySelector(`[data-item-id="${id}"] [data-col-idx="${c}"]`);
         const el = cellEl ?? rootRef?.querySelector(`[data-item-id="${id}"]`);
         if (el instanceof HTMLElement) {
+          // Keep horizontal table/body scroll aligned cleanly with the focused cell (including col 0!)
+          const hScroll =
+            el.closest(".table-wrap") ??
+            el.closest(".base-body");
+          if (hScroll instanceof HTMLElement && hScroll.scrollWidth > hScroll.clientWidth + 1) {
+            if (c === 0) {
+              hScroll.scrollLeft = 0;
+            } else {
+              const sRect = hScroll.getBoundingClientRect();
+              const eRect = el.getBoundingClientRect();
+              const pad = 16;
+              if (eRect.left < sRect.left + pad) {
+                hScroll.scrollLeft -= sRect.left + pad - eRect.left;
+              } else if (eRect.right > sRect.right - pad) {
+                hScroll.scrollLeft += eRect.right - (sRect.right - pad);
+              }
+            }
+          }
           el.scrollIntoView({ block: "nearest", inline: "nearest" });
         }
       });
@@ -578,6 +596,22 @@ export function CollectionViews(props: CollectionProps) {
     const [item] = order.splice(idx, 1);
     order.splice(target, 0, item);
     patchActiveView({ colOrder: order });
+  }
+
+  function moveVisibleColumnOrder(col: string, dir: -1 | 1): boolean {
+    const vis = visibleColumns();
+    const vIdx = vis.indexOf(col);
+    const vTarget = vIdx + dir;
+    if (vIdx < 0 || vTarget < 0 || vTarget >= vis.length) return false;
+    const neighborCol = vis[vTarget];
+    const order = [...allColumns()];
+    const fromIdx = order.indexOf(col);
+    const toIdx = order.indexOf(neighborCol);
+    if (fromIdx < 0 || toIdx < 0) return false;
+    const [item] = order.splice(fromIdx, 1);
+    order.splice(toIdx, 0, item);
+    patchActiveView({ colOrder: order });
+    return true;
   }
 
   function reorderColumnDrop(sourceCol: string, targetCol: string) {
@@ -922,10 +956,21 @@ export function CollectionViews(props: CollectionProps) {
         refocusCollection();
       }
     };
+    // Layout canvas routes n / a / i / Shift+N on a keyboard-focused collection block here
+    const onAddRequest = (ev: Event) => {
+      const mode = (ev as CustomEvent<{ mode?: "quick" | "modal" }>).detail?.mode ?? "quick";
+      if (mode === "modal" || activeView().type === "calendar") {
+        triggerToolbarAddNew();
+        return;
+      }
+      triggerQuickAddFocus();
+    };
     const root = rootRef;
     root?.addEventListener("trackr:collection-focus-edge", onFocusEdge);
+    root?.addEventListener("trackr:collection-add", onAddRequest);
     return () => {
       root?.removeEventListener("trackr:collection-focus-edge", onFocusEdge);
+      root?.removeEventListener("trackr:collection-add", onAddRequest);
     };
   });
 
@@ -1128,7 +1173,7 @@ export function CollectionViews(props: CollectionProps) {
     }
     for (const n of props.nodes) {
       for (const [k, v] of Object.entries(n.props)) {
-        if (!seen.has(k) && typeof v === "number") {
+        if (!isInternalPropKey(k) && !seen.has(k) && typeof v === "number") {
           seen.add(k);
           out.push(k);
         }
@@ -1297,10 +1342,13 @@ export function CollectionViews(props: CollectionProps) {
     return t === "table" || t === "list" || t === "cards" || t === "board";
   };
 
-  // Reset "show more" expansion whenever switching views or changing the saved limit
+  // Reset "show more" expansion ONLY when switching views or changing the saved limit
+  let lastPageLimitKey = `${activeView().id}:${activePageLimit()}`;
   createEffect(
-    () => [activeView().id, activePageLimit()] as const,
-    () => {
+    () => `${activeView().id}:${activePageLimit()}`,
+    (nextKey) => {
+      if (nextKey === lastPageLimitKey) return;
+      lastPageLimitKey = nextKey;
       setExtraShown(0);
     },
   );
@@ -2052,6 +2100,14 @@ export function CollectionViews(props: CollectionProps) {
       }
     }
 
+    // Toggle collection default Page width (Standard <-> Full): Shift+W
+    if (!e.altKey && e.shiftKey && low === "w" && props.onToggleItemWidth) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onToggleItemWidth();
+      return;
+    }
+
     // Edit focused property column shortcut: Shift+E
     if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
       const col = visibleColumns()[focusedColIdx() - 1];
@@ -2427,6 +2483,24 @@ export function CollectionViews(props: CollectionProps) {
         e.stopPropagation();
         props.onDeleteNode(focused);
         setFocusedNodeId(null);
+      }
+      return;
+    }
+
+    // Reorder focused Table property column left/right via Alt+h/l or Alt+←/→
+    if (
+      e.altKey &&
+      !e.shiftKey &&
+      vType === "table" &&
+      focusedColIdx() > 0 &&
+      (low === "h" || e.key === "ArrowLeft" || low === "l" || e.key === "ArrowRight")
+    ) {
+      const col = visibleColumns()[focusedColIdx() - 1];
+      const dir: -1 | 1 = low === "h" || e.key === "ArrowLeft" ? -1 : 1;
+      if (col && moveVisibleColumnOrder(col, dir)) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusItemId(focusedNodeId(), focusedColIdx() + dir);
       }
       return;
     }
@@ -3527,7 +3601,7 @@ export function CollectionViews(props: CollectionProps) {
               <button
                 type="button"
                 class="ghost-tool base-search-trigger"
-                title="Search items in this collection"
+                title="Filter items in this collection (/ or F)"
                 onClick={() => setSearchOpen(true)}
               >
                 ⌕
@@ -3547,16 +3621,33 @@ export function CollectionViews(props: CollectionProps) {
                   if (!searchQuery().trim()) setSearchOpen(false);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === "ArrowDown") {
+                  if (e.key === "Enter") {
                     e.preventDefault();
                     e.stopPropagation();
                     const matches = visibleNodes();
                     const first = matches[0] ?? null;
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && first) {
+                    if (searchQuery().trim().length > 0 && first) {
                       e.currentTarget.blur();
-                      props.onOpenNode(first);
+                      if ((e.ctrlKey || e.metaKey) && e.shiftKey && props.onOpenNodeNewTab) {
+                        props.onOpenNodeNewTab(first);
+                      } else {
+                        props.onOpenNode(first);
+                      }
                       return;
                     }
+                    setSearchOpen(false);
+                    if (first) {
+                      setFocusedNodeId(first.id);
+                      setFocusedColIdx(0);
+                    }
+                    e.currentTarget.blur();
+                    refocusCollection();
+                    return;
+                  }
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const first = visibleNodes()[0] ?? null;
                     if (!searchQuery().trim()) {
                       setSearchOpen(false);
                     }
@@ -3571,16 +3662,13 @@ export function CollectionViews(props: CollectionProps) {
                   if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (searchQuery()) {
-                      setSearchQuery("");
-                    } else {
-                      setSearchOpen(false);
-                    }
+                    setSearchQuery("");
+                    setSearchOpen(false);
                     e.currentTarget.blur();
                     refocusCollection();
                   }
                 }}
-                placeholder="Search..."
+                placeholder="Filter… (↵ open · ↓ browse)"
               />
               <Show when={searchQuery().length > 0}>
                 <button
@@ -3801,6 +3889,17 @@ export function CollectionViews(props: CollectionProps) {
                 </div>
               </Show>
             </div>
+          </Show>
+
+          <Show when={props.onToggleItemWidth}>
+            <button
+              type="button"
+              class={props.itemWidth === "full" ? "ghost-tool active" : "ghost-tool"}
+              title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
+              onClick={() => props.onToggleItemWidth?.()}
+            >
+              {props.itemWidth === "full" ? "↔ Full" : "↔ Std"}
+            </button>
           </Show>
 
           <Show
@@ -4337,6 +4436,7 @@ export function CollectionViews(props: CollectionProps) {
                       const colW = () => widthForTableCol(col);
                       return (
                         <th
+                          data-col-name={col}
                           class={[
                             "table-prop-th",
                             dragOverColName() === col ? "col-drop-target" : "",
@@ -4382,7 +4482,7 @@ export function CollectionViews(props: CollectionProps) {
                                 ? "table-col-th-btn active"
                                 : "table-col-th-btn"
                             }
-                            title={`Click to edit or sort "${col}" · Drag to reorder`}
+                            title={`Click to edit or sort "${col}" · Drag or Alt+h/l to reorder`}
                             onClick={(e) => {
                               e.stopPropagation();
                               if (colMenu()?.col === col) {
@@ -4390,6 +4490,41 @@ export function CollectionViews(props: CollectionProps) {
                                 return;
                               }
                               openColEditPopover(col, e.currentTarget, false);
+                            }}
+                            onKeyDown={(e) => {
+                              const k = e.key.toLowerCase();
+                              const isLeft = k === "h" || e.key === "ArrowLeft";
+                              const isRight = k === "l" || e.key === "ArrowRight";
+                              if (!e.ctrlKey && !e.metaKey && e.altKey && !e.shiftKey && (isLeft || isRight)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (moveVisibleColumnOrder(col, isLeft ? -1 : 1)) {
+                                  queueMicrotask(() => {
+                                    const movedBtn = rootRef?.querySelector(
+                                      `th[data-col-name="${CSS.escape(col)}"] .table-col-th-btn`,
+                                    );
+                                    if (movedBtn instanceof HTMLElement) {
+                                      movedBtn.focus({ preventScroll: true });
+                                      movedBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+                                    }
+                                  });
+                                }
+                                return;
+                              }
+                              if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (isLeft || isRight)) {
+                                const btns = Array.from(
+                                  rootRef?.querySelectorAll(".table-col-th-btn") ?? [],
+                                );
+                                const idx = btns.indexOf(e.currentTarget);
+                                const nextIdx = idx + (isLeft ? -1 : 1);
+                                if (idx >= 0 && nextIdx >= 0 && nextIdx < btns.length) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const nextBtn = btns[nextIdx] as HTMLElement;
+                                  nextBtn.focus({ preventScroll: true });
+                                  nextBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+                                }
+                              }
                             }}
                           >
                             <Show when={prefix()} fallback={<span class="th-type-glyph">{propTypeIcon(f())}</span>}>

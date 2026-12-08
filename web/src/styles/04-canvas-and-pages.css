@@ -300,6 +300,10 @@
   border-bottom: 1px solid var(--border);
 }
 
+.layout-props-wrap {
+  margin: 0 0 10px;
+}
+
 .page-props-rows {
   display: flex;
   flex-direction: column;
@@ -635,16 +639,6 @@
 
 /* --- Calm, Light & Frameless Workspace Polish --- */
 
-.topbar {
-  height: 44px;
-  padding: 0 20px;
-  gap: 12px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
-}
-
-/* Frameless Automatic Obsidian Base Table (zero box-inside-box!) */
-
 /* Frameless Full-Page View (sits directly on the calm canvas!) */
 .node-page-shell {
   border: none;
@@ -682,16 +676,7 @@
   }
 }
 
-/* --- Clean 2-Column Shell: Collapsible Sidebar + Workspace --- */
-
-.shell {
-  grid-template-columns: var(--sidebar-w) 1fr;
-  transition: grid-template-columns 210ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.shell.collapsed {
-  grid-template-columns: 0px 1fr;
-}
+/* --- Tabbar Sidebar Toggle --- */
 
 .tabbar-sidebar-btn {
   display: inline-flex;
@@ -713,10 +698,6 @@
 .tabbar-sidebar-btn:hover {
   background: var(--surface-hover);
   color: var(--text);
-}
-
-.sidebar {
-  transition: opacity 160ms ease;
 }
 
 /* --- Enhanced Obsidian Explorer Tree (Containers + Pages) --- */
@@ -1162,6 +1143,8 @@
 /* Frameless Inline Notion Database (NO outer card box!) */
 .notion-db-block {
   padding: 6px 0 12px;
+  min-width: 0;
+  max-width: 100%;
   overflow: visible;
 }
 
@@ -1184,7 +1167,10 @@
 }
 
 .notion-db-block .base-body {
-  overflow: visible;
+  overflow-x: auto;
+  overflow-y: visible;
+  max-width: 100%;
+  min-width: 0;
   flex: none;
   padding: 2px 0 0;
 }
@@ -3258,6 +3244,10 @@ table.md-table tbody tr:hover td {
     max-height 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.peek-panel:focus {
+  outline: none;
+}
+
 .peek-panel.center {
   width: min(720px, 94vw);
   max-height: 86vh;
@@ -3676,6 +3666,18 @@ table.md-table tbody tr:hover td {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
+}
+
+.layout-col-collapsed-bar {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--subtle-bg);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.layout-col-collapsed-bar:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 .doc-embedded-collapsed-main {

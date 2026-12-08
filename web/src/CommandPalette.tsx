@@ -166,6 +166,9 @@ export function CommandPaletteModal(props: {
   onOpenGlobalSearch?: () => void;
   onOpenGraph?: () => void;
   onOpenVaultHealth?: () => void;
+  trashCount?: number;
+  onOpenTrash?: () => void;
+  onEmptyTrash?: () => void;
   onNavBack?: () => void;
   onNavForward?: () => void;
   initialQuery?: string;
@@ -389,7 +392,23 @@ export function CommandPaletteModal(props: {
           ),
         );
 
-      return [...pinned, ...recents, ...colEntries, ...restNodes];
+      const trashCount = props.trashCount ?? 0;
+      const workspacePlaces: PaletteEntry[] =
+        scope === "all" && props.onOpenTrash
+          ? [
+              {
+                id: "place:trash",
+                group: "Workspace",
+                icon: "⊘",
+                label: "Trash",
+                hint: trashCount > 0 ? `${trashCount} item${trashCount === 1 ? "" : "s"}` : "empty",
+                keywords: "trash deleted bin restore permanently remove orphans",
+                run: () => props.onOpenTrash?.(),
+              },
+            ]
+          : [];
+
+      return [...pinned, ...recents, ...colEntries, ...restNodes, ...workspacePlaces];
     }
 
     const rawTokens = rawQ.toLowerCase().split(/\s+/).filter(Boolean);
@@ -408,6 +427,27 @@ export function CommandPaletteModal(props: {
 
     const scoredEntries: PaletteEntry[] = [];
     const seenNodeIds = new Set<number>();
+
+    // Built-in workspace destinations (e.g., Trash) searchable via Ctrl+O
+    if (scope === "all" && props.onOpenTrash && !inFilter && !modelFilter && !isFilter) {
+      const trashCount = props.trashCount ?? 0;
+      const trashTitleHit = joinedTerms ? fuzzyMatch(joinedTerms, "Trash") : null;
+      const trashHay = "trash deleted bin restore permanently remove orphans";
+      const trashKwOk = terms.length > 0 && terms.every((t) => trashHay.includes(t));
+      if (trashTitleHit || trashKwOk) {
+        scoredEntries.push({
+          id: "place:trash",
+          group: "Workspace",
+          icon: "⊘",
+          label: "Trash",
+          hint: trashCount > 0 ? `${trashCount} item${trashCount === 1 ? "" : "s"}` : "empty",
+          keywords: trashHay,
+          score: trashTitleHit ? trashTitleHit.score + 120 : 210,
+          matchIndices: trashTitleHit?.indices,
+          run: () => props.onOpenTrash?.(),
+        });
+      }
+    }
 
     if (allowCollections && !modelFilter && (!isFilter || "collection".startsWith(isFilter) || "base".startsWith(isFilter))) {
       for (const c of cols) {
@@ -825,9 +865,41 @@ export function CommandPaletteModal(props: {
               label: props.isLayoutView
                 ? "Switch to Page View (Text-first Markdown)"
                 : "Switch to Layout View (Multi-column Hub)",
-              shortcut: "Alt+L",
+              shortcut: "Alt+Shift+L",
               keywords: "container layout page switch convert view grid hub space",
               run: props.onToggleSurfaceView,
+            },
+          ]
+        : []),
+      ...(props.onOpenTrash
+        ? [
+            {
+              id: "cmd:open-trash",
+              group: "Workspace",
+              icon: "⊘",
+              label: "Open Trash",
+              hint:
+                (props.trashCount ?? 0) > 0
+                  ? `${props.trashCount} item${props.trashCount === 1 ? "" : "s"}`
+                  : "empty",
+              keywords: "trash deleted bin restore orphans view",
+              run: props.onOpenTrash,
+            },
+          ]
+        : []),
+      ...(props.onEmptyTrash
+        ? [
+            {
+              id: "cmd:empty-trash",
+              group: "Workspace",
+              icon: "⊘",
+              label: "Empty Trash",
+              hint:
+                (props.trashCount ?? 0) > 0
+                  ? `${props.trashCount} item${props.trashCount === 1 ? "" : "s"}`
+                  : "empty",
+              keywords: "empty trash clear delete permanently purge bin",
+              run: props.onEmptyTrash,
             },
           ]
         : []),
