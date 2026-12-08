@@ -764,3 +764,19 @@ export function hasLegacyBlocks(blocks: ContainerBlock[]): boolean {
   const plan = planLegacyMigration(blocks);
   return plan.automations.length > 0 || plan.deleteBlocks.length > 0;
 }
+
+/**
+ * Options whose label contains every word of the query (any order, any case), best first:
+ * labels that start with the query, then shorter labels. Returns at most `limit` options.
+ */
+export function matchPickOptions<T extends { label: string }>(options: readonly T[], query: string, limit = 50): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return options.slice(0, limit);
+  const words = q.split(/\s+/);
+  const hits = options.filter((o) => {
+    const label = o.label.toLowerCase();
+    return words.every((w) => label.includes(w));
+  });
+  const rank = (o: T) => (o.label.toLowerCase().startsWith(q) ? 0 : 1);
+  return hits.sort((a, b) => rank(a) - rank(b) || a.label.length - b.label.length).slice(0, limit);
+}

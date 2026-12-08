@@ -8,6 +8,7 @@ import {
   importPreset,
   misplacedSecretSteps,
   needsToken,
+  matchPickOptions,
   reportParamRows,
   reportStepIssues,
   RUN_TOKEN_KEY,
@@ -440,6 +441,88 @@ function Select(props: { label: string; value: string; options: PickOption[]; on
       <select class="input compact" value={props.value} onChange={(e) => props.onChange(e.currentTarget.value)}>
         <For each={props.options}>{(o) => <option value={o.value}>{o.label}</option>}</For>
       </select>
+    </div>
+  );
+}
+
+/** A picker for long lists: type to search, arrows and Enter to choose. */
+function SearchSelect(props: { label: string; value: string; options: PickOption[]; placeholder: string; empty: string; onChange: (v: string) => void }) {
+  const [query, setQuery] = createSignal("");
+  const [open, setOpen] = createSignal(false);
+  const [active, setActive] = createSignal(0);
+  const selected = () => props.options.find((o) => o.value === props.value);
+  const matches = createMemo(() => matchPickOptions(props.options, query()));
+  const choose = (o: PickOption) => {
+    props.onChange(o.value);
+    setQuery("");
+    setOpen(false);
+  };
+  return (
+    <div class="field auto-search-select">
+      <label>
+        <span>{props.label}</span>
+      </label>
+      <input
+        class="input compact"
+        role="combobox"
+        aria-expanded={open() ? "true" : "false"}
+        value={open() ? query() : (selected()?.label ?? "")}
+        placeholder={selected()?.label ?? props.placeholder}
+        onFocus={() => {
+          setQuery("");
+          setActive(0);
+          setOpen(true);
+        }}
+        onInput={(e) => {
+          setQuery(e.currentTarget.value);
+          setActive(0);
+          setOpen(true);
+        }}
+        onBlur={() => void setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((i) => Math.min(i + 1, matches().length - 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((i) => Math.max(i - 1, 0));
+          } else if (e.key === "Enter") {
+            const o = matches()[active()];
+            if (o) {
+              e.preventDefault();
+              choose(o);
+              e.currentTarget.blur();
+            }
+          } else if (e.key === "Escape" && open()) {
+            // Close the list, not the editor.
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      <Show when={open()}>
+        <div class="auto-search-list" role="listbox">
+          <For each={matches()} fallback={<div class="muted auto-search-empty">{props.empty}</div>}>
+            {(o, i) => (
+              <div
+                role="option"
+                aria-selected={i() === active() ? "true" : "false"}
+                class={i() === active() ? "auto-search-option active" : "auto-search-option"}
+                onMouseEnter={() => void setActive(i())}
+                onMouseDown={(e) => {
+                  // Before the input's blur closes the list.
+                  e.preventDefault();
+                  choose(o);
+                }}
+              >
+                {o.label}
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }
@@ -1100,6 +1183,12 @@ function StepFields(props: {
             </div>
           )}
         </Show>
+        <Show when={report() && paramRows().length === 0}>
+          <div class="muted auto-hint">
+            This report has no parameters, so it always renders the same way. To pass values in, add parameters to it in
+            the Studio (Container Settings → Reports).
+          </div>
+        </Show>
         <Show when={paramRows().length > 0}>
           <div class="auto-pairs auto-report-params">
             <div class="auto-pair-row auto-pair-head">
@@ -1154,10 +1243,12 @@ function StepFields(props: {
             onChange={(v) => props.set((s) => void (s.saveTo = v as ReportSaveTo))}
           />
           <Show when={st().saveTo === "page"}>
-            <Select
+            <SearchSelect
               label="Page"
               value={String(st().pageId ?? "")}
-              options={[{ value: "", label: "Choose a page…" }, ...props.pages]}
+              options={props.pages}
+              placeholder="Search pages…"
+              empty="No page matches"
               onChange={(v) => props.set((s) => void (s.pageId = v ? Number(v) : undefined))}
             />
           </Show>

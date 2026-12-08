@@ -2440,6 +2440,39 @@ tr:hover .inline-rename-btn,
   gap: 8px;
 }
 
+.auto-search-select {
+  position: relative;
+}
+
+.auto-search-list {
+  position: absolute;
+  z-index: 30;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin-top: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--popover);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.auto-search-option,
+.auto-search-empty {
+  padding: 5px 9px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auto-search-option.active {
+  background: var(--surface-hover);
+}
+
 .auto-pairs {
   display: flex;
   flex-direction: column;

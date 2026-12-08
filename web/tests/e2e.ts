@@ -3394,7 +3394,15 @@ async function run() {
         type(paramRows[0].querySelector('input'), '{{input.start}}');
         choose(field(step, 'Save the file').querySelector('select'), 'page');
         await sleep(50);
-        choose(field(step, 'Page').querySelector('select'), '${page.id}');
+        // The page picker searches: words in any order, then Enter picks the first match.
+        const pagePick = field(step, 'Page').querySelector('input');
+        pagePick.dispatchEvent(new FocusEvent('focus'));
+        type(pagePick, 'timesheets r71');
+        await sleep(50);
+        const pageMatches = Array.from(step.querySelectorAll('.auto-search-option')).map(o => o.textContent);
+        pagePick.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await sleep(50);
+        const pagePicked = pagePick.value;
         const vars = Array.from(ed.querySelectorAll('.auto-var')).map(v => v.textContent);
         ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         for (let i = 0; i < 30 && document.querySelector('.auto-editor'); i++) await sleep(100);
@@ -3435,7 +3443,7 @@ async function run() {
           entry?.querySelector('.run-log-row')?.click();
           await sleep(100);
           const link = entry?.querySelector('a.run-log-file');
-          return { step: 'done', saveOptions, paramLabel, vars, names, downloaded, href: link?.getAttribute('href') ?? null, linkName: link?.getAttribute('download') ?? null };
+          return { step: 'done', saveOptions, paramLabel, vars, pageMatches, pagePicked, names, downloaded, href: link?.getAttribute('href') ?? null, linkName: link?.getAttribute('download') ?? null };
         } finally {
           URL.createObjectURL = realCreate;
           HTMLAnchorElement.prototype.click = realClick;
@@ -3445,6 +3453,7 @@ async function run() {
       assert(JSON.stringify(res.saveOptions) === JSON.stringify(["page", "download"]), `A manual run offers no item to attach to: ${JSON.stringify(res.saveOptions)}`);
       assert(typeof res.paramLabel === "string" && res.paramLabel.startsWith("Start") && res.paramLabel.includes("default 2026-01-01"), `Param row: ${JSON.stringify(res.paramLabel)}`);
       assert(res.vars.includes("{{steps.<n>.file_url}}"), `Values help lists the file: ${JSON.stringify(res.vars)}`);
+      assert(res.pageMatches.length === 1 && res.pageMatches[0].startsWith("R71 Timesheets") && res.pagePicked.startsWith("R71 Timesheets"), `The page search should find and pick R71 Timesheets: ${JSON.stringify({ m: res.pageMatches, p: res.pagePicked })}`);
 
       const atts = ((await api("GET", `${wsPath}/blobs?node_id=${page.id}`)) as { attachments: any[] }).attachments;
       const r71Runs = ((await api("GET", `${wsPath}/automation-runs?limit=5`)) as { runs: any[] }).runs.filter((r) => r.automation_name === "R71 Report");

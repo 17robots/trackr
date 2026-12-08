@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { encodeFlatDcf, type ContainerBlock } from "../src/api";
 import {
   encodeAutomationConfig,
+  matchPickOptions,
   hasLegacyBlocks,
   misplacedSecretSteps,
   planLegacyMigration,
@@ -59,7 +60,7 @@ describe("[B] automation upgrade (automations/model)", () => {
     const hook = (authHeader: string) => ({ name: "H", kind: "webhook", url: "https://example.com/h", authHeader });
     const headerOf = (authHeader: string) => {
       const plan = planLegacyMigration([output(1, hook(authHeader))]);
-      return { header: plan.automations[0].draft.steps[0].headers?.[0], secret: plan.secrets[0]?.value };
+      return { header: plan.automations[0].draft.steps[0].headers?.[0], secret: plan.secrets[0]?.value as string | undefined };
     };
     expect(headerOf("X-Api-Key: abc")).toEqual({ header: { name: "X-Api-Key", value: "{{secret.h_auth}}" }, secret: "abc" });
     expect(headerOf("abc123")).toEqual({ header: { name: "Authorization", value: "Bearer {{secret.h_auth}}" }, secret: "abc123" });
@@ -127,5 +128,15 @@ describe("[B] automation upgrade (automations/model)", () => {
         { kind: "notify", message: "hi" },
       ]),
     ).toEqual([2, 3]);
+  });
+});
+
+describe("[R] page search", () => {
+  test("matchPickOptions needs every word, ranks prefix matches and shorter labels first, and caps the list", () => {
+    const opts = ["Weekly notes · Journal", "Notes", "Timesheets · Work", "Old notes archive"].map((label) => ({ value: label, label }));
+    expect(matchPickOptions(opts, "notes").map((o) => o.label)).toEqual(["Notes", "Old notes archive", "Weekly notes · Journal"]);
+    expect(matchPickOptions(opts, "journal WEEKLY").map((o) => o.label)).toEqual(["Weekly notes · Journal"]);
+    expect(matchPickOptions(opts, "missing")).toEqual([]);
+    expect(matchPickOptions(opts, "  ", 2).length).toBe(2);
   });
 });
