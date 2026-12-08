@@ -1,5 +1,6 @@
 import { isComputedField, type PropValue } from "../api";
 import { todayIso } from "../dates";
+import { pastedListItems } from "./collectionHelpers";
 import type { CollectionState } from "./collectionState";
 import type { FocusActions } from "./focusActions";
 
@@ -206,16 +207,7 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     if (!props.onQuickCreate) return;
     const raw = e.clipboardData?.getData("text/plain") ?? "";
     if (!raw.includes("\n")) return;
-    const lines = raw
-      .split(/\r?\n/)
-      .map((line) =>
-        line
-          .trim()
-          .replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "")
-          .replace(/^\d+[.)]\s+/, "")
-          .trim(),
-      )
-      .filter(Boolean);
+    const lines = pastedListItems(raw);
     if (lines.length < 2) return;
     e.preventDefault();
     setQuickAddText("");

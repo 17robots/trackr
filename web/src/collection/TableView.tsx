@@ -12,6 +12,7 @@ import {
 import { isTypingTarget } from "../shortcuts";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon } from "../collectionEngine";
 import { clearNodeDrag } from "../dragTransfer";
+import { summarizeColumn } from "./collectionHelpers";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -116,46 +117,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   function computeColSummary(col: string, agg: ColumnSummaryAgg): string {
     if (agg === "none") return "";
-    const rows = visibleNodes();
-    if (agg === "count") return `${rows.length}`;
-    const vals = rows.map((n) =>
-      fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel).trim(),
+    return summarizeColumn(visibleNodes(), col, agg, (n) =>
+      fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel),
     );
-    if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
-    if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
-    if (agg === "pct_filled") {
-      const filledCount = vals.filter((v) => v !== "").length;
-      const pct = rows.length > 0 ? Math.round((filledCount / rows.length) * 100) : 0;
-      return `${pct}% filled`;
-    }
-    if (agg === "unique") {
-      const uniq = new Set(vals.filter((v) => v !== "")).size;
-      return `${uniq} unique`;
-    }
-    if (agg === "checked" || agg === "pct_checked") {
-      const checked = rows.filter(
-        (n) => n.props[col] === true || String(n.props[col] ?? "").toLowerCase() === "true",
-      ).length;
-      if (agg === "checked") return `${checked}/${rows.length} ✓`;
-      const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
-      return `${pct}% ✓`;
-    }
-    const nums = vals
-      .map((v) => Number(v.replace(/[$,%\s]/g, "")))
-      .filter((n) => !Number.isNaN(n) && Number.isFinite(n));
-    if (nums.length === 0) return "—";
-    if (agg === "sum") {
-      const s = nums.reduce((a, b) => a + b, 0);
-      return `Sum ${Number.isInteger(s) ? s : s.toFixed(2)}`;
-    }
-    if (agg === "avg") {
-      const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-      return `Avg ${avg.toFixed(1)}`;
-    }
-    if (agg === "min") return `Min ${Math.min(...nums)}`;
-    if (agg === "max") return `Max ${Math.max(...nums)}`;
-    return "";
   }
+
 
   return (
     <div class="table-wrap">

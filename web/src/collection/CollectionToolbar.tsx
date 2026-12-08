@@ -11,6 +11,7 @@ import { PropertiesPopover } from "./PropertiesPopover";
 import { SortPopover } from "./SortPopover";
 import { TemplatesPopover } from "./TemplatesPopover";
 import { ViewsPopover } from "./ViewsPopover";
+import { sortFieldLabel } from "./collectionHelpers";
 import type { CollectionCtx } from "./context";
 
 // The collection header: view switcher, search, filter, sort, properties,
@@ -67,7 +68,6 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     patchViewById,
     patchActiveView,
     moveViewOrder,
-    sortFieldLabel,
     focusSortKey,
     toggleSortRuleDir,
     addNestedSort,
@@ -667,7 +667,6 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
     activeFilterScriptText,
     patchActiveView,
     removeFilter,
-    sortFieldLabel,
     focusSortKey,
     resetSorts,
     toggleFilterEnabled,

@@ -35,6 +35,15 @@ import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRe
 import { boardGrouping, collectColumns, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
 import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
 import {
+  groupNodesByValue,
+  pastedListItems,
+  sortByManualOrder,
+  sortByRules,
+  sortFieldLabel,
+  summarizeColumn,
+  virtualRowWindow,
+} from "../src/collection/collectionHelpers";
+import {
   normalizeObsidianWikilinks,
   parseNotionDateValue,
   planNotionImport,
@@ -1549,5 +1558,114 @@ describe("Local date helpers (dates)", () => {
     expect(isoDate(parseIsoDay("2026-02-03 -> 2026-02-04")!)).toBe("2026-02-03");
     expect(parseIsoDay(undefined)).toBeNull();
     expect(parseIsoDay("soon")).toBeNull();
+  });
+});
+
+describe("Collection view helpers (collection/collectionHelpers)", () => {
+  const prop = (n: TrackrNode, field: string) =>
+    field === "title" ? n.title : String(n.props[field] ?? "");
+
+  test("sortByRules: blanks last, numbers numeric, text natural, ties by id", () => {
+    const nodes = [
+      makeNode({ id: 1, title: "Task 10", props: { pts: "8" } }),
+      makeNode({ id: 2, title: "Task 9", props: { pts: "" } }),
+      makeNode({ id: 3, title: "task 2", props: { pts: "10%" } }),
+      makeNode({ id: 4, title: "Task 9", props: { pts: "8" } }),
+    ];
+    const ids = (rules: Parameters<typeof sortByRules>[1]) =>
+      sortByRules(nodes, rules, prop).map((n) => n.id);
+    expect(ids([{ field: "title", dir: "asc" }])).toEqual([3, 2, 4, 1]);
+    expect(ids([{ field: "pts", dir: "asc" }])).toEqual([1, 4, 3, 2]);
+    expect(ids([{ field: "pts", dir: "desc" }])).toEqual([3, 1, 4, 2]);
+    expect(ids([{ field: "pts", dir: "asc" }, { field: "title", dir: "desc" }])).toEqual([1, 4, 3, 2]);
+  });
+
+  test("sortByManualOrder puts unranked items last by id and leaves the input alone", () => {
+    const nodes = [5, 3, 9, 1].map((id) => makeNode({ id, title: `n${id}` }));
+    expect(sortByManualOrder(nodes, [9, 5]).map((n) => n.id)).toEqual([9, 5, 1, 3]);
+    expect(nodes.map((n) => n.id)).toEqual([5, 3, 9, 1]);
+  });
+
+  test("sortFieldLabel names the built-in fields", () => {
+    expect(sortFieldLabel("title")).toBe("Name");
+    expect(sortFieldLabel("updated_at")).toBe("Updated");
+    expect(sortFieldLabel("Status")).toBe("Status");
+  });
+
+  test("groupNodesByValue keeps choice order, else sorts with Unassigned last", () => {
+    const nodes = [
+      makeNode({ id: 1, title: "a", props: { s: "Done" } }),
+      makeNode({ id: 2, title: "b", props: { s: " " } }),
+      makeNode({ id: 3, title: "c", props: { s: "Doing" } }),
+      makeNode({ id: 4, title: "d", props: { s: "Done" } }),
+    ];
+    const byS = (n: TrackrNode) => prop(n, "s");
+    const shape = (groups: [string, TrackrNode[]][]) =>
+      groups.map(([label, list]) => [label, list.map((n) => n.id)]);
+    expect(shape(groupNodesByValue(nodes, ["Todo", "Done", "Doing"], byS))).toEqual([
+      ["Done", [1, 4]],
+      ["Doing", [3]],
+      ["Unassigned", [2]],
+    ]);
+    expect(shape(groupNodesByValue(nodes, undefined, byS))).toEqual([
+      ["Doing", [3]],
+      ["Done", [1, 4]],
+      ["Unassigned", [2]],
+    ]);
+  });
+
+  test("summarizeColumn covers counts, percentages and numeric aggregates", () => {
+    const rows = [
+      makeNode({ id: 1, title: "a", props: { cost: "$1,200", done: true } }),
+      makeNode({ id: 2, title: "b", props: { cost: "300.5", done: "false" } }),
+      makeNode({ id: 3, title: "c", props: { cost: "", done: "TRUE" } }),
+      makeNode({ id: 4, title: "d", props: { cost: "300.5" } }),
+    ];
+    const sum = (agg: Parameters<typeof summarizeColumn>[2], col = "cost") =>
+      summarizeColumn(rows, col, agg, (n) => prop(n, col));
+    expect(sum("none")).toBe("");
+    expect(sum("count")).toBe("4");
+    expect(sum("filled")).toBe("3 filled");
+    expect(sum("empty")).toBe("1 empty");
+    expect(sum("pct_filled")).toBe("75% filled");
+    expect(sum("unique")).toBe("2 unique");
+    expect(sum("sum")).toBe("Sum 1801");
+    expect(sum("max")).toBe("Max 1200");
+    const filled = rows.filter((n) => prop(n, "cost") !== "");
+    expect(summarizeColumn(filled, "cost", "avg", (n) => prop(n, "cost"))).toBe("Avg 600.3");
+    expect(summarizeColumn(filled, "cost", "min", (n) => prop(n, "cost"))).toBe("Min 300.5");
+    expect(sum("checked", "done")).toBe("2/4 ✓");
+    expect(sum("pct_checked", "done")).toBe("50% ✓");
+    expect(summarizeColumn(rows.slice(1, 2), "cost", "sum", (n) => prop(n, "cost"))).toBe("Sum 300.50");
+    expect(summarizeColumn([], "cost", "sum", () => "")).toBe("—");
+  });
+
+  test("pastedListItems strips bullets, checkboxes and numbering", () => {
+    expect(pastedListItems("- [ ] Buy milk\r\n* [x] Call Bo\n\n  3) Ship it\n• plain\n12. Twelve")).toEqual([
+      "Buy milk",
+      "Call Bo",
+      "Ship it",
+      "plain",
+      "Twelve",
+    ]);
+  });
+
+  test("virtualRowWindow renders short tables whole and keeps the focused row in long ones", () => {
+    const rows = Array.from({ length: 1000 }, (_, i) => makeNode({ id: i + 1, title: `r${i}` }));
+    const short = rows.slice(0, 400);
+    expect(virtualRowWindow(short, 800, 5000, null)).toEqual({ items: short, topPad: 0, bottomPad: 0 });
+
+    const top = virtualRowWindow(rows, 800, 0, null);
+    expect(top.items.length).toBe(64);
+    expect(top.topPad).toBe(0);
+    expect(top.bottomPad).toBe((1000 - 64) * 40);
+
+    const scrolled = virtualRowWindow(rows, 800, 20000, null);
+    expect(scrolled.items[0].id).toBe(481);
+    expect(scrolled.topPad + scrolled.items.length * 40 + scrolled.bottomPad).toBe(1000 * 40);
+
+    const focused = virtualRowWindow(rows, 800, 0, 900);
+    expect(focused.items.some((n) => n.id === 900)).toBe(true);
+    expect(focused.items[0].id).toBe(880);
   });
 });

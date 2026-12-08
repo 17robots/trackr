@@ -17,11 +17,8 @@ import { boardGrouping, collectColumns, fieldValueOf, matchesFilters } from "../
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
 import type { CollectionProps } from "../CollectionViews";
-
-const NATURAL_COLLATOR = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
+import { groupNodesByValue, sortByManualOrder, sortByRules } from "./collectionHelpers";
+import { createTableVirtualization } from "./tableVirtualization";
 
 export interface CollectionRefs {
   root?: HTMLDivElement;
@@ -46,9 +43,6 @@ export function createCollectionState(props: CollectionProps) {
   }
 
   const [calendarFocusedDate, setCalendarFocusedDate] = createSignal<string | null>(null);
-  const [tableEl, setTableEl] = createSignal<HTMLTableElement | null>(null);
-  const [tableScrollTop, setTableScrollTop] = createSignal(0);
-  const [tableViewportHeight, setTableViewportHeight] = createSignal(800);
   const [extraShown, setExtraShown] = createSignal(0);
   const [customLimitDraft, setCustomLimitDraft] = createSignal("");
   const [filterTab, setFilterTab] = createSignal<"rules" | "script">("rules");
@@ -373,46 +367,12 @@ export function createCollectionState(props: CollectionProps) {
         cur.manualOrder &&
         cur.manualOrder.length > 0
       ) {
-        const rank = new Map(cur.manualOrder.map((id, i) => [id, i]));
-        return [...filtered].sort((a, b) => {
-          const ra = rank.get(a.id);
-          const rb = rank.get(b.id);
-          if (ra !== undefined && rb !== undefined) return ra - rb;
-          if (ra !== undefined) return -1;
-          if (rb !== undefined) return 1;
-          return a.id - b.id;
-        });
+        return sortByManualOrder(filtered, cur.manualOrder);
       }
 
-      // Schwartzian transform: extract each sort key once per row O(N) instead of O(N log N)
-      const decorated = filtered.map((n) => {
-        const keys = effectiveRules.map((rule) => {
-          const raw = fieldValueOf(n, rule.field, pool, props.modelForm, props.formsByModel).trim();
-          const num = raw === "" ? NaN : Number(raw.replace(/%$/, ""));
-          return { raw, num, isNum: raw !== "" && !Number.isNaN(num) };
-        });
-        return { n, keys };
-      });
-
-      decorated.sort((a, b) => {
-        for (let i = 0; i < effectiveRules.length; i++) {
-          const ka = a.keys[i];
-          const kb = b.keys[i];
-          if (ka.raw === kb.raw) continue;
-          // Always push blanks to the bottom for clean reading
-          if (ka.raw === "" && kb.raw !== "") return 1;
-          if (ka.raw !== "" && kb.raw === "") return -1;
-          const mult = effectiveRules[i].dir === "desc" ? -1 : 1;
-          if (ka.isNum && kb.isNum) {
-            if (ka.num !== kb.num) return (ka.num - kb.num) * mult;
-            continue;
-          }
-          const cmp = NATURAL_COLLATOR.compare(ka.raw, kb.raw);
-          if (cmp !== 0) return cmp * mult;
-        }
-        return a.n.id - b.n.id;
-      });
-      return decorated.map((d) => d.n);
+      return sortByRules(filtered, effectiveRules, (n, field) =>
+        fieldValueOf(n, field, pool, props.modelForm, props.formsByModel),
+      );
     },
     { equals: shallowArrayEqual },
   );
@@ -456,108 +416,11 @@ export function createCollectionState(props: CollectionProps) {
 
   const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
 
-  createEffect(
-    () => ({
-      virtual: activeView().type === "table" && displayedNodes().length > 400,
-      tbl: tableEl(),
-    }),
-    ({ virtual, tbl }) => {
-      if (!virtual || !tbl) {
-        setTableScrollTop(0);
-        return;
-      }
-
-      let disposed = false;
-      let rafId = 0;
-      let initRaf = 0;
-      let ro: ResizeObserver | null = null;
-
-      const measure = () => {
-        if (disposed || !tbl.isConnected) return;
-        let viewTop = 0;
-        let viewBottom = window.innerHeight;
-        let cur: HTMLElement | null = tbl.parentElement;
-        while (cur && cur !== document.documentElement) {
-          const oy = window.getComputedStyle(cur).overflowY;
-          if (oy !== "visible") {
-            const r = cur.getBoundingClientRect();
-            viewTop = Math.max(viewTop, r.top);
-            viewBottom = Math.min(viewBottom, r.bottom);
-          }
-          cur = cur.parentElement;
-        }
-        const tRect = tbl.getBoundingClientRect();
-        const headH = tbl.tHead ? tbl.tHead.getBoundingClientRect().height : 36;
-        const offset = Math.max(0, viewTop - (tRect.top + headH));
-        const vh = Math.max(240, viewBottom - viewTop);
-        setTableScrollTop(offset);
-        setTableViewportHeight(vh);
-      };
-
-      const scheduleMeasure = () => {
-        if (disposed || rafId) return;
-        rafId = window.requestAnimationFrame(() => {
-          rafId = 0;
-          measure();
-        });
-      };
-
-      // Capture-phase scroll listener on document catches EVERY scrollable ancestor
-      // (including portals / CodeMirror widgets mounted dynamically into scroll containers)
-      document.addEventListener("scroll", scheduleMeasure, { passive: true, capture: true });
-      window.addEventListener("resize", scheduleMeasure, { passive: true });
-      if (typeof ResizeObserver !== "undefined") {
-        ro = new ResizeObserver(scheduleMeasure);
-        ro.observe(tbl);
-      }
-
-      measure();
-      initRaf = window.requestAnimationFrame(measure);
-
-      return () => {
-        disposed = true;
-        if (rafId) window.cancelAnimationFrame(rafId);
-        if (initRaf) window.cancelAnimationFrame(initRaf);
-        document.removeEventListener("scroll", scheduleMeasure, { capture: true });
-        window.removeEventListener("resize", scheduleMeasure);
-        ro?.disconnect();
-      };
-    },
-  );
-
-  const virtualTableWindow = createMemo(
-    () => {
-      const rows = displayedNodes();
-      if (rows.length <= 400) {
-        return { items: rows, topPad: 0, bottomPad: 0 };
-      }
-      const rowH = 40;
-      const overscan = 20;
-      const windowSize = Math.max(64, Math.ceil(tableViewportHeight() / rowH) + overscan * 2);
-      const maxStart = Math.max(0, rows.length - windowSize);
-      let start = Math.min(maxStart, Math.max(0, Math.floor(tableScrollTop() / rowH) - overscan));
-      let end = Math.min(rows.length, start + windowSize);
-      const fid = focusedNodeId();
-      if (fid !== null) {
-        const fIdx = rows.findIndex((r) => r.id === fid);
-        if (fIdx >= 0 && (fIdx < start || fIdx >= end)) {
-          start = Math.min(maxStart, Math.max(0, fIdx - overscan));
-          end = Math.min(rows.length, start + windowSize);
-        }
-      }
-      return {
-        items: rows.slice(start, end),
-        topPad: start * rowH,
-        bottomPad: Math.max(0, (rows.length - end) * rowH),
-      };
-    },
-    {
-      equals: (a, b) =>
-        a.topPad === b.topPad &&
-        a.bottomPad === b.bottomPad &&
-        shallowArrayEqual(a.items, b.items),
-    },
-  );
+  const { setTableEl, virtualTableWindow } = createTableVirtualization({
+    activeView,
+    displayedNodes,
+    focusedNodeId,
+  });
 
   const board = createMemo(() => {
     if (activeView().type !== "board") {
@@ -590,26 +453,9 @@ export function createCollectionState(props: CollectionProps) {
     if (!grpCol) return null;
     const f = fieldByCol(grpCol);
     const pool = poolNodes();
-    const buckets = new Map<string, TrackrNode[]>();
-    if (f?.choices?.length) {
-      for (const ch of f.choices) buckets.set(ch, []);
-    }
-    for (const n of displayedNodes()) {
-      const val = fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel).trim();
-      const key = val || "Unassigned";
-      const list = buckets.get(key) ?? [];
-      list.push(n);
-      buckets.set(key, list);
-    }
-    const entries = Array.from(buckets.entries()).filter(([, list]) => list.length > 0);
-    if (!f?.choices?.length) {
-      entries.sort(([a], [b]) => {
-        if (a === "Unassigned") return 1;
-        if (b === "Unassigned") return -1;
-        return a.localeCompare(b);
-      });
-    }
-    return entries;
+    return groupNodesByValue(displayedNodes(), f?.choices, (n) =>
+      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel),
+    );
   });
 
   // Visual row order matching what is rendered on screen (respects activeRowGroups & skips collapsed groups!)
@@ -638,12 +484,7 @@ export function createCollectionState(props: CollectionProps) {
     toggleGroupCollapsed,
     calendarFocusedDate,
     setCalendarFocusedDate,
-    tableEl,
     setTableEl,
-    tableScrollTop,
-    setTableScrollTop,
-    tableViewportHeight,
-    setTableViewportHeight,
     extraShown,
     setExtraShown,
     customLimitDraft,

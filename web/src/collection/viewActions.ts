@@ -81,12 +81,6 @@ export function createViewActions(deps: CollectionState) {
     patchActiveView({ filters: cur.filters.filter((f) => f.id !== id) });
   }
 
-  function sortFieldLabel(field: string): string {
-    if (field === "title") return "Name";
-    if (field === "updated_at") return "Updated";
-    return field;
-  }
-
   function focusSortKey(key: string) {
     setSortFocusKey(key);
     const applyFocus = () => {
@@ -245,7 +239,6 @@ export function createViewActions(deps: CollectionState) {
     patchActiveView,
     moveViewOrder,
     removeFilter,
-    sortFieldLabel,
     focusSortKey,
     applySorts,
     toggleSortRuleDir,

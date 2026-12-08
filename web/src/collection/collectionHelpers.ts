@@ -1,0 +1,200 @@
+import type { BaseSortRule, ColumnSummaryAgg, TrackrNode } from "../api";
+
+// Pure helpers behind the collection views: sorting, grouping, column
+// summaries, pasted-list parsing and the virtual table window.
+
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+// Orders nodes by a view's saved manual order. Nodes missing from the order
+// go after the ranked ones, by id.
+export function sortByManualOrder(nodes: TrackrNode[], manualOrder: number[]): TrackrNode[] {
+  const rank = new Map(manualOrder.map((id, i) => [id, i]));
+  return [...nodes].sort((a, b) => {
+    const ra = rank.get(a.id);
+    const rb = rank.get(b.id);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a.id - b.id;
+  });
+}
+
+// Multi-level sort. Blank values always go last; values that both parse as
+// numbers (a trailing % is allowed) compare numerically, others naturally.
+// Ties fall back to node id.
+export function sortByRules(
+  nodes: TrackrNode[],
+  rules: BaseSortRule[],
+  valueOf: (node: TrackrNode, field: string) => string,
+): TrackrNode[] {
+  // Schwartzian transform: extract each sort key once per row O(N) instead of O(N log N)
+  const decorated = nodes.map((n) => {
+    const keys = rules.map((rule) => {
+      const raw = valueOf(n, rule.field).trim();
+      const num = raw === "" ? NaN : Number(raw.replace(/%$/, ""));
+      return { raw, num, isNum: raw !== "" && !Number.isNaN(num) };
+    });
+    return { n, keys };
+  });
+
+  decorated.sort((a, b) => {
+    for (let i = 0; i < rules.length; i++) {
+      const ka = a.keys[i];
+      const kb = b.keys[i];
+      if (ka.raw === kb.raw) continue;
+      // Always push blanks to the bottom for clean reading
+      if (ka.raw === "" && kb.raw !== "") return 1;
+      if (ka.raw !== "" && kb.raw === "") return -1;
+      const mult = rules[i].dir === "desc" ? -1 : 1;
+      if (ka.isNum && kb.isNum) {
+        if (ka.num !== kb.num) return (ka.num - kb.num) * mult;
+        continue;
+      }
+      const cmp = NATURAL_COLLATOR.compare(ka.raw, kb.raw);
+      if (cmp !== 0) return cmp * mult;
+    }
+    return a.n.id - b.n.id;
+  });
+  return decorated.map((d) => d.n);
+}
+
+export function sortFieldLabel(field: string): string {
+  if (field === "title") return "Name";
+  if (field === "updated_at") return "Updated";
+  return field;
+}
+
+// Buckets nodes by a column's value. With choices, groups follow the choice
+// order; otherwise they sort by label with "Unassigned" last. Empty groups
+// are dropped.
+export function groupNodesByValue(
+  nodes: TrackrNode[],
+  choices: string[] | undefined,
+  valueOf: (node: TrackrNode) => string,
+): [string, TrackrNode[]][] {
+  const buckets = new Map<string, TrackrNode[]>();
+  if (choices?.length) {
+    for (const ch of choices) buckets.set(ch, []);
+  }
+  for (const n of nodes) {
+    const val = valueOf(n).trim();
+    const key = val || "Unassigned";
+    const list = buckets.get(key) ?? [];
+    list.push(n);
+    buckets.set(key, list);
+  }
+  const entries = Array.from(buckets.entries()).filter(([, list]) => list.length > 0);
+  if (!choices?.length) {
+    entries.sort(([a], [b]) => {
+      if (a === "Unassigned") return 1;
+      if (b === "Unassigned") return -1;
+      return a.localeCompare(b);
+    });
+  }
+  return entries;
+}
+
+// The text shown in a table column's summary footer.
+export function summarizeColumn(
+  rows: TrackrNode[],
+  col: string,
+  agg: ColumnSummaryAgg,
+  valueOf: (node: TrackrNode) => string,
+): string {
+  if (agg === "none") return "";
+  if (agg === "count") return `${rows.length}`;
+  const vals = rows.map((n) => valueOf(n).trim());
+  if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
+  if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
+  if (agg === "pct_filled") {
+    const filledCount = vals.filter((v) => v !== "").length;
+    const pct = rows.length > 0 ? Math.round((filledCount / rows.length) * 100) : 0;
+    return `${pct}% filled`;
+  }
+  if (agg === "unique") {
+    const uniq = new Set(vals.filter((v) => v !== "")).size;
+    return `${uniq} unique`;
+  }
+  if (agg === "checked" || agg === "pct_checked") {
+    const checked = rows.filter(
+      (n) => n.props[col] === true || String(n.props[col] ?? "").toLowerCase() === "true",
+    ).length;
+    if (agg === "checked") return `${checked}/${rows.length} ✓`;
+    const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
+    return `${pct}% ✓`;
+  }
+  const nums = vals
+    .map((v) => Number(v.replace(/[$,%\s]/g, "")))
+    .filter((n) => !Number.isNaN(n) && Number.isFinite(n));
+  if (nums.length === 0) return "—";
+  if (agg === "sum") {
+    const s = nums.reduce((a, b) => a + b, 0);
+    return `Sum ${Number.isInteger(s) ? s : s.toFixed(2)}`;
+  }
+  if (agg === "avg") {
+    const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+    return `Avg ${avg.toFixed(1)}`;
+  }
+  if (agg === "min") return `Min ${Math.min(...nums)}`;
+  if (agg === "max") return `Max ${Math.max(...nums)}`;
+  return "";
+}
+
+// Splits pasted text into item titles, dropping list bullets, checkboxes and
+// numbering, and blank lines.
+export function pastedListItems(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "")
+        .replace(/^\d+[.)]\s+/, "")
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
+export interface VirtualRowWindow {
+  items: TrackrNode[];
+  topPad: number;
+  bottomPad: number;
+}
+
+// Tables with more than this many rows render only a window of them.
+export const VIRTUAL_TABLE_MIN_ROWS = 400;
+
+// The rows of a long table to render, given how far it is scrolled, with
+// padding heights standing in for the rest. The focused row is always kept
+// in the window.
+export function virtualRowWindow(
+  rows: TrackrNode[],
+  viewportHeight: number,
+  scrollTop: number,
+  focusedId: number | null,
+): VirtualRowWindow {
+  if (rows.length <= VIRTUAL_TABLE_MIN_ROWS) {
+    return { items: rows, topPad: 0, bottomPad: 0 };
+  }
+  const rowH = 40;
+  const overscan = 20;
+  const windowSize = Math.max(64, Math.ceil(viewportHeight / rowH) + overscan * 2);
+  const maxStart = Math.max(0, rows.length - windowSize);
+  let start = Math.min(maxStart, Math.max(0, Math.floor(scrollTop / rowH) - overscan));
+  let end = Math.min(rows.length, start + windowSize);
+  if (focusedId !== null) {
+    const fIdx = rows.findIndex((r) => r.id === focusedId);
+    if (fIdx >= 0 && (fIdx < start || fIdx >= end)) {
+      start = Math.min(maxStart, Math.max(0, fIdx - overscan));
+      end = Math.min(rows.length, start + windowSize);
+    }
+  }
+  return {
+    items: rows.slice(start, end),
+    topPad: start * rowH,
+    bottomPad: Math.max(0, (rows.length - end) * rowH),
+  };
+}
