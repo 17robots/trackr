@@ -34,7 +34,7 @@ export function createCollectionState(props: CollectionProps) {
   const refs: CollectionRefs = {};
 
   const [openMenu, setOpenMenu] = createSignal<
-    "views" | "filter" | "sort" | "group" | "properties" | "limit" | null
+    "views" | "newView" | "filter" | "sort" | "group" | "properties" | "limit" | null
   >(null);
 
   const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>({});

@@ -4,6 +4,8 @@ import type { BaseViewStyle, ChartMetric, SavedBaseView } from "../api";
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 
 export interface ViewsPopoverProps {
+  /** Open straight on the New View form (Alt+V). */
+  startCreating?: boolean;
   viewsList: SavedBaseView[];
   activeView: SavedBaseView;
   allColumns: string[];
@@ -23,7 +25,7 @@ export interface ViewsPopoverProps {
 }
 
 export function ViewsPopover(props: ViewsPopoverProps) {
-  const [creatingView, setCreatingView] = createSignal(false);
+  const [creatingView, setCreatingView] = createSignal(props.startCreating ?? false);
   const [newViewName, setNewViewName] = createSignal("");
   const [newViewType, setNewViewType] = createSignal<BaseViewStyle>("table");
   const [editingViewId, setEditingViewId] = createSignal<string | null>(null);
@@ -485,12 +487,30 @@ export function ViewsPopover(props: ViewsPopoverProps) {
         }
       >
         <form class="popover-subform" onSubmit={createView}>
-          <div class="popover-label">New Custom View</div>
+          <div class="popover-label">
+            New View <span class="muted" style="font-weight: 400">· ↑↓ type · ↵ add</span>
+          </div>
           <input
             class="input compact"
-            autofocus
+            ref={(el) => queueMicrotask(() => el.focus())}
             value={newViewName()}
             onInput={(e) => setNewViewName(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                e.stopPropagation();
+                const step = e.key === "ArrowDown" ? 1 : -1;
+                setNewViewType((cur) => {
+                  const idx = VIEW_TYPES.findIndex((vt) => vt.type === cur);
+                  return VIEW_TYPES[(idx + step + VIEW_TYPES.length) % VIEW_TYPES.length].type;
+                });
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setCreatingView(false);
+                props.onClose();
+              }
+            }}
             placeholder="e.g. Active, Gallery, Kanban..."
           />
           <div class="layout-pills">

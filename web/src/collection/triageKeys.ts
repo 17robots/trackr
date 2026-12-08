@@ -318,8 +318,16 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
-    // Cycle views shortcut: v (forward) / Shift+V (backward)
-    if (!e.altKey && low === "v") {
+    // Alt+V -> New view: name, ↑↓ type, ↵ add (e.code: Alt+V types "√" on macOS)
+    if (e.altKey && !mod && !e.shiftKey && e.code === "KeyV") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpenMenu("newView");
+      return;
+    }
+
+    // Cycle views shortcut: plain v (forward) / Shift+V (backward); Ctrl/⌘+V stays paste
+    if (!e.altKey && !mod && low === "v") {
       const vs = viewsList();
       if (vs.length > 1) {
         e.preventDefault();

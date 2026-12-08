@@ -151,8 +151,9 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <span class="base-caret">▾</span>
           </button>
 
-          <Show when={openMenu() === "views"}>
+          <Show when={openMenu() === "views" || openMenu() === "newView"}>
             <ViewsPopover
+              startCreating={openMenu() === "newView"}
               viewsList={viewsList()}
               activeView={activeView()}
               allColumns={allColumns()}
@@ -165,7 +166,12 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               onChangeViews={props.onChangeViews}
               onPatchViewById={patchViewById}
               onMoveViewOrder={moveViewOrder}
-              onClose={() => setOpenMenu(null)}
+              onClose={() => {
+                // Opened with Alt+V: hand the keys back to the collection.
+                const fromKeyboard = openMenu() === "newView";
+                setOpenMenu(null);
+                if (fromKeyboard) refocusCollection();
+              }}
               onExport={handleExport}
               onImportCsv={handleImportCsvClick}
               onImportMarkdown={handleImportMarkdownClick}

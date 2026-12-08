@@ -3569,6 +3569,68 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("75. [V] Plain V switches views (Ctrl+V doesn't); Alt+V adds a view from the keyboard", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "V75 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const views = [
+        { id: "v75_all", name: "V75 All", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+        { id: "v75_board", name: "V75 Board", type: "board", filters: [], sortField: "title", sortDir: "asc" },
+      ];
+      const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "V75 Tasks", scope: "local", collection_tag: "v75", view: "table", views_json: JSON.stringify(views), active_view: "v75_all" }),
+        x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "V75 Row", kind: "item", parent_id: hub.id, props: { _collection: "v75", status: "open" } });
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const current = () => document.querySelector('.base-wrap .base-view-trigger span:nth-child(2)')?.textContent?.trim() ?? null;
+        const key = (k, opts = {}) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...opts }));
+        for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await sleep(100);
+        document.querySelector('.base-wrap tbody tr')?.click();
+        await sleep(150);
+        const start = current();
+        key('v', { code: 'KeyV', ctrlKey: true });
+        await sleep(200);
+        const afterCtrlV = current();
+        key('v', { code: 'KeyV' });
+        await sleep(200);
+        const afterV = current();
+
+        key('√', { code: 'KeyV', altKey: true });
+        let input = null;
+        for (let i = 0; i < 20 && !input; i++) { await sleep(50); input = document.querySelector('.base-wrap .popover-subform input'); }
+        if (!input) return { step: 'alt-v', start, afterCtrlV, afterV };
+        await sleep(50);
+        const focused = document.activeElement === input;
+        input.value = 'V75 Mine';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        await sleep(50);
+        const pickedType = document.querySelector('.base-wrap .popover-subform .layout-pill.active')?.textContent?.trim() ?? null;
+        input.form.requestSubmit();
+        await sleep(400);
+        const afterAdd = current();
+        const popoverGone = !document.querySelector('.base-wrap .popover-subform');
+        key('v', { code: 'KeyV' });
+        await sleep(200);
+        const afterNextV = current();
+        return { step: 'done', start, afterCtrlV, afterV, focused, pickedType, afterAdd, popoverGone, afterNextV };
+      })()`);
+      assert(res.step === "done", `Keyboard view flow failed: ${JSON.stringify(res)}`);
+      assert(res.start === "V75 All" && res.afterCtrlV === "V75 All", `Ctrl+V with nothing copied must not switch views: ${JSON.stringify(res)}`);
+      assert(res.afterV === "V75 Board", `Plain V should switch to the next view: ${JSON.stringify(res)}`);
+      assert(res.focused && res.pickedType?.includes("Board"), `Alt+V should focus the name and ↑↓ pick the type: ${JSON.stringify(res)}`);
+      assert(res.afterAdd === "V75 Mine" && res.popoverGone, `Enter should add and show the new view: ${JSON.stringify(res)}`);
+      assert(res.afterNextV === "V75 All", `Keys should return to the collection after adding: ${JSON.stringify(res)}`);
+      const list = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any);
+      const saved = ((Array.isArray(list) ? list : list.blocks) as any[]).find((b) => b.id === blk.id);
+      const savedViews = JSON.parse(parseFlatDcf(String(saved.config_dcf)).views_json || "[]");
+      assert(savedViews.some((v: any) => v.name === "V75 Mine" && v.type === "board"), `The new view should be saved: ${JSON.stringify(savedViews)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
