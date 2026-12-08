@@ -1,4 +1,5 @@
 import {
+  isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
   parseCollectionFields,
@@ -9,7 +10,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { compileFilterScript } from "./formulas";
-import type { ContainerOutputDef, RenderedOutputDoc } from "./integrations";
+import type { ContainerOutputDef, ContainerOutputKind, RenderedOutputDoc } from "./reports";
 import { escHtml, renderMathHtml } from "./mathRender";
 import { isoDayPrefix, monthStartIso, todayIso } from "./dates";
 
@@ -146,6 +147,18 @@ export type OutputDocBlock =
       id: string;
       kind: "divider";
       style: "line" | "dashed" | "space";
+    }
+  | {
+      /** One section (or card) per row: title, chosen fields, optionally the page body. */
+      id: string;
+      kind: "items";
+      heading?: string;
+      sourceId: string;
+      /** Comma-separated fields shown under each title; "*" = every property, empty = none. */
+      fields: string;
+      showBody: boolean;
+      layout: "sections" | "cards";
+      emptyText?: string;
     };
 
 export interface OutputDocSpec {
@@ -994,14 +1007,16 @@ export function evaluateStudioSpec(
   };
   const sourcesById: Record<string, TrackrNode[]> = {};
   const sourcesByName: Record<string, TrackrNode[]> = {};
-  let totalRows = 0;
+  // Items the report covers: each counted once, even when two sources share it.
+  const covered = new Set<number>();
 
   for (const src of spec.sources) {
     const rows = resolveOutputSourceRows(src, container, allNodes, allBlocks, mergedParams);
     sourcesById[src.id] = rows;
     sourcesByName[src.name || src.id] = rows;
-    totalRows += rows.length;
+    for (const n of rows) covered.add(n.id);
   }
+  const totalRows = covered.size;
 
   const vars: Record<string, ExprVal> = {
     today: todayIso(),
@@ -1091,6 +1106,35 @@ function evalTableBlockData(
   return { headers, rows, summaries, hasSummary };
 }
 
+interface ItemsBlockRow {
+  title: string;
+  fields: { label: string; value: string }[];
+  body: string;
+}
+
+function evalItemsBlockData(blk: Extract<OutputDocBlock, { kind: "items" }>, ctx: EvaluatedStudioContext): ItemsBlockRow[] {
+  const sourceRows = ctx.sourcesById[blk.sourceId] ?? Object.values(ctx.sourcesById)[0] ?? [];
+  const chosen = blk.fields
+    .split(",")
+    .map((f) => f.trim())
+    .filter(Boolean);
+  return sourceRows.map((n) => {
+    const keys = chosen.includes("*") ? Object.keys(n.props).filter((k) => !isInternalPropKey(k)) : chosen;
+    const fields: { label: string; value: string }[] = [];
+    for (const k of keys) {
+      const v = lookupNodeField(n, k);
+      if (v === null || v === "") continue;
+      fields.push({ label: k, value: typeof v === "boolean" ? (v ? "Yes" : "No") : String(v) });
+    }
+    return { title: n.title, fields, body: blk.showBody ? stripEmbedLines(n.body_md).trim() : "" };
+  });
+}
+
+/** Page bodies can hold `:::trackr-embed N:::` placeholder lines; they mean nothing outside Trackr. */
+function stripEmbedLines(md: string): string {
+  return md.replace(/^:::trackr-embed[^\n]*:::[ \t]*$\n?/gm, "");
+}
+
 export function renderStudioDocument(
   out: ContainerOutputDef,
   spec: OutputDocSpec,
@@ -1120,6 +1164,16 @@ export function renderStudioDocument(
             : undefined,
         };
       });
+    const itemLists = spec.blocks
+      .filter((b): b is Extract<OutputDocBlock, { kind: "items" }> => b.kind === "items")
+      .map((b) => ({
+        heading: b.heading || "Items",
+        items: evalItemsBlockData(b, ctx).map((r) => ({
+          title: r.title,
+          fields: Object.fromEntries(r.fields.map((f) => [f.label, f.value])),
+          ...(b.showBody ? { body: r.body } : {}),
+        })),
+      }));
     const calculations = Object.fromEntries(
       spec.blocks
         .filter((b): b is Extract<OutputDocBlock, { kind: "calculations" }> => b.kind === "calculations")
@@ -1138,6 +1192,7 @@ export function renderStudioDocument(
           generated_at: new Date().toISOString(),
           params: runtimeParams ?? resolveDefaultRuntimeParams(spec),
           tables,
+          items: itemLists.length > 0 ? itemLists : undefined,
           calculations,
         },
         null,
@@ -1171,6 +1226,19 @@ export function renderStudioDocument(
         filename: `${baseSlug}.csv`,
         itemCount: td.rows.length,
       };
+    }
+    const firstItems = spec.blocks.find((b): b is Extract<OutputDocBlock, { kind: "items" }> => b.kind === "items");
+    if (firstItems) {
+      const rows = evalItemsBlockData(firstItems, ctx);
+      const cols: string[] = [];
+      for (const r of rows) for (const f of r.fields) if (!cols.includes(f.label)) cols.push(f.label);
+      const head = ["title", ...cols, ...(firstItems.showBody ? ["body"] : [])];
+      const lines = [head.map(esc).join(",")];
+      for (const r of rows) {
+        const byLabel = Object.fromEntries(r.fields.map((f) => [f.label, f.value]));
+        lines.push([r.title, ...cols.map((c) => byLabel[c] ?? ""), ...(firstItems.showBody ? [r.body] : [])].map(esc).join(","));
+      }
+      return { content: lines.join("\n"), mime: "text/csv;charset=utf-8", ext: "csv", filename: `${baseSlug}.csv`, itemCount: rows.length };
     }
     return {
       content: "No table block configured",
@@ -1226,6 +1294,16 @@ export function renderStudioDocument(
         parts.push(`> **${blk.label || "Formula"}:** \`${blk.math}${evalTxt}\``, "");
       } else if (blk.kind === "divider") {
         parts.push("---", "");
+      } else if (blk.kind === "items") {
+        if (blk.heading) parts.push(`## ${interpolateTemplateExprs(blk.heading, env)}`, "");
+        const rows = evalItemsBlockData(blk, ctx);
+        if (rows.length === 0) parts.push(`_${blk.emptyText || "No matching items."}_`, "");
+        for (const r of rows) {
+          parts.push(`### ${r.title}`);
+          for (const f of r.fields) parts.push(`- **${f.label}:** ${f.value}`);
+          if (r.body) parts.push("", r.body);
+          parts.push("");
+        }
       }
     }
     return {
@@ -1398,6 +1476,24 @@ export function renderStudioDocument(
       `);
     } else if (blk.kind === "divider") {
       blocksHtml.push(`<div class="doc-divider style-${blk.style}"></div>`);
+    } else if (blk.kind === "items") {
+      const heading = blk.heading
+        ? `<h2 class="section-heading">${escHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
+        : "";
+      const rows = evalItemsBlockData(blk, ctx);
+      const body =
+        rows.length === 0
+          ? `<div class="empty-table">${escHtml(blk.emptyText || "No matching items.")}</div>`
+          : rows
+              .map((r) => {
+                const fields = r.fields.length
+                  ? `<div class="item-fields">${r.fields.map((f) => `<span><b>${escHtml(f.label)}</b> ${escHtml(f.value)}</span>`).join("")}</div>`
+                  : "";
+                const bodyHtml = r.body ? `<div class="prose">${renderMarkdownBlockHtml(r.body)}</div>` : "";
+                return `<article class="item-entry"><h3>${escHtml(r.title)}</h3>${fields}${bodyHtml}</article>`;
+              })
+              .join("\n");
+      blocksHtml.push(`<section class="doc-items-block layout-${blk.layout}">${heading}<div class="item-list">${body}</div></section>`);
     }
   }
 
@@ -1405,7 +1501,11 @@ export function renderStudioDocument(
     ? `<div class="running-header">${escHtml(interpolateTemplateExprs(st.headerText.trim(), env))}</div>`
     : "";
   const runningFooter = st.footerText?.trim()
-    ? `<footer class="running-footer"><span>${escHtml(interpolateTemplateExprs(st.footerText.trim(), env))}</span>${st.showPageNumbers ? `<span class="page-hint">${escHtml(out.name)}</span>` : ""}</footer>`
+    ? `<footer class="running-footer"><span>${escHtml(interpolateTemplateExprs(st.footerText.trim(), env))}</span></footer>`
+    : "";
+  // Printed pages get "Page N of M" in the bottom margin (CSS page-margin boxes).
+  const pageNumbersCss = st.showPageNumbers
+    ? `@bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: ${fontCss}; font-size: 8pt; color: #6b7280; }`
     : "";
 
   const html = `<!doctype html>
@@ -1414,7 +1514,7 @@ export function renderStudioDocument(
 <meta charset="utf-8" />
 <title>${escHtml(out.name || container.title)}</title>
 <style>
-  @page { size: ${pageSizeCss}; margin: ${marginCss}; }
+  @page { size: ${pageSizeCss}; margin: ${marginCss}; ${pageNumbersCss} }
   * { box-sizing: border-box; }
   :root {
     --accent: ${accent};
@@ -1633,6 +1733,15 @@ export function renderStudioDocument(
   .eq-result { font-family: ${fontCss}; font-weight: 700; color: var(--accent); font-size: 12pt; }
   .err { color: #dc2626 !important; }
   .doc-text-block { margin: 10px 0 14px; }
+  .doc-items-block { margin: 10px 0 14px; }
+  .item-list { display: flex; flex-direction: column; gap: 12px; }
+  .layout-cards .item-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .item-entry { break-inside: avoid; }
+  .layout-cards .item-entry { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  .layout-sections .item-entry + .item-entry { border-top: 1px solid var(--line); padding-top: 12px; }
+  .item-entry h3 { margin: 0 0 4px; font-size: 1.05em; color: var(--ink); }
+  .item-fields { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 0.88em; color: var(--muted); margin-bottom: 6px; }
+  .item-fields b { font-weight: 600; color: var(--ink-soft); }
   .prose p { margin: 0 0 8px; color: var(--ink-soft); }
   .prose ul { margin: 4px 0 8px 18px; padding: 0; color: var(--ink-soft); }
   .prose code {
@@ -1669,11 +1778,88 @@ export function renderStudioDocument(
   return {
     content: html,
     mime: "text/html;charset=utf-8",
-    ext: out.kind === "pdf" ? "pdf" : "html",
-    filename: `${baseSlug}.${out.kind === "pdf" ? "pdf" : "html"}`,
+    ext: "html",
+    filename: `${baseSlug}.html`,
     itemCount: ctx.totalRows,
   };
 }
+
+/* ---------------- Older (v1) outputs ---------------- */
+
+/**
+ * The Studio spec equivalent to an older v1 output (layout table / cards /
+ * document with optional bodies, header and footer text, a collection tag and
+ * a "field is set / equals" filter). Reports always render and edit through
+ * this, so opening an old output in the Studio keeps its settings.
+ */
+export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode, allNodes: TrackrNode[]): OutputDocSpec {
+  const tag = out.sourceCollectionTag?.trim() ?? "";
+  const src: OutputDataSource = { id: "src_items", name: "items", collectionTag: tag || undefined };
+  const ff = out.filterField?.trim() ?? "";
+  if (ff && out.filterEquals?.trim()) {
+    src.filterField = ff;
+    src.filterValue = out.filterEquals.trim();
+  } else if (ff) {
+    src.filterScript = `filled(prop(${JSON.stringify(ff)}))`;
+  }
+  const chosen = (out.includeProps ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const includeBody = out.includeBody !== false;
+  const blocks: OutputDocBlock[] = [
+    { id: "b_header", kind: "header", title: "{{output}}", subtitle: "{{container}} · {{count}} entries · {{today}}", align: "left", showAccentBar: true },
+  ];
+  if (out.headerText?.trim()) blocks.push({ id: "b_intro", kind: "text", markdown: out.headerText.trim() });
+  const layout = out.layout ?? "table";
+  if (layout === "table") {
+    // v1 tables showed every property the items had; a Studio table lists its columns.
+    let keys = chosen;
+    if (keys.length === 0) {
+      const seen = new Set<string>();
+      for (const n of allNodes) {
+        if (n.parent_id !== container.id || n.kind === "container") continue;
+        if (tag && String(n.props._collection ?? "") !== tag) continue;
+        for (const k of Object.keys(n.props)) if (!isInternalPropKey(k)) seen.add(k);
+      }
+      keys = [...seen];
+    }
+    blocks.push({
+      id: "b_table",
+      kind: "table",
+      sourceId: src.id,
+      striped: true,
+      columns: [
+        { id: "col_title", label: "Name", mode: "field", field: "title", format: "text", align: "left", summary: "none" },
+        ...keys.map((k, i): OutputTableColumn => ({ id: `col_${i}`, label: k, mode: "field", field: k, format: "text", align: "left", summary: "none" })),
+      ],
+      emptyText: "No entries matched this output definition.",
+    });
+    if (includeBody) blocks.push({ id: "b_notes", kind: "items", heading: "Notes", sourceId: src.id, fields: "", showBody: true, layout: "sections" });
+  } else {
+    blocks.push({
+      id: "b_items",
+      kind: "items",
+      sourceId: src.id,
+      fields: chosen.length > 0 ? chosen.join(", ") : "*",
+      showBody: includeBody,
+      layout: layout === "cards" ? "cards" : "sections",
+      emptyText: "No entries matched this output definition.",
+    });
+  }
+  const style = defaultDocStyle();
+  style.theme = "clean";
+  style.pageSize = out.pageSize === "a4" ? "a4" : "letter";
+  style.footerText = out.footerText?.trim() || "Generated from {{container}} · {{today}}";
+  return { version: 2, params: [], sources: [src], style, blocks };
+}
+
+/** The spec a report renders and edits with: its own, or the converted v1 settings. */
+export function specForOutput(out: ContainerOutputDef, container: TrackrNode, allNodes: TrackrNode[]): OutputDocSpec {
+  return out.docSpec?.version === 2 ? out.docSpec : docSpecFromLegacy(out, container, allNodes);
+}
+
+export const REPORT_FORMATS: ContainerOutputKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
 /* ---------------- 1-Click Starter Blueprints ---------------- */
 
@@ -2123,7 +2309,7 @@ export function buildOutputBlueprint(
 
   // Blank starter
   return {
-    name: `${container.title} Output`,
+    name: `${container.title} report`,
     spec: {
       version: 2,
       params: [],

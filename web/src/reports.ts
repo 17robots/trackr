@@ -10,31 +10,25 @@ import {
 import type { OutputDocSpec } from "./outputStudio";
 
 /* ============================================================================
- * Container Outputs (reports), bulk paste import and quick export
+ * Reports: a container's saved documents (block kind "output"), rendered by
+ * the Report Studio (outputStudio.ts). Also the paste importer and the quick
+ * container export.
  * ============================================================================ */
 
-export type ContainerOutputKind =
-  | "pdf"
-  | "html"
-  | "markdown"
-  | "csv"
-  | "json"
-  | "webhook"
-  | "discord"
-  | "slack";
+/** The format a report is produced in; "pdf" prints the HTML page. */
+export type ContainerOutputKind = "pdf" | "html" | "markdown" | "csv" | "json";
 
 export type OutputLayout = "table" | "cards" | "document";
 export type OutputPageSize = "letter" | "a4";
-export type ContainerOutputEvent = "node.created" | "prop.changed" | "manual";
 
 export interface ContainerOutputDef {
   id: number; // ContainerBlock.id (kind = "output")
   containerId: number;
   name: string;
   kind: ContainerOutputKind;
-  enabled: boolean;
-  event: ContainerOutputEvent;
-  // Document / file generator options
+  /** The Studio document. Reports saved before the Studio have none; see docSpecFromLegacy. */
+  docSpec?: OutputDocSpec;
+  // Settings of older (v1) reports, read only to convert them.
   sourceCollectionTag?: string;
   layout?: OutputLayout;
   pageSize?: OutputPageSize;
@@ -42,99 +36,57 @@ export interface ContainerOutputDef {
   includeProps?: string;
   headerText?: string;
   footerText?: string;
-  // Studio v2 dynamic document builder spec (blocks, tables, calculations, equations, params, style)
-  docSpec?: OutputDocSpec;
-  // Filter (shared by document outputs and prop.changed webhooks)
   filterField?: string;
   filterEquals?: string;
-  // Outbound webhook options
-  url: string;
-  authHeader?: string;
-  payloadTemplate?: string;
 }
 
-export function isDocumentOutputKind(kind: ContainerOutputKind): boolean {
-  return (
-    kind === "pdf" ||
-    kind === "html" ||
-    kind === "markdown" ||
-    kind === "csv" ||
-    kind === "json"
-  );
-}
-
-export const OUTPUT_KIND_META: Record<
-  ContainerOutputKind,
-  { label: string; shortLabel: string; icon: string; ext?: string; category: "document" | "webhook" }
-> = {
-  pdf: { label: "PDF Report", shortLabel: "PDF", icon: "¶", ext: "pdf", category: "document" },
-  html: { label: "HTML Page", shortLabel: "HTML", icon: "▤", ext: "html", category: "document" },
-  markdown: { label: "Markdown Document", shortLabel: "Markdown", icon: "≡", ext: "md", category: "document" },
-  csv: { label: "CSV Spreadsheet", shortLabel: "CSV", icon: "⊞", ext: "csv", category: "document" },
-  json: { label: "JSON Snapshot", shortLabel: "JSON", icon: "◇", ext: "json", category: "document" },
-  webhook: { label: "JSON Webhook", shortLabel: "Webhook", icon: "⇤", category: "webhook" },
-  discord: { label: "Discord Webhook", shortLabel: "Discord", icon: "▣", category: "webhook" },
-  slack: { label: "Slack Webhook", shortLabel: "Slack", icon: "◉", category: "webhook" },
+export const OUTPUT_KIND_META: Record<ContainerOutputKind, { label: string; shortLabel: string; icon: string }> = {
+  pdf: { label: "PDF (print)", shortLabel: "PDF", icon: "¶" },
+  html: { label: "HTML page", shortLabel: "HTML", icon: "▤" },
+  markdown: { label: "Markdown", shortLabel: "Markdown", icon: "≡" },
+  csv: { label: "CSV spreadsheet", shortLabel: "CSV", icon: "⊞" },
+  json: { label: "JSON", shortLabel: "JSON", icon: "◇" },
 };
 
 /* --- Parsers & Encoders --- */
 
-const VALID_OUTPUT_KINDS: ContainerOutputKind[] = [
-  "pdf",
-  "html",
-  "markdown",
-  "csv",
-  "json",
-  "webhook",
-  "discord",
-  "slack",
-];
+const REPORT_KINDS: ContainerOutputKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
+/** A report block, or null for anything else (including old webhook outputs, which became automations). */
 export function parseOutputBlock(block: ContainerBlock): ContainerOutputDef | null {
   if (block.kind !== "output") return null;
   const cfg = parseFlatDcf(block.config_dcf);
   if (!cfg.output_json) return null;
   try {
-    const p = JSON.parse(cfg.output_json) as Omit<ContainerOutputDef, "id" | "containerId">;
-    const kind: ContainerOutputKind = VALID_OUTPUT_KINDS.includes(p.kind) ? p.kind : "webhook";
-    const layout: OutputLayout =
-      p.layout === "cards" || p.layout === "document" ? p.layout : "table";
-    const pageSize: OutputPageSize = p.pageSize === "a4" ? "a4" : "letter";
+    const p = JSON.parse(cfg.output_json) as Partial<ContainerOutputDef>;
+    if (!p.kind || !REPORT_KINDS.includes(p.kind)) return null;
     return {
       id: block.id,
       containerId: block.container_id,
-      name: p.name || cfg.title || "Untitled Output",
-      kind,
-      enabled: p.enabled !== false,
-      event:
-        p.event === "prop.changed" || p.event === "manual"
-          ? p.event
-          : isDocumentOutputKind(kind)
-            ? "manual"
-            : "node.created",
+      name: p.name || cfg.title || "Untitled report",
+      kind: p.kind,
+      docSpec: p.docSpec && p.docSpec.version === 2 ? p.docSpec : undefined,
       sourceCollectionTag: p.sourceCollectionTag || "",
-      layout,
-      pageSize,
+      layout: p.layout === "cards" || p.layout === "document" ? p.layout : "table",
+      pageSize: p.pageSize === "a4" ? "a4" : "letter",
       includeBody: p.includeBody !== false,
       includeProps: p.includeProps || "",
       headerText: p.headerText || "",
       footerText: p.footerText || "",
-      docSpec: p.docSpec && p.docSpec.version === 2 ? p.docSpec : undefined,
       filterField: p.filterField || "",
       filterEquals: p.filterEquals || "",
-      url: p.url || "",
-      authHeader: p.authHeader || "",
-      payloadTemplate: p.payloadTemplate || "",
     };
   } catch {
     return null;
   }
 }
 
+/** Saves the Studio document; the older v1 settings are dropped once a spec exists. */
 export function encodeOutputConfig(def: Omit<ContainerOutputDef, "id" | "containerId">): string {
+  const stored = def.docSpec ? { name: def.name, kind: def.kind, docSpec: def.docSpec } : def;
   return encodeFlatDcf({
     title: def.name,
-    output_json: JSON.stringify(def),
+    output_json: JSON.stringify(stored),
   });
 }
 

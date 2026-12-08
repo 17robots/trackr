@@ -23,7 +23,9 @@ import { compileFilterScript, evaluateFormula, evaluateRollup } from "../src/for
 import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
-import { evalOutputExpr } from "../src/outputStudio";
+import { docSpecFromLegacy, evalOutputExpr, renderStudioDocument } from "../src/outputStudio";
+import { renderOutputDocument } from "../src/outputRunner";
+import { encodeOutputConfig, parseOutputBlock, type ContainerOutputDef } from "../src/reports";
 import {
   blankAutomation,
   describeTrigger,
@@ -2112,5 +2114,59 @@ describe("Automations model (automations/model)", () => {
       { name: "gh_token", value: "ghp_x" },
     ]);
     expect(byName["Invoice"]).toBeUndefined();
+  });
+});
+
+describe("Reports (outputStudio, outputRunner)", () => {
+  const hub = { id: 1, workspace_id: 1, parent_id: null, kind: "container", title: "Hub", body_md: "", view_mode: "grid", updated_at: "", models: [], props: {} } as unknown as TrackrNode;
+  const item = (id: number, title: string, props: Record<string, string>, body = "") =>
+    ({ id, workspace_id: 1, parent_id: 1, kind: "item", title, body_md: body, view_mode: "doc", updated_at: "", models: [], props }) as unknown as TrackrNode;
+  const nodes = [
+    hub,
+    item(2, "Alpha", { _collection: "tasks", status: "done", owner: "Ana" }, "First body\n:::trackr-embed 9:::\nmore"),
+    item(3, "Beta", { _collection: "tasks", status: "" }),
+    item(4, "Gamma", { _collection: "notes", status: "done" }),
+  ];
+  const legacy = (over: Partial<ContainerOutputDef>): ContainerOutputDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
+
+  test("v1 document layout converts to an item list with bodies, keeping its filters", () => {
+    const out = legacy({ layout: "document", sourceCollectionTag: "tasks", filterField: "status", includeProps: "owner" });
+    const spec = docSpecFromLegacy(out, hub, nodes);
+    expect(spec.sources[0]).toMatchObject({ collectionTag: "tasks", filterScript: 'filled(prop("status"))' });
+    const md = renderOutputDocument(out, hub, nodes, []).content;
+    expect(md).toContain("### Alpha");
+    expect(md).toContain("- **owner:** Ana");
+    expect(md).toContain("First body");
+    expect(md).not.toContain("trackr-embed");
+    expect(md).not.toContain("Beta");
+    expect(md).not.toContain("Gamma");
+  });
+
+  test("v1 table layout keeps every property as a column and notes below", () => {
+    const out = legacy({ kind: "csv", layout: "table", sourceCollectionTag: "tasks", filterField: "status", filterEquals: "DONE" });
+    const csv = renderOutputDocument(out, hub, nodes, []).content.split("\n");
+    expect(csv[0]).toBe("Name,status,owner");
+    expect(csv[1]).toBe("Alpha,done,Ana");
+    expect(csv.length).toBe(2);
+  });
+
+  test("saving a converted report stores only the Studio spec", () => {
+    const spec = docSpecFromLegacy(legacy({ layout: "cards" }), hub, nodes);
+    const block = { id: 9, container_id: 1, kind: "output", config_dcf: encodeOutputConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as ContainerBlock;
+    const parsed = parseOutputBlock(block);
+    expect(parsed?.docSpec?.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
+    expect(JSON.parse(parseFlatDcf(block.config_dcf).output_json).layout).toBeUndefined();
+    const webhook = { ...block, config_dcf: encodeFlatDcf({ output_json: JSON.stringify({ name: "Ping", kind: "slack" }) }) };
+    expect(parseOutputBlock(webhook)).toBeNull();
+  });
+
+  test("HTML reports number printed pages, are named .html, and count shared items once", () => {
+    const out = legacy({ kind: "pdf", layout: "table" });
+    const spec = docSpecFromLegacy(out, hub, nodes);
+    spec.sources.push({ ...spec.sources[0], id: "src_again", name: "again" });
+    const html = renderStudioDocument(out, spec, hub, nodes, []);
+    expect(html.filename).toBe("digest.html");
+    expect(html.content).toContain('counter(page) " of " counter(pages)');
+    expect(html.itemCount).toBe(3);
   });
 });

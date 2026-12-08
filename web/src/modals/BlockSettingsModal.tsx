@@ -9,7 +9,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
-import { OUTPUT_KIND_META, type ContainerOutputDef } from "../integrations";
+import { OUTPUT_KIND_META, type ContainerOutputDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
@@ -419,19 +419,19 @@ export function BlockSettingsModal(props: {
               }
             >
               <option value="create">Create Entry / Container</option>
-              <option value="output">↓ Run Output (PDF / Export / Webhook)</option>
+              <option value="output">↓ Run a report</option>
               <option value="automation">▷ Fire Automation Workflow</option>
             </select>
           </div>
 
           <Show when={buttonAction() === "output"}>
             <div class="field">
-              <label><span>Defined Output</span></label>
+              <label><span>Report</span></label>
               <Show
                 when={(props.outputs ?? []).length > 0}
                 fallback={
                   <div class="muted">
-                    No outputs yet — create one in <strong>Settings → Outputs</strong>.
+                    No reports yet. Create one in <strong>Settings → Reports</strong>.
                   </div>
                 }
               >

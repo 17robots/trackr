@@ -7,7 +7,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
-import { OUTPUT_KIND_META, type ContainerOutputDef } from "../integrations";
+import { OUTPUT_KIND_META, type ContainerOutputDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function AddBlockModal(props: {
@@ -233,7 +233,7 @@ export function AddBlockModal(props: {
             ? label().trim()
             : out
               ? `↓ ${out.name}`
-              : "↓ Generate Output";
+              : "↓ Run report";
         cfg = {
           label: blockTitle,
           action: "output",
@@ -387,19 +387,19 @@ export function AddBlockModal(props: {
                 }
               >
                 <option value="create">Create Item / Doc</option>
-                <option value="output">↓ Run Output (PDF / Export / Webhook)</option>
+                <option value="output">↓ Run a report</option>
                 <option value="automation">▷ Fire Automation</option>
               </select>
             </div>
           </div>
           <Show when={buttonAction() === "output"}>
             <div class="field">
-              <label><span>Defined Output</span></label>
+              <label><span>Report</span></label>
               <Show
                 when={(props.outputs ?? []).length > 0}
                 fallback={
                   <div class="muted">
-                    No outputs defined yet — open <strong>Settings → Outputs</strong> to create a PDF, HTML, Markdown, CSV, JSON, or webhook output first.
+                    No reports yet. Create one in <strong>Settings → Reports</strong>.
                   </div>
                 }
               >

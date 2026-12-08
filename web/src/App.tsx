@@ -97,11 +97,10 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
   encodeOutputConfig,
-  isDocumentOutputKind,
   parseOutputBlock,
   type ContainerOutputDef,
   type ImportedEntry,
-} from "./integrations";
+} from "./reports";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import { SpaceContextMenu } from "./modals/SpaceContextMenu";
 const AddBlockModal = lazy(() => import("./modals/AddBlockModal"), { export: "AddBlockModal" });
@@ -1138,6 +1137,8 @@ export function App() {
   const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
   const runAutoPrompt = autoActions.runPrompt;
   const setRunAutoPrompt = autoActions.setRunPrompt;
+  /** A report to open in the Studio once Container Settings → Reports shows. */
+  const [studioRequest, setStudioRequest] = createSignal<number | null>(null);
   const [runOutputModal, setRunOutputModal] = createSignal<{
     output: ContainerOutputDef;
     container: TrackrNode;
@@ -3019,28 +3020,21 @@ export function App() {
 
   async function handleRunOutputById(outputId: number) {
     const blk = allBlocks().find((b) => b.id === outputId && b.kind === "output");
-    if (!blk) {
-      showToast("Output not found");
+    const out = blk ? parseOutputBlock(blk) : null;
+    if (!out) {
+      showToast("That report no longer exists");
       return;
     }
-    const out = parseOutputBlock(blk);
-    if (!out) return;
-    const container =
-      nodes().find((n) => n.id === out.containerId) ?? activeContainer();
+    const container = nodesById().get(out.containerId) ?? activeContainer();
     if (!container) return;
-
-    if (isDocumentOutputKind(out.kind)) {
-      if (out.docSpec?.version === 2 && out.docSpec.params.length > 0) {
-        setRunOutputModal({ output: out, container });
-        return;
-      }
-      const { executeDocumentOutput } = await import("./outputRunner");
-      const res = executeDocumentOutput(out, container, nodes(), allBlocks());
-      showToast(res.detail);
+    const [{ executeDocumentOutput }, { specForOutput }] = await Promise.all([import("./outputRunner"), import("./outputStudio")]);
+    if (specForOutput(out, container, nodes()).params.length > 0) {
+      setRunOutputModal({ output: out, container });
       return;
     }
-    showToast(`${out.name} is now an automation; open the Automations tab to run it`);
+    showToast(executeDocumentOutput(out, container, nodes(), allBlocks()).detail);
   }
+
 
   async function handleDeleteModel(m: Model) {
     const ws = workspace();
@@ -3282,6 +3276,8 @@ export function App() {
       get outputs() { return containerOutputs(); },
       onSaveOutput: saveContainerOutput,
       onDeleteOutput: deleteContainerOutput,
+      get openStudioFor() { return studioRequest(); },
+      onStudioOpened: () => setStudioRequest(null),
     } satisfies Partial<ContainerSettingsViewProps>;
   }
 
@@ -5028,6 +5024,7 @@ export function App() {
               allBlocks={allBlocks()}
               onClose={() => setRunOutputModal(null)}
               onEditInStudio={() => {
+                setStudioRequest(rm().output.id);
                 openContainer(rm().container);
                 setSettingsSection("outputs");
                 setContainerTab("settings");

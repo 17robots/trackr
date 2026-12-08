@@ -4,7 +4,7 @@ import {
   OUTPUT_KIND_META,
   type ContainerOutputDef,
   type ContainerOutputKind,
-} from "./integrations";
+} from "./reports";
 import { executeDocumentOutput, renderOutputDocument } from "./outputRunner";
 import {
   buildOutputBlueprint,
@@ -12,7 +12,9 @@ import {
   distinctValuesForSourceField,
   evaluateStudioSpec,
   makeStudioId,
+  REPORT_FORMATS,
   resolveDefaultRuntimeParams,
+  specForOutput,
   type OutputBlueprintId,
   type OutputCalcRow,
   type OutputDataSource,
@@ -38,7 +40,6 @@ const ACCENT_SWATCHES = [
   "#b45309",
 ];
 
-const DOC_KINDS: ContainerOutputKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
 const BLOCK_KIND_LABELS: Record<OutputDocBlock["kind"], { icon: string; label: string }> = {
   header: { icon: "▣", label: "Header" },
@@ -48,6 +49,7 @@ const BLOCK_KIND_LABELS: Record<OutputDocBlock["kind"], { icon: string; label: s
   equation: { icon: "ƒ", label: "Equation" },
   text: { icon: "¶", label: "Text / Notes" },
   divider: { icon: "—", label: "Divider" },
+  items: { icon: "☰", label: "Item List" },
 };
 
 function cloneSpec(spec: OutputDocSpec): OutputDocSpec {
@@ -157,7 +159,7 @@ function ParameterControlsBar(props: {
 }
 
 /* ============================================================================
- * 1. Full Side-by-Side Output Document Studio Modal
+ * 1. Report Studio (side-by-side editor and live preview)
  * ============================================================================ */
 
 export function OutputStudioModal(props: {
@@ -174,8 +176,9 @@ export function OutputStudioModal(props: {
   ) => Promise<void>;
   onNotify?: (msg: string) => void;
 }) {
-  const starter = props.initial?.docSpec
-    ? { name: props.initial.name, spec: cloneSpec(props.initial.docSpec) }
+  // Older v1 reports open as their converted spec, so saving keeps their settings.
+  const starter = props.initial
+    ? { name: props.initial.name, spec: cloneSpec(specForOutput(props.initial, props.container, props.allNodes)) }
     : buildOutputBlueprint(
         props.initialBlueprint ?? "invoice",
         props.container,
@@ -186,7 +189,7 @@ export function OutputStudioModal(props: {
 
   const [name, setName] = createSignal(props.initial?.name || starter.name);
   const [kind, setKind] = createSignal<ContainerOutputKind>(
-    props.initial && DOC_KINDS.includes(props.initial.kind) ? props.initial.kind : "pdf",
+    props.initial && REPORT_FORMATS.includes(props.initial.kind) ? props.initial.kind : "pdf",
   );
   const [spec, setSpec] = createSignal<OutputDocSpec>(starter.spec);
   const [runtimeParams, setRuntimeParams] = createSignal<OutputRuntimeParams>(
@@ -219,18 +222,15 @@ export function OutputStudioModal(props: {
   const draftOutputDef = createMemo((): ContainerOutputDef => ({
     id: props.initial?.id ?? 0,
     containerId: props.container.id,
-    name: name().trim() || "Untitled Output",
+    name: name().trim() || "Untitled report",
     kind: kind(),
-    enabled: true,
-    event: "manual",
-    url: "",
     docSpec: spec(),
   }));
 
   const evaluated = createMemo(() =>
     evaluateStudioSpec(
       spec(),
-      name().trim() || "Untitled Output",
+      name().trim() || "Untitled report",
       props.container,
       props.allNodes,
       props.allBlocks,
@@ -249,7 +249,7 @@ export function OutputStudioModal(props: {
   );
 
   function updateSpec(mut: (prev: OutputDocSpec) => OutputDocSpec) {
-    setSpec(mut(spec()));
+    setSpec((prev) => mut(prev));
   }
 
   function applyBlueprint(bp: OutputBlueprintId) {
@@ -384,6 +384,8 @@ export function OutputStudioModal(props: {
         heading: "Notes",
         markdown: "Summary generated on **{{today}}**.",
       };
+    } else if (blockKind === "items") {
+      created = { id, kind: "items", heading: "Items", sourceId: defaultSrcId, fields: "*", showBody: true, layout: "sections" };
     } else {
       created = { id, kind: "divider", style: "line" };
     }
@@ -430,7 +432,7 @@ export function OutputStudioModal(props: {
       defaultValue: "",
     };
     updateSpec((prev) => ({ ...prev, params: [...prev.params, p] }));
-    setRuntimeParams({ ...runtimeParams(), [key]: "" });
+    setRuntimeParams((prev) => ({ ...prev, [key]: "" }));
   }
 
   function patchParam(paramId: string, patch: Partial<OutputParamDef>) {
@@ -460,11 +462,8 @@ export function OutputStudioModal(props: {
     try {
       await props.onSave(
         {
-          name: name().trim() || "Untitled Output",
+          name: name().trim() || "Untitled report",
           kind: kind(),
-          enabled: true,
-          event: "manual",
-          url: "",
           docSpec: spec(),
         },
         props.initial?.id,
@@ -511,10 +510,10 @@ export function OutputStudioModal(props: {
               class="input compact studio-name-input"
               value={name()}
               onInput={(e) => setName(e.currentTarget.value)}
-              placeholder="Output name (e.g. Customer Invoice)..."
+              placeholder="Report name (e.g. Customer invoice)"
             />
             <div class="segmented">
-              <For each={DOC_KINDS}>
+              <For each={REPORT_FORMATS}>
                 {(k) => (
                   <button
                     type="button"
@@ -553,7 +552,7 @@ export function OutputStudioModal(props: {
               disabled={saving()}
               onClick={() => void handleSave()}
             >
-              {saving() ? "Saving…" : "Save Output"}
+              {saving() ? "Saving…" : "Save report"}
             </button>
             <button type="button" class="icon-btn" onClick={props.onClose}>
               ×
@@ -603,7 +602,7 @@ export function OutputStudioModal(props: {
                   <span class="muted" style="font-size: 11px; width: 100%">+ Add block:</span>
                   <For
                     each={
-                      ["header", "meta", "table", "calculations", "equation", "text", "divider"] as OutputDocBlock["kind"][]
+                      ["header", "meta", "table", "items", "calculations", "equation", "text", "divider"] as OutputDocBlock["kind"][]
                     }
                   >
                     {(bk) => (
@@ -630,6 +629,7 @@ export function OutputStudioModal(props: {
                         if (blk.kind === "equation") return blk.label || blk.math.slice(0, 28);
                         if (blk.kind === "text") return blk.heading || blk.markdown.slice(0, 28);
                         if (blk.kind === "meta") return `${blk.leftHeading || "Left"} / ${blk.rightHeading || "Right"}`;
+                        if (blk.kind === "items") return blk.heading || `${blk.layout}${blk.showBody ? " · with body" : ""}`;
                         return blk.style;
                       };
                       return (
@@ -1468,6 +1468,59 @@ export function OutputStudioModal(props: {
                                 })()}
                               </Show>
 
+                              {/* ITEM LIST EDITOR */}
+                              <Show when={blk.kind === "items"}>
+                                {(() => {
+                                  type ItemsBlock = Extract<OutputDocBlock, { kind: "items" }>;
+                                  const ib = () => blk as ItemsBlock;
+                                  const patchItems = (patch: Partial<ItemsBlock>) =>
+                                    patchBlock(blk.id, (b) => ({ ...(b as ItemsBlock), ...patch }));
+                                  const boundSrc = () => spec().sources.find((x) => x.id === ib().sourceId) ?? spec().sources[0];
+                                  const srcFields = () =>
+                                    boundSrc()
+                                      ? discoverSourceFields(boundSrc()!, props.container, props.allNodes, props.allBlocks, props.formsByModel).filter(
+                                          (f) => f !== "title" && f !== "updated_at",
+                                        )
+                                      : [];
+                                  return (
+                                    <>
+                                      <div class="studio-grid-2">
+                                        <label class="field compact">
+                                          <span>Section Heading</span>
+                                          <input class="input compact" value={ib().heading ?? ""} placeholder="Optional heading" onInput={(e) => patchItems({ heading: e.currentTarget.value })} />
+                                        </label>
+                                        <label class="field compact">
+                                          <span>Data Source</span>
+                                          <select class="input compact" value={ib().sourceId} onChange={(e) => patchItems({ sourceId: e.currentTarget.value })}>
+                                            <For each={spec().sources}>
+                                              {(x) => (
+                                                <option value={x.id}>
+                                                  {x.name} ({(evaluated().sourcesById[x.id] ?? []).length} rows)
+                                                </option>
+                                              )}
+                                            </For>
+                                          </select>
+                                        </label>
+                                      </div>
+                                      <label class="field compact">
+                                        <span>Fields under each title (comma-separated; * = all, empty = none)</span>
+                                        <input class="input compact" value={ib().fields} placeholder={srcFields().slice(0, 3).join(", ")} onInput={(e) => patchItems({ fields: e.currentTarget.value })} />
+                                      </label>
+                                      <div class="row" style="gap: 12px; font-size: 12px; flex-wrap: wrap">
+                                        <label class="row" style="gap: 4px; cursor: pointer">
+                                          <input type="checkbox" checked={ib().showBody} onChange={(e) => patchItems({ showBody: e.currentTarget.checked })} />
+                                          Include each page's body
+                                        </label>
+                                        <select class="input compact" style="width: auto" value={ib().layout} onChange={(e) => patchItems({ layout: e.currentTarget.value as ItemsBlock["layout"] })}>
+                                          <option value="sections">One after another</option>
+                                          <option value="cards">Cards (two columns)</option>
+                                        </select>
+                                      </div>
+                                    </>
+                                  );
+                                })()}
+                              </Show>
+
                               {/* DIVIDER EDITOR */}
                               <Show when={blk.kind === "divider"}>
                                 {(() => {
@@ -2012,12 +2065,12 @@ export function OutputStudioModal(props: {
               container={props.container}
               allNodes={props.allNodes}
               allBlocks={props.allBlocks}
-              onChange={(k, v) => setRuntimeParams({ ...runtimeParams(), [k]: v })}
+              onChange={(k, v) => setRuntimeParams((prev) => ({ ...prev, [k]: v }))}
             />
 
             <div class="studio-preview-bar">
               <span class="muted" style="font-size: 11.5px">
-                Live Preview · {rendered().filename} · {rendered().itemCount}{" "}
+                Live preview · {kind() === "pdf" ? "prints as PDF" : rendered().filename} · {rendered().itemCount}{" "}
                 {rendered().itemCount === 1 ? "row" : "rows"}
               </span>
               <div class="row" style="gap: 6px">
@@ -2151,7 +2204,7 @@ export function RunOutputModal(props: {
               container={props.container}
               allNodes={props.allNodes}
               allBlocks={props.allBlocks}
-              onChange={(k, v) => setParams({ ...params(), [k]: v })}
+              onChange={(k, v) => setParams((prev) => ({ ...prev, [k]: v }))}
             />
           )}
         </Show>

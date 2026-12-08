@@ -7,7 +7,7 @@ import type { Accessor, Setter } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
-import type { ContainerOutputDef } from "../integrations";
+import type { ContainerOutputDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
 import type { ContainerSettingsTab } from "../ContainerSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";

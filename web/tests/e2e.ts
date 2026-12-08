@@ -2381,6 +2381,47 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("29. An older v1 report opens in the Studio as its own layout and saves without losing it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Report Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "Kickoff notes", kind: "item", parent_id: hub.id, props: { owner: "Ana" }, body_md: "Agreed on scope." });
+      const v1 = { name: "Meeting digest", kind: "markdown", enabled: true, event: "manual", layout: "document", includeBody: true, includeProps: "owner", url: "" };
+      const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "output",
+        config_dcf: encodeFlatDcf({ title: v1.name, output_json: JSON.stringify(v1) }),
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+      })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        await waitFor('.csettings-tab');
+        Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
+        const row = await waitFor('.reports-row');
+        if (!row) return { step: 'list' };
+        const desc = row.querySelector('.reports-text .muted')?.textContent ?? '';
+        Array.from(row.querySelectorAll('button')).find(b => b.textContent === 'Edit').click();
+        const studio = await waitFor('.studio-modal');
+        if (!studio) return { step: 'studio' };
+        const blocks = Array.from(studio.querySelectorAll('.studio-block-head strong')).map(b => b.textContent);
+        const preview = studio.querySelector('pre')?.textContent ?? '';
+        Array.from(studio.querySelectorAll('button')).find(b => b.textContent.includes('Save report')).click();
+        for (let i = 0; i < 30 && document.querySelector('.studio-modal'); i++) await sleep(100);
+        return { step: 'saved', desc, blocks, preview };
+      })()`);
+      assert(res.step === "saved", `Report flow failed: ${JSON.stringify(res)}`);
+      assert(res.blocks.includes("Item List") && !res.blocks.includes("Data Table"), `Studio should show the v1 layout, not a starter: ${JSON.stringify(res.blocks)}`);
+      assert(res.preview.includes("### Kickoff notes") && res.preview.includes("Agreed on scope."), `Preview should render the items: ${JSON.stringify(res.preview)}`);
+      const saved = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks.find((b: any) => b.id === blk.id);
+      const stored = JSON.parse(parseFlatDcf(saved.config_dcf).output_json);
+      const items = stored.docSpec?.blocks?.find((b: any) => b.kind === "items");
+      assert(items && items.fields === "owner" && items.showBody === true, `Saved spec should keep the v1 settings: ${JSON.stringify(stored)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

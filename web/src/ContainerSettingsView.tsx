@@ -7,25 +7,13 @@ import {
   type ModelForm,
   type TrackrNode,
 } from "./api";
+import { ReportsPanel } from "./ReportsPanel";
 import {
   buildContainerExport,
-  isDocumentOutputKind,
-  OUTPUT_KIND_META,
   parseBulkImportText,
   type ContainerOutputDef,
-  type ContainerOutputEvent,
-  type ContainerOutputKind,
   type ImportedEntry,
-  type OutputLayout,
-  type OutputPageSize,
-} from "./integrations";
-import {
-  executeDocumentOutput,
-  filterNodesForOutput,
-  renderOutputDocument,
-} from "./outputRunner";
-import { OutputStudioModal, RunOutputModal } from "./OutputBuilderModal";
-import type { OutputBlueprintId } from "./outputStudio";
+} from "./reports";
 
 export type ContainerSettingsTab =
   | "general"
@@ -77,6 +65,9 @@ export interface ContainerSettingsViewProps {
     existingId?: number,
   ) => Promise<void>;
   onDeleteOutput: (out: ContainerOutputDef) => Promise<void>;
+  /** Open this report in the Studio once the Reports section shows. */
+  openStudioFor?: number | null;
+  onStudioOpened?: () => void;
 }
 
 export function ContainerSettingsView(props: ContainerSettingsViewProps) {
@@ -108,69 +99,10 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
   // --- Models tab state ---
   const [confirmDeleteModelId, setConfirmDeleteModelId] = createSignal<number | null>(null);
 
-  // --- Outputs tab state ---
-  const [creatingOutput, setCreatingOutput] = createSignal(false);
-  const [editingOutputId, setEditingOutputId] = createSignal<number | null>(null);
-  const [outName, setOutName] = createSignal("");
-  const [outKind, setOutKind] = createSignal<ContainerOutputKind>("pdf");
-  const [outEvent, setOutEvent] = createSignal<ContainerOutputEvent>("node.created");
-  const [outSourceCol, setOutSourceCol] = createSignal("");
-  const [outLayout, setOutLayout] = createSignal<OutputLayout>("table");
-  const [outPageSize, setOutPageSize] = createSignal<OutputPageSize>("letter");
-  const [outIncludeBody, setOutIncludeBody] = createSignal(true);
-  const [outIncludeProps, setOutIncludeProps] = createSignal("");
-  const [outHeaderText, setOutHeaderText] = createSignal("");
-  const [outFooterText, setOutFooterText] = createSignal("");
-  const [outFilterField, setOutFilterField] = createSignal("");
-  const [outFilterEquals, setOutFilterEquals] = createSignal("");
-  const [outUrl, setOutUrl] = createSignal("");
-  const [outAuth, setOutAuth] = createSignal("");
-  const [outPayloadTpl, setOutPayloadTpl] = createSignal("");
-  const [outTestResult, setOutTestResult] = createSignal<Record<number, { ok: boolean; detail: string }>>({});
-  const [studioModal, setStudioModal] = createSignal<{
-    initial: ContainerOutputDef | null;
-    blueprint?: OutputBlueprintId;
-  } | null>(null);
-  const [runOutputModal, setRunOutputModal] = createSignal<ContainerOutputDef | null>(null);
   const [exportFormat, setExportFormat] = createSignal<"json" | "csv" | "markdown">("json");
   const [exportCopied, setExportCopied] = createSignal(false);
 
   const resolvedAllBlocks = () => props.allBlocks ?? props.canvasBlocks;
-
-  function startEditOutput(out: ContainerOutputDef) {
-    if (isDocumentOutputKind(out.kind)) {
-      setCreatingOutput(false);
-      setStudioModal({ initial: out });
-      return;
-    }
-    setEditingOutputId(out.id);
-    setOutName(out.name);
-    setOutKind(out.kind);
-    setOutEvent(out.event);
-    setOutSourceCol(out.sourceCollectionTag ?? "");
-    setOutLayout(out.layout ?? "table");
-    setOutPageSize(out.pageSize ?? "letter");
-    setOutIncludeBody(out.includeBody !== false);
-    setOutIncludeProps(out.includeProps ?? "");
-    setOutHeaderText(out.headerText ?? "");
-    setOutFooterText(out.footerText ?? "");
-    setOutFilterField(out.filterField ?? "");
-    setOutFilterEquals(out.filterEquals ?? "");
-    setOutUrl(out.url ?? "");
-    setOutAuth(out.authHeader ?? "");
-    setOutPayloadTpl(out.payloadTemplate ?? "");
-    setCreatingOutput(true);
-  }
-
-  function runDocOutput(out: ContainerOutputDef) {
-    if (out.docSpec && out.docSpec.params.length > 0) {
-      setRunOutputModal(out);
-      return;
-    }
-    const res = executeDocumentOutput(out, props.container, props.allNodes, resolvedAllBlocks());
-    setOutTestResult({ ...outTestResult(), [out.id]: res });
-    if (res.ok) props.onNotify?.(res.detail);
-  }
 
   const exportPreview = () =>
     buildContainerExport(props.container, props.allNodes, exportFormat());
@@ -219,21 +151,11 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
     { id: "general", icon: "≡", label: "General" },
     { id: "models", icon: "❖", label: "Models", count: () => props.models.length },
     { id: "import", icon: "⇥", label: "Import" },
-    { id: "outputs", icon: "⇤", label: "Outputs", count: () => props.outputs.length },
+    { id: "outputs", icon: "▤", label: "Reports", count: () => props.outputs.length },
   ];
 
   function onSettingsKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (studioModal()) {
-        e.preventDefault();
-        setStudioModal(null);
-        return;
-      }
-      if (runOutputModal()) {
-        e.preventDefault();
-        setRunOutputModal(null);
-        return;
-      }
       if (!document.querySelector(".modal-backdrop")) {
         const tEsc = e.target instanceof HTMLElement ? e.target : null;
         if (
@@ -624,566 +546,21 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           </div>
         </Show>
 
-        {/* ================= 4. OUTPUTS ================= */}
+        {/* ================= 4. REPORTS ================= */}
         <Show when={props.section === "outputs"}>
-          <div class="csettings-stack">
-            <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
-              <div class="muted" style="font-size: 13px">
-                Build dynamic PDFs, invoices, HTML reports, Markdown digests, CSV/JSON exports
-                with live tables, formulas &amp; equations. To post to Slack or a webhook, use Automations.
-              </div>
-              <div class="row" style="gap: 6px; flex-wrap: wrap">
-                <button
-                  type="button"
-                  class="btn primary"
-                  onClick={() => {
-                    setCreatingOutput(false);
-                    setStudioModal({ initial: null, blueprint: "invoice" });
-                  }}
-                >
-                  + Document Studio
-                </button>
-              </div>
-            </div>
-
-            {/* 1-Click Starter Blueprints */}
-            <div class="studio-starter-bar">
-              <span class="muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em">
-                Quick Start
-              </span>
-              <button
-                type="button"
-                class="preset-pill"
-                onClick={() => setStudioModal({ initial: null, blueprint: "invoice" })}
-              >
-                ▣ Customer Invoice
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                onClick={() => setStudioModal({ initial: null, blueprint: "timesheet" })}
-              >
-                ⊞ Period Work Log
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                onClick={() => setStudioModal({ initial: null, blueprint: "report" })}
-              >
-                Σ Executive Report
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                onClick={() => setStudioModal({ initial: null, blueprint: "blank" })}
-              >
-                ¶ Blank Studio
-              </button>
-            </div>
-
-            <Show when={creatingOutput()}>
-              {(() => {
-                const isDoc = () => isDocumentOutputKind(outKind());
-                const canSubmit = () =>
-                  Boolean(outName().trim()) && (isDoc() || Boolean(outUrl().trim()));
-                return (
-                  <form
-                    class="model-card"
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!canSubmit()) return;
-                      const docMode = isDoc();
-                      await props.onSaveOutput(
-                        {
-                          name: outName().trim(),
-                          kind: outKind(),
-                          enabled: true,
-                          event: docMode ? "manual" : outEvent(),
-                          sourceCollectionTag: docMode
-                            ? outSourceCol().trim() || undefined
-                            : undefined,
-                          layout: docMode ? outLayout() : undefined,
-                          pageSize: outKind() === "pdf" ? outPageSize() : undefined,
-                          includeBody: docMode ? outIncludeBody() : undefined,
-                          includeProps: docMode ? outIncludeProps().trim() || undefined : undefined,
-                          headerText: docMode ? outHeaderText().trim() || undefined : undefined,
-                          footerText: docMode ? outFooterText().trim() || undefined : undefined,
-                          filterField: outFilterField().trim() || undefined,
-                          filterEquals: outFilterEquals().trim() || undefined,
-                          url: docMode ? "" : outUrl().trim(),
-                          authHeader: docMode ? undefined : outAuth().trim() || undefined,
-                          payloadTemplate: docMode
-                            ? undefined
-                            : outPayloadTpl().trim() || undefined,
-                        },
-                        editingOutputId() ?? undefined,
-                      );
-                      setCreatingOutput(false);
-                      setEditingOutputId(null);
-                    }}
-                  >
-                    <strong>{editingOutputId() ? "Edit Output" : "Define Output"}</strong>
-
-                    <div class="field">
-                      <label><span>Output Type</span></label>
-                      <div class="output-kind-grid">
-                        <For
-                          each={
-                            [
-                              "pdf",
-                              "html",
-                              "markdown",
-                              "csv",
-                              "json",
-                              "webhook",
-                              "discord",
-                              "slack",
-                            ] as ContainerOutputKind[]
-                          }
-                        >
-                          {(k) => {
-                            const meta = OUTPUT_KIND_META[k];
-                            return (
-                              <button
-                                type="button"
-                                class={
-                                  outKind() === k ? "preset-pill active" : "preset-pill"
-                                }
-                                onClick={() => {
-                                  setOutKind(k);
-                                  if (!isDocumentOutputKind(k) && outEvent() === "manual") {
-                                    setOutEvent("node.created");
-                                  }
-                                }}
-                              >
-                                <span>{meta.icon}</span>
-                                <span>{meta.shortLabel}</span>
-                              </button>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </div>
-
-                    <div class="field-grid">
-                      <div class="field">
-                        <label><span>Name</span></label>
-                        <input
-                          class="input"
-                          value={outName()}
-                          onInput={(e) => setOutName(e.currentTarget.value)}
-                          placeholder={
-                            isDoc()
-                              ? "e.g. Weekly Status PDF, Client Summary..."
-                              : "e.g. Notify Discord on Done..."
-                          }
-                        />
-                      </div>
-
-                      <Show when={isDoc() && localCollections().length > 0}>
-                        <div class="field">
-                          <label><span>Source</span></label>
-                          <select
-                            class="input"
-                            value={outSourceCol()}
-                            onChange={(e) => setOutSourceCol(e.currentTarget.value)}
-                          >
-                            <option value="">All entries in {props.container.title}</option>
-                            <For each={localCollections()}>
-                              {(c) => (
-                                <option value={c.tag}>
-                                  ⊞ {c.title}
-                                </option>
-                              )}
-                            </For>
-                          </select>
-                        </div>
-                      </Show>
-
-                      <Show
-                        when={
-                          outKind() === "pdf" ||
-                          outKind() === "html" ||
-                          outKind() === "markdown"
-                        }
-                      >
-                        <div class="field">
-                          <label><span>Layout</span></label>
-                          <select
-                            class="input"
-                            value={outLayout()}
-                            onChange={(e) => setOutLayout(e.currentTarget.value as OutputLayout)}
-                          >
-                            <option value="table">⊞ Table</option>
-                            <option value="cards">▣ Cards Grid</option>
-                            <option value="document">¶ Full Document</option>
-                          </select>
-                        </div>
-                      </Show>
-
-                      <Show when={outKind() === "pdf"}>
-                        <div class="field">
-                          <label><span>Page Size</span></label>
-                          <select
-                            class="input"
-                            value={outPageSize()}
-                            onChange={(e) =>
-                              setOutPageSize(e.currentTarget.value as OutputPageSize)
-                            }
-                          >
-                            <option value="letter">US Letter</option>
-                            <option value="a4">A4</option>
-                          </select>
-                        </div>
-                      </Show>
-
-                      <Show when={!isDoc()}>
-                        <div class="field">
-                          <label><span>Trigger Event</span></label>
-                          <select
-                            class="input"
-                            value={outEvent()}
-                            onChange={(e) =>
-                              setOutEvent(e.currentTarget.value as ContainerOutputEvent)
-                            }
-                          >
-                            <option value="node.created">When an entry is created</option>
-                            <option value="prop.changed">When a property changes</option>
-                            <option value="manual">Manual test only</option>
-                          </select>
-                        </div>
-                      </Show>
-                    </div>
-
-                    {/* Document / File Generator Options */}
-                    <Show when={isDoc()}>
-                      <div class="field-grid">
-                        <div class="field">
-                          <label><span>Filter Property (optional)</span></label>
-                          <input
-                            class="input compact"
-                            value={outFilterField()}
-                            onInput={(e) => setOutFilterField(e.currentTarget.value)}
-                            placeholder="e.g. Status"
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>Equals Value (optional)</span></label>
-                          <input
-                            class="input compact"
-                            value={outFilterEquals()}
-                            onInput={(e) => setOutFilterEquals(e.currentTarget.value)}
-                            placeholder="e.g. Done (blank = any non-empty)"
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>Columns / Properties (optional)</span></label>
-                          <input
-                            class="input compact"
-                            value={outIncludeProps()}
-                            onInput={(e) => setOutIncludeProps(e.currentTarget.value)}
-                            placeholder="Status, Priority, Due (blank = all)"
-                          />
-                        </div>
-                      </div>
-
-                      <Show
-                        when={
-                          outKind() === "pdf" ||
-                          outKind() === "html" ||
-                          outKind() === "markdown"
-                        }
-                      >
-                        <div class="field-grid">
-                          <div class="field">
-                            <label>
-                              <span>Header / Subtitle (optional)</span>
-                            </label>
-                            <input
-                              class="input compact"
-                              value={outHeaderText()}
-                              onInput={(e) => setOutHeaderText(e.currentTarget.value)}
-                              placeholder="e.g. Prepared on {{today}} ({{count}} items)"
-                            />
-                          </div>
-                          <div class="field">
-                            <label><span>Footer Text (optional)</span></label>
-                            <input
-                              class="input compact"
-                              value={outFooterText()}
-                              onInput={(e) => setOutFooterText(e.currentTarget.value)}
-                              placeholder="e.g. {{container}} · Confidential"
-                            />
-                          </div>
-                        </div>
-                      </Show>
-
-                      <label class="popover-check-row" style="padding: 2px 0">
-                        <input
-                          type="checkbox"
-                          checked={outIncludeBody()}
-                          onChange={(e) => setOutIncludeBody(e.currentTarget.checked)}
-                        />
-                        <span>Include item notes / Markdown body</span>
-                      </label>
-                    </Show>
-
-                    {/* Webhook Options */}
-                    <Show when={!isDoc()}>
-                      <Show when={outEvent() === "prop.changed"}>
-                        <div class="field-grid">
-                          <div class="field">
-                            <label><span>Property Name (optional)</span></label>
-                            <input
-                              class="input compact"
-                              value={outFilterField()}
-                              onInput={(e) => setOutFilterField(e.currentTarget.value)}
-                              placeholder="e.g. Status"
-                            />
-                          </div>
-                          <div class="field">
-                            <label><span>Equals Value (optional)</span></label>
-                            <input
-                              class="input compact"
-                              value={outFilterEquals()}
-                              onInput={(e) => setOutFilterEquals(e.currentTarget.value)}
-                              placeholder="e.g. Done"
-                            />
-                          </div>
-                        </div>
-                      </Show>
-
-                      <div class="field-grid">
-                        <div class="field">
-                          <label><span>Destination URL</span></label>
-                          <input
-                            class="input"
-                            value={outUrl()}
-                            onInput={(e) => setOutUrl(e.currentTarget.value)}
-                            placeholder="https://..."
-                          />
-                        </div>
-                        <div class="field">
-                          <label><span>Auth Header / Bearer Token (optional)</span></label>
-                          <input
-                            class="input"
-                            value={outAuth()}
-                            onInput={(e) => setOutAuth(e.currentTarget.value)}
-                            placeholder="Bearer ... or X-API-Key: ..."
-                          />
-                        </div>
-                      </div>
-
-                      <div class="field">
-                        <label>
-                          <span>Custom JSON Payload Template (optional)</span>
-                          <span class="muted">
-                            supports {"{{trigger.title}}"}, {"{{today}}"}
-                          </span>
-                        </label>
-                        <textarea
-                          class="input compact"
-                          rows={3}
-                          value={outPayloadTpl()}
-                          onInput={(e) => setOutPayloadTpl(e.currentTarget.value)}
-                          placeholder='Leave blank for automatic format, or e.g. {"text": "New: {{trigger.title}}"}'
-                        />
-                      </div>
-                    </Show>
-
-                    <div class="row" style="justify-content: flex-end; gap: 6px">
-                      <button
-                        type="button"
-                        class="btn"
-                        onClick={() => {
-                          setCreatingOutput(false);
-                          setEditingOutputId(null);
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button type="submit" class="btn primary" disabled={!canSubmit()}>
-                        {editingOutputId() ? "Update Output" : "Save Output"}
-                      </button>
-                    </div>
-                  </form>
-                );
-              })()}
-            </Show>
-
-            {/* Saved Outputs */}
-            <Show
-              when={props.outputs.length > 0}
-              fallback={
-                <Show when={!creatingOutput()}>
-                  <div class="empty-state">
-                    <div>
-                      No outputs defined yet. Open Document Studio to design an invoice,
-                      work log, or report powered by your tables, formulas &amp; equations.
-                    </div>
-                    <button
-                      type="button"
-                      class="btn primary"
-                      onClick={() => setStudioModal({ initial: null, blueprint: "invoice" })}
-                    >
-                      + Open Document Studio
-                    </button>
-                  </div>
-                </Show>
-              }
-            >
-              <div class="csettings-card-grid">
-                <For each={props.outputs}>
-                  {(out) => {
-                    const testRes = () => outTestResult()[out.id];
-                    const isDoc = () => isDocumentOutputKind(out.kind);
-                    const meta = () => OUTPUT_KIND_META[out.kind];
-                    const matchCount = () => {
-                      if (!isDoc()) return 0;
-                      if (out.docSpec?.version === 2) {
-                        return renderOutputDocument(
-                          out,
-                          props.container,
-                          props.allNodes,
-                          resolvedAllBlocks(),
-                        ).itemCount;
-                      }
-                      return filterNodesForOutput(out, props.container, props.allNodes).length;
-                    };
-                    return (
-                      <div class="model-card">
-                        <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
-                          <div class="row" style="gap: 8px; flex-wrap: wrap">
-                            <Show when={!isDoc()}>
-                              <input
-                                type="checkbox"
-                                checked={out.enabled}
-                                title="Enable / pause webhook output"
-                                onChange={() =>
-                                  void props.onSaveOutput(
-                                    {
-                                      name: out.name,
-                                      kind: out.kind,
-                                      enabled: !out.enabled,
-                                      event: out.event,
-                                      filterField: out.filterField,
-                                      filterEquals: out.filterEquals,
-                                      url: out.url,
-                                      authHeader: out.authHeader,
-                                      payloadTemplate: out.payloadTemplate,
-                                    },
-                                    out.id,
-                                  )
-                                }
-                              />
-                            </Show>
-                            <span class="pill accent">
-                              {meta().icon} {meta().shortLabel}
-                            </span>
-                            <strong>{out.name}</strong>
-                            <Show when={out.docSpec?.version === 2}>
-                              <span class="subtle-tag">Studio</span>
-                              <span class="subtle-tag">
-                                {out.docSpec!.blocks.length} blocks
-                              </span>
-                              <Show when={out.docSpec!.params.length > 0}>
-                                <span class="subtle-tag">
-                                  {out.docSpec!.params.length} params
-                                </span>
-                              </Show>
-                            </Show>
-                            <Show when={!out.docSpec && isDoc() && out.layout && (out.kind === "pdf" || out.kind === "html" || out.kind === "markdown")}>
-                              <span class="subtle-tag">{out.layout}</span>
-                            </Show>
-                            <Show when={!isDoc()}>
-                              <span class="subtle-tag">{out.event}</span>
-                            </Show>
-                          </div>
-
-                          <div class="row" style="gap: 6px">
-                            <Show when={isDoc()}>
-                              <button
-                                type="button"
-                                class="btn compact"
-                                onClick={() => setRunOutputModal(out)}
-                              >
-                                {out.docSpec?.params.length ? "▶ Run / Preview" : "Preview"}
-                              </button>
-                              <button
-                                type="button"
-                                class="btn compact primary"
-                                onClick={() => runDocOutput(out)}
-                              >
-                                {out.kind === "pdf" ? "↓ Generate PDF" : `↓ ${meta().shortLabel}`}
-                              </button>
-                            </Show>
-                            <button
-                              type="button"
-                              class="btn compact"
-                              onClick={() => startEditOutput(out)}
-                            >
-                              {isDoc() ? "✎ Studio" : "Edit"}
-                            </button>
-                            <button
-                              type="button"
-                              class="icon-btn danger-hover"
-                              title="Delete output"
-                              onClick={() => void props.onDeleteOutput(out)}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        </div>
-
-                        <Show
-                          when={isDoc()}
-                          fallback={
-                            <div class="muted" style="font-size: 12px; word-break: break-all">
-                              {out.url}
-                              <Show when={out.filterField}>
-                                {" "}· when <strong>{out.filterField}</strong>
-                                {out.filterEquals ? ` = ${out.filterEquals}` : " changes"}
-                              </Show>
-                            </div>
-                          }
-                        >
-                          <div class="muted" style="font-size: 12px">
-                            {matchCount()} {matchCount() === 1 ? "row" : "rows"}
-                            <Show when={out.docSpec?.version === 2}>
-                              {" "}· theme: {out.docSpec!.style.theme}
-                              <Show when={out.docSpec!.params.length > 0}>
-                                {" "}· inputs: {out.docSpec!.params.map((p) => p.label).join(", ")}
-                              </Show>
-                            </Show>
-                            <Show when={!out.docSpec && out.sourceCollectionTag}>
-                              {" "}· collection filtered
-                            </Show>
-                            <Show when={!out.docSpec && out.filterField}>
-                              {" "}· where <strong>{out.filterField}</strong>
-                              {out.filterEquals ? ` = ${out.filterEquals}` : " is set"}
-                            </Show>
-                            <Show when={!out.docSpec && out.includeProps}>
-                              {" "}· columns: {out.includeProps}
-                            </Show>
-                          </div>
-                        </Show>
-
-                        <Show when={testRes()}>
-                          {(r) => (
-                            <div
-                              class={r().ok ? "csettings-status ok" : "csettings-status err"}
-                            >
-                              {r().ok ? "✓" : "✕"} {r().detail}
-                            </div>
-                          )}
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-
+          <ReportsPanel
+            container={props.container}
+            reports={props.outputs}
+            allNodes={props.allNodes}
+            allBlocks={resolvedAllBlocks()}
+            formsByModel={props.formsByModel}
+            onSave={props.onSaveOutput}
+            onDelete={props.onDeleteOutput}
+            onNotify={props.onNotify}
+            openStudioFor={props.openStudioFor}
+            onStudioOpened={props.onStudioOpened}
+          />
+          <div class="csettings-stack" style="margin-top: 22px">
             {/* Quick Raw Container Export */}
             <div class="model-card">
               <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
@@ -1227,37 +604,6 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
 
       </div>
 
-      {/* Output Document Studio Modal */}
-      <Show when={studioModal()}>
-        {(st) => (
-          <OutputStudioModal
-            initial={st().initial}
-            initialBlueprint={st().blueprint}
-            container={props.container}
-            allBlocks={resolvedAllBlocks()}
-            allNodes={props.allNodes}
-            formsByModel={props.formsByModel}
-            onClose={() => setStudioModal(null)}
-            onSave={props.onSaveOutput}
-            onNotify={props.onNotify}
-          />
-        )}
-      </Show>
-
-      {/* Run / Live Preview Output Modal (supports runtime params & legacy docs) */}
-      <Show when={runOutputModal()}>
-        {(out) => (
-          <RunOutputModal
-            output={out()}
-            container={props.container}
-            allNodes={props.allNodes}
-            allBlocks={resolvedAllBlocks()}
-            onClose={() => setRunOutputModal(null)}
-            onEditInStudio={() => setStudioModal({ initial: out() })}
-            onNotify={props.onNotify}
-          />
-        )}
-      </Show>
     </div>
   );
 }
