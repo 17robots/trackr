@@ -1,7 +1,6 @@
 import {
   createEffect,
   createMemo,
-  createSignal,
   For,
   lazy,
   Loading,
@@ -10,56 +9,29 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import {
-  choiceColorsOf,
-  effectiveSortsOf,
-  formatDateRangeDisplay,
-  formatMultiValue,
   formulaExprOf,
-  getNodeByIdMap,
   isComputedField,
-  isInternalPropKey,
   isMultiSelectField,
   multiSelectChoicesOf,
   notionColorForValue,
-  parseMultiValue,
-  relationCandidates,
-  relationTargetOf,
-  resolveRelationNode,
   rollupSpecOf,
-  type BaseSortRule,
   type CollectionFieldSpec,
   type CollectionItemTemplate,
   type ColumnSummaryAgg,
-  type FormField,
   type ModelForm,
-  type NotionColor,
   type PropValue,
   type SavedBaseView,
   type TimelineZoom,
   type TrackrNode,
 } from "./api";
-const CalendarView = lazy(() => import("./CalendarView"), { export: "CalendarView" });
-const ChartView = lazy(() => import("./ChartView"), { export: "ChartView" });
-const TimelineView = lazy(() => import("./TimelineView"), { export: "TimelineView" });
-const TrackerView = lazy(() => import("./TrackerView"), { export: "TrackerView" });
 import {
   exportNodesToCsv,
   parseCsvForCollection,
   parseMarkdownWithFrontmatter,
   triggerTextDownload,
 } from "./vaultTransfer";
-import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "./shortcuts";
-import {
-  boardGrouping,
-  collectColumns,
-  fieldValueOf,
-  iconForViewType,
-  isStatusLikeCol,
-  matchesFilters,
-  parseHttpUrl,
-  propTypeIcon,
-} from "./collectionEngine";
-import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "./InlineCellEditors";
+import { isTypingTarget } from "./shortcuts";
+import { fieldValueOf, iconForViewType, isStatusLikeCol, propTypeIcon } from "./collectionEngine";
 import { AddPropertyPopover } from "./collection/AddPropertyPopover";
 import { BoardOptionPopover } from "./collection/BoardOptionPopover";
 import { BoardView } from "./collection/BoardView";
@@ -73,16 +45,24 @@ import { RowContextMenu } from "./collection/RowContextMenu";
 import { SortPopover } from "./collection/SortPopover";
 import { TemplatesPopover } from "./collection/TemplatesPopover";
 import { ViewsPopover } from "./collection/ViewsPopover";
-import { createKeySelector, shallowArrayEqual } from "./reactive";
-import { clearNodeDrag, startNodeDrag } from "./dragTransfer";
-import {
-  compileFilterScript,
-  evaluateComputedField,
-  type ComputedResult,
-} from "./formulas";
+import { clearNodeDrag } from "./dragTransfer";
+import { evaluateComputedField } from "./formulas";
 import type { OpenDisplayMode } from "./NodePageView";
-import { hasWikilinks, WikilinkText } from "./WikilinkText";
-import { todayIso } from "./dates";
+import type { CollectionActions, CollectionCtx } from "./collection/context";
+import { createCellRenderers } from "./collection/cellRenderers";
+import { createCollectionState } from "./collection/collectionState";
+import { createFocusActions } from "./collection/focusActions";
+import { createItemActions } from "./collection/itemActions";
+import { createOverlayActions } from "./collection/overlayActions";
+import { createQuickAddActions } from "./collection/quickAddActions";
+import { createSelectOptionActions } from "./collection/selectOptionActions";
+import { createTriageKeyHandler } from "./collection/triageKeys";
+import { createViewActions } from "./collection/viewActions";
+
+const CalendarView = lazy(() => import("./CalendarView"), { export: "CalendarView" });
+const ChartView = lazy(() => import("./ChartView"), { export: "ChartView" });
+const TimelineView = lazy(() => import("./TimelineView"), { export: "TimelineView" });
+const TrackerView = lazy(() => import("./TrackerView"), { export: "TrackerView" });
 
 export interface CollectionProps {
   nodes: TrackrNode[];
@@ -144,485 +124,171 @@ export interface CollectionProps {
   sourceBlockId?: number;
 }
 
-const NATURAL_COLLATOR = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
-
 export function CollectionViews(props: CollectionProps) {
-  let rootRef: HTMLDivElement | undefined;
-
-  const [openMenu, setOpenMenu] = createSignal<
-    "views" | "filter" | "sort" | "group" | "properties" | "limit" | null
-  >(null);
-
-  const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>({});
-  function toggleGroupCollapsed(label: string) {
-    setCollapsedGroups((prev) => ({ ...prev, [label]: !prev[label] }));
-  }
-
-  const [calendarFocusedDate, setCalendarFocusedDate] = createSignal<string | null>(null);
-  const [tableEl, setTableEl] = createSignal<HTMLTableElement | null>(null);
-  const [tableScrollTop, setTableScrollTop] = createSignal(0);
-  const [tableViewportHeight, setTableViewportHeight] = createSignal(800);
-  const [extraShown, setExtraShown] = createSignal(0);
-  const [customLimitDraft, setCustomLimitDraft] = createSignal("");
-  const [filterTab, setFilterTab] = createSignal<"rules" | "script">("rules");
-
-  // Persistent keyboard focus inside Sort popover
-  const [sortFocusKey, setSortFocusKey] = createSignal<string>("");
-
-  // Inline property editing across ALL views
-  const [editingCell, setEditingCell] = createSignal<{
-    nodeId: number;
-    col: string;
-  } | null>(null);
-
-  // Inline title rename across ALL views
-  const [renamingNode, setRenamingNode] = createSignal<number | null>(null);
-
-  // Column header property menu (click any column header or Properties ✎ to rename/retype/options/sort/hide/delete)
-  const [colMenu, setColMenu] = createSignal<{ col: string; left: number; top: number } | null>(null);
-
-  // Notion-style "+ Add Property" typed popover (from Table '+' or Properties menu)
-  const [addPropMenu, setAddPropMenu] = createSignal<{ left: number; top: number } | null>(null);
-
-  // Floating Notion-style Select / Multi-Select Cell Picker (search, create, rename, recolor, delete!)
-  const [optionPicker, setOptionPicker] = createSignal<{
-    nodeId: number;
-    col: string;
-    left: number;
-    top: number;
-  } | null>(null);
-
-  // Board group header quick color/rename/delete popover
-  const [boardOptMenu, setBoardOptMenu] = createSignal<{
-    col: string;
-    opt: string;
-    left: number;
-    top: number;
-  } | null>(null);
-
-  // Inline quick-create (Table / List / Cards + per-column Board trigger)
-  const [quickAddText, setQuickAddText] = createSignal("");
-  const [quickAddExpanded, setQuickAddExpanded] = createSignal(false);
-  const [quickAddProps, setQuickAddProps] = createSignal<Record<string, PropValue>>({});
-  const [quickAddCol, setQuickAddCol] = createSignal<string | null>(null);
-
-  // Inline quick search on collection toolbar
-  const [searchOpen, setSearchOpen] = createSignal(false);
-  const [searchQuery, setSearchQuery] = createSignal("");
-
-  // Multi-select rows for bulk actions
-  const [selectedIds, setSelectedIds] = createSignal<number[]>([]);
-  const selectedIdSet = createMemo(() => new Set(selectedIds()));
-  const [bulkPropCol, setBulkPropCol] = createSignal<string>("");
-  const [bulkPropVal, setBulkPropVal] = createSignal<string>("");
-
-  // Right-click / row context menu (Open in new tab, Duplicate, Move to space, Delete)
-  const [rowMenu, setRowMenu] = createSignal<{
-    node: TrackrNode;
-    left: number;
-    top: number;
-  } | null>(null);
-
-  // Drag-to-reorder table columns + live column width resizing
-  const [dragColName, setDragColName] = createSignal<string | null>(null);
-  const [dragOverColName, setDragOverColName] = createSignal<string | null>(null);
-  const [colWidthOverrides, setColWidthOverrides] = createSignal<Record<string, number>>({});
-
-  // Collection Item Templates dropdown (New ▾)
-  const [tplMenuOpen, setTplMenuOpen] = createSignal(false);
-
-  // Manual row drag-reordering & full 2D keyboard navigation across Table / List / Cards / Board / etc.
-  const [dragRowId, setDragRowId] = createSignal<number | null>(null);
-  const [dragOverRowId, setDragOverRowId] = createSignal<number | null>(null);
-
-  function beginItemDrag(n: TrackrNode, e: DragEvent) {
-    const sel = selectedIdSet();
-    const ids = sel.has(n.id) && sel.size > 1 ? Array.from(sel) : [n.id];
-    startNodeDrag(e, {
-      nodeIds: ids,
-      sourceBlockId: props.sourceBlockId ?? null,
-      label: ids.length > 1 ? `${ids.length} items` : n.title || "Untitled",
-    });
-  }
-  const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
-  const [focusedColIdx, setFocusedColIdx] = createSignal<number>(0);
-
-  // O(1) keyed selectors so arrow keys / hover / editing only touch the 1-2 changed rows/cells
-  const isRowFocused = createKeySelector(focusedNodeId);
-  const isCellFocusedKey = createKeySelector(() =>
-    focusedNodeId() === null ? "" : `${focusedNodeId()}:${focusedColIdx()}`,
-  );
-  const isRowDragOver = createKeySelector(dragOverRowId);
-  const isRowRenaming = createKeySelector(renamingNode);
-  const isCellEditing = createKeySelector(() => {
-    const ec = editingCell();
-    return ec ? `${ec.nodeId}:${ec.col}` : "";
-  });
-  let quickAddInputEl: HTMLInputElement | undefined;
-  let searchInputEl: HTMLInputElement | undefined;
-  let loadMoreBarEl: HTMLDivElement | undefined;
-  let pendingVimG = 0;
-
-  function expandMoreAndFocusNext(showAll = false) {
-    const prevLen = displayedNodes().length;
-    if (showAll) {
-      setExtraShown(visibleNodes().length);
-    } else {
-      setExtraShown(extraShown() + Math.max(activePageLimit(), 10));
-    }
-    queueMicrotask(() => {
-      const nextRows = displayedNodes();
-      const target = nextRows[prevLen] ?? nextRows[nextRows.length - 1];
-      if (target) {
-        focusItemId(target.id, 0);
-      } else {
-        refocusCollection();
-      }
-    });
-  }
-
-  function focusLoadMoreBar(): boolean {
-    const btn = loadMoreBarEl?.querySelector("button");
-    if (!(btn instanceof HTMLElement)) return false;
-    setFocusedNodeId(null);
-    btn.focus({ preventScroll: true });
-    btn.scrollIntoView({ block: "nearest" });
-    return true;
-  }
-
-  function refocusCollection() {
-    const doFocus = () => {
-      if (rootRef && !document.querySelector(".modal-backdrop, .peek-backdrop")) {
-        rootRef.focus({ preventScroll: true });
-      }
-    };
-    queueMicrotask(doFocus);
-    requestAnimationFrame(() => {
-      if (
-        rootRef &&
-        !rootRef.contains(document.activeElement) &&
-        !document.querySelector(".modal-backdrop, .peek-backdrop")
-      ) {
-        rootRef.focus({ preventScroll: true });
-      }
-    });
-  }
-
-  function focusItemId(id: number | null, colIdx?: number) {
-    setFocusedNodeId(id);
-    if (colIdx !== undefined) setFocusedColIdx(Math.max(0, colIdx));
-    if (id !== null) {
-      queueMicrotask(() => {
-        if (
-          rootRef &&
-          (!rootRef.contains(document.activeElement) ||
-            (document.activeElement instanceof HTMLElement &&
-              Boolean(document.activeElement.closest(".base-load-more-bar"))))
-        ) {
-          rootRef.focus({ preventScroll: true });
-        }
-        const c = Math.max(0, colIdx ?? focusedColIdx());
-        const cellEl = rootRef?.querySelector(`[data-item-id="${id}"] [data-col-idx="${c}"]`);
-        const el = cellEl ?? rootRef?.querySelector(`[data-item-id="${id}"]`);
-        if (el instanceof HTMLElement) {
-          // Keep horizontal table/body scroll aligned cleanly with the focused cell (including col 0!)
-          const hScroll =
-            el.closest(".table-wrap") ??
-            el.closest(".base-body");
-          if (hScroll instanceof HTMLElement && hScroll.scrollWidth > hScroll.clientWidth + 1) {
-            if (c === 0) {
-              hScroll.scrollLeft = 0;
-            } else {
-              const sRect = hScroll.getBoundingClientRect();
-              const eRect = el.getBoundingClientRect();
-              const pad = 16;
-              if (eRect.left < sRect.left + pad) {
-                hScroll.scrollLeft -= sRect.left + pad - eRect.left;
-              } else if (eRect.right > sRect.right - pad) {
-                hScroll.scrollLeft += eRect.right - (sRect.right - pad);
-              }
-            }
-          }
-          el.scrollIntoView({ block: "nearest", inline: "nearest" });
-        }
-      });
-    }
-  }
-
-  function measureCardsPerRow(): number {
-    const cards = Array.from(
-      rootRef?.querySelectorAll(".cards-view .base-card[data-item-id]") ?? [],
-    ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-    if (cards.length <= 1) return 1;
-    const top0 = cards[0].offsetTop;
-    let count = 0;
-    for (const c of cards) {
-      if (Math.abs(c.offsetTop - top0) <= 4) count += 1;
-      else break;
-    }
-    return Math.max(1, count);
-  }
-
-  function activateFocusedCell(node: TrackrNode, colIdx: number, customCols?: string[]) {
-    if (colIdx <= 0) {
-      if (props.onQuickRename) {
-        setRenamingNode(node.id);
-      } else {
-        props.onOpenNode(node);
-      }
-      return;
-    }
-    const cols = customCols ?? visibleColumns();
-    const col = cols[colIdx - 1];
-    if (!col) {
-      if (props.onQuickRename) setRenamingNode(node.id);
-      else props.onOpenNode(node);
-      return;
-    }
-    if (col === "container") {
-      const parent =
-        node.parent_id !== null
-          ? (poolNodes().find((x) => x.id === node.parent_id) ?? null)
-          : null;
-      if (parent) props.onOpenNode(parent);
-      return;
-    }
-    const f = fieldByCol(col);
-    if (f && isComputedField(f)) {
-      props.onOpenNode(node);
-      return;
-    }
-    if (!props.onQuickPropChange) {
-      props.onOpenNode(node);
-      return;
-    }
-    const raw = node.props[col];
-    if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      props.onQuickPropChange(node, col, !Boolean(raw));
-      return;
-    }
-    const anchor = rootRef?.querySelector(
-      `[data-item-id="${node.id}"] [data-col-idx="${colIdx}"]`,
-    );
-    openCellEditor(node, col, anchor instanceof HTMLElement ? anchor : undefined);
-  }
-
-  function resolveCopyTargets(): TrackrNode[] {
-    const sel = selectedIds();
-    if (sel.length > 0) {
-      const selSet = new Set(sel);
-      const ordered = visibleNodes().filter((n) => selSet.has(n.id));
-      return ordered.length > 0 ? ordered : props.nodes.filter((n) => selSet.has(n.id));
-    }
-    const curId = focusedNodeId();
-    if (curId !== null) {
-      const found =
-        visibleNodes().find((n) => n.id === curId) ?? props.nodes.find((n) => n.id === curId);
-      if (found) return [found];
-    }
-    return [];
-  }
-
-  async function pasteIntoActiveView(explicitOverrides?: Record<string, PropValue>) {
-    if (!props.onPasteNodes) return;
-    let overrides = explicitOverrides;
-    if (!overrides && activeView().type === "board" && board().isEditableProp) {
-      const curId = focusedNodeId();
-      if (curId !== null) {
-        const colEntry = board().columns.find(([, items]) => items.some((x) => x.id === curId));
-        if (colEntry && colEntry[0] !== "Uncategorized") {
-          overrides = { [board().groupKey]: colEntry[0] };
-        }
-      }
-    }
-    const created = await props.onPasteNodes(overrides);
-    if (created.length > 0 && activeView().type !== "calendar") {
-      focusItemId(created[0].id);
-    }
-  }
-
-  function inferInitialPropsFromView(groupOverride?: string): Record<string, PropValue> {
-    const out: Record<string, PropValue> = {};
-    const today = todayIso();
-
-    // 1. Model / collection field defaults
-    for (const f of props.modelForm?.fields ?? []) {
-      if (isComputedField(f)) continue;
-      if (f.widget === "checkbox" && f.default === "true") {
-        out[f.name] = true;
-      } else if (f.default && f.default.trim()) {
-        out[f.name] =
-          f.widget === "date" && f.default.trim().toLowerCase() === "today"
-            ? today
-            : f.widget === "number" && !Number.isNaN(Number(f.default))
-              ? Number(f.default)
-              : f.default;
-      }
-    }
-
-    // 2. Active view filters (so new items automatically match the view you're adding them in!)
-    for (const flt of activeView().filters ?? []) {
-      if (flt.disabled || !flt.field || flt.field === "title" || flt.field === "kind") continue;
-      const fld = fieldByCol(flt.field);
-      if (fld && isComputedField(fld)) continue;
-      if (flt.op === "is" && flt.value.trim()) {
-        if (fld?.widget === "checkbox") {
-          out[flt.field] = flt.value.trim().toLowerCase() === "true";
-        } else if (fld?.widget === "number" && !Number.isNaN(Number(flt.value))) {
-          out[flt.field] = Number(flt.value);
-        } else {
-          out[flt.field] = flt.value;
-        }
-      }
-    }
-
-    // 3. Active group (either explicit groupOverride from "+" button or currently focused row's group)
-    const grpKey = activeView().groupBy;
-    if (grpKey) {
-      const grpFld = fieldByCol(grpKey);
-      if (!grpFld || !isComputedField(grpFld)) {
-        let gVal = groupOverride;
-        if (gVal === undefined && focusedNodeId() !== null) {
-          const curNode = visibleNodes().find((n) => n.id === focusedNodeId());
-          if (curNode) {
-            const raw = curNode.props[grpKey];
-            if (raw !== undefined && raw !== null && raw !== "") {
-              gVal = String(raw);
-            }
-          }
-        }
-        if (gVal && gVal !== "Unassigned" && gVal !== "(Empty)") {
-          out[grpKey] =
-            grpFld?.widget === "number" && !Number.isNaN(Number(gVal)) ? Number(gVal) : gVal;
-        }
-      }
-    }
-
-    // 4. Focused calendar date
-    if (activeView().type === "calendar") {
-      const iso = calendarFocusedDate();
-      const df = activeView().dateField || defaultDateField();
-      if (iso && df !== "updated_at") {
-        out[df] = iso;
-      }
-    }
-
-    return out;
-  }
-
-  function triggerToolbarAddNew(extra?: Record<string, PropValue>) {
-    const inferred = { ...inferInitialPropsFromView(), ...(extra ?? {}) };
-    props.onAddNew?.(Object.keys(inferred).length > 0 ? inferred : undefined);
-  }
-
-  function openTableQuickAdd(groupOverride?: string) {
-    setQuickAddProps(inferInitialPropsFromView(groupOverride));
-    setQuickAddExpanded(true);
-    queueMicrotask(() => {
-      if (quickAddInputEl) {
-        quickAddInputEl.scrollIntoView({ block: "nearest" });
-        quickAddInputEl.focus();
-      }
-    });
-  }
-
-  function triggerQuickAddFocus() {
-    if (activeView().type === "board") {
-      const cols = board().columns;
-      if (cols.length === 0) {
-        triggerToolbarAddNew();
-        return;
-      }
-      const curId = focusedNodeId();
-      const targetCol =
-        (curId !== null
-          ? cols.find(([, items]) => items.some((x) => x.id === curId))?.[0]
-          : undefined) ?? cols[0][0];
-      setQuickAddCol(targetCol);
-      return;
-    }
-    if (activeView().type === "table" && props.onQuickCreate) {
-      openTableQuickAdd();
-      return;
-    }
-    if (quickAddInputEl) {
-      setQuickAddProps(inferInitialPropsFromView());
-      quickAddInputEl.scrollIntoView({ block: "nearest" });
-      quickAddInputEl.focus();
-      return;
-    }
-    triggerToolbarAddNew();
-  }
-
-  function openNodeWithEvent(node: TrackrNode, e?: MouseEvent) {
-    if (e && (e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-      e.preventDefault();
-      props.onOpenNodeNewTab(node);
-      return;
-    }
-    props.onOpenNode(node);
-  }
-
-  function openRowContextMenu(node: TrackrNode, e: MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    setOpenMenu(null);
-    setColMenu(null);
-    setAddPropMenu(null);
-    setOptionPicker(null);
-    setBoardOptMenu(null);
-    setTplMenuOpen(false);
-    setRowMenu({
-      node,
-      left: Math.max(12, Math.min(e.clientX, window.innerWidth - 225)),
-      top: Math.max(12, Math.min(e.clientY, window.innerHeight - 220)),
-    });
-  }
-
-  function toggleSelectRow(id: number) {
-    const cur = selectedIds();
-    setSelectedIds(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
-  }
-
-  function moveColumnOrder(col: string, dir: -1 | 1) {
-    const order = [...allColumns()];
-    const idx = order.indexOf(col);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= order.length) return;
-    const [item] = order.splice(idx, 1);
-    order.splice(target, 0, item);
-    patchActiveView({ colOrder: order });
-  }
-
-  function moveVisibleColumnOrder(col: string, dir: -1 | 1): boolean {
-    const vis = visibleColumns();
-    const vIdx = vis.indexOf(col);
-    const vTarget = vIdx + dir;
-    if (vIdx < 0 || vTarget < 0 || vTarget >= vis.length) return false;
-    const neighborCol = vis[vTarget];
-    const order = [...allColumns()];
-    const fromIdx = order.indexOf(col);
-    const toIdx = order.indexOf(neighborCol);
-    if (fromIdx < 0 || toIdx < 0) return false;
-    const [item] = order.splice(fromIdx, 1);
-    order.splice(toIdx, 0, item);
-    patchActiveView({ colOrder: order });
-    return true;
-  }
-
-  function reorderColumnDrop(sourceCol: string, targetCol: string) {
-    if (!sourceCol || !targetCol || sourceCol === targetCol) return;
-    const order = [...allColumns()];
-    const fromIdx = order.indexOf(sourceCol);
-    const toIdx = order.indexOf(targetCol);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const [item] = order.splice(fromIdx, 1);
-    order.splice(toIdx, 0, item);
-    patchActiveView({ colOrder: order });
-  }
+  const state = createCollectionState(props);
+  const overlayActions = createOverlayActions(state);
+  const focusActions = createFocusActions({ ...state, ...overlayActions });
+  const itemActions = createItemActions({ ...state, ...focusActions });
+  const viewActions = createViewActions(state);
+  const selectOptionActions = createSelectOptionActions(state);
+  const quickAddActions = createQuickAddActions({ ...state, ...focusActions });
+  const actions: CollectionActions = {
+    ...state,
+    ...overlayActions,
+    ...focusActions,
+    ...itemActions,
+    ...viewActions,
+    ...selectOptionActions,
+    ...quickAddActions,
+  };
+  const ctx: CollectionCtx = { ...actions, ...createCellRenderers(actions) };
+  const handleTriageKeyDown = createTriageKeyHandler(ctx);
+  const {
+    refs,
+    openMenu,
+    setOpenMenu,
+    collapsedGroups,
+    setCollapsedGroups,
+    toggleGroupCollapsed,
+    setCalendarFocusedDate,
+    setTableEl,
+    extraShown,
+    setExtraShown,
+    customLimitDraft,
+    setCustomLimitDraft,
+    filterTab,
+    setFilterTab,
+    sortFocusKey,
+    setSortFocusKey,
+    renamingNode,
+    setRenamingNode,
+    colMenu,
+    setColMenu,
+    addPropMenu,
+    setAddPropMenu,
+    optionPicker,
+    setOptionPicker,
+    boardOptMenu,
+    setBoardOptMenu,
+    quickAddText,
+    setQuickAddText,
+    quickAddExpanded,
+    setQuickAddExpanded,
+    quickAddProps,
+    setQuickAddProps,
+    quickAddCol,
+    setQuickAddCol,
+    searchOpen,
+    setSearchOpen,
+    searchQuery,
+    setSearchQuery,
+    selectedIds,
+    setSelectedIds,
+    selectedIdSet,
+    bulkPropCol,
+    setBulkPropCol,
+    bulkPropVal,
+    setBulkPropVal,
+    rowMenu,
+    setRowMenu,
+    dragColName,
+    setDragColName,
+    dragOverColName,
+    setDragOverColName,
+    colWidthOverrides,
+    setColWidthOverrides,
+    tplMenuOpen,
+    setTplMenuOpen,
+    dragRowId,
+    setDragRowId,
+    setDragOverRowId,
+    setFocusedNodeId,
+    setFocusedColIdx,
+    isRowFocused,
+    isCellFocusedKey,
+    isRowDragOver,
+    isSharedModelField,
+    poolNodes,
+    fieldByCol,
+    colorsForCol,
+    statusFieldObj,
+    statusFieldColors,
+    defaultEndDateField,
+    viewsList,
+    activeView,
+    allColumns,
+    defaultDateField,
+    defaultChartGroupBy,
+    numericColumns,
+    visibleColumns,
+    listPreviewCols,
+    cardPreviewCols,
+    filterableFields,
+    activeSorts,
+    hasCustomSort,
+    activeFilterScriptText,
+    hasActiveFilter,
+    resolveScriptField,
+    visibleNodes,
+    activePageLimit,
+    supportsPageLimit,
+    displayedNodes,
+    remainingCount,
+    virtualTableWindow,
+    board,
+    boardColNames,
+    boardColMap,
+    boardCardCols,
+    activeRowGroups,
+    navRows,
+    openRowContextMenu,
+    openColEditPopover,
+    openAddPropPopover,
+    expandMoreAndFocusNext,
+    refocusCollection,
+    focusItemId,
+    beginItemDrag,
+    resolveCopyTargets,
+    pasteIntoActiveView,
+    openNodeWithEvent,
+    toggleSelectRow,
+    moveColumnOrder,
+    moveVisibleColumnOrder,
+    reorderColumnDrop,
+    patchViewById,
+    patchActiveView,
+    moveViewOrder,
+    removeFilter,
+    sortFieldLabel,
+    focusSortKey,
+    toggleSortRuleDir,
+    addNestedSort,
+    setPrimarySort,
+    moveSortRule,
+    removeSortRule,
+    resetSorts,
+    toggleColumn,
+    toggleMenu,
+    toggleFilterEnabled,
+    toggleFilterPinned,
+    reorderRowDrop,
+    setColSummary,
+    existingChoicesListForCol,
+    currentOptionsForCol,
+    mutateSelectOptions,
+    inferInitialPropsFromView,
+    triggerToolbarAddNew,
+    openTableQuickAdd,
+    triggerQuickAddFocus,
+    submitQuickAdd,
+    handleQuickAddKeyDown,
+    handleQuickAddPaste,
+    quickCreateInBoardCol,
+    renderEditableTitle,
+    renderCompactPropBadge,
+    renderEditablePropChip,
+    renderTableCell,
+  } = ctx;
 
   function startColResize(col: string, e: PointerEvent) {
     e.preventDefault();
@@ -654,357 +320,6 @@ export function CollectionViews(props: CollectionProps) {
     if (ov !== undefined) return ov;
     return activeView().colWidths?.[col];
   }
-
-  function navigateFromCell(node: TrackrNode, col: string, dir: "next" | "prev" | "down") {
-    const rows = navRows();
-    const cols = visibleColumns().filter((c) => {
-      if (c === "container") return false;
-      const fld = fieldByCol(c);
-      if (fld && (isComputedField(fld) || fld.widget === "checkbox")) return false;
-      return true;
-    });
-    const rowIdx = rows.findIndex((r) => r.id === node.id);
-    if (rowIdx < 0) return;
-
-    if (dir === "down") {
-      const nextRow = rows[rowIdx + 1];
-      if (!nextRow) return;
-      if (col === "__title__") {
-        setRenamingNode(nextRow.id);
-      } else {
-        setEditingCell({ nodeId: nextRow.id, col });
-      }
-      return;
-    }
-
-    const slots = ["__title__", ...cols];
-    const slotIdx = slots.indexOf(col);
-    if (slotIdx < 0) return;
-    const delta = dir === "next" ? 1 : -1;
-    let nextSlot = slotIdx + delta;
-    let nextRowIdx = rowIdx;
-    if (nextSlot >= slots.length) {
-      nextSlot = 0;
-      nextRowIdx += 1;
-    } else if (nextSlot < 0) {
-      nextSlot = slots.length - 1;
-      nextRowIdx -= 1;
-    }
-    const targetRow = rows[nextRowIdx];
-    if (!targetRow) return;
-    const targetCol = slots[nextSlot];
-    setFocusedNodeId(targetRow.id);
-    if (targetCol === "__title__") {
-      setFocusedColIdx(0);
-      setEditingCell(null);
-      setRenamingNode(targetRow.id);
-    } else {
-      const colVisualIdx = visibleColumns().indexOf(targetCol) + 1;
-      if (colVisualIdx > 0) setFocusedColIdx(colVisualIdx);
-      setRenamingNode(null);
-      setEditingCell({ nodeId: targetRow.id, col: targetCol });
-    }
-  }
-
-  function existingChoicesListForCol(col: string): string[] {
-    const vals = new Set<string>();
-    for (const n of props.nodes) {
-      const raw = n.props[col];
-      if (raw === undefined || raw === null) continue;
-      for (const part of String(raw).split(",")) {
-        const clean = part.trim();
-        if (clean) vals.add(clean);
-      }
-    }
-    return Array.from(vals).slice(0, 16);
-  }
-
-  function currentOptionsForCol(col: string): {
-    type: "select" | "multiselect";
-    choices: string[];
-    colors: Record<string, NotionColor>;
-  } {
-    const fld = fieldByCol(col);
-    const isMulti = Boolean(fld && isMultiSelectField(fld));
-    const defined = isMulti && fld ? multiSelectChoicesOf(fld) : (fld?.choices ?? []);
-    const colors = fld ? choiceColorsOf(fld) : {};
-    const seen = new Set<string>(defined);
-    const merged = [...defined];
-    for (const extra of existingChoicesListForCol(col)) {
-      if (!seen.has(extra)) {
-        seen.add(extra);
-        merged.push(extra);
-      }
-    }
-    return { type: isMulti ? "multiselect" : "select", choices: merged, colors };
-  }
-
-  function mutateSelectOptions(
-    col: string,
-    updater: (cur: {
-      type: "select" | "multiselect";
-      choices: string[];
-      colors: Record<string, NotionColor>;
-    }) => {
-      choices: string[];
-      colors: Record<string, NotionColor>;
-      choiceRenames?: Record<string, string>;
-    },
-  ) {
-    if (!props.onSaveFieldSpec || isSharedModelField(col)) return;
-    const fld = fieldByCol(col);
-    const cur = currentOptionsForCol(col);
-    const next = updater(cur);
-    let nextDefault = (fld?.default ?? "").trim();
-    if (nextDefault) {
-      const renameMap = new Map(Object.entries(next.choiceRenames ?? {}));
-      if (cur.type === "multiselect") {
-        nextDefault = parseMultiValue(nextDefault)
-          .map((v) => renameMap.get(v) ?? v)
-          .filter((v) => next.choices.includes(v))
-          .join(", ");
-      } else {
-        const mapped = renameMap.get(nextDefault) ?? nextDefault;
-        nextDefault = next.choices.includes(mapped) ? mapped : "";
-      }
-    }
-    props.onSaveFieldSpec(
-      {
-        name: col,
-        type: cur.type,
-        choices: next.choices,
-        choiceColors: next.colors,
-        ...(nextDefault ? { defaultValue: nextDefault } : {}),
-      },
-      col,
-      next.choiceRenames,
-    );
-  }
-
-  function openOptionPickerPopover(node: TrackrNode, col: string, anchorEl: HTMLElement) {
-    const rect = anchorEl.getBoundingClientRect();
-    setOpenMenu(null);
-    setColMenu(null);
-    setAddPropMenu(null);
-    setBoardOptMenu(null);
-    setEditingCell(null);
-    setOptionPicker({
-      nodeId: node.id,
-      col,
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - 280)),
-      top: Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - 360)),
-    });
-  }
-
-  function openCellEditor(node: TrackrNode, col: string, anchorEl?: HTMLElement | null) {
-    const f = fieldByCol(col);
-    if (anchorEl && f && (f.widget === "select" || isMultiSelectField(f))) {
-      openOptionPickerPopover(node, col, anchorEl);
-      return;
-    }
-    setOptionPicker(null);
-    setEditingCell({ nodeId: node.id, col });
-  }
-
-  function openColEditPopover(col: string, anchorEl: HTMLElement, alignRight = false) {
-    const rect = anchorEl.getBoundingClientRect();
-    setAddPropMenu(null);
-    setOptionPicker(null);
-    setBoardOptMenu(null);
-    setOpenMenu(null);
-    const left = alignRight
-      ? Math.max(12, Math.min(rect.right - 290, window.innerWidth - 304))
-      : Math.max(12, Math.min(rect.left, window.innerWidth - 304));
-    const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 460));
-    setColMenu({ col, left, top });
-  }
-
-  function openAddPropPopover(anchorEl: HTMLElement) {
-    const rect = anchorEl.getBoundingClientRect();
-    setOpenMenu(null);
-    setColMenu(null);
-    setOptionPicker(null);
-    setBoardOptMenu(null);
-    setAddPropMenu({
-      left: Math.max(12, Math.min(rect.right - 290, window.innerWidth - 304)),
-      top: Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 460)),
-    });
-  }
-
-  function openAddPropFromKeyboard() {
-    if (!props.onSaveFieldSpec && !props.onAddProperty) return;
-    const anchor =
-      rootRef?.querySelector(".add-prop-trigger") ??
-      rootRef?.querySelector(".base-header-right") ??
-      rootRef;
-    if (anchor instanceof HTMLElement) {
-      openAddPropPopover(anchor);
-    }
-  }
-
-  function isSharedModelField(col: string): boolean {
-    if (!props.sharedModelName || !props.formsByModel) return false;
-    return Boolean(props.formsByModel[props.sharedModelName]?.fields.some((f) => f.name === col));
-  }
-
-  function handleDocPointerDown(e: PointerEvent) {
-    const target = e.target as HTMLElement | null;
-    if (
-      colMenu() !== null &&
-      (!target || !target.closest(".col-menu-popover, .table-col-th-btn, .edit-prop-trigger"))
-    ) {
-      setColMenu(null);
-    }
-    if (
-      addPropMenu() !== null &&
-      (!target || !target.closest(".add-prop-popover, .add-prop-trigger"))
-    ) {
-      setAddPropMenu(null);
-    }
-    if (
-      optionPicker() !== null &&
-      (!target || !target.closest(".opt-cell-popover"))
-    ) {
-      setOptionPicker(null);
-    }
-    if (
-      boardOptMenu() !== null &&
-      (!target || !target.closest(".board-opt-popover, .board-col-pill-btn"))
-    ) {
-      setBoardOptMenu(null);
-    }
-    if (
-      rowMenu() !== null &&
-      (!target || !target.closest(".row-context-popover"))
-    ) {
-      setRowMenu(null);
-    }
-    if (
-      tplMenuOpen() &&
-      (!target || !target.closest(".tpl-menu-popover, .tpl-menu-trigger"))
-    ) {
-      setTplMenuOpen(false);
-    }
-    if (openMenu() === null) return;
-    if (rootRef && !rootRef.contains(e.target as Node)) {
-      setOpenMenu(null);
-    }
-  }
-
-  function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      if (rowMenu() !== null) {
-        setRowMenu(null);
-      }
-      if (tplMenuOpen()) {
-        setTplMenuOpen(false);
-      }
-      if (optionPicker() !== null) {
-        setOptionPicker(null);
-      }
-      if (boardOptMenu() !== null) setBoardOptMenu(null);
-      if (addPropMenu() !== null) setAddPropMenu(null);
-      if (colMenu() !== null) setColMenu(null);
-      if (openMenu() !== null) {
-        setOpenMenu(null);
-      }
-      if (editingCell() !== null) setEditingCell(null);
-      if (renamingNode() !== null) setRenamingNode(null);
-      if (quickAddCol() !== null) setQuickAddCol(null);
-    }
-  }
-
-  const hasAnyActiveOverlay = createMemo(
-    () =>
-      openMenu() !== null ||
-      rowMenu() !== null ||
-      colMenu() !== null ||
-      addPropMenu() !== null ||
-      optionPicker() !== null ||
-      tplMenuOpen() ||
-      boardOptMenu() !== null ||
-      editingCell() !== null ||
-      renamingNode() !== null ||
-      quickAddCol() !== null,
-  );
-
-  // Only attach global pointerdown / Escape listeners when a menu, popover, or inline editor is open
-  // (avoids 15+ idle window listeners on docs with many embedded collections!)
-  createEffect(
-    () => hasAnyActiveOverlay(),
-    (active) => {
-      if (!active) return;
-      window.addEventListener("pointerdown", handleDocPointerDown);
-      window.addEventListener("keydown", handleKeyDown);
-      return () => {
-        window.removeEventListener("pointerdown", handleDocPointerDown);
-        window.removeEventListener("keydown", handleKeyDown);
-      };
-    },
-  );
-
-  onSettled(() => {
-    const onFocusEdge = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ edge?: "start" | "end" }>).detail;
-      const edge = detail?.edge ?? "start";
-      const rows = navRows();
-      if (rows.length > 0) {
-        const target = edge === "end" ? rows[rows.length - 1] : rows[0];
-        focusItemId(target.id, 0);
-      } else {
-        refocusCollection();
-      }
-    };
-    // Layout canvas routes n / a / i / Shift+N on a keyboard-focused collection block here
-    const onAddRequest = (ev: Event) => {
-      const mode = (ev as CustomEvent<{ mode?: "quick" | "modal" }>).detail?.mode ?? "quick";
-      if (mode === "modal" || activeView().type === "calendar") {
-        triggerToolbarAddNew();
-        return;
-      }
-      triggerQuickAddFocus();
-    };
-    const root = rootRef;
-    root?.addEventListener("trackr:collection-focus-edge", onFocusEdge);
-    root?.addEventListener("trackr:collection-add", onAddRequest);
-    return () => {
-      root?.removeEventListener("trackr:collection-focus-edge", onFocusEdge);
-      root?.removeEventListener("trackr:collection-add", onAddRequest);
-    };
-  });
-
-  const poolNodes = createMemo(() => props.allNodes ?? props.nodes);
-  const poolNodesById = () => getNodeByIdMap(poolNodes());
-
-  const fieldMap = createMemo(() => {
-    const m = new Map<string, FormField>();
-    for (const f of props.modelForm?.fields ?? []) {
-      m.set(f.name, f);
-    }
-    return m;
-  });
-
-  const fieldByCol = (col: string): FormField | undefined => fieldMap().get(col);
-
-  const colorsByCol = createMemo(() => {
-    const m = new Map<string, Record<string, NotionColor>>();
-    for (const f of props.modelForm?.fields ?? []) {
-      const map = choiceColorsOf(f);
-      if (Object.keys(map).length > 0) m.set(f.name, map);
-    }
-    return m;
-  });
-
-  const colorsForCol = (col: string): Record<string, NotionColor> | undefined =>
-    colorsByCol().get(col);
-
-  const statusFieldObj = createMemo(() =>
-    props.modelForm?.fields.find((f) => f.widget === "select"),
-  );
-  const statusFieldColors = createMemo(() => {
-    const sf = statusFieldObj();
-    return sf ? colorsForCol(sf.name) : undefined;
-  });
 
   const editableBulkCols = createMemo(() =>
     allColumns().filter((c) => {
@@ -1089,390 +404,6 @@ export function CollectionViews(props: CollectionProps) {
     setSelectedIds([]);
   }
 
-  const defaultEndDateField = () => {
-    const dateCols = (props.modelForm?.fields ?? [])
-      .filter((f) => f.widget === "date" || f.widget === "datetime")
-      .map((f) => f.name);
-    if (dateCols.length >= 2) return dateCols[1];
-    const endCol = allColumns().find((c) => {
-      const low = c.toLowerCase();
-      return low === "end" || low === "end_date" || low === "due" || low === "deadline";
-    });
-    return endCol && endCol !== defaultDateField() ? endCol : "";
-  };
-
-  const viewsList = createMemo((): SavedBaseView[] =>
-    props.views.length > 0
-      ? props.views
-      : [
-          {
-            id: "default",
-            name: "Table",
-            type: "table",
-            filters: [],
-            sortField: "title",
-            sortDir: "asc",
-          },
-        ],
-  );
-
-  const activeView = createMemo(
-    (): SavedBaseView =>
-      viewsList().find((v) => v.id === props.activeViewId) ?? viewsList()[0],
-  );
-
-  const allColumns = createMemo(
-    () => {
-      const raw = collectColumns(
-        props.nodes,
-        props.modelForm,
-        props.extraColumns,
-        props.showContainerColumn,
-      );
-      const savedOrder = activeView().colOrder;
-      if (!savedOrder || savedOrder.length === 0) return raw;
-      const rawSet = new Set(raw);
-      const ordered = savedOrder.filter((c) => rawSet.has(c));
-      const orderedSet = new Set(ordered);
-      for (const c of raw) {
-        if (!orderedSet.has(c)) ordered.push(c);
-      }
-      return ordered;
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  const defaultDateField = () => {
-    const modelDate = props.modelForm?.fields.find(
-      (f) => f.widget === "date" || f.widget === "datetime",
-    );
-    if (modelDate) return modelDate.name;
-    const colDate = allColumns().find((c) => {
-      const low = c.toLowerCase();
-      return low === "due" || low === "date" || low.includes("date") || low.includes("deadline");
-    });
-    return colDate ?? "updated_at";
-  };
-
-  const defaultChartGroupBy = () => {
-    const sel = props.modelForm?.fields.find((f) => f.widget === "select");
-    if (sel) return sel.name;
-    if (props.showContainerColumn) return "container";
-    return allColumns()[0] ?? "kind";
-  };
-
-  const numericColumns = createMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const f of props.modelForm?.fields ?? []) {
-      if (f.widget === "number" || isComputedField(f)) {
-        seen.add(f.name);
-        out.push(f.name);
-      }
-    }
-    for (const n of props.nodes) {
-      for (const [k, v] of Object.entries(n.props)) {
-        if (!isInternalPropKey(k) && !seen.has(k) && typeof v === "number") {
-          seen.add(k);
-          out.push(k);
-        }
-      }
-    }
-    return out;
-  });
-
-  const visibleColumns = createMemo(
-    () => {
-      const hidden = new Set(activeView().hiddenCols ?? []);
-      return allColumns().filter((c) => !hidden.has(c));
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  const listPreviewCols = visibleColumns;
-
-  const cardPreviewCols = visibleColumns;
-
-  const filterableFields = createMemo(() => ["title", ...allColumns()]);
-
-  const activeSorts = createMemo((): BaseSortRule[] => effectiveSortsOf(activeView()));
-
-  const hasCustomSort = createMemo(() => {
-    const rules = activeSorts();
-    return (
-      rules.length > 1 ||
-      (rules.length === 1 && (rules[0].field !== "title" || rules[0].dir !== "asc"))
-    );
-  });
-
-  const activeFilterScriptText = createMemo(() => (activeView().filterScript ?? "").trim());
-
-  const compiledActiveScript = createMemo(() => compileFilterScript(activeFilterScriptText()));
-
-  const hasActiveFilter = createMemo(
-    () =>
-      activeView().filters.some((f) => !f.disabled) || activeFilterScriptText().length > 0,
-  );
-
-  function resolveScriptField(node: TrackrNode, name: string, pool: TrackrNode[]) {
-    const f =
-      props.modelForm?.fields.find(
-        (x) =>
-          x.name === name ||
-          x.name.toLowerCase() === name.toLowerCase() ||
-          x.name.toLowerCase() === name.toLowerCase().replace(/_/g, " "),
-      ) ?? null;
-    if (f && (isComputedField(f) || relationTargetOf(f))) {
-      const val = fieldValueOf(node, f.name, pool, props.modelForm, props.formsByModel);
-      return val === "" ? null : val;
-    }
-    return null;
-  }
-
-  const visibleNodes = createMemo(
-    () => {
-      const cur = activeView();
-      const q = searchQuery().trim().toLowerCase();
-      const script = compiledActiveScript();
-      const hasScript = script.ok && !script.empty;
-      const rules = activeSorts();
-      const effectiveRules: BaseSortRule[] =
-        rules.length > 0 ? rules : [{ field: "title", dir: "asc" }];
-
-      // Only subscribe to workspace-wide `poolNodes()` when a filter, script, search, or sort
-      // actually touches a relation, computed, or container column — prevents multi-collection
-      // pages from re-sorting unaffected collections when editing an unrelated note!
-      const fieldNeedsPool = (fname: string): boolean => {
-        if (fname === "container") return true;
-        const f = fieldByCol(fname);
-        return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
-      };
-      const needsPool =
-        hasScript ||
-        Boolean(q) ||
-        cur.filters.some((f) => !f.disabled && fieldNeedsPool(f.field)) ||
-        effectiveRules.some((r) => fieldNeedsPool(r.field));
-      const pool = needsPool ? poolNodes() : props.nodes;
-      const cols = q ? allColumns() : [];
-
-      const filtered = props.nodes.filter((n) => {
-        if (
-          cur.filters.length > 0 &&
-          !matchesFilters(n, cur.filters, pool, props.modelForm, props.formsByModel)
-        ) {
-          return false;
-        }
-        if (
-          hasScript &&
-          !script.test(n, {
-            allNodes: pool,
-            resolveField: (nd, name) => resolveScriptField(nd, name, pool),
-          })
-        ) {
-          return false;
-        }
-        if (!q) return true;
-        if (n.title.toLowerCase().includes(q)) return true;
-        if (n.body_md.toLowerCase().includes(q)) return true;
-        for (const col of cols) {
-          const v = fieldValueOf(n, col, pool, props.modelForm, props.formsByModel);
-          if (v.toLowerCase().includes(q)) return true;
-        }
-        return false;
-      });
-
-      if (
-        cur.sortField === "manual" &&
-        (!cur.sorts || cur.sorts.length === 0) &&
-        cur.manualOrder &&
-        cur.manualOrder.length > 0
-      ) {
-        const rank = new Map(cur.manualOrder.map((id, i) => [id, i]));
-        return [...filtered].sort((a, b) => {
-          const ra = rank.get(a.id);
-          const rb = rank.get(b.id);
-          if (ra !== undefined && rb !== undefined) return ra - rb;
-          if (ra !== undefined) return -1;
-          if (rb !== undefined) return 1;
-          return a.id - b.id;
-        });
-      }
-
-      // Schwartzian transform: extract each sort key once per row O(N) instead of O(N log N)
-      const decorated = filtered.map((n) => {
-        const keys = effectiveRules.map((rule) => {
-          const raw = fieldValueOf(n, rule.field, pool, props.modelForm, props.formsByModel).trim();
-          const num = raw === "" ? NaN : Number(raw.replace(/%$/, ""));
-          return { raw, num, isNum: raw !== "" && !Number.isNaN(num) };
-        });
-        return { n, keys };
-      });
-
-      decorated.sort((a, b) => {
-        for (let i = 0; i < effectiveRules.length; i++) {
-          const ka = a.keys[i];
-          const kb = b.keys[i];
-          if (ka.raw === kb.raw) continue;
-          // Always push blanks to the bottom for clean reading
-          if (ka.raw === "" && kb.raw !== "") return 1;
-          if (ka.raw !== "" && kb.raw === "") return -1;
-          const mult = effectiveRules[i].dir === "desc" ? -1 : 1;
-          if (ka.isNum && kb.isNum) {
-            if (ka.num !== kb.num) return (ka.num - kb.num) * mult;
-            continue;
-          }
-          const cmp = NATURAL_COLLATOR.compare(ka.raw, kb.raw);
-          if (cmp !== 0) return cmp * mult;
-        }
-        return a.n.id - b.n.id;
-      });
-      return decorated.map((d) => d.n);
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  const activePageLimit = () => {
-    const lim = activeView().pageLimit;
-    return typeof lim === "number" && Number.isFinite(lim) && lim > 0 ? Math.floor(lim) : 0;
-  };
-
-  const supportsPageLimit = () => {
-    const t = activeView().type;
-    return t === "table" || t === "list" || t === "cards" || t === "board";
-  };
-
-  // Reset "show more" expansion ONLY when switching views or changing the saved limit
-  let lastPageLimitKey = `${activeView().id}:${activePageLimit()}`;
-  createEffect(
-    () => `${activeView().id}:${activePageLimit()}`,
-    (nextKey) => {
-      if (nextKey === lastPageLimitKey) return;
-      lastPageLimitKey = nextKey;
-      setExtraShown(0);
-    },
-  );
-
-  const effectiveLimit = () => {
-    const lim = activePageLimit();
-    if (!supportsPageLimit() || lim <= 0) return 0;
-    return lim + extraShown();
-  };
-
-  const displayedNodes = createMemo(
-    () => {
-      const all = visibleNodes();
-      const lim = effectiveLimit();
-      if (lim <= 0 || all.length <= lim) return all;
-      return all.slice(0, lim);
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
-
-  createEffect(
-    () => ({
-      virtual: activeView().type === "table" && displayedNodes().length > 400,
-      tbl: tableEl(),
-    }),
-    ({ virtual, tbl }) => {
-      if (!virtual || !tbl) {
-        setTableScrollTop(0);
-        return;
-      }
-
-      let disposed = false;
-      let rafId = 0;
-      let initRaf = 0;
-      let ro: ResizeObserver | null = null;
-
-      const measure = () => {
-        if (disposed || !tbl.isConnected) return;
-        let viewTop = 0;
-        let viewBottom = window.innerHeight;
-        let cur: HTMLElement | null = tbl.parentElement;
-        while (cur && cur !== document.documentElement) {
-          const oy = window.getComputedStyle(cur).overflowY;
-          if (oy !== "visible") {
-            const r = cur.getBoundingClientRect();
-            viewTop = Math.max(viewTop, r.top);
-            viewBottom = Math.min(viewBottom, r.bottom);
-          }
-          cur = cur.parentElement;
-        }
-        const tRect = tbl.getBoundingClientRect();
-        const headH = tbl.tHead ? tbl.tHead.getBoundingClientRect().height : 36;
-        const offset = Math.max(0, viewTop - (tRect.top + headH));
-        const vh = Math.max(240, viewBottom - viewTop);
-        setTableScrollTop(offset);
-        setTableViewportHeight(vh);
-      };
-
-      const scheduleMeasure = () => {
-        if (disposed || rafId) return;
-        rafId = window.requestAnimationFrame(() => {
-          rafId = 0;
-          measure();
-        });
-      };
-
-      // Capture-phase scroll listener on document catches EVERY scrollable ancestor
-      // (including portals / CodeMirror widgets mounted dynamically into scroll containers)
-      document.addEventListener("scroll", scheduleMeasure, { passive: true, capture: true });
-      window.addEventListener("resize", scheduleMeasure, { passive: true });
-      if (typeof ResizeObserver !== "undefined") {
-        ro = new ResizeObserver(scheduleMeasure);
-        ro.observe(tbl);
-      }
-
-      measure();
-      initRaf = window.requestAnimationFrame(measure);
-
-      return () => {
-        disposed = true;
-        if (rafId) window.cancelAnimationFrame(rafId);
-        if (initRaf) window.cancelAnimationFrame(initRaf);
-        document.removeEventListener("scroll", scheduleMeasure, { capture: true });
-        window.removeEventListener("resize", scheduleMeasure);
-        ro?.disconnect();
-      };
-    },
-  );
-
-  const virtualTableWindow = createMemo(
-    () => {
-      const rows = displayedNodes();
-      if (rows.length <= 400) {
-        return { items: rows, topPad: 0, bottomPad: 0 };
-      }
-      const rowH = 40;
-      const overscan = 20;
-      const windowSize = Math.max(64, Math.ceil(tableViewportHeight() / rowH) + overscan * 2);
-      const maxStart = Math.max(0, rows.length - windowSize);
-      let start = Math.min(maxStart, Math.max(0, Math.floor(tableScrollTop() / rowH) - overscan));
-      let end = Math.min(rows.length, start + windowSize);
-      const fid = focusedNodeId();
-      if (fid !== null) {
-        const fIdx = rows.findIndex((r) => r.id === fid);
-        if (fIdx >= 0 && (fIdx < start || fIdx >= end)) {
-          start = Math.min(maxStart, Math.max(0, fIdx - overscan));
-          end = Math.min(rows.length, start + windowSize);
-        }
-      }
-      return {
-        items: rows.slice(start, end),
-        topPad: start * rowH,
-        bottomPad: Math.max(0, (rows.length - end) * rowH),
-      };
-    },
-    {
-      equals: (a, b) =>
-        a.topPad === b.topPad &&
-        a.bottomPad === b.bottomPad &&
-        shallowArrayEqual(a.items, b.items),
-    },
-  );
-
   function handleExportCsv() {
     const csv = exportNodesToCsv(visibleNodes(), visibleColumns());
     const safeName = (activeView().name || props.addLabel || "collection")
@@ -1522,375 +453,6 @@ export function CollectionViews(props: CollectionProps) {
     inp.click();
   }
 
-  const board = createMemo(() => {
-    if (activeView().type !== "board") {
-      return {
-        groupKey: "",
-        choices: [] as string[],
-        isEditableProp: false,
-        columns: [] as [string, TrackrNode[]][],
-      };
-    }
-    return boardGrouping(displayedNodes(), props.modelForm, activeView().groupBy, poolNodes());
-  });
-  const boardColNames = createMemo(
-    () => board().columns.map(([name]) => name),
-    { equals: shallowArrayEqual },
-  );
-  const boardColMap = createMemo(() => new Map(board().columns));
-  const boardCardCols = createMemo(
-    () => {
-      const gk = board().groupKey;
-      return visibleColumns().filter((k) => k !== gk);
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  function patchViewById(id: string, patch: Partial<SavedBaseView>) {
-    const next = viewsList().map((v) => (v.id === id ? { ...v, ...patch } : v));
-    props.onChangeViews(next, activeView().id);
-  }
-
-  function patchActiveView(patch: Partial<SavedBaseView>) {
-    patchViewById(activeView().id, patch);
-  }
-
-  function moveViewOrder(id: string, dir: -1 | 1) {
-    const list = [...viewsList()];
-    const idx = list.findIndex((v) => v.id === id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= list.length) return;
-    const [item] = list.splice(idx, 1);
-    list.splice(target, 0, item);
-    props.onChangeViews(list, activeView().id);
-  }
-
-  function removeFilter(id: string) {
-    const cur = activeView();
-    patchActiveView({ filters: cur.filters.filter((f) => f.id !== id) });
-  }
-
-  function sortFieldLabel(field: string): string {
-    if (field === "title") return "Name";
-    if (field === "updated_at") return "Updated";
-    return field;
-  }
-
-  function focusSortKey(key: string) {
-    setSortFocusKey(key);
-    const applyFocus = () => {
-      if (openMenu() !== "sort") return;
-      const pop = rootRef?.querySelector(".sort-popover");
-      if (!(pop instanceof HTMLElement)) return;
-      const items = Array.from(pop.querySelectorAll<HTMLElement>("[data-sort-key]"));
-      const target =
-        items.find((el) => el.dataset.sortKey === key) ??
-        items[0];
-      if (target) {
-        target.focus({ preventScroll: true });
-        target.scrollIntoView({ block: "nearest", behavior: "instant" });
-      }
-    };
-    queueMicrotask(applyFocus);
-    requestAnimationFrame(applyFocus);
-  }
-
-  function applySorts(nextRules: BaseSortRule[], nextFocusKey?: string) {
-    const cleaned: BaseSortRule[] =
-      nextRules.length > 0 ? nextRules : [{ field: "title", dir: "asc" }];
-    patchActiveView({
-      sorts: cleaned,
-      sortField: cleaned[0].field,
-      sortDir: cleaned[0].dir,
-    });
-    if (nextFocusKey) focusSortKey(nextFocusKey);
-  }
-
-  function toggleSortRuleDir(field: string) {
-    const rules = activeSorts();
-    const idx = rules.findIndex((r) => r.field === field);
-    if (idx < 0) return;
-    const next = rules.map((r, i) =>
-      i === idx ? { ...r, dir: r.dir === "asc" ? ("desc" as const) : ("asc" as const) } : r,
-    );
-    applySorts(next, `rule:${field}`);
-  }
-
-  function addNestedSort(field: string, dir: "asc" | "desc" = "asc") {
-    const rules = activeSorts();
-    const existing = rules.find((r) => r.field === field);
-    if (existing) {
-      toggleSortRuleDir(field);
-      return;
-    }
-    applySorts([...rules, { field, dir }], `rule:${field}`);
-  }
-
-  function setPrimarySort(field: string, dir: "asc" | "desc" = "asc") {
-    applySorts([{ field, dir }], `rule:${field}`);
-  }
-
-  function moveSortRule(field: string, delta: -1 | 1) {
-    const rules = [...activeSorts()];
-    const idx = rules.findIndex((r) => r.field === field);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= rules.length) return;
-    const [moved] = rules.splice(idx, 1);
-    rules.splice(target, 0, moved);
-    applySorts(rules, `rule:${field}`);
-  }
-
-  function removeSortRule(field: string) {
-    const rules = activeSorts();
-    const idx = rules.findIndex((r) => r.field === field);
-    if (idx < 0) return;
-    const remaining = rules.filter((r) => r.field !== field);
-    const nextRules: BaseSortRule[] =
-      remaining.length > 0 ? remaining : [{ field: "title", dir: "asc" }];
-    const nextFocus =
-      remaining.length > 0
-        ? `rule:${remaining[Math.min(idx, remaining.length - 1)].field}`
-        : `add:${field}`;
-    applySorts(nextRules, nextFocus);
-  }
-
-  function resetSorts() {
-    applySorts([{ field: "title", dir: "asc" }], "rule:title");
-  }
-
-  function toggleColumn(col: string) {
-    const cur = activeView();
-    const hidden = new Set(cur.hiddenCols ?? []);
-    if (hidden.has(col)) hidden.delete(col);
-    else hidden.add(col);
-    patchActiveView({ hiddenCols: Array.from(hidden) });
-  }
-
-  const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
-    const v = activeView();
-    if (v.type !== "table" && v.type !== "list") return null;
-    const grpCol = (v.groupBy ?? "").trim();
-    if (!grpCol) return null;
-    const f = fieldByCol(grpCol);
-    const pool = poolNodes();
-    const buckets = new Map<string, TrackrNode[]>();
-    if (f?.choices?.length) {
-      for (const ch of f.choices) buckets.set(ch, []);
-    }
-    for (const n of displayedNodes()) {
-      const val = fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel).trim();
-      const key = val || "Unassigned";
-      const list = buckets.get(key) ?? [];
-      list.push(n);
-      buckets.set(key, list);
-    }
-    const entries = Array.from(buckets.entries()).filter(([, list]) => list.length > 0);
-    if (!f?.choices?.length) {
-      entries.sort(([a], [b]) => {
-        if (a === "Unassigned") return 1;
-        if (b === "Unassigned") return -1;
-        return a.localeCompare(b);
-      });
-    }
-    return entries;
-  });
-
-  // Visual row order matching what is rendered on screen (respects activeRowGroups & skips collapsed groups!)
-  const navRows = createMemo(
-    (): TrackrNode[] => {
-      const groups = activeRowGroups();
-      if (!groups) return displayedNodes();
-      const collapsed = collapsedGroups();
-      const out: TrackrNode[] = [];
-      for (const [label, list] of groups) {
-        if (collapsed[label]) continue;
-        for (const n of list) out.push(n);
-      }
-      return out;
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  function toggleMenu(menu: "views" | "filter" | "sort" | "group" | "properties" | "limit") {
-    if (openMenu() === menu) {
-      setOpenMenu(null);
-    } else {
-      if (menu === "filter") {
-        const goScript = activeFilterScriptText().length > 0 && activeView().filters.length === 0;
-        if (goScript) {
-          setFilterTab("script");
-        }
-        const focusFilterInput = () => {
-          if (openMenu() !== "filter") return;
-          const el = rootRef?.querySelector<HTMLElement>(
-            ".filter-popover input, .filter-popover textarea, .filter-popover select",
-          );
-          el?.focus();
-        };
-        queueMicrotask(focusFilterInput);
-        requestAnimationFrame(focusFilterInput);
-      }
-      setOpenMenu(menu);
-      if (menu === "sort") {
-        const firstField = activeSorts()[0]?.field ?? "title";
-        focusSortKey(`rule:${firstField}`);
-      }
-    }
-  }
-
-  function commitInlineCell(node: TrackrNode, col: string, rawVal: string) {
-    setEditingCell(null);
-    refocusCollection();
-    if (!props.onQuickPropChange) return;
-    const f = fieldByCol(col);
-    const trimmed = rawVal.trim();
-    const prev = node.props[col];
-    if (f && relationTargetOf(f)) {
-      const idNum = Number(trimmed);
-      if (!Number.isFinite(idNum) || idNum <= 0) return;
-      if (Number(prev) === idNum) return;
-      props.onQuickPropChange(node, col, idNum);
-      return;
-    }
-    if (f?.widget === "number") {
-      if (trimmed === "") {
-        if (prev === undefined || prev === "") return;
-        props.onQuickPropChange(node, col, "");
-        return;
-      }
-      const num = Number(trimmed);
-      const finalVal: PropValue = Number.isNaN(num) ? trimmed : num;
-      if (prev === finalVal) return;
-      props.onQuickPropChange(node, col, finalVal);
-      return;
-    }
-    if (String(prev ?? "") === trimmed) return;
-    props.onQuickPropChange(node, col, trimmed);
-  }
-
-  function commitInlineRename(node: TrackrNode, draft: string) {
-    setRenamingNode(null);
-    refocusCollection();
-    const clean = draft.trim();
-    if (!clean || clean === node.title) return;
-    props.onQuickRename?.(node, clean);
-  }
-
-  async function submitQuickAdd(ev?: SubmitEvent) {
-    ev?.preventDefault();
-    const t = quickAddText().trim();
-    if (!t || !props.onQuickCreate) return;
-    const baseProps = quickAddExpanded() ? quickAddProps() : inferInitialPropsFromView();
-    const cleanedProps: Record<string, PropValue> = {};
-    for (const [k, v] of Object.entries(baseProps)) {
-      if (v === undefined || v === null || v === "") continue;
-      const fld = fieldByCol(k);
-      if (fld?.widget === "number") {
-        const num = Number(v);
-        if (!Number.isNaN(num)) cleanedProps[k] = num;
-      } else {
-        cleanedProps[k] = v;
-      }
-    }
-    setQuickAddText("");
-    await props.onQuickCreate(
-      t,
-      Object.keys(cleanedProps).length > 0 ? cleanedProps : undefined,
-    );
-    queueMicrotask(() => quickAddInputEl?.focus());
-  }
-
-  function handleQuickAddKeyDown(
-    e: KeyboardEvent & { currentTarget: HTMLInputElement | HTMLSelectElement },
-  ) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      setQuickAddExpanded(false);
-      e.currentTarget.blur();
-      refocusCollection();
-      return;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      void submitQuickAdd();
-      return;
-    }
-    if (
-      e.key === "ArrowUp" &&
-      e.currentTarget instanceof HTMLInputElement &&
-      e.currentTarget === quickAddInputEl &&
-      !e.currentTarget.value
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      setQuickAddExpanded(false);
-      e.currentTarget.blur();
-      const rows = navRows();
-      if (rows.length > 0) {
-        focusItemId(rows[rows.length - 1].id, 0);
-      } else {
-        refocusCollection();
-      }
-    }
-  }
-
-  async function handleQuickAddPaste(e: ClipboardEvent) {
-    if (!props.onQuickCreate) return;
-    const raw = e.clipboardData?.getData("text/plain") ?? "";
-    if (!raw.includes("\n")) return;
-    const lines = raw
-      .split(/\r?\n/)
-      .map((line) =>
-        line
-          .trim()
-          .replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "")
-          .replace(/^\d+[.)]\s+/, "")
-          .trim(),
-      )
-      .filter(Boolean);
-    if (lines.length < 2) return;
-    e.preventDefault();
-    setQuickAddText("");
-    for (const line of lines.slice(0, 50)) {
-      await props.onQuickCreate(line);
-    }
-  }
-
-  function toggleFilterEnabled(id: string) {
-    patchActiveView({
-      filters: activeView().filters.map((f) =>
-        f.id === id ? { ...f, disabled: !f.disabled } : f,
-      ),
-    });
-  }
-
-  function toggleFilterPinned(id: string) {
-    patchActiveView({
-      filters: activeView().filters.map((f) =>
-        f.id === id ? { ...f, pinned: !f.pinned } : f,
-      ),
-    });
-  }
-
-  function reorderRowDrop(srcId: number, targetId: number) {
-    if (srcId === targetId) return;
-    const curIds = visibleNodes().map((n) => n.id);
-    const filtered = curIds.filter((id) => id !== srcId);
-    const tIdx = filtered.indexOf(targetId);
-    if (tIdx < 0) return;
-    filtered.splice(tIdx, 0, srcId);
-    patchActiveView({ sortField: "manual", manualOrder: filtered });
-  }
-
-  function setColSummary(col: string, agg: ColumnSummaryAgg) {
-    const next = { ...(activeView().colSummaries ?? {}) };
-    if (agg === "none") delete next[col];
-    else next[col] = agg;
-    patchActiveView({ colSummaries: next });
-  }
-
   function computeColSummary(col: string, agg: ColumnSummaryAgg): string {
     if (agg === "none") return "";
     const rows = visibleNodes();
@@ -1934,751 +496,39 @@ export function CollectionViews(props: CollectionProps) {
     return "";
   }
 
-  function handleTriageKeyDown(e: KeyboardEvent) {
-    const mod = e.metaKey || e.ctrlKey;
-    const low = e.key.toLowerCase();
-    if (hasOpenOverlayBackdrop()) return;
-
-    // Ctrl/⌘+F -> Search Collection (works even when typing inside search/inline inputs!)
-    if (mod && !e.altKey && !e.shiftKey && low === "f") {
-      e.preventDefault();
-      e.stopPropagation();
-      setOpenMenu(null);
-      setSearchOpen(true);
-      queueMicrotask(() => {
-        searchInputEl?.focus();
-        searchInputEl?.select();
-      });
-      return;
-    }
-
-    // Ctrl/⌘+S -> Open/toggle Sort menu (prevents browser Save Page!)
-    if (mod && !e.altKey && !e.shiftKey && low === "s") {
-      e.preventDefault();
-      e.stopPropagation();
-      const opening = openMenu() !== "sort";
-      toggleMenu("sort");
-      if (!opening) {
-        refocusCollection();
-      }
-      return;
-    }
-
-    const target = e.target as HTMLElement | null;
-    if (isTypingTarget(target)) {
-      return;
-    }
-    // Let open popovers (Sort / Filter / Properties / Views) and Load More bar handle their own keys
-    if (target && target.closest(".base-popover") && e.key !== "Escape") {
-      return;
-    }
-    if (target && target.closest(".base-load-more-bar")) {
-      return;
-    }
-
-    // Collection-level open shortcuts (work from ANY view, even if empty!):
-    // Ctrl/⌘+Shift+Enter -> open whole collection in its own new tab
-    // Shift+Enter -> open whole collection full-page
-    if (e.key === "Enter" && e.shiftKey && !e.altKey) {
-      if (mod && props.onOpenCollectionNewTab) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onOpenCollectionNewTab();
-        return;
-      }
-      if (!mod && props.onExpandCollection) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onExpandCollection();
-        return;
-      }
-      if (mod && props.onExpandCollection) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onExpandCollection();
-        return;
-      }
-    }
-
-    const vType = activeView().type;
-
-    // Ctrl/⌘+Enter -> open focused item across Table, List, Cards, Board!
-    if (mod && e.key === "Enter" && !e.shiftKey && !e.altKey) {
-      if (
-        vType === "calendar" ||
-        vType === "timeline" ||
-        vType === "tracker" ||
-        vType === "chart"
-      ) {
-        return;
-      }
-      const curId = focusedNodeId();
-      const target = curId !== null ? visibleNodes().find((r) => r.id === curId) : null;
-      if (target) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onOpenNode(target);
-      }
-      return;
-    }
-
-    // Ctrl/⌘+C / Ctrl/⌘+X / Ctrl/⌘+V -> Copy, Cut, Paste items in collection (CalendarView handles its own day-aware copy/paste!)
-    if (mod && !e.shiftKey && !e.altKey && vType !== "calendar") {
-      if ((low === "c" || low === "x") && props.onCopyNodes) {
-        if (!hasActiveTextSelection()) {
-          const targets = resolveCopyTargets();
-          if (targets.length > 0) {
-            e.preventDefault();
-            e.stopPropagation();
-            props.onCopyNodes(targets, low === "x" ? "cut" : "copy");
-            return;
-          }
-        }
-      }
-      if (low === "v" && props.onPasteNodes && (props.copiedItemCount ?? 0) > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        void pasteIntoActiveView();
-        return;
-      }
-    }
-
-    if (mod) return;
-
-    // Add item shortcuts: n / a / i focus inline quick-add; Shift+N opens full prefilled Create Modal
-    // CalendarView handles n / a / i / Shift+N itself so it can pre-fill the focused day's date!
-    if (!e.altKey && (low === "n" || low === "a" || low === "i")) {
-      if (vType === "calendar") return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.shiftKey && props.onAddNew) {
-        triggerToolbarAddNew();
+  onSettled(() => {
+    const onFocusEdge = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ edge?: "start" | "end" }>).detail;
+      const edge = detail?.edge ?? "start";
+      const rows = navRows();
+      if (rows.length > 0) {
+        const target = edge === "end" ? rows[rows.length - 1] : rows[0];
+        focusItemId(target.id, 0);
       } else {
-        triggerQuickAddFocus();
-      }
-      return;
-    }
-
-    // Open focused item: o (current tab) / Shift+O (new tab)
-    if (!e.altKey && low === "o" && focusedNodeId() !== null) {
-      const target = visibleNodes().find((n) => n.id === focusedNodeId());
-      if (target) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.shiftKey && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
-        else props.onOpenNode(target);
-        return;
-      }
-    }
-
-    // Quick view switch: 1-9 jump directly to view tab 1..9
-    if (!e.altKey && !e.shiftKey && e.key >= "1" && e.key <= "9") {
-      const idx = Number(e.key) - 1;
-      const vs = viewsList();
-      if (idx >= 0 && idx < vs.length && vs[idx].id !== activeView().id) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onChangeViews(vs, vs[idx].id);
-        return;
-      }
-    }
-
-    // Add property shortcut: p · Properties visibility menu: Shift+P
-    if (!e.altKey && low === "p") {
-      if (e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleMenu("properties");
-        return;
-      }
-      if (props.onSaveFieldSpec || props.onAddProperty) {
-        e.preventDefault();
-        e.stopPropagation();
-        openAddPropFromKeyboard();
-        return;
-      }
-    }
-
-    // Toggle collection default Page width (Standard <-> Full): Shift+W
-    if (!e.altKey && e.shiftKey && low === "w" && props.onToggleItemWidth) {
-      e.preventDefault();
-      e.stopPropagation();
-      props.onToggleItemWidth();
-      return;
-    }
-
-    // Edit focused property column shortcut: Shift+E
-    if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
-      const col = visibleColumns()[focusedColIdx() - 1];
-      if (col && col !== "container") {
-        const anchor =
-          rootRef?.querySelector(`th[data-col-name="${col}"]`) ??
-          rootRef?.querySelector(
-            `[data-item-id="${focusedNodeId()}"] [data-col-idx="${focusedColIdx()}"]`,
-          ) ??
-          rootRef;
-        if (anchor instanceof HTMLElement) {
-          e.preventDefault();
-          e.stopPropagation();
-          openColEditPopover(col, anchor);
-          return;
-        }
-      }
-    }
-
-    // Inline search shortcut: / or f · Filter menu: Shift+F
-    if (!e.altKey && ((e.key === "/" && !e.shiftKey) || (low === "f" && !e.shiftKey))) {
-      e.preventDefault();
-      e.stopPropagation();
-      setOpenMenu(null);
-      setSearchOpen(true);
-      queueMicrotask(() => {
-        searchInputEl?.focus();
-        searchInputEl?.select();
-      });
-      return;
-    }
-    if (!e.altKey && e.shiftKey && low === "f") {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleMenu("filter");
-      return;
-    }
-
-    // Sort menu shortcut: s
-    if (!e.altKey && !e.shiftKey && low === "s") {
-      e.preventDefault();
-      e.stopPropagation();
-      const opening = openMenu() !== "sort";
-      toggleMenu("sort");
-      if (!opening) refocusCollection();
-      return;
-    }
-
-    // Load more / Show all shortcuts: m (load next batch), Shift+M (toggle Show all / Show less)
-    if (!e.altKey && low === "m" && supportsPageLimit()) {
-      if (e.shiftKey) {
-        if (remainingCount() > 0) {
-          e.preventDefault();
-          e.stopPropagation();
-          expandMoreAndFocusNext(true);
-          return;
-        }
-        if (extraShown() > 0 && visibleNodes().length > activePageLimit()) {
-          e.preventDefault();
-          e.stopPropagation();
-          setExtraShown(0);
-          queueMicrotask(() => {
-            const nextRows = navRows();
-            const last = nextRows[nextRows.length - 1];
-            if (last) focusItemId(last.id, 0);
-          });
-          return;
-        }
-      } else if (remainingCount() > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        expandMoreAndFocusNext(false);
-        return;
-      }
-    }
-
-    // Cycle views shortcut: v (forward) / Shift+V (backward)
-    if (!e.altKey && low === "v") {
-      const vs = viewsList();
-      if (vs.length > 1) {
-        e.preventDefault();
-        e.stopPropagation();
-        const curIdx = vs.findIndex((v) => v.id === activeView().id);
-        const step = e.shiftKey ? -1 : 1;
-        const next = vs[(curIdx + step + vs.length) % vs.length];
-        if (next) props.onChangeViews(vs, next.id);
-      }
-      return;
-    }
-
-    if (e.key === "Escape") {
-      if (
-        openMenu() !== null ||
-        rowMenu() !== null ||
-        colMenu() !== null ||
-        addPropMenu() !== null ||
-        optionPicker() !== null ||
-        tplMenuOpen() ||
-        boardOptMenu() !== null ||
-        editingCell() !== null ||
-        renamingNode() !== null ||
-        quickAddCol() !== null
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpenMenu(null);
-        setRowMenu(null);
-        setColMenu(null);
-        setAddPropMenu(null);
-        setOptionPicker(null);
-        setTplMenuOpen(false);
-        setBoardOptMenu(null);
-        setEditingCell(null);
-        setRenamingNode(null);
-        setQuickAddCol(null);
         refocusCollection();
+      }
+    };
+    // Layout canvas routes n / a / i / Shift+N on a keyboard-focused collection block here
+    const onAddRequest = (ev: Event) => {
+      const mode = (ev as CustomEvent<{ mode?: "quick" | "modal" }>).detail?.mode ?? "quick";
+      if (mode === "modal" || activeView().type === "calendar") {
+        triggerToolbarAddNew();
         return;
       }
-      if (searchOpen() || searchQuery().trim().length > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        setSearchQuery("");
-        setSearchOpen(false);
-        refocusCollection();
-        return;
-      }
-      if (selectedIds().length > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        setSelectedIds([]);
-        refocusCollection();
-        return;
-      }
-      if (
-        vType === "calendar" &&
-        rootRef?.querySelector(
-          ".calendar-view[data-cal-focus='event'], .calendar-view[data-cal-focus='day']",
-        )
-      ) {
-        return;
-      }
-      const activeInRoot =
-        Boolean(rootRef) &&
-        document.activeElement instanceof HTMLElement &&
-        rootRef!.contains(document.activeElement);
-      if (focusedNodeId() !== null || activeInRoot) {
-        e.preventDefault();
-        e.stopPropagation();
-        setFocusedNodeId(null);
-        setFocusedColIdx(0);
-        if (rootRef?.closest(".cm-embed-slot")) {
-          rootRef.dispatchEvent(new CustomEvent("trackr:collection-exit-escape", { bubbles: true }));
-          return;
-        }
-        if (activeInRoot && document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-        rootRef?.blur();
-        return;
-      }
-    }
-
-    // Specialized views (Calendar / Timeline / Tracker / Chart) handle their own rich 2D navigation
-    if (
-      vType === "calendar" ||
-      vType === "timeline" ||
-      vType === "tracker" ||
-      vType === "chart"
-    ) {
-      return;
-    }
-
-    const rows = navRows();
-    if (rows.length === 0) {
-      if ((e.key === "ArrowUp" || low === "k") && props.onExitUp) {
-        e.preventDefault();
-        e.stopPropagation();
-        setFocusedNodeId(null);
-        rootRef?.blur();
-        props.onExitUp();
-      } else if ((e.key === "ArrowDown" || low === "j") && props.onExitDown) {
-        e.preventDefault();
-        e.stopPropagation();
-        setFocusedNodeId(null);
-        rootRef?.blur();
-        props.onExitDown();
-      }
-      return;
-    }
-    const curId = focusedNodeId();
-
-    // Vim `gg` (jump to first item) & `G` (jump to last item) across Table, List, Cards & Board!
-    if (!e.altKey) {
-      if (e.key === "g" && !e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (Date.now() - pendingVimG < 600) {
-          pendingVimG = 0;
-          if (vType === "board") {
-            const cols = board().columns;
-            let targetCol = cols[0]?.[1];
-            if (curId !== null) {
-              const found = cols.find(([, items]) => items.some((r) => r.id === curId));
-              if (found) targetCol = found[1];
-            }
-            const first = targetCol?.[0] ?? rows[0];
-            if (first) focusItemId(first.id, 0);
-          } else {
-            const first = rows[0];
-            if (first) focusItemId(first.id, focusedColIdx());
-          }
-        } else {
-          pendingVimG = Date.now();
-        }
-        return;
-      }
-      pendingVimG = 0;
-      if (e.key === "G" && e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (vType === "board") {
-          const cols = board().columns;
-          let targetCol = cols[0]?.[1];
-          if (curId !== null) {
-            const found = cols.find(([, items]) => items.some((r) => r.id === curId));
-            if (found) targetCol = found[1];
-          }
-          const last = targetCol?.[targetCol.length - 1] ?? rows[rows.length - 1];
-          if (last) focusItemId(last.id, 0);
-        } else {
-          const last = rows[rows.length - 1];
-          if (last) focusItemId(last.id, focusedColIdx());
-        }
-        return;
-      }
-    } else {
-      pendingVimG = 0;
-    }
-
-    // Board 2D navigation (↑↓ within column, ←→ across columns, Alt+←/→ move card across columns!)
-    if (vType === "board") {
-      const cols = board().columns;
-      if (cols.length === 0) return;
-      let cIdx = -1;
-      let rIdx = -1;
-      for (let i = 0; i < cols.length; i += 1) {
-        const idx = cols[i][1].findIndex((x) => x.id === curId);
-        if (idx >= 0) {
-          cIdx = i;
-          rIdx = idx;
-          break;
-        }
-      }
-      const focused = cIdx >= 0 ? cols[cIdx][1][rIdx] : null;
-
-      if (e.altKey && focused && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-        const nextColIdx = cIdx + (e.key === "ArrowLeft" ? -1 : 1);
-        if (
-          nextColIdx >= 0 &&
-          nextColIdx < cols.length &&
-          props.onQuickPropChange &&
-          board().isEditableProp
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          const destColName = cols[nextColIdx][0];
-          props.onQuickPropChange(
-            focused,
-            board().groupKey,
-            destColName === "Uncategorized" ? "" : destColName,
-          );
-          focusItemId(focused.id);
-        }
-        return;
-      }
-      if (e.altKey) return;
-
-      if (e.key === "ArrowDown" || low === "j") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (cIdx < 0) {
-          const first = cols.find(([, items]) => items.length > 0)?.[1][0];
-          if (first) focusItemId(first.id);
-        } else {
-          const items = cols[cIdx][1];
-          if (rIdx >= items.length - 1 && props.onExitDown) {
-            setFocusedNodeId(null);
-            rootRef?.blur();
-            props.onExitDown();
-            return;
-          }
-          const next = items[Math.min(rIdx + 1, items.length - 1)];
-          if (next) focusItemId(next.id);
-        }
-        return;
-      }
-      if (e.key === "ArrowUp" || low === "k") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (cIdx < 0) {
-          if (props.onExitUp) {
-            setFocusedNodeId(null);
-            rootRef?.blur();
-            props.onExitUp();
-            return;
-          }
-          const first = cols.find(([, items]) => items.length > 0)?.[1][0];
-          if (first) focusItemId(first.id);
-        } else {
-          if (rIdx <= 0 && props.onExitUp) {
-            setFocusedNodeId(null);
-            rootRef?.blur();
-            props.onExitUp();
-            return;
-          }
-          const items = cols[cIdx][1];
-          const prev = items[Math.max(rIdx - 1, 0)];
-          if (prev) focusItemId(prev.id);
-        }
-        return;
-      }
-      if (e.key === "ArrowRight" || low === "l") {
-        e.preventDefault();
-        e.stopPropagation();
-        for (let i = (cIdx < 0 ? 0 : cIdx + 1); i < cols.length; i += 1) {
-          if (cols[i][1].length > 0) {
-            focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
-            break;
-          }
-        }
-        return;
-      }
-      if (e.key === "ArrowLeft" || low === "h") {
-        e.preventDefault();
-        e.stopPropagation();
-        for (let i = (cIdx < 0 ? cols.length - 1 : cIdx - 1); i >= 0; i -= 1) {
-          if (cols[i][1].length > 0) {
-            focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
-            break;
-          }
-        }
-        return;
-      }
-      if (e.key === "Tab" && focused) {
-        const cardCols = visibleColumns().filter((k) => k !== board().groupKey);
-        const maxCol = cardCols.length;
-        if (maxCol > 0) {
-          e.preventDefault();
-          e.stopPropagation();
-          const nextCol = e.shiftKey
-            ? (focusedColIdx() - 1 + (maxCol + 1)) % (maxCol + 1)
-            : (focusedColIdx() + 1) % (maxCol + 1);
-          focusItemId(focused.id, nextCol);
-        }
-        return;
-      }
-      if (!focused) return;
-      const boardCardCols = visibleColumns().filter((k) => k !== board().groupKey);
-      if (e.key === " " || e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        activateFocusedCell(focused, focusedColIdx(), boardCardCols);
-      } else if (low === "e") {
-        e.preventDefault();
-        e.stopPropagation();
-        activateFocusedCell(focused, focusedColIdx(), boardCardCols);
-      } else if (low === "x") {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleSelectRow(focused.id);
-      } else if (e.key === "Delete" && props.onDeleteNode) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onDeleteNode(focused);
-        setFocusedNodeId(null);
-      }
-      return;
-    }
-
-    // Reorder focused Table property column left/right via Alt+h/l or Alt+←/→
-    if (
-      e.altKey &&
-      !e.shiftKey &&
-      vType === "table" &&
-      focusedColIdx() > 0 &&
-      (low === "h" || e.key === "ArrowLeft" || low === "l" || e.key === "ArrowRight")
-    ) {
-      const col = visibleColumns()[focusedColIdx() - 1];
-      const dir: -1 | 1 = low === "h" || e.key === "ArrowLeft" ? -1 : 1;
-      if (col && moveVisibleColumnOrder(col, dir)) {
-        e.preventDefault();
-        e.stopPropagation();
-        focusItemId(focusedNodeId(), focusedColIdx() + dir);
-      }
-      return;
-    }
-
-    if (e.altKey) return;
-    const curIdx = curId !== null ? rows.findIndex((r) => r.id === curId) : -1;
-
-    // Cards 2D grid navigation (←/→ step card-by-card, ↑/↓ jump by actual visual row width!)
-    if (vType === "cards") {
-      if (e.key === "ArrowRight" || low === "l") {
-        e.preventDefault();
-        e.stopPropagation();
-        const next = rows[curIdx < 0 ? 0 : Math.min(curIdx + 1, rows.length - 1)];
-        if (next) focusItemId(next.id, 0);
-        return;
-      }
-      if (e.key === "ArrowLeft" || low === "h") {
-        e.preventDefault();
-        e.stopPropagation();
-        const prev = rows[curIdx <= 0 ? 0 : curIdx - 1];
-        if (prev) focusItemId(prev.id, 0);
-        return;
-      }
-      if (e.key === "ArrowDown" || low === "j") {
-        e.preventDefault();
-        e.stopPropagation();
-        const colsPerRow = measureCardsPerRow();
-        if (curIdx >= 0 && curIdx + colsPerRow >= rows.length) {
-          if (remainingCount() > 0 && focusLoadMoreBar()) return;
-          if (props.onExitDown) {
-            setFocusedNodeId(null);
-            rootRef?.blur();
-            props.onExitDown();
-            return;
-          }
-        }
-        const nextIdx = curIdx < 0 ? 0 : Math.min(curIdx + colsPerRow, rows.length - 1);
-        const next = rows[nextIdx];
-        if (next) focusItemId(next.id, 0);
-        return;
-      }
-      if (e.key === "ArrowUp" || low === "k") {
-        e.preventDefault();
-        e.stopPropagation();
-        const colsPerRow = measureCardsPerRow();
-        if ((curIdx <= 0 || curIdx < colsPerRow) && props.onExitUp) {
-          setFocusedNodeId(null);
-          rootRef?.blur();
-          props.onExitUp();
-          return;
-        }
-        const prevIdx = curIdx < 0 ? 0 : Math.max(curIdx - colsPerRow, 0);
-        const prev = rows[prevIdx];
-        if (prev) focusItemId(prev.id, 0);
-        return;
-      }
-      if (e.key === "Tab") {
-        const cardCols = visibleColumns();
-        const target = curIdx >= 0 ? rows[curIdx] : rows[0];
-        if (target && cardCols.length > 0) {
-          e.preventDefault();
-          e.stopPropagation();
-          const maxCol = cardCols.length;
-          const nextCol = e.shiftKey
-            ? (focusedColIdx() - 1 + (maxCol + 1)) % (maxCol + 1)
-            : (focusedColIdx() + 1) % (maxCol + 1);
-          focusItemId(target.id, nextCol);
-        }
-        return;
-      }
-    } else {
-      // Table & List 2D navigation: ↑/↓ across rows, ←/→ (or Tab) across Name + Property columns/chips!
-      const maxCol = visibleColumns().length;
-      const clampedCol = Math.min(focusedColIdx(), maxCol);
-
-      if (e.key === "Tab") {
-        const target = curIdx >= 0 ? rows[curIdx] : rows[0];
-        if (target) {
-          e.preventDefault();
-          e.stopPropagation();
-          const nextCol = e.shiftKey
-            ? (clampedCol - 1 + (maxCol + 1)) % (maxCol + 1)
-            : (clampedCol + 1) % (maxCol + 1);
-          focusItemId(target.id, nextCol);
-        }
-        return;
-      }
-      if (e.key === "ArrowDown" || low === "j") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (curIdx >= rows.length - 1) {
-          if (remainingCount() > 0 && focusLoadMoreBar()) return;
-          if (props.onExitDown) {
-            setFocusedNodeId(null);
-            rootRef?.blur();
-            props.onExitDown();
-            return;
-          }
-        }
-        const next = rows[curIdx < 0 ? 0 : Math.min(curIdx + 1, rows.length - 1)];
-        if (next) focusItemId(next.id, clampedCol);
-        return;
-      }
-      if (e.key === "ArrowUp" || low === "k") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (curIdx <= 0 && props.onExitUp) {
-          setFocusedNodeId(null);
-          rootRef?.blur();
-          props.onExitUp();
-          return;
-        }
-        const prev = rows[curIdx <= 0 ? 0 : curIdx - 1];
-        if (prev) focusItemId(prev.id, clampedCol);
-        return;
-      }
-      if (e.key === "ArrowRight" || low === "l") {
-        e.preventDefault();
-        e.stopPropagation();
-        const target = curIdx < 0 ? rows[0] : rows[curIdx];
-        if (target) {
-          const nextCol = curIdx < 0 ? 0 : Math.min(clampedCol + 1, maxCol);
-          focusItemId(target.id, nextCol);
-        }
-        return;
-      }
-      if (e.key === "ArrowLeft" || low === "h") {
-        e.preventDefault();
-        e.stopPropagation();
-        const target = curIdx < 0 ? rows[0] : rows[curIdx];
-        if (target) {
-          const prevCol = curIdx < 0 ? 0 : Math.max(clampedCol - 1, 0);
-          focusItemId(target.id, prevCol);
-        }
-        return;
-      }
-    }
-
-    const focused = curIdx >= 0 ? rows[curIdx] : null;
-    if (!focused) return;
-    if (e.key === " " || e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      const cols = vType === "cards" ? visibleColumns() : undefined;
-      activateFocusedCell(focused, focusedColIdx(), cols);
-    } else if (low === "x") {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleSelectRow(focused.id);
-    } else if (low === "e") {
-      e.preventDefault();
-      e.stopPropagation();
-      const cols = vType === "cards" ? visibleColumns() : undefined;
-      activateFocusedCell(focused, focusedColIdx(), cols);
-    } else if (e.key === "Delete") {
-      // Shift+Delete on a focused property column deletes that property column; plain Delete deletes the focused row (or clears the focused cell with Alt+Delete!)
-      if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
-        const col = visibleColumns()[focusedColIdx() - 1];
-        if (col && col !== "container" && !isSharedModelField(col)) {
-          e.preventDefault();
-          e.stopPropagation();
-          props.onDeleteProperty(col);
-          setFocusedColIdx(Math.max(0, focusedColIdx() - 1));
-          return;
-        }
-      }
-      if (!e.shiftKey && props.onDeleteNode) {
-        e.preventDefault();
-        e.stopPropagation();
-        const fallback = rows[curIdx + 1]?.id ?? rows[curIdx - 1]?.id ?? null;
-        props.onDeleteNode(focused);
-        setFocusedNodeId(fallback);
-      }
-    }
-  }
+      triggerQuickAddFocus();
+    };
+    const root = refs.root;
+    root?.addEventListener("trackr:collection-focus-edge", onFocusEdge);
+    root?.addEventListener("trackr:collection-add", onAddRequest);
+    return () => {
+      root?.removeEventListener("trackr:collection-focus-edge", onFocusEdge);
+      root?.removeEventListener("trackr:collection-add", onAddRequest);
+    };
+  });
 
   function handleWindowCollectionKey(e: KeyboardEvent) {
     if (!props.keyboardActive) return;
-    if (rootRef && rootRef.contains(e.target as Node | null)) return;
+    if (refs.root && refs.root.contains(e.target as Node | null)) return;
     handleTriageKeyDown(e);
   }
   createEffect(
@@ -2690,828 +540,9 @@ export function CollectionViews(props: CollectionProps) {
     },
   );
 
-  async function quickCreateInBoardCol(colName: string, title: string) {
-    if (!title || !props.onQuickCreate) return;
-    const initProps: Record<string, PropValue> = {};
-    if (board().isEditableProp && colName !== "Unassigned") {
-      initProps[board().groupKey] = colName;
-    }
-    await props.onQuickCreate(title, initProps);
-  }
-
-  // Reusable inline title (with Notion-style Open ↗ pill in Table view + hover rename & delete!)
-  function renderEditableTitle(node: TrackrNode, tableMode = false) {
-    const isRenaming = () => isRowRenaming(node.id);
-    return (
-      <Show
-        when={!isRenaming()}
-        fallback={
-          <InlineTextEditor
-            initialValue={node.title}
-            minWidth="120px"
-            onCommit={(val) => commitInlineRename(node, val)}
-            onCancel={() => {
-              setRenamingNode(null);
-              refocusCollection();
-            }}
-            onOpenItem={() => props.onOpenNode(node)}
-            onNavigate={
-              tableMode ? (dir) => navigateFromCell(node, "__title__", dir) : undefined
-            }
-          />
-        }
-      >
-        <span class="editable-title-wrap">
-          <Show when={node.kind === "container"}>
-            <span class="container-glyph">▣</span>
-          </Show>
-          <span class="editable-title-text">{node.title}</span>
-          <Show when={tableMode}>
-            <button
-              type="button"
-              class="table-open-pill"
-              title="Open page · Ctrl/⌘-click for new tab"
-              onClick={(e) => {
-                e.stopPropagation();
-                openNodeWithEvent(node, e);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && props.onOpenNodeNewTab) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  props.onOpenNodeNewTab(node);
-                }
-              }}
-            >
-              Open ↗
-            </button>
-          </Show>
-          <Show when={props.onQuickRename && !tableMode}>
-            <button
-              type="button"
-              class="inline-rename-btn"
-              title="Rename inline"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRenamingNode(node.id);
-              }}
-            >
-              ✎
-            </button>
-          </Show>
-          <Show when={props.onDeleteNode}>
-            <button
-              type="button"
-              class="inline-rename-btn danger-hover"
-              title="Delete item"
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onDeleteNode?.(node);
-              }}
-            >
-              ×
-            </button>
-          </Show>
-        </span>
-      </Show>
-    );
-  }
-
-  // Reusable inline property editor control (used inside Table cells AND List/Cards/Board chips!)
-  function renderInlineEditorControl(node: TrackrNode, col: string) {
-    const f = fieldByCol(col);
-    const relTarget = f ? relationTargetOf(f) : null;
-    const latestNode = () => poolNodes().find((x) => x.id === node.id) ?? node;
-    const raw = () => latestNode().props[col];
-
-    if (relTarget) {
-      const candidates = relationCandidates(poolNodes(), relTarget, node.id);
-      return (
-        <InlineSelectEditor
-          value={String(raw() ?? "")}
-          placeholder={`— Select ${relTarget} —`}
-          options={candidates.map((cand) => ({ value: String(cand.id), label: cand.title }))}
-          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
-          onCancel={() => {
-            setEditingCell(null);
-            refocusCollection();
-          }}
-          onOpenItem={() => props.onOpenNode(latestNode())}
-        />
-      );
-    }
-
-    if (f && isMultiSelectField(f)) {
-      const opts = multiSelectChoicesOf(f);
-      const selected = () => parseMultiValue(raw());
-      const colMap = colorsForCol(col);
-      return (
-        <div
-          class="multi-inline-picker"
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <For each={opts}>
-            {(opt) => {
-              const active = () => selected().includes(opt);
-              const color = () => notionColorForValue(opt, colMap);
-              return (
-                <button
-                  type="button"
-                  class={`npill npill-${color()} clickable ${active() ? "multi-on" : "multi-off"}`}
-                  onClick={() => {
-                    const cur = selected();
-                    const next = cur.includes(opt)
-                      ? cur.filter((x) => x !== opt)
-                      : [...cur, opt];
-                    props.onQuickPropChange?.(latestNode(), col, formatMultiValue(next, f.dcf_type));
-                  }}
-                >
-                  <span>{active() ? "✓" : "+"}</span>
-                  <span>{opt}</span>
-                </button>
-              );
-            }}
-          </For>
-          <button
-            type="button"
-            class="popover-ghost accent"
-            onClick={() => setEditingCell(null)}
-          >
-            Done
-          </button>
-        </div>
-      );
-    }
-
-    if (f?.widget === "select" && f.choices.length > 0) {
-      return (
-        <InlineSelectEditor
-          value={String(raw() ?? f.default ?? f.choices[0])}
-          options={f.choices.map((choice) => ({ value: choice, label: choice }))}
-          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
-          onCancel={() => {
-            setEditingCell(null);
-            refocusCollection();
-          }}
-          onOpenItem={() => props.onOpenNode(latestNode())}
-        />
-      );
-    }
-
-    const initialText = raw() !== undefined && raw() !== null ? String(raw()) : "";
-    if (f?.widget === "date") {
-      return (
-        <InlineDateRangeEditor
-          initialValue={initialText}
-          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
-          onCancel={() => {
-            setEditingCell(null);
-            refocusCollection();
-          }}
-          onOpenItem={() => props.onOpenNode(latestNode())}
-          onNavigate={
-            activeView().type === "table"
-              ? (dir) => navigateFromCell(latestNode(), col, dir)
-              : undefined
-          }
-        />
-      );
-    }
-
-    const inputType =
-      f?.widget === "number"
-        ? "number"
-        : f?.widget === "url"
-          ? "url"
-          : f?.widget === "email"
-            ? "email"
-            : "text";
-
-    return (
-      <InlineTextEditor
-        initialValue={initialText}
-        inputType={inputType}
-        allNodes={inputType === "text" ? poolNodes() : undefined}
-        onCommit={(val) => commitInlineCell(latestNode(), col, val)}
-        onCancel={() => {
-          setEditingCell(null);
-          refocusCollection();
-        }}
-        onOpenItem={() => props.onOpenNode(latestNode())}
-        onNavigate={
-          activeView().type === "table"
-            ? (dir) => navigateFromCell(latestNode(), col, dir)
-            : undefined
-        }
-      />
-    );
-  }
-
-  function renderComputedValue(res: ComputedResult, compactChip = false, colLabel?: string) {
-    if (res.percent !== undefined) {
-      const pct = Math.max(0, Math.min(100, res.percent));
-      return (
-        <span
-          class={compactChip ? "rollup-progress compact" : "rollup-progress"}
-          title={res.error || `${pct}% complete`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Show when={compactChip && colLabel}>
-            <span class="chip-key">{colLabel}:</span>
-          </Show>
-          <span class="rollup-bar-track">
-            <span class="rollup-bar-fill" style={{ width: `${pct}%` }} />
-          </span>
-          <span class="rollup-pct">{pct}%</span>
-        </span>
-      );
-    }
-    const glyph = res.kind === "formula" ? "ƒ" : "Σ";
-    return (
-      <span
-        class={res.error ? "computed-pill error" : "computed-pill"}
-        title={res.error || (res.kind === "formula" ? "Computed formula" : "Computed rollup")}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <span class="computed-glyph">{glyph}</span>
-        <Show when={compactChip && colLabel}>
-          <span class="chip-key">{colLabel}:</span>
-        </Show>
-        <span>{res.display || "—"}</span>
-      </span>
-    );
-  }
-
-  // Inline-editable property chip for Cards, Board, and List views!
-  function renderCompactPropBadge(node: TrackrNode, col: string): SolidElement {
-    if (col === "container") {
-      const parent =
-        node.parent_id !== null
-          ? poolNodes().find((x) => x.id === node.parent_id) ?? null
-          : null;
-      return (
-        <span class="compact-prop-badge" title={`container: ${parent?.title ?? "Root"}`}>
-          ▣ {parent?.title ?? "Root"}
-        </span>
-      );
-    }
-    const raw = node.props[col];
-    const f = fieldByCol(col);
-    if (f && isComputedField(f)) {
-      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
-      const disp = res?.display || (res?.percent !== undefined ? `${res.percent}%` : "");
-      return (
-        <span class="compact-prop-badge" title={`${col}: ${disp || "—"}`}>
-          {disp ? `${col}: ${disp}` : `${col}: —`}
-        </span>
-      );
-    }
-    if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      const checked = raw === true || raw === "true";
-      return (
-        <span
-          class={checked ? "compact-prop-badge checked" : "compact-prop-badge muted-val"}
-          title={`${col}: ${checked ? "Yes" : "No"}`}
-        >
-          {checked ? "☑" : "☐"} {col}
-        </span>
-      );
-    }
-    const relTarget = f ? relationTargetOf(f) : null;
-    if (relTarget) {
-      const str = raw !== undefined && raw !== "" ? String(raw) : "";
-      const linked = str ? resolveRelationNode(poolNodes(), str) : null;
-      return (
-        <span class="compact-prop-badge" title={`${col}: ${linked?.title ?? (str || "—")}`}>
-          ↗ {linked?.title ?? (str || `${col}: —`)}
-        </span>
-      );
-    }
-    if (f && isMultiSelectField(f)) {
-      const vals = parseMultiValue(raw);
-      if (vals.length === 0) {
-        return <span class="compact-prop-badge muted-val">{col}: —</span>;
-      }
-      const cMap = colorsForCol(col);
-      return (
-        <span class="compact-prop-group">
-          <For each={vals}>
-            {(v) => (
-              <span class={`compact-prop-pill npill-${notionColorForValue(v, cMap)}`}>
-                {v}
-              </span>
-            )}
-          </For>
-        </span>
-      );
-    }
-    if (f?.widget === "select") {
-      const val = raw !== undefined && raw !== "" ? String(raw) : "";
-      if (!val) return <span class="compact-prop-badge muted-val">{col}: —</span>;
-      const cMap = colorsForCol(col);
-      return (
-        <span class={`compact-prop-pill npill-${notionColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
-          {val}
-        </span>
-      );
-    }
-    const valStr =
-      raw !== undefined && raw !== ""
-        ? f?.widget === "date"
-          ? formatDateRangeDisplay(raw)
-          : String(raw)
-        : "";
-    if (!valStr) {
-      return <span class="compact-prop-badge muted-val">{col}: —</span>;
-    }
-    return (
-      <span class="compact-prop-badge" title={`${col}: ${valStr}`}>
-        <span class="compact-prop-key">{col}:</span> {valStr}
-      </span>
-    );
-  }
-
-  function renderEditablePropChip(node: TrackrNode, col: string, showEmpty = false) {
-    if (col === "container") {
-      const parent = node.parent_id !== null
-        ? poolNodes().find((x) => x.id === node.parent_id) ?? null
-        : null;
-      return (
-        <button
-          type="button"
-          class="editable-prop-chip"
-          title="Open source container"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (parent) props.onOpenNode(parent);
-          }}
-        >
-          <span class="container-glyph" style="margin-right: 2px">▣</span>
-          <span>{parent?.title ?? "Root"}</span>
-        </button>
-      );
-    }
-
-    const raw = node.props[col];
-    const f = fieldByCol(col);
-    if (f && isComputedField(f)) {
-      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
-      if (!res || (!showEmpty && !res.display && res.percent === undefined)) return null;
-      return renderComputedValue(res, true, col);
-    }
-    const relTarget = f ? relationTargetOf(f) : null;
-    const isEditing = () => isCellEditing(`${node.id}:${col}`);
-    const canEdit = Boolean(props.onQuickPropChange);
-
-    if (!showEmpty && (raw === undefined || raw === "") && f?.widget !== "checkbox") {
-      return null;
-    }
-
-    // Inline checkbox chip
-    if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      return (
-        <label
-          class="editable-prop-chip"
-          onClick={(e) => e.stopPropagation()}
-          title={`Toggle ${col}`}
-        >
-          <input
-            type="checkbox"
-            checked={Boolean(raw)}
-            disabled={!canEdit}
-            onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
-          />
-          <span>{col}</span>
-        </label>
-      );
-    }
-
-    const renderDisplayChip = () => {
-      if (relTarget) {
-        const linked = resolveRelationNode(poolNodesById(), raw);
-        return (
-          <span class="relation-chip-group" onClick={(e) => e.stopPropagation()}>
-            <Show
-              when={linked}
-              fallback={
-                <Show when={showEmpty && canEdit}>
-                  <button
-                    type="button"
-                    class="editable-prop-chip muted-chip"
-                    onClick={() => setEditingCell({ nodeId: node.id, col })}
-                  >
-                    ⇄ {col}
-                  </button>
-                </Show>
-              }
-            >
-              {(target) => (
-                <button
-                  type="button"
-                  class="relation-pill"
-                  title={`Open "${target().title}"`}
-                  onClick={() => props.onOpenNode(target())}
-                >
-                  <span>⇄</span>
-                  <span>{target().title}</span>
-                </button>
-              )}
-            </Show>
-            <Show when={linked && canEdit}>
-              <button
-                type="button"
-                class="chip-edit-dot"
-                title={`Change ${col}`}
-                onClick={() => setEditingCell({ nodeId: node.id, col })}
-              >
-                ✎
-              </button>
-            </Show>
-          </span>
-        );
-      }
-
-      if (f && isMultiSelectField(f)) {
-        const vals = parseMultiValue(raw);
-        const colMap = colorsForCol(col);
-        return (
-          <div
-            class="multi-pills-wrap"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!canEdit) return;
-              openCellEditor(node, col, e.currentTarget);
-            }}
-            title={canEdit ? `Click to pick, add, or recolor ${col}` : undefined}
-          >
-            <Show
-              when={vals.length > 0}
-              fallback={
-                <Show when={showEmpty && canEdit}>
-                  <span class="editable-prop-chip muted-chip">+ {col}</span>
-                </Show>
-              }
-            >
-              <For each={vals}>
-                {(v) => {
-                  const color = notionColorForValue(v, colMap);
-                  return (
-                    <span class={`npill npill-${color} clickable`}>
-                      <span class={`status-mini-dot ndot-${color}`} />
-                      <span>{v}</span>
-                    </span>
-                  );
-                }}
-              </For>
-            </Show>
-          </div>
-        );
-      }
-
-      const hasVal = raw !== undefined && String(raw) !== "";
-      if (hasVal && isStatusLikeCol(col, f)) {
-        const color = notionColorForValue(String(raw), colorsForCol(col));
-        return (
-          <button
-            type="button"
-            class={`npill npill-${color} clickable`}
-            title={canEdit ? `Click to pick, add, or recolor ${col}` : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!canEdit) return;
-              openCellEditor(node, col, e.currentTarget);
-            }}
-          >
-            <span class={`status-mini-dot ndot-${color}`} />
-            <span>{String(raw)}</span>
-          </button>
-        );
-      }
-
-      const rawStr = hasVal
-        ? f?.widget === "date"
-          ? formatDateRangeDisplay(raw)
-          : String(raw)
-        : "";
-      const hasLinks = hasVal && hasWikilinks(rawStr);
-      if (hasLinks) {
-        return (
-          <span
-            class={canEdit ? "editable-prop-chip" : "pill"}
-            title={canEdit ? `Click link to open · Click chip to edit ${col}` : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!canEdit) return;
-              openCellEditor(node, col, e.currentTarget);
-            }}
-          >
-            <span class="chip-key">{col}:</span>
-            <WikilinkText
-              text={rawStr}
-              allNodes={poolNodes()}
-              onOpenWikilink={props.onOpenWikilink}
-            />
-          </span>
-        );
-      }
-
-      const parsedUrl = hasVal && f?.widget !== "date" ? parseHttpUrl(rawStr) : null;
-      if (parsedUrl) {
-        return (
-          <span
-            class={canEdit ? "editable-prop-chip url-prop-chip" : "pill url-prop-chip"}
-            title={`${col}: ${parsedUrl.href}${canEdit ? " — click to edit, ↗ to open" : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!canEdit) return;
-              openCellEditor(node, col, e.currentTarget);
-            }}
-          >
-            <span class="chip-key">{col}:</span>
-            <span class="chip-val">{parsedUrl.label}</span>
-            <a
-              class="chip-url-open"
-              href={parsedUrl.href}
-              target="_blank"
-              rel="noreferrer"
-              title={`Open ${parsedUrl.href}`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              ↗
-            </a>
-          </span>
-        );
-      }
-
-      return (
-        <button
-          type="button"
-          class={
-            !hasVal
-              ? "editable-prop-chip muted-chip"
-              : canEdit
-                ? "editable-prop-chip"
-                : "pill"
-          }
-          title={
-            hasVal
-              ? `${col}: ${rawStr}${canEdit ? " — click to edit" : ""}`
-              : canEdit
-                ? `Click to edit ${col}`
-                : undefined
-          }
-          onClick={(e) => {
-            e.stopPropagation();
-            if (!canEdit) return;
-            openCellEditor(node, col, e.currentTarget);
-          }}
-        >
-          <span class="chip-key">{col}:</span>
-          <span class="chip-val">{hasVal ? rawStr : "—"}</span>
-        </button>
-      );
-    };
-
-    return (
-      <Show
-        when={!isEditing()}
-        fallback={
-          <span class="inline-chip-editor" onClick={(e) => e.stopPropagation()}>
-            {renderInlineEditorControl(node, col)}
-          </span>
-        }
-      >
-        {renderDisplayChip()}
-      </Show>
-    );
-  }
-
-  function renderTableCell(node: TrackrNode, col: string, colIdx: number) {
-    const isCellFocused = () => isCellFocusedKey(`${node.id}:${colIdx}`);
-    if (col === "container") {
-      const parent = node.parent_id !== null
-        ? poolNodesById().get(node.parent_id) ?? null
-        : null;
-      return (
-        <td
-          data-col-idx={colIdx}
-          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
-          onClick={(e) => {
-            e.stopPropagation();
-            setFocusedNodeId(node.id);
-            setFocusedColIdx(colIdx);
-          }}
-        >
-          <button
-            type="button"
-            class="editable-prop-chip"
-            onClick={() => {
-              if (parent) props.onOpenNode(parent);
-            }}
-          >
-            <span class="container-glyph" style="margin-right: 2px">▣</span>
-            <span>{parent?.title ?? "Root"}</span>
-          </button>
-        </td>
-      );
-    }
-
-    const f = fieldByCol(col);
-    if (f && isComputedField(f)) {
-      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
-      return (
-        <td
-          data-col-idx={colIdx}
-          class={
-            isCellFocused()
-              ? "inline-cell computed-cell cell-focused"
-              : "inline-cell computed-cell"
-          }
-          title={
-            formulaExprOf(f)
-              ? `Formula: ${formulaExprOf(f)}`
-              : rollupSpecOf(f)
-                ? `Rollup: ${rollupSpecOf(f)!.agg}(${rollupSpecOf(f)!.relation}${rollupSpecOf(f)!.prop ? `.${rollupSpecOf(f)!.prop}` : ""})`
-                : undefined
-          }
-          onClick={(e) => {
-            e.stopPropagation();
-            setFocusedNodeId(node.id);
-            setFocusedColIdx(colIdx);
-          }}
-        >
-          <Show when={res} fallback={<span class="muted">—</span>}>
-            {(r) => renderComputedValue(r(), false)}
-          </Show>
-        </td>
-      );
-    }
-    const relTarget = f ? relationTargetOf(f) : null;
-    const raw = node.props[col];
-    const isEditing = () => isCellEditing(`${node.id}:${col}`);
-    const canEdit = Boolean(props.onQuickPropChange);
-
-    if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      return (
-        <td
-          data-col-idx={colIdx}
-          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
-          onClick={(e) => {
-            e.stopPropagation();
-            setFocusedNodeId(node.id);
-            setFocusedColIdx(colIdx);
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={Boolean(raw)}
-            disabled={!canEdit}
-            onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
-          />
-        </td>
-      );
-    }
-
-    const renderDisplayContent = () => {
-      if (relTarget) {
-        const linked = resolveRelationNode(poolNodesById(), raw);
-        return (
-          <Show when={linked} fallback={<span class="muted">—</span>}>
-            {(target) => (
-              <button
-                type="button"
-                class="relation-pill"
-                title={`Open "${target().title}"`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onOpenNode(target());
-                }}
-              >
-                <span>⇄</span>
-                <span>{target().title}</span>
-              </button>
-            )}
-          </Show>
-        );
-      }
-
-      if (f && isMultiSelectField(f)) {
-        const vals = parseMultiValue(raw);
-        const colMap = colorsForCol(col);
-        return (
-          <Show when={vals.length > 0} fallback={<span class="muted">—</span>}>
-            <div class="multi-pills-wrap">
-              <For each={vals}>
-                {(v) => {
-                  const color = notionColorForValue(v, colMap);
-                  return (
-                    <span class={`npill npill-${color}`}>
-                      <span class={`status-mini-dot ndot-${color}`} />
-                      <span>{v}</span>
-                    </span>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-        );
-      }
-
-      return (
-        <Show when={raw !== undefined && String(raw) !== ""} fallback={<span class="muted">—</span>}>
-          <Show
-            when={isStatusLikeCol(col, f)}
-            fallback={
-              <Show
-                when={hasWikilinks(String(raw))}
-                fallback={(() => {
-                  const parsedUrl = f?.widget === "date" ? null : parseHttpUrl(String(raw));
-                  if (parsedUrl) {
-                    return (
-                      <span class="table-url-cell">
-                        <span class="table-url-label" title={parsedUrl.href}>
-                          {parsedUrl.label}
-                        </span>
-                        <a
-                          class="chip-url-open"
-                          href={parsedUrl.href}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={`Open ${parsedUrl.href}`}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          ↗
-                        </a>
-                      </span>
-                    );
-                  }
-                  return (
-                    <span>
-                      {f?.widget === "date" ? formatDateRangeDisplay(raw) : String(raw)}
-                    </span>
-                  );
-                })()}
-              >
-                <WikilinkText
-                  text={String(raw)}
-                  allNodes={poolNodes()}
-                  onOpenWikilink={props.onOpenWikilink}
-                />
-              </Show>
-            }
-          >
-            {(() => {
-              const color = notionColorForValue(String(raw), colorsForCol(col));
-              return (
-                <span class={`npill npill-${color}`}>
-                  <span class={`status-mini-dot ndot-${color}`} />
-                  <span>{String(raw)}</span>
-                </span>
-              );
-            })()}
-          </Show>
-        </Show>
-      );
-    };
-
-    const cellTitle = () => {
-      if (!canEdit || isEditing()) return undefined;
-      if (relTarget) return "Click to change relation";
-      if (f && isMultiSelectField(f)) return `Click to toggle ${col}`;
-      return "Click to edit inline";
-    };
-
-    return (
-      <td
-        data-col-idx={colIdx}
-        class={[
-          "inline-cell",
-          isEditing() ? "editing" : canEdit ? "editable" : "",
-          isCellFocused() ? "cell-focused" : "",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-        title={cellTitle()}
-        onClick={(e) => {
-          setFocusedNodeId(node.id);
-          setFocusedColIdx(colIdx);
-          if (!canEdit) return;
-          e.stopPropagation();
-          if (isEditing()) return;
-          openCellEditor(node, col, e.currentTarget);
-        }}
-      >
-        <Show when={!isEditing()} fallback={renderInlineEditorControl(node, col)}>
-          {renderDisplayContent()}
-        </Show>
-      </td>
-    );
-  }
-
   return (
     <div
-      ref={rootRef}
+      ref={refs.root}
       class="base-wrap"
       tabindex={-1}
       onPointerDown={(e) => {
@@ -3525,12 +556,12 @@ export function CollectionViews(props: CollectionProps) {
         ) {
           return;
         }
-        rootRef?.focus({ preventScroll: true });
+        refs.root?.focus({ preventScroll: true });
       }}
       onClick={(e) => {
         if (isTypingTarget(e.target)) return;
-        if (rootRef && !rootRef.contains(document.activeElement)) {
-          rootRef.focus({ preventScroll: true });
+        if (refs.root && !refs.root.contains(document.activeElement)) {
+          refs.root.focus({ preventScroll: true });
         }
       }}
       onKeyDown={handleTriageKeyDown}
@@ -3611,7 +642,7 @@ export function CollectionViews(props: CollectionProps) {
               <span class="muted" style="font-size: 12px">⌕</span>
               <input
                 ref={(el) => {
-                  searchInputEl = el;
+                  refs.searchInput = el;
                   queueMicrotask(() => el.focus());
                 }}
                 value={searchQuery()}
@@ -4346,7 +1377,7 @@ export function CollectionViews(props: CollectionProps) {
             isCellFocused={isCellFocusedKey}
             isRowDragOver={isRowDragOver}
             onSetQuickAddInputRef={(el) => {
-              quickAddInputEl = el;
+              refs.quickAddInput = el;
             }}
             onQuickAddTextChange={setQuickAddText}
             onSubmitQuickAdd={(e) => void submitQuickAdd(e)}
@@ -4499,7 +1530,7 @@ export function CollectionViews(props: CollectionProps) {
                                 e.stopPropagation();
                                 if (moveVisibleColumnOrder(col, isLeft ? -1 : 1)) {
                                   queueMicrotask(() => {
-                                    const movedBtn = rootRef?.querySelector(
+                                    const movedBtn = refs.root?.querySelector(
                                       `th[data-col-name="${CSS.escape(col)}"] .table-col-th-btn`,
                                     );
                                     if (movedBtn instanceof HTMLElement) {
@@ -4512,7 +1543,7 @@ export function CollectionViews(props: CollectionProps) {
                               }
                               if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (isLeft || isRight)) {
                                 const btns = Array.from(
-                                  rootRef?.querySelectorAll(".table-col-th-btn") ?? [],
+                                  refs.root?.querySelectorAll(".table-col-th-btn") ?? [],
                                 );
                                 const idx = btns.indexOf(e.currentTarget);
                                 const nextIdx = idx + (isLeft ? -1 : 1);
@@ -4815,7 +1846,7 @@ export function CollectionViews(props: CollectionProps) {
                             <span class="muted">+</span>
                             <input
                               ref={(el) => {
-                                quickAddInputEl = el;
+                                refs.quickAddInput = el;
                               }}
                               value={quickAddText()}
                               onFocus={() => {
@@ -4838,7 +1869,7 @@ export function CollectionViews(props: CollectionProps) {
                           <span class="muted">+</span>
                           <input
                             ref={(el) => {
-                              quickAddInputEl = el;
+                              refs.quickAddInput = el;
                             }}
                             value={quickAddText()}
                             onInput={(e) => setQuickAddText(e.currentTarget.value)}
@@ -5037,7 +2068,7 @@ export function CollectionViews(props: CollectionProps) {
             isRowFocused={isRowFocused}
             isCellFocused={isCellFocusedKey}
             onSetQuickAddInputRef={(el) => {
-              quickAddInputEl = el;
+              refs.quickAddInput = el;
             }}
             onQuickAddTextChange={setQuickAddText}
             onSubmitQuickAdd={(e) => void submitQuickAdd(e)}
@@ -5227,7 +2258,7 @@ export function CollectionViews(props: CollectionProps) {
         >
           <div
             ref={(el) => {
-              loadMoreBarEl = el;
+              refs.loadMoreBar = el;
             }}
             class="base-load-more-bar"
             onKeyDown={(e) => {
@@ -5251,7 +2282,7 @@ export function CollectionViews(props: CollectionProps) {
               if (e.key === "ArrowUp" || low === "k") {
                 e.preventDefault();
                 e.stopPropagation();
-                rootRef?.focus({ preventScroll: true });
+                refs.root?.focus({ preventScroll: true });
                 const rows = navRows();
                 const last = rows[rows.length - 1];
                 if (last) focusItemId(last.id, 0);
@@ -5271,8 +2302,8 @@ export function CollectionViews(props: CollectionProps) {
               if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
-                if (rootRef?.closest(".cm-embed-slot")) {
-                  rootRef.dispatchEvent(
+                if (refs.root?.closest(".cm-embed-slot")) {
+                  refs.root.dispatchEvent(
                     new CustomEvent("trackr:collection-exit-escape", { bubbles: true }),
                   );
                 } else {

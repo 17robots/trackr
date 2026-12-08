@@ -1,0 +1,814 @@
+import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
+import type { CollectionCtx } from "./context";
+
+// Keyboard handling for a collection (`.base-wrap` keydown, and window
+// keydown while the collection is keyboard-active): search, menus, view
+// switching, add, open, copy/paste, and 2D navigation per view type.
+export function createTriageKeyHandler(deps: CollectionCtx) {
+  const {
+    props,
+    refs,
+    openMenu,
+    setOpenMenu,
+    extraShown,
+    setExtraShown,
+    editingCell,
+    setEditingCell,
+    renamingNode,
+    setRenamingNode,
+    colMenu,
+    setColMenu,
+    addPropMenu,
+    setAddPropMenu,
+    optionPicker,
+    setOptionPicker,
+    boardOptMenu,
+    setBoardOptMenu,
+    quickAddCol,
+    setQuickAddCol,
+    searchOpen,
+    setSearchOpen,
+    searchQuery,
+    setSearchQuery,
+    selectedIds,
+    setSelectedIds,
+    rowMenu,
+    setRowMenu,
+    tplMenuOpen,
+    setTplMenuOpen,
+    focusedNodeId,
+    setFocusedNodeId,
+    focusedColIdx,
+    setFocusedColIdx,
+    isSharedModelField,
+    viewsList,
+    activeView,
+    visibleColumns,
+    visibleNodes,
+    activePageLimit,
+    supportsPageLimit,
+    remainingCount,
+    board,
+    navRows,
+    openColEditPopover,
+    openAddPropFromKeyboard,
+    expandMoreAndFocusNext,
+    focusLoadMoreBar,
+    refocusCollection,
+    focusItemId,
+    measureCardsPerRow,
+    activateFocusedCell,
+    resolveCopyTargets,
+    pasteIntoActiveView,
+    toggleSelectRow,
+    moveVisibleColumnOrder,
+    toggleMenu,
+    triggerToolbarAddNew,
+    triggerQuickAddFocus,
+  } = deps;
+  let pendingVimG = 0;
+
+  function handleTriageKeyDown(e: KeyboardEvent) {
+    const mod = e.metaKey || e.ctrlKey;
+    const low = e.key.toLowerCase();
+    if (hasOpenOverlayBackdrop()) return;
+
+    // Ctrl/⌘+F -> Search Collection (works even when typing inside search/inline inputs!)
+    if (mod && !e.altKey && !e.shiftKey && low === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpenMenu(null);
+      setSearchOpen(true);
+      queueMicrotask(() => {
+        refs.searchInput?.focus();
+        refs.searchInput?.select();
+      });
+      return;
+    }
+
+    // Ctrl/⌘+S -> Open/toggle Sort menu (prevents browser Save Page!)
+    if (mod && !e.altKey && !e.shiftKey && low === "s") {
+      e.preventDefault();
+      e.stopPropagation();
+      const opening = openMenu() !== "sort";
+      toggleMenu("sort");
+      if (!opening) {
+        refocusCollection();
+      }
+      return;
+    }
+
+    const target = e.target as HTMLElement | null;
+    if (isTypingTarget(target)) {
+      return;
+    }
+    // Let open popovers (Sort / Filter / Properties / Views) and Load More bar handle their own keys
+    if (target && target.closest(".base-popover") && e.key !== "Escape") {
+      return;
+    }
+    if (target && target.closest(".base-load-more-bar")) {
+      return;
+    }
+
+    // Collection-level open shortcuts (work from ANY view, even if empty!):
+    // Ctrl/⌘+Shift+Enter -> open whole collection in its own new tab
+    // Shift+Enter -> open whole collection full-page
+    if (e.key === "Enter" && e.shiftKey && !e.altKey) {
+      if (mod && props.onOpenCollectionNewTab) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenCollectionNewTab();
+        return;
+      }
+      if (!mod && props.onExpandCollection) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onExpandCollection();
+        return;
+      }
+      if (mod && props.onExpandCollection) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onExpandCollection();
+        return;
+      }
+    }
+
+    const vType = activeView().type;
+
+    // Ctrl/⌘+Enter -> open focused item across Table, List, Cards, Board!
+    if (mod && e.key === "Enter" && !e.shiftKey && !e.altKey) {
+      if (
+        vType === "calendar" ||
+        vType === "timeline" ||
+        vType === "tracker" ||
+        vType === "chart"
+      ) {
+        return;
+      }
+      const curId = focusedNodeId();
+      const target = curId !== null ? visibleNodes().find((r) => r.id === curId) : null;
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenNode(target);
+      }
+      return;
+    }
+
+    // Ctrl/⌘+C / Ctrl/⌘+X / Ctrl/⌘+V -> Copy, Cut, Paste items in collection (CalendarView handles its own day-aware copy/paste!)
+    if (mod && !e.shiftKey && !e.altKey && vType !== "calendar") {
+      if ((low === "c" || low === "x") && props.onCopyNodes) {
+        if (!hasActiveTextSelection()) {
+          const targets = resolveCopyTargets();
+          if (targets.length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onCopyNodes(targets, low === "x" ? "cut" : "copy");
+            return;
+          }
+        }
+      }
+      if (low === "v" && props.onPasteNodes && (props.copiedItemCount ?? 0) > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void pasteIntoActiveView();
+        return;
+      }
+    }
+
+    if (mod) return;
+
+    // Add item shortcuts: n / a / i focus inline quick-add; Shift+N opens full prefilled Create Modal
+    // CalendarView handles n / a / i / Shift+N itself so it can pre-fill the focused day's date!
+    if (!e.altKey && (low === "n" || low === "a" || low === "i")) {
+      if (vType === "calendar") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey && props.onAddNew) {
+        triggerToolbarAddNew();
+      } else {
+        triggerQuickAddFocus();
+      }
+      return;
+    }
+
+    // Open focused item: o (current tab) / Shift+O (new tab)
+    if (!e.altKey && low === "o" && focusedNodeId() !== null) {
+      const target = visibleNodes().find((n) => n.id === focusedNodeId());
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
+        else props.onOpenNode(target);
+        return;
+      }
+    }
+
+    // Quick view switch: 1-9 jump directly to view tab 1..9
+    if (!e.altKey && !e.shiftKey && e.key >= "1" && e.key <= "9") {
+      const idx = Number(e.key) - 1;
+      const vs = viewsList();
+      if (idx >= 0 && idx < vs.length && vs[idx].id !== activeView().id) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onChangeViews(vs, vs[idx].id);
+        return;
+      }
+    }
+
+    // Add property shortcut: p · Properties visibility menu: Shift+P
+    if (!e.altKey && low === "p") {
+      if (e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleMenu("properties");
+        return;
+      }
+      if (props.onSaveFieldSpec || props.onAddProperty) {
+        e.preventDefault();
+        e.stopPropagation();
+        openAddPropFromKeyboard();
+        return;
+      }
+    }
+
+    // Toggle collection default Page width (Standard <-> Full): Shift+W
+    if (!e.altKey && e.shiftKey && low === "w" && props.onToggleItemWidth) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onToggleItemWidth();
+      return;
+    }
+
+    // Edit focused property column shortcut: Shift+E
+    if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
+      const col = visibleColumns()[focusedColIdx() - 1];
+      if (col && col !== "container") {
+        const anchor =
+          refs.root?.querySelector(`th[data-col-name="${col}"]`) ??
+          refs.root?.querySelector(
+            `[data-item-id="${focusedNodeId()}"] [data-col-idx="${focusedColIdx()}"]`,
+          ) ??
+          refs.root;
+        if (anchor instanceof HTMLElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          openColEditPopover(col, anchor);
+          return;
+        }
+      }
+    }
+
+    // Inline search shortcut: / or f · Filter menu: Shift+F
+    if (!e.altKey && ((e.key === "/" && !e.shiftKey) || (low === "f" && !e.shiftKey))) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpenMenu(null);
+      setSearchOpen(true);
+      queueMicrotask(() => {
+        refs.searchInput?.focus();
+        refs.searchInput?.select();
+      });
+      return;
+    }
+    if (!e.altKey && e.shiftKey && low === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleMenu("filter");
+      return;
+    }
+
+    // Sort menu shortcut: s
+    if (!e.altKey && !e.shiftKey && low === "s") {
+      e.preventDefault();
+      e.stopPropagation();
+      const opening = openMenu() !== "sort";
+      toggleMenu("sort");
+      if (!opening) refocusCollection();
+      return;
+    }
+
+    // Load more / Show all shortcuts: m (load next batch), Shift+M (toggle Show all / Show less)
+    if (!e.altKey && low === "m" && supportsPageLimit()) {
+      if (e.shiftKey) {
+        if (remainingCount() > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          expandMoreAndFocusNext(true);
+          return;
+        }
+        if (extraShown() > 0 && visibleNodes().length > activePageLimit()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setExtraShown(0);
+          queueMicrotask(() => {
+            const nextRows = navRows();
+            const last = nextRows[nextRows.length - 1];
+            if (last) focusItemId(last.id, 0);
+          });
+          return;
+        }
+      } else if (remainingCount() > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        expandMoreAndFocusNext(false);
+        return;
+      }
+    }
+
+    // Cycle views shortcut: v (forward) / Shift+V (backward)
+    if (!e.altKey && low === "v") {
+      const vs = viewsList();
+      if (vs.length > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        const curIdx = vs.findIndex((v) => v.id === activeView().id);
+        const step = e.shiftKey ? -1 : 1;
+        const next = vs[(curIdx + step + vs.length) % vs.length];
+        if (next) props.onChangeViews(vs, next.id);
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      if (
+        openMenu() !== null ||
+        rowMenu() !== null ||
+        colMenu() !== null ||
+        addPropMenu() !== null ||
+        optionPicker() !== null ||
+        tplMenuOpen() ||
+        boardOptMenu() !== null ||
+        editingCell() !== null ||
+        renamingNode() !== null ||
+        quickAddCol() !== null
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenu(null);
+        setRowMenu(null);
+        setColMenu(null);
+        setAddPropMenu(null);
+        setOptionPicker(null);
+        setTplMenuOpen(false);
+        setBoardOptMenu(null);
+        setEditingCell(null);
+        setRenamingNode(null);
+        setQuickAddCol(null);
+        refocusCollection();
+        return;
+      }
+      if (searchOpen() || searchQuery().trim().length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchQuery("");
+        setSearchOpen(false);
+        refocusCollection();
+        return;
+      }
+      if (selectedIds().length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIds([]);
+        refocusCollection();
+        return;
+      }
+      if (
+        vType === "calendar" &&
+        refs.root?.querySelector(
+          ".calendar-view[data-cal-focus='event'], .calendar-view[data-cal-focus='day']",
+        )
+      ) {
+        return;
+      }
+      const activeInRoot =
+        Boolean(refs.root) &&
+        document.activeElement instanceof HTMLElement &&
+        refs.root!.contains(document.activeElement);
+      if (focusedNodeId() !== null || activeInRoot) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocusedNodeId(null);
+        setFocusedColIdx(0);
+        if (refs.root?.closest(".cm-embed-slot")) {
+          refs.root.dispatchEvent(new CustomEvent("trackr:collection-exit-escape", { bubbles: true }));
+          return;
+        }
+        if (activeInRoot && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        refs.root?.blur();
+        return;
+      }
+    }
+
+    // Specialized views (Calendar / Timeline / Tracker / Chart) handle their own rich 2D navigation
+    if (
+      vType === "calendar" ||
+      vType === "timeline" ||
+      vType === "tracker" ||
+      vType === "chart"
+    ) {
+      return;
+    }
+
+    const rows = navRows();
+    if (rows.length === 0) {
+      if ((e.key === "ArrowUp" || low === "k") && props.onExitUp) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocusedNodeId(null);
+        refs.root?.blur();
+        props.onExitUp();
+      } else if ((e.key === "ArrowDown" || low === "j") && props.onExitDown) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocusedNodeId(null);
+        refs.root?.blur();
+        props.onExitDown();
+      }
+      return;
+    }
+    const curId = focusedNodeId();
+
+    // Vim `gg` (jump to first item) & `G` (jump to last item) across Table, List, Cards & Board!
+    if (!e.altKey) {
+      if (e.key === "g" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - pendingVimG < 600) {
+          pendingVimG = 0;
+          if (vType === "board") {
+            const cols = board().columns;
+            let targetCol = cols[0]?.[1];
+            if (curId !== null) {
+              const found = cols.find(([, items]) => items.some((r) => r.id === curId));
+              if (found) targetCol = found[1];
+            }
+            const first = targetCol?.[0] ?? rows[0];
+            if (first) focusItemId(first.id, 0);
+          } else {
+            const first = rows[0];
+            if (first) focusItemId(first.id, focusedColIdx());
+          }
+        } else {
+          pendingVimG = Date.now();
+        }
+        return;
+      }
+      pendingVimG = 0;
+      if (e.key === "G" && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (vType === "board") {
+          const cols = board().columns;
+          let targetCol = cols[0]?.[1];
+          if (curId !== null) {
+            const found = cols.find(([, items]) => items.some((r) => r.id === curId));
+            if (found) targetCol = found[1];
+          }
+          const last = targetCol?.[targetCol.length - 1] ?? rows[rows.length - 1];
+          if (last) focusItemId(last.id, 0);
+        } else {
+          const last = rows[rows.length - 1];
+          if (last) focusItemId(last.id, focusedColIdx());
+        }
+        return;
+      }
+    } else {
+      pendingVimG = 0;
+    }
+
+    // Board 2D navigation (↑↓ within column, ←→ across columns, Alt+←/→ move card across columns!)
+    if (vType === "board") {
+      const cols = board().columns;
+      if (cols.length === 0) return;
+      let cIdx = -1;
+      let rIdx = -1;
+      for (let i = 0; i < cols.length; i += 1) {
+        const idx = cols[i][1].findIndex((x) => x.id === curId);
+        if (idx >= 0) {
+          cIdx = i;
+          rIdx = idx;
+          break;
+        }
+      }
+      const focused = cIdx >= 0 ? cols[cIdx][1][rIdx] : null;
+
+      if (e.altKey && focused && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        const nextColIdx = cIdx + (e.key === "ArrowLeft" ? -1 : 1);
+        if (
+          nextColIdx >= 0 &&
+          nextColIdx < cols.length &&
+          props.onQuickPropChange &&
+          board().isEditableProp
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          const destColName = cols[nextColIdx][0];
+          props.onQuickPropChange(
+            focused,
+            board().groupKey,
+            destColName === "Uncategorized" ? "" : destColName,
+          );
+          focusItemId(focused.id);
+        }
+        return;
+      }
+      if (e.altKey) return;
+
+      if (e.key === "ArrowDown" || low === "j") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (cIdx < 0) {
+          const first = cols.find(([, items]) => items.length > 0)?.[1][0];
+          if (first) focusItemId(first.id);
+        } else {
+          const items = cols[cIdx][1];
+          if (rIdx >= items.length - 1 && props.onExitDown) {
+            setFocusedNodeId(null);
+            refs.root?.blur();
+            props.onExitDown();
+            return;
+          }
+          const next = items[Math.min(rIdx + 1, items.length - 1)];
+          if (next) focusItemId(next.id);
+        }
+        return;
+      }
+      if (e.key === "ArrowUp" || low === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (cIdx < 0) {
+          if (props.onExitUp) {
+            setFocusedNodeId(null);
+            refs.root?.blur();
+            props.onExitUp();
+            return;
+          }
+          const first = cols.find(([, items]) => items.length > 0)?.[1][0];
+          if (first) focusItemId(first.id);
+        } else {
+          if (rIdx <= 0 && props.onExitUp) {
+            setFocusedNodeId(null);
+            refs.root?.blur();
+            props.onExitUp();
+            return;
+          }
+          const items = cols[cIdx][1];
+          const prev = items[Math.max(rIdx - 1, 0)];
+          if (prev) focusItemId(prev.id);
+        }
+        return;
+      }
+      if (e.key === "ArrowRight" || low === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        for (let i = (cIdx < 0 ? 0 : cIdx + 1); i < cols.length; i += 1) {
+          if (cols[i][1].length > 0) {
+            focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
+            break;
+          }
+        }
+        return;
+      }
+      if (e.key === "ArrowLeft" || low === "h") {
+        e.preventDefault();
+        e.stopPropagation();
+        for (let i = (cIdx < 0 ? cols.length - 1 : cIdx - 1); i >= 0; i -= 1) {
+          if (cols[i][1].length > 0) {
+            focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
+            break;
+          }
+        }
+        return;
+      }
+      if (e.key === "Tab" && focused) {
+        const cardCols = visibleColumns().filter((k) => k !== board().groupKey);
+        const maxCol = cardCols.length;
+        if (maxCol > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextCol = e.shiftKey
+            ? (focusedColIdx() - 1 + (maxCol + 1)) % (maxCol + 1)
+            : (focusedColIdx() + 1) % (maxCol + 1);
+          focusItemId(focused.id, nextCol);
+        }
+        return;
+      }
+      if (!focused) return;
+      const boardCardCols = visibleColumns().filter((k) => k !== board().groupKey);
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        activateFocusedCell(focused, focusedColIdx(), boardCardCols);
+      } else if (low === "e") {
+        e.preventDefault();
+        e.stopPropagation();
+        activateFocusedCell(focused, focusedColIdx(), boardCardCols);
+      } else if (low === "x") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleSelectRow(focused.id);
+      } else if (e.key === "Delete" && props.onDeleteNode) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onDeleteNode(focused);
+        setFocusedNodeId(null);
+      }
+      return;
+    }
+
+    // Reorder focused Table property column left/right via Alt+h/l or Alt+←/→
+    if (
+      e.altKey &&
+      !e.shiftKey &&
+      vType === "table" &&
+      focusedColIdx() > 0 &&
+      (low === "h" || e.key === "ArrowLeft" || low === "l" || e.key === "ArrowRight")
+    ) {
+      const col = visibleColumns()[focusedColIdx() - 1];
+      const dir: -1 | 1 = low === "h" || e.key === "ArrowLeft" ? -1 : 1;
+      if (col && moveVisibleColumnOrder(col, dir)) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusItemId(focusedNodeId(), focusedColIdx() + dir);
+      }
+      return;
+    }
+
+    if (e.altKey) return;
+    const curIdx = curId !== null ? rows.findIndex((r) => r.id === curId) : -1;
+
+    // Cards 2D grid navigation (←/→ step card-by-card, ↑/↓ jump by actual visual row width!)
+    if (vType === "cards") {
+      if (e.key === "ArrowRight" || low === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = rows[curIdx < 0 ? 0 : Math.min(curIdx + 1, rows.length - 1)];
+        if (next) focusItemId(next.id, 0);
+        return;
+      }
+      if (e.key === "ArrowLeft" || low === "h") {
+        e.preventDefault();
+        e.stopPropagation();
+        const prev = rows[curIdx <= 0 ? 0 : curIdx - 1];
+        if (prev) focusItemId(prev.id, 0);
+        return;
+      }
+      if (e.key === "ArrowDown" || low === "j") {
+        e.preventDefault();
+        e.stopPropagation();
+        const colsPerRow = measureCardsPerRow();
+        if (curIdx >= 0 && curIdx + colsPerRow >= rows.length) {
+          if (remainingCount() > 0 && focusLoadMoreBar()) return;
+          if (props.onExitDown) {
+            setFocusedNodeId(null);
+            refs.root?.blur();
+            props.onExitDown();
+            return;
+          }
+        }
+        const nextIdx = curIdx < 0 ? 0 : Math.min(curIdx + colsPerRow, rows.length - 1);
+        const next = rows[nextIdx];
+        if (next) focusItemId(next.id, 0);
+        return;
+      }
+      if (e.key === "ArrowUp" || low === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        const colsPerRow = measureCardsPerRow();
+        if ((curIdx <= 0 || curIdx < colsPerRow) && props.onExitUp) {
+          setFocusedNodeId(null);
+          refs.root?.blur();
+          props.onExitUp();
+          return;
+        }
+        const prevIdx = curIdx < 0 ? 0 : Math.max(curIdx - colsPerRow, 0);
+        const prev = rows[prevIdx];
+        if (prev) focusItemId(prev.id, 0);
+        return;
+      }
+      if (e.key === "Tab") {
+        const cardCols = visibleColumns();
+        const target = curIdx >= 0 ? rows[curIdx] : rows[0];
+        if (target && cardCols.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const maxCol = cardCols.length;
+          const nextCol = e.shiftKey
+            ? (focusedColIdx() - 1 + (maxCol + 1)) % (maxCol + 1)
+            : (focusedColIdx() + 1) % (maxCol + 1);
+          focusItemId(target.id, nextCol);
+        }
+        return;
+      }
+    } else {
+      // Table & List 2D navigation: ↑/↓ across rows, ←/→ (or Tab) across Name + Property columns/chips!
+      const maxCol = visibleColumns().length;
+      const clampedCol = Math.min(focusedColIdx(), maxCol);
+
+      if (e.key === "Tab") {
+        const target = curIdx >= 0 ? rows[curIdx] : rows[0];
+        if (target) {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextCol = e.shiftKey
+            ? (clampedCol - 1 + (maxCol + 1)) % (maxCol + 1)
+            : (clampedCol + 1) % (maxCol + 1);
+          focusItemId(target.id, nextCol);
+        }
+        return;
+      }
+      if (e.key === "ArrowDown" || low === "j") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (curIdx >= rows.length - 1) {
+          if (remainingCount() > 0 && focusLoadMoreBar()) return;
+          if (props.onExitDown) {
+            setFocusedNodeId(null);
+            refs.root?.blur();
+            props.onExitDown();
+            return;
+          }
+        }
+        const next = rows[curIdx < 0 ? 0 : Math.min(curIdx + 1, rows.length - 1)];
+        if (next) focusItemId(next.id, clampedCol);
+        return;
+      }
+      if (e.key === "ArrowUp" || low === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (curIdx <= 0 && props.onExitUp) {
+          setFocusedNodeId(null);
+          refs.root?.blur();
+          props.onExitUp();
+          return;
+        }
+        const prev = rows[curIdx <= 0 ? 0 : curIdx - 1];
+        if (prev) focusItemId(prev.id, clampedCol);
+        return;
+      }
+      if (e.key === "ArrowRight" || low === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        const target = curIdx < 0 ? rows[0] : rows[curIdx];
+        if (target) {
+          const nextCol = curIdx < 0 ? 0 : Math.min(clampedCol + 1, maxCol);
+          focusItemId(target.id, nextCol);
+        }
+        return;
+      }
+      if (e.key === "ArrowLeft" || low === "h") {
+        e.preventDefault();
+        e.stopPropagation();
+        const target = curIdx < 0 ? rows[0] : rows[curIdx];
+        if (target) {
+          const prevCol = curIdx < 0 ? 0 : Math.max(clampedCol - 1, 0);
+          focusItemId(target.id, prevCol);
+        }
+        return;
+      }
+    }
+
+    const focused = curIdx >= 0 ? rows[curIdx] : null;
+    if (!focused) return;
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      const cols = vType === "cards" ? visibleColumns() : undefined;
+      activateFocusedCell(focused, focusedColIdx(), cols);
+    } else if (low === "x") {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSelectRow(focused.id);
+    } else if (low === "e") {
+      e.preventDefault();
+      e.stopPropagation();
+      const cols = vType === "cards" ? visibleColumns() : undefined;
+      activateFocusedCell(focused, focusedColIdx(), cols);
+    } else if (e.key === "Delete") {
+      // Shift+Delete on a focused property column deletes that property column; plain Delete deletes the focused row (or clears the focused cell with Alt+Delete!)
+      if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
+        const col = visibleColumns()[focusedColIdx() - 1];
+        if (col && col !== "container" && !isSharedModelField(col)) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onDeleteProperty(col);
+          setFocusedColIdx(Math.max(0, focusedColIdx() - 1));
+          return;
+        }
+      }
+      if (!e.shiftKey && props.onDeleteNode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const fallback = rows[curIdx + 1]?.id ?? rows[curIdx - 1]?.id ?? null;
+        props.onDeleteNode(focused);
+        setFocusedNodeId(fallback);
+      }
+    }
+  }
+
+  return handleTriageKeyDown;
+}

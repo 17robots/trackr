@@ -1,0 +1,905 @@
+import { For, Show, type Element as SolidElement } from "solid-js";
+import {
+  formatDateRangeDisplay,
+  formatMultiValue,
+  formulaExprOf,
+  isComputedField,
+  isMultiSelectField,
+  multiSelectChoicesOf,
+  notionColorForValue,
+  parseMultiValue,
+  relationCandidates,
+  relationTargetOf,
+  resolveRelationNode,
+  rollupSpecOf,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
+import { isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
+import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../InlineCellEditors";
+import { evaluateComputedField, type ComputedResult } from "../formulas";
+import { hasWikilinks, WikilinkText } from "../WikilinkText";
+import type { CollectionActions } from "./context";
+
+// Renderers for an item's title and property values, shared by every view:
+// table cells, list/card/board chips, compact badges and inline editors.
+export function createCellRenderers(deps: CollectionActions) {
+  const {
+    props,
+    setEditingCell,
+    setRenamingNode,
+    setFocusedNodeId,
+    setFocusedColIdx,
+    isCellFocusedKey,
+    isRowRenaming,
+    isCellEditing,
+    poolNodes,
+    poolNodesById,
+    fieldByCol,
+    colorsForCol,
+    activeView,
+    openCellEditor,
+    refocusCollection,
+    navigateFromCell,
+    openNodeWithEvent,
+  } = deps;
+
+  function commitInlineCell(node: TrackrNode, col: string, rawVal: string) {
+    setEditingCell(null);
+    refocusCollection();
+    if (!props.onQuickPropChange) return;
+    const f = fieldByCol(col);
+    const trimmed = rawVal.trim();
+    const prev = node.props[col];
+    if (f && relationTargetOf(f)) {
+      const idNum = Number(trimmed);
+      if (!Number.isFinite(idNum) || idNum <= 0) return;
+      if (Number(prev) === idNum) return;
+      props.onQuickPropChange(node, col, idNum);
+      return;
+    }
+    if (f?.widget === "number") {
+      if (trimmed === "") {
+        if (prev === undefined || prev === "") return;
+        props.onQuickPropChange(node, col, "");
+        return;
+      }
+      const num = Number(trimmed);
+      const finalVal: PropValue = Number.isNaN(num) ? trimmed : num;
+      if (prev === finalVal) return;
+      props.onQuickPropChange(node, col, finalVal);
+      return;
+    }
+    if (String(prev ?? "") === trimmed) return;
+    props.onQuickPropChange(node, col, trimmed);
+  }
+
+  function commitInlineRename(node: TrackrNode, draft: string) {
+    setRenamingNode(null);
+    refocusCollection();
+    const clean = draft.trim();
+    if (!clean || clean === node.title) return;
+    props.onQuickRename?.(node, clean);
+  }
+
+  // Reusable inline title (with Notion-style Open ↗ pill in Table view + hover rename & delete!)
+  function renderEditableTitle(node: TrackrNode, tableMode = false) {
+    const isRenaming = () => isRowRenaming(node.id);
+    return (
+      <Show
+        when={!isRenaming()}
+        fallback={
+          <InlineTextEditor
+            initialValue={node.title}
+            minWidth="120px"
+            onCommit={(val) => commitInlineRename(node, val)}
+            onCancel={() => {
+              setRenamingNode(null);
+              refocusCollection();
+            }}
+            onOpenItem={() => props.onOpenNode(node)}
+            onNavigate={
+              tableMode ? (dir) => navigateFromCell(node, "__title__", dir) : undefined
+            }
+          />
+        }
+      >
+        <span class="editable-title-wrap">
+          <Show when={node.kind === "container"}>
+            <span class="container-glyph">▣</span>
+          </Show>
+          <span class="editable-title-text">{node.title}</span>
+          <Show when={tableMode}>
+            <button
+              type="button"
+              class="table-open-pill"
+              title="Open page · Ctrl/⌘-click for new tab"
+              onClick={(e) => {
+                e.stopPropagation();
+                openNodeWithEvent(node, e);
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1 && props.onOpenNodeNewTab) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.onOpenNodeNewTab(node);
+                }
+              }}
+            >
+              Open ↗
+            </button>
+          </Show>
+          <Show when={props.onQuickRename && !tableMode}>
+            <button
+              type="button"
+              class="inline-rename-btn"
+              title="Rename inline"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenamingNode(node.id);
+              }}
+            >
+              ✎
+            </button>
+          </Show>
+          <Show when={props.onDeleteNode}>
+            <button
+              type="button"
+              class="inline-rename-btn danger-hover"
+              title="Delete item"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onDeleteNode?.(node);
+              }}
+            >
+              ×
+            </button>
+          </Show>
+        </span>
+      </Show>
+    );
+  }
+
+  // Reusable inline property editor control (used inside Table cells AND List/Cards/Board chips!)
+  function renderInlineEditorControl(node: TrackrNode, col: string) {
+    const f = fieldByCol(col);
+    const relTarget = f ? relationTargetOf(f) : null;
+    const latestNode = () => poolNodes().find((x) => x.id === node.id) ?? node;
+    const raw = () => latestNode().props[col];
+
+    if (relTarget) {
+      const candidates = relationCandidates(poolNodes(), relTarget, node.id);
+      return (
+        <InlineSelectEditor
+          value={String(raw() ?? "")}
+          placeholder={`— Select ${relTarget} —`}
+          options={candidates.map((cand) => ({ value: String(cand.id), label: cand.title }))}
+          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
+          onCancel={() => {
+            setEditingCell(null);
+            refocusCollection();
+          }}
+          onOpenItem={() => props.onOpenNode(latestNode())}
+        />
+      );
+    }
+
+    if (f && isMultiSelectField(f)) {
+      const opts = multiSelectChoicesOf(f);
+      const selected = () => parseMultiValue(raw());
+      const colMap = colorsForCol(col);
+      return (
+        <div
+          class="multi-inline-picker"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <For each={opts}>
+            {(opt) => {
+              const active = () => selected().includes(opt);
+              const color = () => notionColorForValue(opt, colMap);
+              return (
+                <button
+                  type="button"
+                  class={`npill npill-${color()} clickable ${active() ? "multi-on" : "multi-off"}`}
+                  onClick={() => {
+                    const cur = selected();
+                    const next = cur.includes(opt)
+                      ? cur.filter((x) => x !== opt)
+                      : [...cur, opt];
+                    props.onQuickPropChange?.(latestNode(), col, formatMultiValue(next, f.dcf_type));
+                  }}
+                >
+                  <span>{active() ? "✓" : "+"}</span>
+                  <span>{opt}</span>
+                </button>
+              );
+            }}
+          </For>
+          <button
+            type="button"
+            class="popover-ghost accent"
+            onClick={() => setEditingCell(null)}
+          >
+            Done
+          </button>
+        </div>
+      );
+    }
+
+    if (f?.widget === "select" && f.choices.length > 0) {
+      return (
+        <InlineSelectEditor
+          value={String(raw() ?? f.default ?? f.choices[0])}
+          options={f.choices.map((choice) => ({ value: choice, label: choice }))}
+          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
+          onCancel={() => {
+            setEditingCell(null);
+            refocusCollection();
+          }}
+          onOpenItem={() => props.onOpenNode(latestNode())}
+        />
+      );
+    }
+
+    const initialText = raw() !== undefined && raw() !== null ? String(raw()) : "";
+    if (f?.widget === "date") {
+      return (
+        <InlineDateRangeEditor
+          initialValue={initialText}
+          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
+          onCancel={() => {
+            setEditingCell(null);
+            refocusCollection();
+          }}
+          onOpenItem={() => props.onOpenNode(latestNode())}
+          onNavigate={
+            activeView().type === "table"
+              ? (dir) => navigateFromCell(latestNode(), col, dir)
+              : undefined
+          }
+        />
+      );
+    }
+
+    const inputType =
+      f?.widget === "number"
+        ? "number"
+        : f?.widget === "url"
+          ? "url"
+          : f?.widget === "email"
+            ? "email"
+            : "text";
+
+    return (
+      <InlineTextEditor
+        initialValue={initialText}
+        inputType={inputType}
+        allNodes={inputType === "text" ? poolNodes() : undefined}
+        onCommit={(val) => commitInlineCell(latestNode(), col, val)}
+        onCancel={() => {
+          setEditingCell(null);
+          refocusCollection();
+        }}
+        onOpenItem={() => props.onOpenNode(latestNode())}
+        onNavigate={
+          activeView().type === "table"
+            ? (dir) => navigateFromCell(latestNode(), col, dir)
+            : undefined
+        }
+      />
+    );
+  }
+
+  function renderComputedValue(res: ComputedResult, compactChip = false, colLabel?: string) {
+    if (res.percent !== undefined) {
+      const pct = Math.max(0, Math.min(100, res.percent));
+      return (
+        <span
+          class={compactChip ? "rollup-progress compact" : "rollup-progress"}
+          title={res.error || `${pct}% complete`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Show when={compactChip && colLabel}>
+            <span class="chip-key">{colLabel}:</span>
+          </Show>
+          <span class="rollup-bar-track">
+            <span class="rollup-bar-fill" style={{ width: `${pct}%` }} />
+          </span>
+          <span class="rollup-pct">{pct}%</span>
+        </span>
+      );
+    }
+    const glyph = res.kind === "formula" ? "ƒ" : "Σ";
+    return (
+      <span
+        class={res.error ? "computed-pill error" : "computed-pill"}
+        title={res.error || (res.kind === "formula" ? "Computed formula" : "Computed rollup")}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <span class="computed-glyph">{glyph}</span>
+        <Show when={compactChip && colLabel}>
+          <span class="chip-key">{colLabel}:</span>
+        </Show>
+        <span>{res.display || "—"}</span>
+      </span>
+    );
+  }
+
+  // Inline-editable property chip for Cards, Board, and List views!
+  function renderCompactPropBadge(node: TrackrNode, col: string): SolidElement {
+    if (col === "container") {
+      const parent =
+        node.parent_id !== null
+          ? poolNodes().find((x) => x.id === node.parent_id) ?? null
+          : null;
+      return (
+        <span class="compact-prop-badge" title={`container: ${parent?.title ?? "Root"}`}>
+          ▣ {parent?.title ?? "Root"}
+        </span>
+      );
+    }
+    const raw = node.props[col];
+    const f = fieldByCol(col);
+    if (f && isComputedField(f)) {
+      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
+      const disp = res?.display || (res?.percent !== undefined ? `${res.percent}%` : "");
+      return (
+        <span class="compact-prop-badge" title={`${col}: ${disp || "—"}`}>
+          {disp ? `${col}: ${disp}` : `${col}: —`}
+        </span>
+      );
+    }
+    if (f?.widget === "checkbox" || typeof raw === "boolean") {
+      const checked = raw === true || raw === "true";
+      return (
+        <span
+          class={checked ? "compact-prop-badge checked" : "compact-prop-badge muted-val"}
+          title={`${col}: ${checked ? "Yes" : "No"}`}
+        >
+          {checked ? "☑" : "☐"} {col}
+        </span>
+      );
+    }
+    const relTarget = f ? relationTargetOf(f) : null;
+    if (relTarget) {
+      const str = raw !== undefined && raw !== "" ? String(raw) : "";
+      const linked = str ? resolveRelationNode(poolNodes(), str) : null;
+      return (
+        <span class="compact-prop-badge" title={`${col}: ${linked?.title ?? (str || "—")}`}>
+          ↗ {linked?.title ?? (str || `${col}: —`)}
+        </span>
+      );
+    }
+    if (f && isMultiSelectField(f)) {
+      const vals = parseMultiValue(raw);
+      if (vals.length === 0) {
+        return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      }
+      const cMap = colorsForCol(col);
+      return (
+        <span class="compact-prop-group">
+          <For each={vals}>
+            {(v) => (
+              <span class={`compact-prop-pill npill-${notionColorForValue(v, cMap)}`}>
+                {v}
+              </span>
+            )}
+          </For>
+        </span>
+      );
+    }
+    if (f?.widget === "select") {
+      const val = raw !== undefined && raw !== "" ? String(raw) : "";
+      if (!val) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      const cMap = colorsForCol(col);
+      return (
+        <span class={`compact-prop-pill npill-${notionColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
+          {val}
+        </span>
+      );
+    }
+    const valStr =
+      raw !== undefined && raw !== ""
+        ? f?.widget === "date"
+          ? formatDateRangeDisplay(raw)
+          : String(raw)
+        : "";
+    if (!valStr) {
+      return <span class="compact-prop-badge muted-val">{col}: —</span>;
+    }
+    return (
+      <span class="compact-prop-badge" title={`${col}: ${valStr}`}>
+        <span class="compact-prop-key">{col}:</span> {valStr}
+      </span>
+    );
+  }
+
+  function renderEditablePropChip(node: TrackrNode, col: string, showEmpty = false) {
+    if (col === "container") {
+      const parent = node.parent_id !== null
+        ? poolNodes().find((x) => x.id === node.parent_id) ?? null
+        : null;
+      return (
+        <button
+          type="button"
+          class="editable-prop-chip"
+          title="Open source container"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (parent) props.onOpenNode(parent);
+          }}
+        >
+          <span class="container-glyph" style="margin-right: 2px">▣</span>
+          <span>{parent?.title ?? "Root"}</span>
+        </button>
+      );
+    }
+
+    const raw = node.props[col];
+    const f = fieldByCol(col);
+    if (f && isComputedField(f)) {
+      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
+      if (!res || (!showEmpty && !res.display && res.percent === undefined)) return null;
+      return renderComputedValue(res, true, col);
+    }
+    const relTarget = f ? relationTargetOf(f) : null;
+    const isEditing = () => isCellEditing(`${node.id}:${col}`);
+    const canEdit = Boolean(props.onQuickPropChange);
+
+    if (!showEmpty && (raw === undefined || raw === "") && f?.widget !== "checkbox") {
+      return null;
+    }
+
+    // Inline checkbox chip
+    if (f?.widget === "checkbox" || typeof raw === "boolean") {
+      return (
+        <label
+          class="editable-prop-chip"
+          onClick={(e) => e.stopPropagation()}
+          title={`Toggle ${col}`}
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(raw)}
+            disabled={!canEdit}
+            onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
+          />
+          <span>{col}</span>
+        </label>
+      );
+    }
+
+    const renderDisplayChip = () => {
+      if (relTarget) {
+        const linked = resolveRelationNode(poolNodesById(), raw);
+        return (
+          <span class="relation-chip-group" onClick={(e) => e.stopPropagation()}>
+            <Show
+              when={linked}
+              fallback={
+                <Show when={showEmpty && canEdit}>
+                  <button
+                    type="button"
+                    class="editable-prop-chip muted-chip"
+                    onClick={() => setEditingCell({ nodeId: node.id, col })}
+                  >
+                    ⇄ {col}
+                  </button>
+                </Show>
+              }
+            >
+              {(target) => (
+                <button
+                  type="button"
+                  class="relation-pill"
+                  title={`Open "${target().title}"`}
+                  onClick={() => props.onOpenNode(target())}
+                >
+                  <span>⇄</span>
+                  <span>{target().title}</span>
+                </button>
+              )}
+            </Show>
+            <Show when={linked && canEdit}>
+              <button
+                type="button"
+                class="chip-edit-dot"
+                title={`Change ${col}`}
+                onClick={() => setEditingCell({ nodeId: node.id, col })}
+              >
+                ✎
+              </button>
+            </Show>
+          </span>
+        );
+      }
+
+      if (f && isMultiSelectField(f)) {
+        const vals = parseMultiValue(raw);
+        const colMap = colorsForCol(col);
+        return (
+          <div
+            class="multi-pills-wrap"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+            title={canEdit ? `Click to pick, add, or recolor ${col}` : undefined}
+          >
+            <Show
+              when={vals.length > 0}
+              fallback={
+                <Show when={showEmpty && canEdit}>
+                  <span class="editable-prop-chip muted-chip">+ {col}</span>
+                </Show>
+              }
+            >
+              <For each={vals}>
+                {(v) => {
+                  const color = notionColorForValue(v, colMap);
+                  return (
+                    <span class={`npill npill-${color} clickable`}>
+                      <span class={`status-mini-dot ndot-${color}`} />
+                      <span>{v}</span>
+                    </span>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
+        );
+      }
+
+      const hasVal = raw !== undefined && String(raw) !== "";
+      if (hasVal && isStatusLikeCol(col, f)) {
+        const color = notionColorForValue(String(raw), colorsForCol(col));
+        return (
+          <button
+            type="button"
+            class={`npill npill-${color} clickable`}
+            title={canEdit ? `Click to pick, add, or recolor ${col}` : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+          >
+            <span class={`status-mini-dot ndot-${color}`} />
+            <span>{String(raw)}</span>
+          </button>
+        );
+      }
+
+      const rawStr = hasVal
+        ? f?.widget === "date"
+          ? formatDateRangeDisplay(raw)
+          : String(raw)
+        : "";
+      const hasLinks = hasVal && hasWikilinks(rawStr);
+      if (hasLinks) {
+        return (
+          <span
+            class={canEdit ? "editable-prop-chip" : "pill"}
+            title={canEdit ? `Click link to open · Click chip to edit ${col}` : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+          >
+            <span class="chip-key">{col}:</span>
+            <WikilinkText
+              text={rawStr}
+              allNodes={poolNodes()}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </span>
+        );
+      }
+
+      const parsedUrl = hasVal && f?.widget !== "date" ? parseHttpUrl(rawStr) : null;
+      if (parsedUrl) {
+        return (
+          <span
+            class={canEdit ? "editable-prop-chip url-prop-chip" : "pill url-prop-chip"}
+            title={`${col}: ${parsedUrl.href}${canEdit ? " — click to edit, ↗ to open" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+          >
+            <span class="chip-key">{col}:</span>
+            <span class="chip-val">{parsedUrl.label}</span>
+            <a
+              class="chip-url-open"
+              href={parsedUrl.href}
+              target="_blank"
+              rel="noreferrer"
+              title={`Open ${parsedUrl.href}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              ↗
+            </a>
+          </span>
+        );
+      }
+
+      return (
+        <button
+          type="button"
+          class={
+            !hasVal
+              ? "editable-prop-chip muted-chip"
+              : canEdit
+                ? "editable-prop-chip"
+                : "pill"
+          }
+          title={
+            hasVal
+              ? `${col}: ${rawStr}${canEdit ? " — click to edit" : ""}`
+              : canEdit
+                ? `Click to edit ${col}`
+                : undefined
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!canEdit) return;
+            openCellEditor(node, col, e.currentTarget);
+          }}
+        >
+          <span class="chip-key">{col}:</span>
+          <span class="chip-val">{hasVal ? rawStr : "—"}</span>
+        </button>
+      );
+    };
+
+    return (
+      <Show
+        when={!isEditing()}
+        fallback={
+          <span class="inline-chip-editor" onClick={(e) => e.stopPropagation()}>
+            {renderInlineEditorControl(node, col)}
+          </span>
+        }
+      >
+        {renderDisplayChip()}
+      </Show>
+    );
+  }
+
+  function renderTableCell(node: TrackrNode, col: string, colIdx: number) {
+    const isCellFocused = () => isCellFocusedKey(`${node.id}:${colIdx}`);
+    if (col === "container") {
+      const parent = node.parent_id !== null
+        ? poolNodesById().get(node.parent_id) ?? null
+        : null;
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <button
+            type="button"
+            class="editable-prop-chip"
+            onClick={() => {
+              if (parent) props.onOpenNode(parent);
+            }}
+          >
+            <span class="container-glyph" style="margin-right: 2px">▣</span>
+            <span>{parent?.title ?? "Root"}</span>
+          </button>
+        </td>
+      );
+    }
+
+    const f = fieldByCol(col);
+    if (f && isComputedField(f)) {
+      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={
+            isCellFocused()
+              ? "inline-cell computed-cell cell-focused"
+              : "inline-cell computed-cell"
+          }
+          title={
+            formulaExprOf(f)
+              ? `Formula: ${formulaExprOf(f)}`
+              : rollupSpecOf(f)
+                ? `Rollup: ${rollupSpecOf(f)!.agg}(${rollupSpecOf(f)!.relation}${rollupSpecOf(f)!.prop ? `.${rollupSpecOf(f)!.prop}` : ""})`
+                : undefined
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <Show when={res} fallback={<span class="muted">—</span>}>
+            {(r) => renderComputedValue(r(), false)}
+          </Show>
+        </td>
+      );
+    }
+    const relTarget = f ? relationTargetOf(f) : null;
+    const raw = node.props[col];
+    const isEditing = () => isCellEditing(`${node.id}:${col}`);
+    const canEdit = Boolean(props.onQuickPropChange);
+
+    if (f?.widget === "checkbox" || typeof raw === "boolean") {
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(raw)}
+            disabled={!canEdit}
+            onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
+          />
+        </td>
+      );
+    }
+
+    const renderDisplayContent = () => {
+      if (relTarget) {
+        const linked = resolveRelationNode(poolNodesById(), raw);
+        return (
+          <Show when={linked} fallback={<span class="muted">—</span>}>
+            {(target) => (
+              <button
+                type="button"
+                class="relation-pill"
+                title={`Open "${target().title}"`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onOpenNode(target());
+                }}
+              >
+                <span>⇄</span>
+                <span>{target().title}</span>
+              </button>
+            )}
+          </Show>
+        );
+      }
+
+      if (f && isMultiSelectField(f)) {
+        const vals = parseMultiValue(raw);
+        const colMap = colorsForCol(col);
+        return (
+          <Show when={vals.length > 0} fallback={<span class="muted">—</span>}>
+            <div class="multi-pills-wrap">
+              <For each={vals}>
+                {(v) => {
+                  const color = notionColorForValue(v, colMap);
+                  return (
+                    <span class={`npill npill-${color}`}>
+                      <span class={`status-mini-dot ndot-${color}`} />
+                      <span>{v}</span>
+                    </span>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        );
+      }
+
+      return (
+        <Show when={raw !== undefined && String(raw) !== ""} fallback={<span class="muted">—</span>}>
+          <Show
+            when={isStatusLikeCol(col, f)}
+            fallback={
+              <Show
+                when={hasWikilinks(String(raw))}
+                fallback={(() => {
+                  const parsedUrl = f?.widget === "date" ? null : parseHttpUrl(String(raw));
+                  if (parsedUrl) {
+                    return (
+                      <span class="table-url-cell">
+                        <span class="table-url-label" title={parsedUrl.href}>
+                          {parsedUrl.label}
+                        </span>
+                        <a
+                          class="chip-url-open"
+                          href={parsedUrl.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Open ${parsedUrl.href}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          ↗
+                        </a>
+                      </span>
+                    );
+                  }
+                  return (
+                    <span>
+                      {f?.widget === "date" ? formatDateRangeDisplay(raw) : String(raw)}
+                    </span>
+                  );
+                })()}
+              >
+                <WikilinkText
+                  text={String(raw)}
+                  allNodes={poolNodes()}
+                  onOpenWikilink={props.onOpenWikilink}
+                />
+              </Show>
+            }
+          >
+            {(() => {
+              const color = notionColorForValue(String(raw), colorsForCol(col));
+              return (
+                <span class={`npill npill-${color}`}>
+                  <span class={`status-mini-dot ndot-${color}`} />
+                  <span>{String(raw)}</span>
+                </span>
+              );
+            })()}
+          </Show>
+        </Show>
+      );
+    };
+
+    const cellTitle = () => {
+      if (!canEdit || isEditing()) return undefined;
+      if (relTarget) return "Click to change relation";
+      if (f && isMultiSelectField(f)) return `Click to toggle ${col}`;
+      return "Click to edit inline";
+    };
+
+    return (
+      <td
+        data-col-idx={colIdx}
+        class={[
+          "inline-cell",
+          isEditing() ? "editing" : canEdit ? "editable" : "",
+          isCellFocused() ? "cell-focused" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        title={cellTitle()}
+        onClick={(e) => {
+          setFocusedNodeId(node.id);
+          setFocusedColIdx(colIdx);
+          if (!canEdit) return;
+          e.stopPropagation();
+          if (isEditing()) return;
+          openCellEditor(node, col, e.currentTarget);
+        }}
+      >
+        <Show when={!isEditing()} fallback={renderInlineEditorControl(node, col)}>
+          {renderDisplayContent()}
+        </Show>
+      </td>
+    );
+  }
+
+  return {
+    renderEditableTitle,
+    renderInlineEditorControl,
+    renderComputedValue,
+    renderCompactPropBadge,
+    renderEditablePropChip,
+    renderTableCell,
+  };
+}
+
+export type CellRenderers = ReturnType<typeof createCellRenderers>;
