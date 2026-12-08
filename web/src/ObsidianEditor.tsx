@@ -34,15 +34,12 @@ import { EMBED_MARKER_RE, formatEmbedMarker } from "./docEmbeds";
 import {
   computeSelectionWrap,
   extractDocumentHeadings,
-  extractFootnoteDefs,
   findAllMatchesInText,
   formatSmartUrlPaste,
-  parseMarkdownBlocks,
   parseWikilinkRef,
   slugifyHeading,
   toggleCalloutFoldLine,
 } from "./markdownHelpers";
-import { renderMathHtml } from "./mathRender";
 import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "./vaultGraph";
 import {
   duplicateLinesDown,
@@ -58,11 +55,10 @@ import {
 import { makeEmbedBlockExtension } from "./editor/embedBlocks";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
-import { CodeBlockPreview, InlineRich } from "./editor/ReadingView";
+import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./editor/slashCommands";
 import { setPendingTableFocus } from "./editor/tableWidget";
-import { resolveTransclusionData } from "./editor/transclusion";
 import { ensureVimExCommands, setActiveVimWriteHandler } from "./editor/vim";
 
 export type ObsidianMode = "live" | "source" | "preview";
@@ -2412,377 +2408,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     props.onSave(next);
   }
 
-  function renderPreview() {
-    const blocks = () => parseMarkdownBlocks(props.value);
-    const fnDefs = () => extractFootnoteDefs(props.value);
-    return (
-      <div
-        class={props.expanded ? "md-preview expanded" : "md-preview"}
-        onDblClick={() => props.onModeChange("live")}
-        title="Double-click or press ⌘E to edit in Live Preview"
-      >
-        <Show
-          when={blocks().length > 0}
-          fallback={
-            <div
-              class="muted"
-              style="padding: 6px 0; cursor: text"
-              onClick={() => props.onModeChange("live")}
-            >
-              Empty document — click to start writing in Live Preview...
-            </div>
-          }
-        >
-          <For each={blocks()}>
-            {(blk) => {
-              if (blk.kind === "heading") {
-                return (
-                  <div class={`md-h md-h${blk.level}`} data-heading-slug={blk.slug}>
-                    <InlineRich
-                      text={blk.text}
-                      allNodes={props.allNodes}
-                      blobBaseUrl={props.blobBaseUrl}
-                      footnoteDefs={fnDefs()}
-                      onOpenWikilink={props.onOpenWikilink}
-                      onJumpToHeading={(h) => jumpToHeading(h)}
-                      onClickTag={props.onClickTag}
-                      onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                    />
-                  </div>
-                );
-              }
-              if (blk.kind === "task") {
-                return (
-                  <label
-                    class={blk.indent > 0 ? "md-task md-list-nested" : "md-task"}
-                    style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={blk.checked}
-                      onChange={() => toggleTaskCheckboxInPreview(blk.lineIdx)}
-                    />
-                    <span class={blk.checked ? "md-task-done" : ""}>
-                      <InlineRich
-                        text={blk.text}
-                        allNodes={props.allNodes}
-                        blobBaseUrl={props.blobBaseUrl}
-                        footnoteDefs={fnDefs()}
-                        onOpenWikilink={props.onOpenWikilink}
-                        onJumpToHeading={(h) => jumpToHeading(h)}
-                        onClickTag={props.onClickTag}
-                        onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                      />
-                    </span>
-                  </label>
-                );
-              }
-              if (blk.kind === "bullet") {
-                return (
-                  <div
-                    class={blk.indent > 0 ? "md-bullet md-list-nested" : "md-bullet"}
-                    style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
-                  >
-                    <span class="md-dot">•</span>
-                    <span>
-                      <InlineRich
-                        text={blk.text}
-                        allNodes={props.allNodes}
-                        blobBaseUrl={props.blobBaseUrl}
-                        footnoteDefs={fnDefs()}
-                        onOpenWikilink={props.onOpenWikilink}
-                        onJumpToHeading={(h) => jumpToHeading(h)}
-                        onClickTag={props.onClickTag}
-                        onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                      />
-                    </span>
-                  </div>
-                );
-              }
-              if (blk.kind === "ordered") {
-                return (
-                  <div
-                    class={blk.indent > 0 ? "md-ordered md-list-nested" : "md-ordered"}
-                    style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
-                  >
-                    <span class="md-ol-num">{blk.num}.</span>
-                    <span>
-                      <InlineRich
-                        text={blk.text}
-                        allNodes={props.allNodes}
-                        blobBaseUrl={props.blobBaseUrl}
-                        footnoteDefs={fnDefs()}
-                        onOpenWikilink={props.onOpenWikilink}
-                        onJumpToHeading={(h) => jumpToHeading(h)}
-                        onClickTag={props.onClickTag}
-                        onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                      />
-                    </span>
-                  </div>
-                );
-              }
-              if (blk.kind === "callout") {
-                const isFolded = () => blk.fold === "closed";
-                return (
-                  <div class={`md-callout callout-${blk.tone}`}>
-                    <div
-                      class={blk.lines.length > 0 ? "md-callout-title clickable" : "md-callout-title"}
-                      onClick={(e) => {
-                        if (blk.lines.length === 0) return;
-                        e.stopPropagation();
-                        toggleCalloutFoldInPreview(blk.lineIdx);
-                      }}
-                      title={
-                        blk.lines.length > 0
-                          ? isFolded()
-                            ? "Click to expand callout"
-                            : "Click to collapse callout"
-                          : undefined
-                      }
-                    >
-                      <Show when={blk.lines.length > 0}>
-                        <span class="md-callout-fold-chevron">
-                          {isFolded() ? "▸" : "▾"}
-                        </span>
-                      </Show>
-                      <span class="md-callout-icon">{blk.icon}</span>
-                      <span>{blk.title}</span>
-                    </div>
-                    <Show when={blk.lines.length > 0 && !isFolded()}>
-                      <div class="md-callout-body">
-                        <For each={blk.lines}>
-                          {(ln) => (
-                            <div class="md-callout-line">
-                              <InlineRich
-                                text={ln}
-                                allNodes={props.allNodes}
-                                blobBaseUrl={props.blobBaseUrl}
-                                footnoteDefs={fnDefs()}
-                                onOpenWikilink={props.onOpenWikilink}
-                                onJumpToHeading={(h) => jumpToHeading(h)}
-                                onClickTag={props.onClickTag}
-                                onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                              />
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-                );
-              }
-              if (blk.kind === "math") {
-                return (
-                  <div class="md-math-block">
-                    <div class="md-math-block-inner" innerHTML={renderMathHtml(blk.expr)} />
-                  </div>
-                );
-              }
-              if (blk.kind === "transclusion") {
-                const resolved = resolveTransclusionData(
-                  blk.target,
-                  blk.alias,
-                  props.allNodes ?? [],
-                );
-                return (
-                  <div
-                    class={
-                      resolved.exists ? "md-transclusion-card" : "md-transclusion-card missing"
-                    }
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div class="md-transclusion-head">
-                      <button
-                        type="button"
-                        class="md-transclusion-title"
-                        onClick={(e) =>
-                          props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
-                        }
-                      >
-                        ¶ {resolved.resolvedTitle}
-                      </button>
-                      <button
-                        type="button"
-                        class="ghost-tool"
-                        title={`Open "${blk.target}"`}
-                        onClick={(e) =>
-                          props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
-                        }
-                      >
-                        ↗
-                      </button>
-                    </div>
-                    <div class="md-transclusion-body">
-                      <Show
-                        when={resolved.exists}
-                        fallback={
-                          <div class="muted">
-                            Note "{blk.target}" not found — click title to create.
-                          </div>
-                        }
-                      >
-                        <Show
-                          when={resolved.excerptLines.length > 0}
-                          fallback={<div class="muted">(Empty note)</div>}
-                        >
-                          <For each={resolved.excerptLines}>
-                            {(ln) => (
-                              <div class="md-transclusion-line">
-                                <InlineRich
-                                  text={ln}
-                                  allNodes={props.allNodes}
-                                  blobBaseUrl={props.blobBaseUrl}
-                                  onOpenWikilink={props.onOpenWikilink}
-                                  onJumpToHeading={(h) => jumpToHeading(h)}
-                                  onClickTag={props.onClickTag}
-                                  onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                                />
-                              </div>
-                            )}
-                          </For>
-                        </Show>
-                      </Show>
-                    </div>
-                  </div>
-                );
-              }
-              if (blk.kind === "table") {
-                return (
-                  <div class="md-table-wrap">
-                    <table class="md-table">
-                      <thead>
-                        <tr>
-                          <For each={blk.headers}>
-                            {(h, colIdx) => (
-                              <th style={{ "text-align": blk.alignments[colIdx()] ?? "left" }}>
-                                <InlineRich
-                                  text={h}
-                                  allNodes={props.allNodes}
-                                  blobBaseUrl={props.blobBaseUrl}
-                                  footnoteDefs={fnDefs()}
-                                  onOpenWikilink={props.onOpenWikilink}
-                                  onJumpToHeading={(hd) => jumpToHeading(hd)}
-                                  onClickTag={props.onClickTag}
-                                  onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                                />
-                              </th>
-                            )}
-                          </For>
-                        </tr>
-                      </thead>
-                      <Show when={blk.rows.length > 0}>
-                        <tbody>
-                          <For each={blk.rows}>
-                            {(row) => (
-                              <tr>
-                                <For each={row}>
-                                  {(cell, colIdx) => (
-                                    <td
-                                      style={{ "text-align": blk.alignments[colIdx()] ?? "left" }}
-                                    >
-                                      <InlineRich
-                                        text={cell}
-                                        allNodes={props.allNodes}
-                                        blobBaseUrl={props.blobBaseUrl}
-                                        footnoteDefs={fnDefs()}
-                                        onOpenWikilink={props.onOpenWikilink}
-                                        onJumpToHeading={(hd) => jumpToHeading(hd)}
-                                        onClickTag={props.onClickTag}
-                                        onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                                      />
-                                    </td>
-                                  )}
-                                </For>
-                              </tr>
-                            )}
-                          </For>
-                        </tbody>
-                      </Show>
-                    </table>
-                  </div>
-                );
-              }
-              if (blk.kind === "quote") {
-                return (
-                  <blockquote class="md-quote">
-                    <InlineRich
-                      text={blk.text}
-                      allNodes={props.allNodes}
-                      blobBaseUrl={props.blobBaseUrl}
-                      footnoteDefs={fnDefs()}
-                      onOpenWikilink={props.onOpenWikilink}
-                      onJumpToHeading={(h) => jumpToHeading(h)}
-                      onClickTag={props.onClickTag}
-                      onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                    />
-                  </blockquote>
-                );
-              }
-              if (blk.kind === "code") {
-                return <CodeBlockPreview lang={blk.lang} code={blk.code} />;
-              }
-              if (blk.kind === "footnotes") {
-                return (
-                  <section class="md-footnotes" onClick={(e) => e.stopPropagation()}>
-                    <div class="md-footnotes-head">Footnotes</div>
-                    <For each={blk.defs}>
-                      {(def) => (
-                        <div class="md-footnote-item" id={`md-fn-${def.id}`}>
-                          <span class="md-footnote-id">[{def.id}]</span>
-                          <span>
-                            <InlineRich
-                              text={def.text}
-                              allNodes={props.allNodes}
-                              blobBaseUrl={props.blobBaseUrl}
-                              onOpenWikilink={props.onOpenWikilink}
-                              onJumpToHeading={(h) => jumpToHeading(h)}
-                              onClickTag={props.onClickTag}
-                              onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                            />
-                          </span>
-                        </div>
-                      )}
-                    </For>
-                  </section>
-                );
-              }
-              if (blk.kind === "embed") {
-                return (
-                  <Show when={props.renderEmbed}>
-                    <div class="cm-embed-slot preview-embed-slot">
-                      {props.renderEmbed!(blk.blockId, {
-                        exitUp: () => {},
-                        exitDown: () => {},
-                      })}
-                    </div>
-                  </Show>
-                );
-              }
-              if (blk.kind === "hr") {
-                return <hr class="md-hr" />;
-              }
-              return (
-                <p class="md-p">
-                  <InlineRich
-                    text={blk.text}
-                    allNodes={props.allNodes}
-                    blobBaseUrl={props.blobBaseUrl}
-                    footnoteDefs={fnDefs()}
-                    onOpenWikilink={props.onOpenWikilink}
-                    onJumpToHeading={(h) => jumpToHeading(h)}
-                    onClickTag={props.onClickTag}
-                    onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-                  />
-                </p>
-              );
-            }}
-          </For>
-        </Show>
-      </div>
-    );
-  }
-
   return (
     <div
       ref={(el) => {
@@ -2972,7 +2597,22 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         </div>
       </Show>
 
-      <Show when={props.mode === "preview"}>{renderPreview()}</Show>
+      <Show when={props.mode === "preview"}>
+        <MarkdownPreview
+          value={props.value}
+          expanded={props.expanded}
+          allNodes={props.allNodes}
+          blobBaseUrl={props.blobBaseUrl}
+          renderEmbed={props.renderEmbed}
+          onModeChange={props.onModeChange}
+          onOpenWikilink={props.onOpenWikilink}
+          onClickTag={props.onClickTag}
+          onJumpToHeading={(h) => jumpToHeading(h)}
+          onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
+          onToggleTask={toggleTaskCheckboxInPreview}
+          onToggleCalloutFold={toggleCalloutFoldInPreview}
+        />
+      </Show>
 
       <Show when={props.mode !== "preview"}>
         <div
