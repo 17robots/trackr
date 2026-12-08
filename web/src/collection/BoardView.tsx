@@ -10,6 +10,7 @@ import {
 import { checklistStatsOf } from "../NodePageView";
 import { createKeySelector } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
+import { readDraggedNodeIds } from "../dragTransfer";
 
 export interface BoardViewProps {
   colNames: string[];
@@ -102,16 +103,22 @@ export function BoardView(props: BoardViewProps) {
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOverCol(null);
-                const rawId =
-                  e.dataTransfer?.getData("text/plain") || String(draggingNodeId() ?? "");
-                const id = Number(rawId);
+                // Every dragged card moves (a multi-selection drags them all).
+                let ids = readDraggedNodeIds(e);
+                if (ids.length === 0) {
+                  const rawId =
+                    e.dataTransfer?.getData("text/plain") || String(draggingNodeId() ?? "");
+                  ids = Number(rawId) > 0 ? [Number(rawId)] : [];
+                }
                 setDraggingNodeId(null);
-                if (!id || !props.onQuickPropChange || !props.isEditableProp) return;
-                const moved = props.nodes.find((x) => x.id === id);
-                if (!moved) return;
+                const onChange = props.onQuickPropChange;
+                if (ids.length === 0 || !onChange || !props.isEditableProp) return;
                 const nextValue = groupValueForColumn(colName);
-                if (String(moved.props[props.groupKey] ?? "") === nextValue) return;
-                props.onQuickPropChange(moved, props.groupKey, nextValue);
+                for (const id of ids) {
+                  const moved = props.nodes.find((x) => x.id === id);
+                  if (!moved || String(moved.props[props.groupKey] ?? "") === nextValue) continue;
+                  onChange(moved, props.groupKey, nextValue);
+                }
               }}
             >
               <div class="board-col-head">

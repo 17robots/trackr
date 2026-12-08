@@ -21,10 +21,8 @@ export interface DocBlockDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   client: () => TrackrClient;
   setRawNodes: Setter<TrackrNode[]>;
-  rawNodes: Accessor<TrackrNode[]>;
   docBlocksForNode: (nodeId: number) => ContainerBlock[];
   setAllBlocks: Setter<ContainerBlock[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setEditBlockModal: Setter<ContainerBlock | null>;
@@ -40,8 +38,8 @@ export interface DocBlockDeps {
 
 export function createDocBlockActions(deps: DocBlockDeps) {
   const {
-    workspace, markLocalMutation, nodesById, client, setRawNodes, rawNodes, docBlocksForNode,
-    setAllBlocks, allBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
+    workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
+    setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     handleRunOutputById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   } = deps;
@@ -60,13 +58,14 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       }
       if (!targetContainer) {
         const title = (opts?.title || "Sub-container").trim() || "Sub-container";
-        targetContainer = await client().createNode(ws.id, {
+        const created = await client().createNode(ws.id, {
           title,
           kind: "container",
           parent_id: hostNode.id,
           view_mode: "grid",
         });
-        setRawNodes([...rawNodes(), targetContainer]);
+        targetContainer = created;
+        setRawNodes((prev) => [...prev, created]);
       }
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
@@ -82,7 +81,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: targetContainer.view_mode === "database" ? 6 : 2,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast(`Embedded container "${targetContainer.title}"`);
       return created;
     } catch (e) {
@@ -113,7 +112,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 5,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast(`Embedded "${targetNode.title}" in ${hostNode.title}`);
       return created;
     } catch (e) {
@@ -137,7 +136,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         parent_id: hostNode.id,
         body_md: "",
       });
-      setRawNodes([...rawNodes(), createdNode]);
+      setRawNodes((prev) => [...prev, createdNode]);
 
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
@@ -154,7 +153,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 2,
       });
-      setAllBlocks([...allBlocks(), createdBlk]);
+      setAllBlocks((prev) => [...prev, createdBlk]);
       showToast(`Created sub-page "${createdNode.title}"`);
       return createdBlk;
     } catch (e) {
@@ -182,7 +181,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 4,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast("Added side-by-side columns");
       return created;
     } catch (e) {
@@ -214,7 +213,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 4,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast(`Added section "${secTitle}"`);
       return created;
     } catch (e) {
@@ -242,7 +241,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 4,
         h: 1,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       setEditBlockModal(created);
       showToast("Added action button");
       return created;
@@ -269,7 +268,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
           icon: "❖",
         },
       });
-      setRawNodes([...rawNodes(), diagramNode]);
+      setRawNodes((prev) => [...prev, diagramNode]);
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
       const created = await client().upsertBlock(ws.id, hostNode.id, {
@@ -284,7 +283,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 6,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast("Embedded new Canvas Diagram");
       return created;
     } catch (e) {
@@ -380,7 +379,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         w: 12,
         h: 6,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
       showToast(`Embedded "${cfg.title}" in ${hostNode.title}`);
       return created;
     } catch (e) {

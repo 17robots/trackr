@@ -20,7 +20,8 @@ export function createItemActions(deps: CollectionState & FocusActions) {
 
   function beginItemDrag(n: TrackrNode, e: DragEvent) {
     const sel = selectedIdSet();
-    const ids = sel.has(n.id) && sel.size > 1 ? Array.from(sel) : [n.id];
+    // The grabbed item goes first: single-id readers (text/plain) get the right one.
+    const ids = sel.has(n.id) && sel.size > 1 ? [n.id, ...Array.from(sel).filter((id) => id !== n.id)] : [n.id];
     startNodeDrag(e, {
       nodeIds: ids,
       sourceBlockId: props.sourceBlockId ?? null,
@@ -72,8 +73,7 @@ export function createItemActions(deps: CollectionState & FocusActions) {
   }
 
   function toggleSelectRow(id: number) {
-    const cur = selectedIds();
-    setSelectedIds(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
   return {

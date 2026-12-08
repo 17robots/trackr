@@ -1,4 +1,12 @@
-import type { BaseSortRule, ColumnSummaryAgg, TrackrNode } from "../api";
+import {
+  isComputedField,
+  type BaseSortRule,
+  type ColumnSummaryAgg,
+  type FormField,
+  type PropValue,
+  type SavedBaseView,
+  type TrackrNode,
+} from "../api";
 import { UNASSIGNED_GROUP } from "../collectionEngine";
 
 // Pure helpers behind the collection views: sorting, grouping, column
@@ -201,4 +209,147 @@ export function virtualRowWindow(
     topPad: start * rowH,
     bottomPad: Math.max(0, (rows.length - end) * rowH),
   };
+}
+
+// Built-in columns (container, kind, ...) are not properties: nothing to prefill.
+const BUILTIN_COLUMNS = new Set(["title", "kind", "updated_at", "container"]);
+
+// The props a new item gets when added from a view, so it shows up in that
+// view: field defaults, "is" filter values, the group it was added in (the
+// stored value, e.g. a relation's target id) and the focused calendar day.
+export function inferQuickAddProps(input: {
+  fields: FormField[];
+  fieldByCol: (col: string) => FormField | undefined;
+  view: SavedBaseView;
+  groupValue?: string;
+  calendarDate?: string | null;
+  defaultDateField: string;
+  today: string;
+}): Record<string, PropValue> {
+  const { fields, fieldByCol, view, groupValue, today } = input;
+  const out: Record<string, PropValue> = {};
+
+  for (const f of fields) {
+    if (isComputedField(f)) continue;
+    if (f.widget === "checkbox" && f.default === "true") {
+      out[f.name] = true;
+    } else if (f.default && f.default.trim()) {
+      out[f.name] =
+        f.widget === "date" && f.default.trim().toLowerCase() === "today"
+          ? today
+          : f.widget === "number" && !Number.isNaN(Number(f.default))
+            ? Number(f.default)
+            : f.default;
+    }
+  }
+
+  for (const flt of view.filters ?? []) {
+    if (flt.disabled || !flt.field || BUILTIN_COLUMNS.has(flt.field)) continue;
+    const fld = fieldByCol(flt.field);
+    if (fld && isComputedField(fld)) continue;
+    if (flt.op === "is" && flt.value.trim()) {
+      if (fld?.widget === "checkbox") {
+        out[flt.field] = flt.value.trim().toLowerCase() === "true";
+      } else if (fld?.widget === "number" && !Number.isNaN(Number(flt.value))) {
+        out[flt.field] = Number(flt.value);
+      } else {
+        out[flt.field] = flt.value;
+      }
+    }
+  }
+
+  const grpKey = view.groupBy;
+  if (grpKey && !BUILTIN_COLUMNS.has(grpKey)) {
+    const grpFld = fieldByCol(grpKey);
+    if ((!grpFld || !isComputedField(grpFld)) && groupValue && groupValue !== UNASSIGNED_GROUP && groupValue !== "(Empty)") {
+      out[grpKey] =
+        grpFld?.widget === "number" && !Number.isNaN(Number(groupValue)) ? Number(groupValue) : groupValue;
+    }
+  }
+
+  if (view.type === "calendar") {
+    const df = view.dateField || input.defaultDateField;
+    if (input.calendarDate && df !== "updated_at") out[df] = input.calendarDate;
+  }
+  return out;
+}
+
+// Drops blank values and coerces number fields.
+export function cleanQuickAddProps(
+  base: Record<string, PropValue>,
+  fieldByCol: (col: string) => FormField | undefined,
+): Record<string, PropValue> {
+  const out: Record<string, PropValue> = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (v === undefined || v === null || v === "") continue;
+    if (fieldByCol(k)?.widget === "number") {
+      const num = Number(v);
+      if (!Number.isNaN(num)) out[k] = num;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function renameKeys<T>(rec: Record<string, T> | undefined, from: string, to: string): Record<string, T> | undefined {
+  if (!rec || !(from in rec)) return rec;
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(rec)) out[k === from ? to : k] = v;
+  return out;
+}
+
+// Points every saved-view setting that names a property at its new name.
+export function renameFieldInViews(views: SavedBaseView[], from: string, to: string): SavedBaseView[] {
+  const swap = (c: string) => (c === from ? to : c);
+  return views.map((v) => {
+    const copy: SavedBaseView = { ...v };
+    if (copy.hiddenCols) copy.hiddenCols = copy.hiddenCols.map(swap);
+    if (copy.colOrder) copy.colOrder = copy.colOrder.map(swap);
+    if (copy.sorts) copy.sorts = copy.sorts.map((r) => (r.field === from ? { ...r, field: to } : r));
+    copy.colWidths = renameKeys(copy.colWidths, from, to);
+    copy.colSummaries = renameKeys(copy.colSummaries, from, to);
+    if (copy.sortField === from) copy.sortField = to;
+    if (copy.groupBy === from) copy.groupBy = to;
+    if (copy.dateField === from) copy.dateField = to;
+    if (copy.startDateField === from) copy.startDateField = to;
+    if (copy.endDateField === from) copy.endDateField = to;
+    if (copy.chartGroupBy === from) copy.chartGroupBy = to;
+    if (copy.chartValueField === from) copy.chartValueField = to;
+    if (Array.isArray(copy.filters)) {
+      copy.filters = copy.filters.map((f) => (f.field === from ? { ...f, field: to } : f));
+    }
+    return copy;
+  });
+}
+
+// Drops every saved-view setting that names a deleted property.
+export function removeFieldFromViews(views: SavedBaseView[], name: string): SavedBaseView[] {
+  return views.map((v) => {
+    const copy: SavedBaseView = { ...v };
+    if (copy.hiddenCols) copy.hiddenCols = copy.hiddenCols.filter((c) => c !== name);
+    if (copy.colOrder) copy.colOrder = copy.colOrder.filter((c) => c !== name);
+    if (copy.sorts) copy.sorts = copy.sorts.filter((r) => r.field !== name);
+    if (copy.colWidths && name in copy.colWidths) {
+      const { [name]: _w, ...rest } = copy.colWidths;
+      copy.colWidths = rest;
+    }
+    if (copy.colSummaries && name in copy.colSummaries) {
+      const { [name]: _s, ...rest } = copy.colSummaries;
+      copy.colSummaries = rest;
+    }
+    if (copy.sortField === name) {
+      const first = copy.sorts?.[0];
+      copy.sortField = first ? first.field : "title";
+      if (first) copy.sortDir = first.dir;
+    }
+    if (copy.groupBy === name) delete copy.groupBy;
+    if (copy.dateField === name) delete copy.dateField;
+    if (copy.startDateField === name) delete copy.startDateField;
+    if (copy.endDateField === name) delete copy.endDateField;
+    if (copy.chartGroupBy === name) delete copy.chartGroupBy;
+    if (copy.chartValueField === name) delete copy.chartValueField;
+    if (Array.isArray(copy.filters)) copy.filters = copy.filters.filter((f) => f.field !== name);
+    return copy;
+  });
 }

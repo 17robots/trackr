@@ -46,15 +46,8 @@ export interface AppKeyDeps {
   splitPickerOpen: Accessor<boolean>;
   setSplitPickerOpen: Setter<boolean>;
   activeTab: () => WorkspaceTab | null;
-  activeContainerId: () => number | null;
-  containerTab: () => ContainerTab;
-  expandedBlockId: () => number | null;
-  openNodeId: () => number | null;
   focusedTab: () => WorkspaceTab | null;
   patchTabById: (tabId: string, patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  setContainerTab: (next: ContainerTab) => void;
-  setExpandedBlockId: (next: number | null) => void;
-  setOpenNodeId: (next: number | null) => void;
   openBlankTab: () => void;
   closeSplitPane: () => void;
   closeTab: (tabId: string) => void;
@@ -123,13 +116,12 @@ export interface AppKeyDeps {
   hasOpenModal: () => boolean;
   stepContainer: (delta: 1 | -1) => void;
   kbdFocusedCollectionBlock: () => ContainerBlock | null;
-  activeContainer: Accessor<TrackrNode | null>;
   openContainer: (c: TrackrNode) => void;
   instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
-  instantCreateItem: (title?: string) => Promise<void>;
+  instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   peekNode: () => TrackrNode | null;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
-  deleteContainer: (target: TrackrNode, skipConfirm?: boolean) => Promise<void>;
+  deleteContainer: (target: TrackrNode) => Promise<void>;
 }
 
 export function createAppKeyHandler(deps: AppKeyDeps) {
@@ -138,8 +130,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, workspace, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
-    activeContainerId, containerTab, expandedBlockId, openNodeId, focusedTab, patchTabById,
-    setContainerTab, setExpandedBlockId, setOpenNodeId, openBlankTab, closeSplitPane, closeTab,
+    focusedTab, patchTabById, openBlankTab, closeSplitPane, closeTab,
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
     toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
@@ -152,10 +143,32 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setAddBlockKind, openAddBlock, containerModal, setContainerModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
-    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, activeContainer,
-    openContainer, instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
+    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, openContainer,
+    instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
     deleteContainer
   } = deps;
+
+  // With a split view, shortcuts act on the pane that has focus, not the primary pane.
+  const activeContainerId = (): number | null => focusedTab()?.containerId ?? null;
+  const containerTab = (): ContainerTab => focusedTab()?.containerTab ?? "layout";
+  const expandedBlockId = (): number | null => focusedTab()?.expandedBlockId ?? null;
+  const openNodeId = (): number | null => focusedTab()?.openNodeId ?? null;
+  const activeContainer = (): TrackrNode | null => {
+    const id = activeContainerId();
+    return id !== null ? (nodesById().get(id) ?? null) : null;
+  };
+  const layoutHost = (): TrackrNode | null => {
+    const oid = openNodeId();
+    const opened = oid !== null ? (nodesById().get(oid) ?? null) : null;
+    return opened && isLayoutSurface(opened) ? opened : activeContainer();
+  };
+  function patchFocused(patch: Partial<Omit<WorkspaceTab, "id">>) {
+    const ft = focusedTab();
+    if (ft) patchTabById(ft.id, patch);
+  }
+  const setContainerTab = (next: ContainerTab) => patchFocused({ containerTab: next, openNodeId: null });
+  const setExpandedBlockId = (next: number | null) => patchFocused({ expandedBlockId: next });
+  const setOpenNodeId = (next: number | null) => patchFocused({ openNodeId: next });
 
   return function onKeyDown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
@@ -579,7 +592,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (e.altKey && !mod && !isTypingTarget(e.target)) {
       if (low === "n") {
         e.preventDefault();
-        void instantCreateDoc();
+        void instantCreateDoc(undefined, undefined, layoutHost());
         return;
       }
       if (low === "q") {
@@ -859,12 +872,12 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (!e.shiftKey) {
       if (low === "n" && activeContainer()) {
         e.preventDefault();
-        void instantCreateDoc();
+        void instantCreateDoc(undefined, undefined, layoutHost());
         return;
       }
       if (low === "i" && activeContainer()) {
         e.preventDefault();
-        void instantCreateItem();
+        void instantCreateItem(undefined, activeContainer());
         return;
       }
       if (low === "e" && activeContainer() && containerTab() === "layout" && expandedBlockId() === null) {

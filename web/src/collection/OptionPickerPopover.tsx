@@ -353,27 +353,16 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                       class="popover-item danger-text"
                       style="padding: 4px 6px; font-size: 12px"
                       onClick={() => {
+                        // Renaming to "" deletes the option and clears it from every item.
                         props.onMutateSelectOptions(props.col, (cur) => {
                           const nextColors = { ...cur.colors };
                           delete nextColors[opt];
                           return {
                             choices: cur.choices.filter((c) => c !== opt),
                             colors: nextColors,
+                            choiceRenames: { [opt]: "" },
                           };
                         });
-                        const n = props.targetNode;
-                        if (n && props.onQuickPropChange && selectedVals().includes(opt)) {
-                          if (isMulti()) {
-                            const next = selectedVals().filter((x) => x !== opt);
-                            props.onQuickPropChange(
-                              n,
-                              props.col,
-                              formatMultiValue(next, props.field?.dcf_type ?? "list<string>"),
-                            );
-                          } else {
-                            props.onQuickPropChange(n, props.col, "");
-                          }
-                        }
                         setEditingOptName(null);
                       }}
                     >

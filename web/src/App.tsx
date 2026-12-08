@@ -157,6 +157,7 @@ import {
   nodeIconOf,
   saveJsonIds,
   sortNodesBySidebarOrder,
+  type NodesUpdate,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import { isTypingTarget, kbdFocusedBlockEl } from "./shortcuts";
@@ -344,12 +345,17 @@ export function App() {
         ),
       ),
   );
-  function setNodes(nextActive: TrackrNode[]) {
-    const nextIds = new Set(nextActive.map((n) => n.id));
-    const preserved = rawNodes().filter(
-      (n) => !nextIds.has(n.id) && (isTrashedNode(n) || isOrphanedNode(n)),
-    );
-    setRawNodes([...nextActive, ...preserved]);
+  // Replaces the active (visible) nodes, keeping trashed and orphaned ones.
+  // Pass an updater to build on the latest pending list: writes made earlier in
+  // the same tick are not visible through nodes() until the next flush.
+  function setNodes(next: NodesUpdate) {
+    setRawNodes((prevRaw) => {
+      const hidden = (n: TrackrNode) => isTrashedNode(n) || isOrphanedNode(n);
+      const nextActive = typeof next === "function" ? next(prevRaw.filter((n) => !hidden(n))) : next;
+      const nextIds = new Set(nextActive.map((n) => n.id));
+      const preserved = prevRaw.filter((n) => !nextIds.has(n.id) && hidden(n));
+      return [...nextActive, ...preserved];
+    });
   }
   const [trashOpen, setTrashOpen] = createSignal(false);
   const [globalError, setGlobalError] = createSignal("");
@@ -647,7 +653,7 @@ export function App() {
           (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
       );
       if (!dailyContainer) {
-        dailyContainer = await client().createNode(ws.id, {
+        const created = await client().createNode(ws.id, {
           title: "Daily Notes",
           kind: "container",
           parent_id: null,
@@ -655,7 +661,8 @@ export function App() {
           models: [],
           props: { icon: "◷" },
         });
-        setNodes([...nodes(), dailyContainer]);
+        dailyContainer = created;
+        setNodes((prev) => [...prev, created]);
       }
       const weekday = new Date().toLocaleDateString(undefined, {
         weekday: "long",
@@ -681,8 +688,8 @@ export function App() {
         w: 12,
         h: 2,
       });
-      setAllBlocks([...allBlocks(), dailyBlk]);
-      setNodes([...nodes(), created]);
+      setAllBlocks((prev) => [...prev, dailyBlk]);
+      setNodes((prev) => [...prev, created]);
       openNode(created);
       showToast(`Created Daily Note · ${today}`);
     } catch (e) {
@@ -692,26 +699,6 @@ export function App() {
 
   function collectionBadgeLabelForNode(node: TrackrNode): string {
     return resolveCollectionBadgeLabel(node, allBlocks());
-  }
-
-  function remapNodeIdEverywhere(oldId: number, newId: number) {
-    setTabs(
-      tabs().map((t) => (t.openNodeId === oldId ? { ...t, openNodeId: newId } : t)),
-    );
-    const ps = peekState();
-    if (ps && ps.nodeId === oldId) {
-      setPeekState({ ...ps, nodeId: newId });
-    }
-    if (recentIds().includes(oldId)) {
-      const next = recentIds().map((id) => (id === oldId ? newId : id));
-      setRecentIdsRaw(next);
-      saveJsonIds("trackr.recent.v1", next);
-    }
-    if (pinnedIds().includes(oldId)) {
-      const next = pinnedIds().map((id) => (id === oldId ? newId : id));
-      setPinnedIdsRaw(next);
-      saveJsonIds("trackr.pinned.v1", next);
-    }
   }
 
   async function updateNodeClearProps(
@@ -818,7 +805,7 @@ export function App() {
       const rest = models().filter((m) => m.id !== saved.id);
       setModels([...rest, saved].sort((a, b) => a.name.localeCompare(b.name)));
       const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
-      setFormsByModelId({ ...formsByModelId(), [saved.id]: form });
+      setFormsByModelId((prev) => ({ ...prev, [saved.id]: form }));
       const nextCfg: Record<string, string> = { ...cfg, model: saved.name };
       delete nextCfg.fields_json;
       await commitBlock({ ...block, config_dcf: encodeFlatDcf(nextCfg) });
@@ -847,7 +834,7 @@ export function App() {
         models: colModel ? [colModel] : [],
         props: colModel ? resolveDefaultProps(formsByModel()[colModel]) : {},
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       const lines = node.body_md.split("\n");
       if (lines[lineIdx] !== undefined) {
         lines[lineIdx] = lines[lineIdx].replace(lineText, `[[${created.title}]]`);
@@ -1028,7 +1015,7 @@ export function App() {
       if (staysSidebarContainer) {
         const parentContId = nearestSidebarContainerParentId(node);
         if (parentContId !== null) {
-          setExpanded({ ...expanded(), [parentContId]: true });
+          setExpanded((prev) => ({ ...prev, [parentContId]: true }));
         }
         // Update focused pane's tab immediately so switching feels instantaneous
         patchFocusedPaneTab({
@@ -1342,7 +1329,7 @@ export function App() {
   }
 
   function pushHistory(entry: HistoryEntry) {
-    setUndoStack([...undoStack().slice(-39), entry]);
+    setUndoStack((prev) => [...prev.slice(-39), entry]);
     setRedoStack([]);
   }
 
@@ -1350,10 +1337,10 @@ export function App() {
     const stack = undoStack();
     if (stack.length === 0) return;
     const entry = stack[stack.length - 1];
-    setUndoStack(stack.slice(0, -1));
+    setUndoStack((prev) => prev.slice(0, -1));
     try {
       await entry.undo();
-      setRedoStack([...redoStack().slice(-39), entry]);
+      setRedoStack((prev) => [...prev.slice(-39), entry]);
       showToast(`Undid: ${entry.label}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -1364,10 +1351,10 @@ export function App() {
     const stack = redoStack();
     if (stack.length === 0) return;
     const entry = stack[stack.length - 1];
-    setRedoStack(stack.slice(0, -1));
+    setRedoStack((prev) => prev.slice(0, -1));
     try {
       await entry.redo();
-      setUndoStack([...undoStack().slice(-39), entry]);
+      setUndoStack((prev) => [...prev.slice(-39), entry]);
       showToast(`Redid: ${entry.label}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -1543,7 +1530,7 @@ export function App() {
     if (!clean || !connected()) return;
     try {
       const created = await client().createWorkspace(clean);
-      setServerWorkspaces([...serverWorkspaces(), created]);
+      setServerWorkspaces((prev) => [...prev, created]);
       setVaultOpen(false);
       setAppSettingsOpen(false);
       await connectTo(activeUrl(), created.id);
@@ -1564,7 +1551,7 @@ export function App() {
     try {
       const updated = await client().renameWorkspace(ws.id, clean);
       setServerWorkspaces(
-        serverWorkspaces().map((w) => (w.id === updated.id ? updated : w)),
+        (prev) => prev.map((w) => (w.id === updated.id ? updated : w)),
       );
       if (workspace()?.id === updated.id) setWorkspace(updated);
       showToast(`Renamed workspace to "${updated.name}"`);
@@ -1600,8 +1587,8 @@ export function App() {
   async function refreshContainerBlocks(wsId: number, containerId: number) {
     try {
       const res = await client().listBlocks(wsId, containerId);
-      setAllBlocks([
-        ...allBlocks().filter((b) => b.container_id !== containerId),
+      setAllBlocks((prev) => [
+        ...prev.filter((b) => b.container_id !== containerId),
         ...res.blocks,
       ]);
     } catch {
@@ -1843,7 +1830,8 @@ export function App() {
   function stepContainer(delta: -1 | 1) {
     const list = nodes().filter((n) => n.kind === "container");
     if (list.length <= 1) return;
-    const idx = list.findIndex((c) => c.id === activeContainerId());
+    const curId = focusedTab()?.containerId ?? activeContainerId();
+    const idx = list.findIndex((c) => c.id === curId);
     const next = list[(idx + delta + list.length) % list.length];
     if (next) openContainer(next);
   }
@@ -2044,8 +2032,8 @@ export function App() {
     handleAddDocCanvas,
     handleRunButtonBlock,
   } = createDocBlockActions({
-    workspace, markLocalMutation, nodesById, client, setRawNodes, rawNodes, docBlocksForNode,
-    setAllBlocks, allBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
+    workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
+    setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     handleRunOutputById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   });
@@ -2184,7 +2172,7 @@ export function App() {
         parent_id: b.container_id,
         body_md: cfg.body || "",
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       targetNode = created;
       cfg.node_id = String(created.id);
       await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
@@ -2209,12 +2197,12 @@ export function App() {
     const ws = workspace();
     if (!ws) return;
     const prevModels = [...node.models];
-    setNodes(nodes().map((n) => (n.id === node.id ? { ...n, models: nextModels } : n)));
+    setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, models: nextModels } : n)));
     try {
       const updated = await client().updateNode(ws.id, node.id, { models: nextModels });
-      setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
     } catch (e) {
-      setNodes(nodes().map((n) => (n.id === node.id ? { ...n, models: prevModels } : n)));
+      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, models: prevModels } : n)));
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -2350,8 +2338,8 @@ export function App() {
     handleSidebarContainerDrop,
   } = createNodeMoveActions({
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
-    remapNodeIdEverywhere, showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
-    nodesById, setExpanded, expanded, ownedLocalItemsForBlock, setTabs, tabs, handleMoveNode,
+    showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
+    nodesById, setExpanded, ownedLocalItemsForBlock, setTabs, handleMoveNode,
     sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
   });
 
@@ -2496,9 +2484,9 @@ export function App() {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), docBlock]);
+        setAllBlocks((prev) => [...prev, docBlock]);
       }
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       showToast(`Created [[${clean}]]`);
       if (inNewTab) openNodeInNewTab(created);
       else setOpenNodeId(created.id);
@@ -2507,19 +2495,38 @@ export function App() {
     }
   }
 
-  async function applyBlockState(wsId: number, containerId: number, b: ContainerBlock) {
-    setAllBlocks(allBlocks().map((x) => (x.id === b.id ? b : x)));
-    const saved = await client().upsertBlock(wsId, b.container_id || containerId, {
-      id: b.id,
-      kind: b.kind,
-      config_dcf: b.config_dcf,
-      x: b.x,
-      y: b.y,
-      w: b.w,
-      h: b.h,
-    });
-    const cur = allBlocks().find((x) => x.id === saved.id);
-    if (
+  // Block saves go out one at a time per block, and a server response is only
+  // applied when no newer local edit of that block exists. Otherwise an older
+  // response overwrites a newer optimistic config, and the next edit (which
+  // reads the live block) builds on the reverted one and loses the change.
+  const blockSaveSeq = new Map<number, number>();
+  const blockSaveChain = new Map<number, Promise<unknown>>();
+  function saveBlockInOrder(wsId: number, containerId: number, b: ContainerBlock) {
+    const seq = (blockSaveSeq.get(b.id) ?? 0) + 1;
+    blockSaveSeq.set(b.id, seq);
+    const before = blockSaveChain.get(b.id) ?? Promise.resolve();
+    const done = before
+      .catch(() => undefined)
+      .then(() =>
+        client().upsertBlock(wsId, b.container_id || containerId, {
+          id: b.id,
+          kind: b.kind,
+          config_dcf: b.config_dcf,
+          x: b.x,
+          y: b.y,
+          w: b.w,
+          h: b.h,
+        }),
+      );
+    blockSaveChain.set(b.id, done);
+    void done.finally(() => {
+      if (blockSaveChain.get(b.id) === done) blockSaveChain.delete(b.id);
+    }).catch(() => undefined);
+    return { seq, done };
+  }
+
+  function blockDiffers(cur: ContainerBlock | undefined, saved: ContainerBlock): boolean {
+    return (
       !cur ||
       cur.container_id !== saved.container_id ||
       cur.x !== saved.x ||
@@ -2528,8 +2535,16 @@ export function App() {
       cur.h !== saved.h ||
       cur.config_dcf !== saved.config_dcf ||
       cur.kind !== saved.kind
-    ) {
-      setAllBlocks(allBlocks().map((x) => (x.id === saved.id ? saved : x)));
+    );
+  }
+
+  async function applyBlockState(wsId: number, containerId: number, b: ContainerBlock) {
+    setAllBlocks((prev) => prev.map((x) => (x.id === b.id ? b : x)));
+    const { seq, done } = saveBlockInOrder(wsId, containerId, b);
+    const saved = await done;
+    if (blockSaveSeq.get(saved.id) !== seq) return;
+    if (blockDiffers(allBlocks().find((x) => x.id === saved.id), saved)) {
+      setAllBlocks((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
     }
   }
 
@@ -2539,37 +2554,18 @@ export function App() {
     updates: ContainerBlock[],
   ) {
     const byId = new Map(updates.map((b) => [b.id, b]));
-    setAllBlocks(allBlocks().map((x) => byId.get(x.id) ?? x));
-    const saved = await Promise.all(
-      updates.map((b) =>
-        client().upsertBlock(wsId, b.container_id || fallbackContainerId, {
-          id: b.id,
-          kind: b.kind,
-          config_dcf: b.config_dcf,
-          x: b.x,
-          y: b.y,
-          w: b.w,
-          h: b.h,
-        }),
-      ),
-    );
+    setAllBlocks((prev) => prev.map((x) => byId.get(x.id) ?? x));
+    const pending = updates.map((b) => saveBlockInOrder(wsId, fallbackContainerId, b));
+    const saved = await Promise.all(pending.map((p) => p.done));
     const curMap = new Map(allBlocks().map((x) => [x.id, x]));
-    const changed = saved.some((s) => {
-      const cur = curMap.get(s.id);
-      return (
-        !cur ||
-        cur.container_id !== s.container_id ||
-        cur.x !== s.x ||
-        cur.y !== s.y ||
-        cur.w !== s.w ||
-        cur.h !== s.h ||
-        cur.config_dcf !== s.config_dcf ||
-        cur.kind !== s.kind
-      );
+    const savedMap = new Map<number, ContainerBlock>();
+    saved.forEach((s, i) => {
+      if (blockSaveSeq.get(s.id) === pending[i].seq && blockDiffers(curMap.get(s.id), s)) {
+        savedMap.set(s.id, s);
+      }
     });
-    if (changed) {
-      const savedMap = new Map(saved.map((b) => [b.id, b]));
-      setAllBlocks(allBlocks().map((x) => savedMap.get(x.id) ?? x));
+    if (savedMap.size > 0) {
+      setAllBlocks((prev) => prev.map((x) => savedMap.get(x.id) ?? x));
     }
   }
 
@@ -2635,20 +2631,20 @@ export function App() {
         const prevBody = existing?.body_md ?? "";
         if (prevBody === body) return;
         // Optimistic update
-        setNodes(nodes().map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
+        setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
         const updated = await client().updateNode(ws.id, nodeId, { body_md: body });
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         pushHistory({
           label: `Edit "${cfg.title || "Doc"}"`,
           undo: async () => {
-            setNodes(nodes().map((n) => (n.id === nodeId ? { ...n, body_md: prevBody } : n)));
+            setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: prevBody } : n)));
             const r = await client().updateNode(ws.id, nodeId, { body_md: prevBody });
-            setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
           redo: async () => {
-            setNodes(nodes().map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
+            setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
             const r = await client().updateNode(ws.id, nodeId, { body_md: body });
-            setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
         });
       } else {
@@ -2658,7 +2654,7 @@ export function App() {
           parent_id: hostId,
           body_md: body,
         });
-        setNodes([...nodes(), created]);
+        setNodes((prev) => [...prev, created]);
         cfg.node_id = String(created.id);
         await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
       }
@@ -2674,11 +2670,11 @@ export function App() {
     const prevNode = node;
     // Optimistic UI update on frame 0!
     setNodes(
-      nodes().map((n) => (n.id === node.id ? { ...n, props: { ...n.props, [key]: val } } : n)),
+      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, [key]: val } } : n)),
     );
     try {
       const updated = await client().updateNode(ws.id, node.id, { props: { [key]: val } });
-      setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       markLocalMutation();
       if (prevVal !== val) {
         const undoVal: PropValue = prevVal !== undefined ? prevVal : "";
@@ -2686,27 +2682,27 @@ export function App() {
           label: `Set ${key} on "${node.title}"`,
           undo: async () => {
             setNodes(
-              nodes().map((n) =>
+              (prev) => prev.map((n) =>
                 n.id === node.id ? { ...n, props: { ...n.props, [key]: undoVal } } : n,
               ),
             );
             const r = await client().updateNode(ws.id, node.id, { props: { [key]: undoVal } });
-            setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
           redo: async () => {
             setNodes(
-              nodes().map((n) =>
+              (prev) => prev.map((n) =>
                 n.id === node.id ? { ...n, props: { ...n.props, [key]: val } } : n,
               ),
             );
             const r = await client().updateNode(ws.id, node.id, { props: { [key]: val } });
-            setNodes(nodes().map((n) => (n.id === r.id ? r : n)));
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
         });
       }
     } catch (e) {
       // Rollback cleanly if validation failed
-      setNodes(nodes().map((n) => (n.id === prevNode.id ? prevNode : n)));
+      setNodes((prev) => prev.map((n) => (n.id === prevNode.id ? prevNode : n)));
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -2929,7 +2925,7 @@ export function App() {
       w: 1,
       h: 1,
     });
-    setAllBlocks([...allBlocks(), saved]);
+    setAllBlocks((prev) => [...prev, saved]);
     showToast(`Saved template "${cleanName}" (${specs.length} blocks)`);
   }
 
@@ -2937,7 +2933,7 @@ export function App() {
     const ws = workspace();
     const blk = allBlocks().find((b) => b.id === tpl.id);
     if (!ws || !blk) return;
-    setAllBlocks(allBlocks().filter((b) => b.id !== tpl.id));
+    setAllBlocks((prev) => prev.filter((b) => b.id !== tpl.id));
     try {
       await client().deleteBlock(ws.id, blk.container_id, blk.id);
       showToast(`Deleted template "${tpl.name}"`);
@@ -2956,8 +2952,8 @@ export function App() {
       targetNodeId: containerId,
       specs: tpl.blocks,
     });
-    if (cloned.createdNodes.length > 0) setNodes([...nodes(), ...cloned.createdNodes]);
-    if (cloned.createdBlocks.length > 0) setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+    if (cloned.createdNodes.length > 0) setNodes((prev) => [...prev, ...cloned.createdNodes]);
+    if (cloned.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
   }
 
   async function handleBulkImport(
@@ -2982,7 +2978,7 @@ export function App() {
       });
       createdList.push(created);
     }
-    setNodes([...nodes(), ...createdList]);
+    setNodes((prev) => [...prev, ...createdList]);
     showToast(`Imported ${createdList.length} ${createdList.length === 1 ? "entry" : "entries"}`);
   }
 
@@ -3003,9 +2999,9 @@ export function App() {
       h: 0,
     });
     if (existingId) {
-      setAllBlocks(allBlocks().map((b) => (b.id === saved.id ? saved : b)));
+      setAllBlocks((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
     } else {
-      setAllBlocks([...allBlocks(), saved]);
+      setAllBlocks((prev) => [...prev, saved]);
     }
     showToast(`Saved output "${def.name}"`);
   }
@@ -3014,7 +3010,7 @@ export function App() {
     const ws = workspace();
     if (!ws) return;
     await client().deleteBlock(ws.id, out.containerId, out.id);
-    setAllBlocks(allBlocks().filter((b) => b.id !== out.id));
+    setAllBlocks((prev) => prev.filter((b) => b.id !== out.id));
     showToast(`Deleted output "${out.name}"`);
   }
 
@@ -3055,7 +3051,7 @@ export function App() {
       const stillHasSameName = remaining.some((x) => x.name === m.name);
       if (!stillHasSameName) {
         setNodes(
-          nodes().map((n) =>
+          (prev) => prev.map((n) =>
             n.models.includes(m.name)
               ? { ...n, models: n.models.filter((x) => x !== m.name) }
               : n,
@@ -3093,7 +3089,7 @@ export function App() {
   }
 
   const { submitContainerModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
-    allBlocks, client, commitBlock, expanded, formsByModelId,
+    allBlocks, client, commitBlock, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace,
@@ -3107,7 +3103,6 @@ export function App() {
   } = createNodeDropActions({
     workspace,
     client,
-    nodes,
     nodesById,
     setNodes,
     allBlocks,
@@ -3125,8 +3120,7 @@ export function App() {
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, workspace, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
-    activeContainerId, containerTab, expandedBlockId, openNodeId, focusedTab, patchTabById,
-    setContainerTab, setExpandedBlockId, setOpenNodeId, openBlankTab, closeSplitPane, closeTab,
+    focusedTab, patchTabById, openBlankTab, closeSplitPane, closeTab,
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
     toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
@@ -3139,7 +3133,7 @@ export function App() {
     setAddBlockKind, openAddBlock, containerModal, setContainerModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
-    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, activeContainer,
+    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock,
     openContainer, instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
     deleteContainer,
   });
@@ -3487,7 +3481,7 @@ export function App() {
         }}
         onTogglePin={togglePin}
         onDismissRecent={dismissRecent}
-        onToggleExpanded={(id) => setExpanded({ ...expanded(), [id]: !expanded()[id] })}
+        onToggleExpanded={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
         onStartRename={(id, title) => {
           setSidebarRenameId(id);
           setSidebarRenameDraft(title);
@@ -3503,7 +3497,7 @@ export function App() {
         }
         onNewContainer={(parentId, parentLabel) => {
           setModalError("");
-          if (parentId !== null) setExpanded({ ...expanded(), [parentId]: true });
+          if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
           setContainerModal({ parentId, parentLabel });
         }}
         onDeleteContainer={(c) => void deleteContainer(c)}
@@ -3821,10 +3815,10 @@ export function App() {
                           views={baseState().views}
                           activeViewId={baseState().activeId}
                           onChangeViews={(nextViews, nextActiveId) =>
-                            setGlobalBaseViews({
-                              ...globalBaseViews(),
+                            setGlobalBaseViews((prev) => ({
+                              ...prev,
                               [browseBaseModel()]: { views: nextViews, activeId: nextActiveId },
-                            })
+                            }))
                           }
                           modelForm={formsByModel()[browseBaseModel()]}
                           formsByModel={formsByModel()}
@@ -3932,7 +3926,7 @@ export function App() {
                       const updated = await client().updateNode(ws.id, cur().id, {
                         title: nextTitle,
                       });
-                      setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+                      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
                       showToast(`Renamed to "${nextTitle}"`);
                     }}
                     onDeleteContainer={() => deleteContainer(cur())}
@@ -4057,7 +4051,7 @@ export function App() {
                             }
                             if (isSidebarContainer(n)) {
                               setTabs(
-                                tabs().map((t) =>
+                                (prev) => prev.map((t) =>
                                   t.id === sTab().id
                                     ? {
                                         ...t,
@@ -4071,7 +4065,7 @@ export function App() {
                               );
                             } else {
                               setTabs(
-                                tabs().map((t) =>
+                                (prev) => prev.map((t) =>
                                   t.id === sTab().id
                                     ? {
                                         ...t,
@@ -4089,7 +4083,7 @@ export function App() {
                           }}
                           onOpenGraph={() =>
                             setTabs(
-                              tabs().map((t) =>
+                              (prev) => prev.map((t) =>
                                 t.id === sTab().id
                                   ? { ...t, containerTab: "graph", graphFocusNodeId: null }
                                   : t,
@@ -4214,7 +4208,7 @@ export function App() {
                           paneActive={activePane() === "split"}
                           onSelectSibling={(next) =>
                             setTabs(
-                              tabs().map((t) =>
+                              (prev) => prev.map((t) =>
                                 t.id === sTab().id ? { ...t, openNodeId: next.id } : t,
                               ),
                             )
@@ -4228,7 +4222,7 @@ export function App() {
                             const nextId =
                               parent && parent.kind !== "container" ? parent.id : null;
                             setTabs(
-                              tabs().map((t) =>
+                              (prev) => prev.map((t) =>
                                 t.id === sTab().id ? { ...t, openNodeId: nextId } : t,
                               ),
                             );
@@ -4236,7 +4230,7 @@ export function App() {
                           onOpenNode={(n) => {
                             if (n.kind === "container") {
                               setTabs(
-                                tabs().map((t) =>
+                                (prev) => prev.map((t) =>
                                   t.id === sTab().id
                                     ? { ...t, containerId: n.id, openNodeId: null }
                                     : t,
@@ -4244,7 +4238,7 @@ export function App() {
                               );
                             } else {
                               setTabs(
-                                tabs().map((t) =>
+                                (prev) => prev.map((t) =>
                                   t.id === sTab().id ? { ...t, openNodeId: n.id } : t,
                                 ),
                               );
@@ -4263,7 +4257,7 @@ export function App() {
                           expandedDocBlockId={sTab().expandedBlockId ?? null}
                           onExpandDocBlock={(blk) =>
                             setTabs(
-                              tabs().map((t) =>
+                              (prev) => prev.map((t) =>
                                 t.id === sTab().id
                                   ? { ...t, expandedBlockId: blk ? blk.id : null }
                                   : t,
@@ -4648,7 +4642,7 @@ export function App() {
                 kind: "container",
                 parent_id: activeContainer()?.id ?? null,
               });
-              setNodes([...nodes(), created]);
+              setNodes((prev) => [...prev, created]);
               await instantiateTemplateIntoContainer(created.id, tpl.id);
               openContainer(created);
               showToast(`Created "${created.title}" from template`);
@@ -4834,7 +4828,7 @@ export function App() {
                 openNodeId: null,
                 browseBaseModel: "",
               };
-              setTabs([...tabs(), next]);
+              setTabs((prev) => [...prev, next]);
               setSplitTabId(id);
             }}
             onTogglePin={(c) => {
@@ -4849,7 +4843,7 @@ export function App() {
             onNewChildContainer={(c) => {
               setSpaceMenu(null);
               setModalError("");
-              setExpanded({ ...expanded(), [c.id]: true });
+              setExpanded((prev) => ({ ...prev, [c.id]: true }));
               setContainerModal({ parentId: c.id, parentLabel: c.title });
             }}
             onMove={(c) => {
@@ -4996,7 +4990,7 @@ export function App() {
             if (!ws || list.length === 0) return;
             const ids = new Set(list.map((n) => n.id));
             const prevRaw = rawNodes();
-            setRawNodes(prevRaw.filter((n) => !ids.has(n.id)));
+            setRawNodes((prev) => prev.filter((n) => !ids.has(n.id)));
             pruneNodeIdsFromHistory(ids);
             try {
               await client().batchDeleteNodes(
@@ -5058,7 +5052,7 @@ export function App() {
               createdAll.push(created);
             }
             if (createdAll.length > 0) {
-              setNodes([...nodes(), ...createdAll]);
+              setNodes((prev) => [...prev, ...createdAll]);
               setBlueprintModal(null);
               showToast(
                 `Imported ${createdAll.length} Markdown note${createdAll.length === 1 ? "" : "s"} into "${cur.title}"`,

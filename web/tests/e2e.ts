@@ -2542,6 +2542,230 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    // Area D helpers: one node / one container's blocks straight from the API.
+    const getNode = async (id: number) => (await api("GET", `${wsPath}/nodes/${id}`)) as any;
+    const isTrashed = (n: any) => ["true", "1", true].includes(n?.props?._trashed);
+    const blocksOf = async (containerId: number) => {
+      const res = (await api("GET", `${wsPath}/containers/${containerId}/blocks`)) as any;
+      return (Array.isArray(res) ? res : res.blocks) as any[];
+    };
+    // Right-click a canvas block and pick an item from its context menu.
+    const blockMenuPick = (blockId: number, label: string) =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let el = null;
+        for (let i = 0; i < 40 && !el; i++) { el = document.querySelector('[data-block-id="${blockId}"]'); if (!el) await sleep(100); }
+        if (!el) return 'no block';
+        const leaf = Array.from(el.querySelectorAll('*')).find(x =>
+          x.children.length === 0 && !x.closest('.notion-gutter-grip') && x.getBoundingClientRect().width > 0) ?? el;
+        const r = leaf.getBoundingClientRect();
+        leaf.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 2, clientY: r.top + 2 }));
+        let btn = null;
+        for (let i = 0; i < 20 && !btn; i++) {
+          await sleep(60);
+          btn = Array.from(document.querySelectorAll('.popover-item')).find(b => b.textContent?.includes(${JSON.stringify(label)}));
+        }
+        if (!btn) return 'no menu item (right-clicked ' + leaf.tagName + '.' + leaf.className + ')';
+        btn.click();
+        await sleep(600);
+        return 'ok';
+      })()`);
+    const pressKey = (init: Record<string, unknown>, wait = 700) =>
+      cdp.eval(`(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...${JSON.stringify(init)} }));
+        await new Promise(r => setTimeout(r, ${wait}));
+      })()`);
+    // Focus a sidebar row and press Delete on it; confirm the dialog when one opens.
+    const sidebarDelete = (nodeId: number) =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let row = null;
+        for (let i = 0; i < 40 && !row; i++) { row = document.querySelector('.sidebar .tree-item[data-sidebar-node-id="${nodeId}"]'); if (!row) await sleep(100); }
+        if (!row) return 'no sidebar row';
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+        for (let i = 0; i < 10; i++) {
+          await sleep(80);
+          const ok = document.querySelector('.modal .btn.danger');
+          if (ok) { ok.click(); break; }
+        }
+        await sleep(700);
+        return 'ok';
+      })()`);
+
+    await test("41. [D] Alt+M moves a page instead of copying it: sub-pages and embedded blocks stay", async () => {
+      const target = (await post(`${wsPath}/nodes`, { title: "D41 Target", kind: "container", view_mode: "grid" })) as any;
+      const page = (await post(`${wsPath}/nodes`, { title: "D41 Page", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      const child = (await post(`${wsPath}/nodes`, { title: "D41 Child", kind: "doc", parent_id: page.id })) as any;
+      const embedded = (await post(`${wsPath}/containers/${page.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "D41 Embedded"\nscope = "local"\nview = "table"\n',
+        x: 0, y: 0, w: 12, h: 4,
+      })) as any;
+      await openPage(page.id);
+      const moveTo = (label: string, hint: string) =>
+        cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', altKey: true, bubbles: true, cancelable: true }));
+          let input = null;
+          for (let i = 0; i < 30 && !input; i++) {
+            await sleep(100);
+            input = Array.from(document.querySelectorAll('.cmd-input')).find(el => (el.placeholder || '').startsWith('Move "D41 Page"'));
+          }
+          if (!input) return 'no move dialog';
+          input.value = ${JSON.stringify(label)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(150);
+          const hit = Array.from(document.querySelectorAll('.cmd-item')).find(el =>
+            el.querySelector('.cmd-item-label')?.textContent?.trim() === ${JSON.stringify(label)} &&
+            (el.querySelector('.cmd-item-hint')?.textContent || '').startsWith(${JSON.stringify(hint)}));
+          if (!hit) return 'no option';
+          hit.click();
+          for (let i = 0; i < 40 && document.querySelector('.cmd-palette'); i++) await sleep(100);
+          await sleep(400);
+          return 'ok';
+        })()`);
+
+      const r1 = await moveTo("D41 Target", "Hub");
+      assert(r1 === "ok", `Alt+M to a hub: ${r1}`);
+      const moved = await getNode(page.id);
+      assert(moved.parent_id === target.id && !isTrashed(moved), `page should keep its id and move under D41 Target: ${JSON.stringify(moved)}`);
+      const childAfter = await getNode(child.id);
+      assert(childAfter.parent_id === page.id && !isTrashed(childAfter), `sub-page lost: ${JSON.stringify(childAfter)}`);
+      assert((await blocksOf(page.id)).some((b) => b.id === embedded.id), "embedded block was deleted with the old page");
+
+      const r2 = await moveTo("Articles", "E2E World");
+      assert(r2 === "ok", `Alt+M to a collection: ${r2}`);
+      const assigned = await getNode(page.id);
+      assert(assigned.parent_id === fixture.pageId && assigned.props._collection === "e2e_col", `page should join Articles in place: ${JSON.stringify(assigned)}`);
+      assert((await getNode(child.id)).parent_id === page.id, "sub-page lost after moving into a collection");
+      assert((await blocksOf(page.id)).some((b) => b.id === embedded.id), "embedded block lost after moving into a collection");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("42. [D] Removing a sub-container tile keeps the container; deleting a container trashes it with undo", async () => {
+      const parent = (await post(`${wsPath}/nodes`, { title: "D42 Parent", kind: "container", view_mode: "grid" })) as any;
+      const child = (await post(`${wsPath}/nodes`, { title: "D42 Child", kind: "container", parent_id: parent.id, view_mode: "grid" })) as any;
+      const leaf = (await post(`${wsPath}/nodes`, { title: "D42 Leaf", kind: "doc", parent_id: child.id })) as any;
+      const tile = (await post(`${wsPath}/containers/${parent.id}/blocks`, {
+        kind: "container",
+        config_dcf: encodeFlatDcf({ title: "D42 Child", container_id: String(child.id) }),
+        x: 0, y: 0, w: 12, h: 2,
+      })) as any;
+      await openPage(parent.id);
+      const picked = await blockMenuPick(tile.id, "Remove from container");
+      assert(picked === "ok", `Remove from container: ${picked}`);
+      assert(!(await blocksOf(parent.id)).some((b) => b.id === tile.id), "tile should be removed");
+      const childAfter = await getNode(child.id);
+      const leafAfter = await getNode(leaf.id);
+      assert(childAfter.parent_id === parent.id && !isTrashed(childAfter), `sub-container should survive tile removal: ${JSON.stringify(childAfter)}`);
+      assert(!isTrashed(leafAfter), "sub-container's page should survive tile removal");
+
+      const del = await sidebarDelete(parent.id);
+      assert(del === "ok", `sidebar Delete: ${del}`);
+      for (const id of [parent.id, child.id, leaf.id]) {
+        const n = await getNode(id);
+        assert(isTrashed(n), `container delete should move ${id} to Trash, not erase it: ${JSON.stringify(n)}`);
+      }
+      await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
+      for (const id of [parent.id, child.id, leaf.id]) {
+        assert(!isTrashed(await getNode(id)), `undo should restore ${id}`);
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("43. [D] Deleting a global collection block leaves the items it shows", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "D43 Host", kind: "container", view_mode: "grid" })) as any;
+      const elsewhere = (await post(`${wsPath}/nodes`, { title: "D43 Elsewhere", kind: "item", parent_id: fixture.spaceId })) as any;
+      const local = (await post(`${wsPath}/nodes`, { title: "D43 Local", kind: "item", parent_id: host.id })) as any;
+      const blk = (await post(`${wsPath}/containers/${host.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "D43 Everything"\nscope = "global"\nview = "table"\n',
+        x: 0, y: 0, w: 12, h: 6,
+      })) as any;
+      await openPage(host.id);
+      const picked = await blockMenuPick(blk.id, "Remove from container");
+      assert(picked === "ok", `Remove collection block: ${picked}`);
+      assert(!(await blocksOf(host.id)).some((b) => b.id === blk.id), "collection block should be removed");
+      const alpha = (await listNodes()).find((n) => n.title === "Alpha");
+      for (const n of [await getNode(elsewhere.id), await getNode(local.id), alpha]) {
+        assert(n && !isTrashed(n), `a global collection does not own "${n?.title}": it must not go to Trash`);
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("44. [D] Undo of a page delete restores its sub-pages and tile; redo and undo repeat", async () => {
+      const page = (await post(`${wsPath}/nodes`, { title: "D44 Page", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      await post(`${wsPath}/containers/${fixture.spaceId}/blocks`, {
+        kind: "doc",
+        config_dcf: encodeFlatDcf({ title: "D44 Page", node_id: String(page.id) }),
+        x: 0, y: 40, w: 12, h: 2,
+      });
+      const sub = (await post(`${wsPath}/nodes`, { title: "D44 Sub", kind: "doc", parent_id: page.id })) as any;
+      const subsub = (await post(`${wsPath}/nodes`, { title: "D44 Subsub", kind: "doc", parent_id: sub.id })) as any;
+      const ids = [page.id, sub.id, subsub.id];
+      const hasTile = async () =>
+        (await blocksOf(fixture.spaceId)).some((b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === page.id);
+      const expectTrashed = async (want: boolean, step: string) => {
+        for (const id of ids) {
+          const n = await getNode(id);
+          assert(isTrashed(n) === want, `${step}: node ${id} (${n.title}) trashed=${isTrashed(n)}, want ${want}`);
+        }
+        assert((await hasTile()) === !want, `${step}: page tile present=${!want ? "no" : "yes"}`);
+      };
+      await openPage(page.id);
+      const del = await sidebarDelete(page.id);
+      assert(del === "ok", `sidebar Delete: ${del}`);
+      await expectTrashed(true, "delete");
+      await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
+      await expectTrashed(false, "undo");
+      await pressKey({ key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true }, 900);
+      await expectTrashed(true, "redo");
+      await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
+      await expectTrashed(false, "undo after redo");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("45. [D] Escape in the focused split pane closes that pane's page, not the left one", async () => {
+      const left = (await post(`${wsPath}/nodes`, { title: "D45 Left", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      const right = (await post(`${wsPath}/nodes`, { title: "D45 Right", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      await resetBrowserState();
+      const tab = (id: string, openNodeId: number) => ({
+        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
+      });
+      const saved = {
+        url: baseUrl, workspaceId: fixture.wsId,
+        tabs: [tab("t_d45_left", left.id), tab("t_d45_right", right.id)],
+        activeTabId: "t_d45_left", splitTabId: "t_d45_right", splitRatio: 50,
+      };
+      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
+      await cdp.navigate(baseUrl);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const titleIn = (sel) => document.querySelector(sel + ' .page-title-input')?.value ?? null;
+        for (let i = 0; i < 60; i++) {
+          if (titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')) break;
+          await sleep(100);
+        }
+        await sleep(300);
+        const before = { left: titleIn('.canvas-primary-pane'), right: titleIn('.canvas-split-pane') };
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        // Focus the split pane, then press Escape.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', altKey: true, bubbles: true, cancelable: true }));
+        await sleep(120);
+        const splitActive = document.querySelector('.canvas-split-pane')?.classList.contains('pane-active');
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(300);
+        return { before, splitActive, after: { left: titleIn('.canvas-primary-pane'), right: titleIn('.canvas-split-pane') } };
+      })()`);
+      assert(res.before.left === "D45 Left" && res.before.right === "D45 Right", `split did not restore: ${JSON.stringify(res)}`);
+      assert(res.splitActive, `Alt+\\ did not focus the split pane: ${JSON.stringify(res)}`);
+      assert(res.after.left === "D45 Left", `Escape closed the left pane's page: ${JSON.stringify(res)}`);
+      assert(res.after.right === null, `Escape should close the split pane's page: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

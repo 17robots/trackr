@@ -62,7 +62,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         <button
           type="button"
           class={mode === "live" ? "ghost-pill active" : "ghost-pill"}
-          onClick={() => setDocModes({ ...docModes(), [b.id]: "live" })}
+          onClick={() => setDocModes((prev) => ({ ...prev, [b.id]: "live" }))}
           title="Obsidian Live Preview"
         >
           Live
@@ -70,7 +70,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         <button
           type="button"
           class={mode === "source" ? "ghost-pill active" : "ghost-pill"}
-          onClick={() => setDocModes({ ...docModes(), [b.id]: "source" })}
+          onClick={() => setDocModes((prev) => ({ ...prev, [b.id]: "source" }))}
           title="Raw Markdown source"
         >
           Source
@@ -78,7 +78,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         <button
           type="button"
           class={mode === "preview" ? "ghost-pill active" : "ghost-pill"}
-          onClick={() => setDocModes({ ...docModes(), [b.id]: "preview" })}
+          onClick={() => setDocModes((prev) => ({ ...prev, [b.id]: "preview" }))}
           title="Reading view (⌘E)"
         >
           Read
@@ -211,7 +211,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             value={secTitle()}
             placeholder="Section title..."
             onInput={(e) =>
-              setSectionTitleDrafts({ ...sectionTitleDrafts(), [blockId]: e.currentTarget.value })
+              setSectionTitleDrafts((prev) => ({ ...prev, [blockId]: e.currentTarget.value }))
             }
             onBlur={(e) => commitSectionTitle(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -666,8 +666,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                   onOpenWikilink={props.onOpenWikilink}
                   onOpenNode={props.onOpenNode}
                   onOpenNodeNewTab={props.onOpenNodeNewTab}
-                  onModeChange={(m) => setDocModes({ ...docModes(), [blockId]: m })}
-                  onChange={(next) => setDocDrafts({ ...docDrafts(), [blockId]: next })}
+                  onModeChange={(m) => setDocModes((prev) => ({ ...prev, [blockId]: m }))}
+                  onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blockId]: next }))}
                   onSave={(next) => {
                     props.onSaveDocBlock(live(), next);
                     const copy = { ...docDrafts() };
@@ -850,8 +850,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                 onOpenWikilink={props.onOpenWikilink}
                 onOpenNode={props.onOpenNode}
                 onOpenNodeNewTab={props.onOpenNodeNewTab}
-                onModeChange={(m) => setDocModes({ ...docModes(), [blk().id]: m })}
-                onChange={(next) => setDocDrafts({ ...docDrafts(), [blk().id]: next })}
+                onModeChange={(m) => setDocModes((prev) => ({ ...prev, [blk().id]: m }))}
+                onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blk().id]: next }))}
                 onSave={(next) => {
                   props.onSaveDocBlock(blk(), next);
                   const copy = { ...docDrafts() };

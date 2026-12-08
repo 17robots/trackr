@@ -184,6 +184,13 @@ export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
   );
 }
 
+function comparableNumber(v: string): number | null {
+  const t = v.trim().replace(/%$/, "");
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isNaN(n) ? null : n;
+}
+
 export function matchesFilters(
   node: TrackrNode,
   filters: BaseFilter[],
@@ -228,23 +235,14 @@ export function matchesFilters(
     if (f.op === "is" && actual !== expected) return false;
     if (f.op === "is_not" && actual === expected) return false;
     if (f.op === "contains" && !actual.includes(expected)) return false;
-    if (f.op === "gt") {
-      const a = Number(actual);
-      const b = Number(expected);
-      if (!Number.isNaN(a) && !Number.isNaN(b)) {
-        if (!(a > b)) return false;
-      } else if (!(actual > expected)) {
-        return false;
-      }
-    }
-    if (f.op === "lt") {
-      const a = Number(actual);
-      const b = Number(expected);
-      if (!Number.isNaN(a) && !Number.isNaN(b)) {
-        if (!(a < b)) return false;
-      } else if (!(actual < expected)) {
-        return false;
-      }
+    if (f.op === "gt" || f.op === "lt") {
+      // Blank values never match a comparison; numbers (a trailing % is
+      // allowed, as in sorting) compare numerically, other values as text.
+      if (actual === "") return false;
+      const a = comparableNumber(actual);
+      const b = comparableNumber(expected);
+      const cmp = a !== null && b !== null ? a - b : actual < expected ? -1 : actual > expected ? 1 : 0;
+      if (f.op === "gt" ? !(cmp > 0) : !(cmp < 0)) return false;
     }
   }
   return true;

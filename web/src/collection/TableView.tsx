@@ -94,7 +94,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
     const onMove = (mv: PointerEvent) => {
       latestWidth = Math.max(84, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
-      setColWidthOverrides({ ...colWidthOverrides(), [col]: latestWidth });
+      setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -513,7 +513,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (isCollapsed()) toggleGroupCollapsed(groupLabel);
-                                      openTableQuickAdd(groupLabel);
+                                      // Prefill the stored value, not the label (a relation
+                                      // group shows the target's title but stores its id).
+                                      const raw = groupNodes[0]?.props[grpCol()];
+                                      openTableQuickAdd(
+                                        raw !== undefined && raw !== null && raw !== "" ? String(raw) : groupLabel,
+                                      );
                                     }}
                                   >
                                     +

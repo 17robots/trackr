@@ -21,6 +21,7 @@ import type { CreateNodeModal } from "../modals/CreateNodeModal";
 import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { ContainerModalState, CreateModalState, ModelModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 type ContainerSubmit = Parameters<typeof CreateContainerModal>[0]["onSubmit"];
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
@@ -30,7 +31,6 @@ export interface ModalSubmitDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   client: () => TrackrClient;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
-  expanded: Accessor<Record<number, boolean>>;
   formsByModelId: Accessor<Record<number, ModelForm>>;
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
@@ -44,14 +44,14 @@ export interface ModalSubmitDeps {
   setModalError: Setter<string>;
   setModelModal: Setter<ModelModalState | null>;
   setModels: Setter<Model[]>;
-  setNodes: (nextActive: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   workspace: Accessor<Workspace | null>;
 }
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
-    allBlocks, client, commitBlock, expanded, formsByModelId,
+    allBlocks, client, commitBlock, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace
@@ -69,7 +69,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         parent_id: cm().parentId,
         view_mode: isDb ? "database" : "grid",
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
 
       const addedBlocks: ContainerBlock[] = [];
       if (isDb) {
@@ -243,7 +243,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           );
         }
         if (newDocs.length > 0) {
-          setNodes([...nodes(), ...newDocs]);
+          setNodes((prev) => [...prev, ...newDocs]);
         }
       }
 
@@ -265,11 +265,11 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           });
           addedBlocks.push(linkBlock);
         }
-        setExpanded({ ...expanded(), [cm().parentId!]: true });
+        setExpanded((prev) => ({ ...prev, [cm().parentId!]: true }));
       }
 
       if (addedBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...addedBlocks]);
+        setAllBlocks((prev) => [...prev, ...addedBlocks]);
       }
       setContainerModal(null);
       openContainer(created);
@@ -336,7 +336,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           allNodes: nodes(),
         });
         if (cloned.createdBlocks.length > 0) {
-          setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+          setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
         }
         extraNodes = cloned.createdNodes;
         if (cloned.blockIdMap.size > 0 && created.body_md) {
@@ -352,7 +352,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         }
       }
 
-      setNodes([...nodes(), created, ...extraNodes]);
+      setNodes((prev) => [...prev, created, ...extraNodes]);
       if (!opts?.keepOpen) setCreateModal(null);
       showToast(
         tpl
@@ -396,7 +396,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         if (affectedNodes.length > 0) {
           const byId = new Set(affectedNodes.map((n) => n.id));
           setNodes(
-            nodes().map((n) =>
+            (prev) => prev.map((n) =>
               byId.has(n.id)
                 ? {
                     ...n,

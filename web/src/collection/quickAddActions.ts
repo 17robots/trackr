@@ -1,6 +1,6 @@
-import { isComputedField, type PropValue } from "../api";
+import type { PropValue } from "../api";
 import { todayIso } from "../dates";
-import { pastedListItems } from "./collectionHelpers";
+import { cleanQuickAddProps, inferQuickAddProps, pastedListItems } from "./collectionHelpers";
 import type { CollectionState } from "./collectionState";
 import type { FocusActions } from "./focusActions";
 import { UNASSIGNED_GROUP } from "../collectionEngine";
@@ -32,72 +32,30 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
   } = deps;
 
   function inferInitialPropsFromView(groupOverride?: string): Record<string, PropValue> {
-    const out: Record<string, PropValue> = {};
-    const today = todayIso();
-
-    // 1. Model / collection field defaults
-    for (const f of props.modelForm?.fields ?? []) {
-      if (isComputedField(f)) continue;
-      if (f.widget === "checkbox" && f.default === "true") {
-        out[f.name] = true;
-      } else if (f.default && f.default.trim()) {
-        out[f.name] =
-          f.widget === "date" && f.default.trim().toLowerCase() === "today"
-            ? today
-            : f.widget === "number" && !Number.isNaN(Number(f.default))
-              ? Number(f.default)
-              : f.default;
-      }
-    }
-
-    // 2. Active view filters (so new items automatically match the view you're adding them in!)
-    for (const flt of activeView().filters ?? []) {
-      if (flt.disabled || !flt.field || flt.field === "title" || flt.field === "kind") continue;
-      const fld = fieldByCol(flt.field);
-      if (fld && isComputedField(fld)) continue;
-      if (flt.op === "is" && flt.value.trim()) {
-        if (fld?.widget === "checkbox") {
-          out[flt.field] = flt.value.trim().toLowerCase() === "true";
-        } else if (fld?.widget === "number" && !Number.isNaN(Number(flt.value))) {
-          out[flt.field] = Number(flt.value);
-        } else {
-          out[flt.field] = flt.value;
-        }
-      }
-    }
-
-    // 3. Active group (either explicit groupOverride from "+" button or currently focused row's group)
+    // Without an explicit group, a new item joins the focused row's group.
     const grpKey = activeView().groupBy;
-    if (grpKey) {
-      const grpFld = fieldByCol(grpKey);
-      if (!grpFld || !isComputedField(grpFld)) {
-        let gVal = groupOverride;
-        if (gVal === undefined && focusedNodeId() !== null) {
-          const curNode = visibleNodes().find((n) => n.id === focusedNodeId());
-          if (curNode) {
-            const raw = curNode.props[grpKey];
-            if (raw !== undefined && raw !== null && raw !== "") {
-              gVal = String(raw);
-            }
-          }
-        }
-        if (gVal && gVal !== UNASSIGNED_GROUP && gVal !== "(Empty)") {
-          out[grpKey] =
-            grpFld?.widget === "number" && !Number.isNaN(Number(gVal)) ? Number(gVal) : gVal;
-        }
-      }
+    let groupValue = groupOverride;
+    if (groupValue === undefined && grpKey && focusedNodeId() !== null) {
+      const curNode = visibleNodes().find((n) => n.id === focusedNodeId());
+      const raw = curNode?.props[grpKey];
+      if (raw !== undefined && raw !== null && raw !== "") groupValue = String(raw);
     }
+    return inferQuickAddProps({
+      fields: props.modelForm?.fields ?? [],
+      fieldByCol,
+      view: activeView(),
+      groupValue,
+      calendarDate: activeView().type === "calendar" ? calendarFocusedDate() : null,
+      defaultDateField: defaultDateField(),
+      today: todayIso(),
+    });
+  }
 
-    // 4. Focused calendar date
-    if (activeView().type === "calendar") {
-      const iso = calendarFocusedDate();
-      const df = activeView().dateField || defaultDateField();
-      if (iso && df !== "updated_at") {
-        out[df] = iso;
-      }
-    }
-
-    return out;
+  // The props a quick-added item is created with: what the view infers, with
+  // blanks dropped and number fields coerced.
+  function quickAddPropsForCreate(base: Record<string, PropValue>): Record<string, PropValue> | undefined {
+    const cleaned = cleanQuickAddProps(base, fieldByCol);
+    return Object.keys(cleaned).length > 0 ? cleaned : undefined;
   }
 
   function triggerToolbarAddNew(extra?: Record<string, PropValue>) {
@@ -149,22 +107,8 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     const t = quickAddText().trim();
     if (!t || !props.onQuickCreate) return;
     const baseProps = quickAddExpanded() ? quickAddProps() : inferInitialPropsFromView();
-    const cleanedProps: Record<string, PropValue> = {};
-    for (const [k, v] of Object.entries(baseProps)) {
-      if (v === undefined || v === null || v === "") continue;
-      const fld = fieldByCol(k);
-      if (fld?.widget === "number") {
-        const num = Number(v);
-        if (!Number.isNaN(num)) cleanedProps[k] = num;
-      } else {
-        cleanedProps[k] = v;
-      }
-    }
     setQuickAddText("");
-    await props.onQuickCreate(
-      t,
-      Object.keys(cleanedProps).length > 0 ? cleanedProps : undefined,
-    );
+    await props.onQuickCreate(t, quickAddPropsForCreate(baseProps));
     queueMicrotask(() => refs.quickAddInput?.focus());
   }
 
@@ -212,18 +156,26 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     if (lines.length < 2) return;
     e.preventDefault();
     setQuickAddText("");
+    // Same props as a typed quick add, so pasted items stay in this view.
+    const initProps = quickAddPropsForCreate(
+      quickAddExpanded() ? quickAddProps() : inferInitialPropsFromView(),
+    );
     for (const line of lines.slice(0, 50)) {
-      await props.onQuickCreate(line);
+      await props.onQuickCreate(line, initProps ? { ...initProps } : undefined);
     }
   }
 
   async function quickCreateInBoardCol(colName: string, title: string) {
     if (!title || !props.onQuickCreate) return;
-    const initProps: Record<string, PropValue> = {};
-    if (board().isEditableProp && colName !== UNASSIGNED_GROUP) {
-      initProps[board().groupKey] = colName;
+    // Field defaults and filter values like any quick add, plus the column's value.
+    const initProps: Record<string, PropValue> = inferInitialPropsFromView(
+      colName === UNASSIGNED_GROUP ? "" : colName,
+    );
+    if (board().isEditableProp) {
+      if (colName !== UNASSIGNED_GROUP) initProps[board().groupKey] = colName;
+      else delete initProps[board().groupKey];
     }
-    await props.onQuickCreate(title, initProps);
+    await props.onQuickCreate(title, quickAddPropsForCreate(initProps));
   }
 
   return {

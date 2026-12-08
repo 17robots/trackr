@@ -19,6 +19,7 @@ import { emptyCanvasJson } from "../canvasDiagram";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, ContainerModalState, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface CreationDeps {
   activeLayoutHostNode: Accessor<TrackrNode | null>;
@@ -30,7 +31,7 @@ export interface CreationDeps {
   setAllBlocks: Setter<ContainerBlock[]>;
   allBlocks: Accessor<ContainerBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
-  setNodes: (nextActive: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   nodes: Accessor<TrackrNode[]>;
   setGlobalError: Setter<string>;
   defaultPageTemplateId: Accessor<string>;
@@ -89,7 +90,7 @@ export function createCreationActions(deps: CreationDeps) {
           h: 2,
           config_dcf: encodeFlatDcf({ title: "Section", collapsed: "false" }),
         });
-        setAllBlocks([...allBlocks(), created]);
+        setAllBlocks((prev) => [...prev, created]);
         showToast("Added collapsible section");
       } else if (preset === "tasks") {
         const tasksPreset = COLLECTION_PRESETS.find((p) => p.id === "tasks") ?? COLLECTION_PRESETS[1];
@@ -111,7 +112,7 @@ export function createCreationActions(deps: CreationDeps) {
           h: 6,
           config_dcf: encodeFlatDcf(cfg),
         });
-        setAllBlocks([...allBlocks(), created]);
+        setAllBlocks((prev) => [...prev, created]);
         showToast('Inserted "Tasks" collection');
       } else if (preset === "notes" || preset === "checklist") {
         const docNode = await client().createNode(ws.id, {
@@ -134,8 +135,8 @@ export function createCreationActions(deps: CreationDeps) {
             ...secPatch,
           }),
         });
-        setNodes([...nodes(), docNode]);
-        setAllBlocks([...allBlocks(), created]);
+        setNodes((prev) => [...prev, docNode]);
+        setAllBlocks((prev) => [...prev, created]);
         showToast(preset === "checklist" ? "Inserted Checklist block" : "Inserted Quick Note");
       } else if (preset === "button_new" || preset === "button_daily") {
         const cfg: Record<string, string> =
@@ -150,7 +151,7 @@ export function createCreationActions(deps: CreationDeps) {
           h: 1,
           config_dcf: encodeFlatDcf(cfg),
         });
-        setAllBlocks([...allBlocks(), created]);
+        setAllBlocks((prev) => [...prev, created]);
         showToast(`Inserted "${cfg.label}" button`);
       }
     } catch (e) {
@@ -183,7 +184,7 @@ export function createCreationActions(deps: CreationDeps) {
         w: 12,
         h: 7,
       });
-      setAllBlocks([...allBlocks(), created]);
+      setAllBlocks((prev) => [...prev, created]);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -226,8 +227,8 @@ export function createCreationActions(deps: CreationDeps) {
         w: 12,
         h: 2,
       });
-      setAllBlocks([...allBlocks(), docBlock]);
-      setNodes([...nodes(), docNode]);
+      setAllBlocks((prev) => [...prev, docBlock]);
+      setNodes((prev) => [...prev, docNode]);
 
       patchActiveTab({
         containerTab: "layout",
@@ -277,9 +278,9 @@ export function createCreationActions(deps: CreationDeps) {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), docBlock]);
+        setAllBlocks((prev) => [...prev, docBlock]);
       }
-      setNodes([...nodes(), docNode]);
+      setNodes((prev) => [...prev, docNode]);
 
       patchActiveTab({
         containerTab: "layout",
@@ -301,7 +302,7 @@ export function createCreationActions(deps: CreationDeps) {
         kind: "container",
         parent_id: activeContainer()?.id ?? null,
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       openContainer(created);
       showToast(`Created container "${created.title}"`);
     } catch (e) {
@@ -309,8 +310,8 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  async function instantCreateItem(title?: string) {
-    const cur = activeContainer();
+  async function instantCreateItem(title?: string, host: TrackrNode | null = activeContainer()) {
+    const cur = host;
     if (!cur) return;
     if (title?.trim()) {
       await handleQuickCreate({ title: title.trim(), kind: "item" });
@@ -346,7 +347,7 @@ export function createCreationActions(deps: CreationDeps) {
         parent_id: cur.id,
         body_md: "",
       });
-      setNodes([...nodes(), docNode]);
+      setNodes((prev) => [...prev, docNode]);
       const parsed = parseFlatDcf(finalCfg);
       parsed.node_id = String(docNode.id);
       finalCfg = encodeFlatDcf(parsed);
@@ -356,7 +357,7 @@ export function createCreationActions(deps: CreationDeps) {
         kind: "container",
         parent_id: cur.id,
       });
-      setNodes([...nodes(), subNode]);
+      setNodes((prev) => [...prev, subNode]);
       const parsed = parseFlatDcf(finalCfg);
       parsed.container_id = String(subNode.id);
       finalCfg = encodeFlatDcf(parsed);
@@ -379,7 +380,7 @@ export function createCreationActions(deps: CreationDeps) {
       w: 12,
       h: input.h,
     });
-    setAllBlocks([...allBlocks(), created]);
+    setAllBlocks((prev) => [...prev, created]);
     setAddBlockKind(null);
   }
 
@@ -415,7 +416,7 @@ export function createCreationActions(deps: CreationDeps) {
       props: finalProps,
     };
     // Optimistic frame-0 insertion!
-    setNodes([...nodes(), optimistic]);
+    setNodes((prev) => [...prev, optimistic]);
     markLocalMutation();
     try {
       let created = await client().createNode(ws.id, {
@@ -437,7 +438,7 @@ export function createCreationActions(deps: CreationDeps) {
           allNodes: nodes(),
         });
         if (cloned.createdBlocks.length > 0) {
-          setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+          setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
         }
         extraNodes = cloned.createdNodes;
         if (cloned.blockIdMap.size > 0 && created.body_md) {
@@ -447,13 +448,13 @@ export function createCreationActions(deps: CreationDeps) {
           }
         }
       }
-      setNodes([
-        ...nodes().map((n) => (n.id === tempId ? created : n)),
+      setNodes((prev) => [
+        ...prev.map((n) => (n.id === tempId ? created : n)),
         ...extraNodes,
       ]);
       showToast(`Added "${created.title}"`);
     } catch (e) {
-      setNodes(nodes().filter((n) => n.id !== tempId));
+      setNodes((prev) => prev.filter((n) => n.id !== tempId));
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }

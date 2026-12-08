@@ -221,7 +221,8 @@ export function createViewActions(deps: CollectionState) {
     const tIdx = filtered.indexOf(targetId);
     if (tIdx < 0) return;
     filtered.splice(tIdx, 0, srcId);
-    patchActiveView({ sortField: "manual", manualOrder: filtered });
+    // Manual order only applies with no sort rules, so drop them.
+    patchActiveView({ sortField: "manual", sorts: [], manualOrder: filtered });
   }
 
   function setColSummary(col: string, agg: ColumnSummaryAgg) {

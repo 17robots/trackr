@@ -26,7 +26,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   function pushClosedTab(tab: WorkspaceTab | undefined) {
     if (!tab || tab.containerTab === "empty") return;
     const { id: _id, ...snapshot } = tab;
-    setClosedTabs([snapshot, ...closedTabs()].slice(0, 15));
+    setClosedTabs((prev) => [snapshot, ...prev].slice(0, 15));
   }
 
   const canReopenClosedTab = () => closedTabs().length > 0;
@@ -49,7 +49,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function patchTabById(tabId: string, patch: Partial<Omit<WorkspaceTab, "id">>) {
-    setTabs(tabs().map((t) => (t.id === tabId ? { ...t, ...patch } : t)));
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, ...patch } : t)));
   }
 
   function patchActiveTab(patch: Partial<Omit<WorkspaceTab, "id">>) {
@@ -161,10 +161,10 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const curId = activeTabId();
     const sid = splitTabId();
     if (sid && sid !== curId) {
-      setTabs(tabs().map((t) => (t.id === sid ? { ...t, ...spec } : t)));
+      setTabs((prev) => prev.map((t) => (t.id === sid ? { ...t, ...spec } : t)));
     } else {
       const id = makeTabId();
-      setTabs([...tabs(), { id, ...spec }]);
+      setTabs((prev) => [...prev, { id, ...spec }]);
       setSplitTabId(id);
     }
     setActivePane("split");
@@ -180,7 +180,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     setSplitPickerOpen(false);
     setActivePane("primary");
     if (sid && tabs().length > 1) {
-      setTabs(tabs().filter((t) => t.id !== sid));
+      setTabs((prev) => prev.filter((t) => t.id !== sid));
     }
   }
 
@@ -233,7 +233,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
       return true;
     }
     const id = makeTabId();
-    setTabs([...tabs(), { id, ...restored }]);
+    setTabs((prev) => [...prev, { id, ...restored }]);
     setActiveTabId(id);
     setActivePane("primary");
     return true;
@@ -357,7 +357,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
         setSplitPickerOpen(false);
         setActivePane("split");
         if (oldSid && oldSid !== targetTabId && oldSid !== cur.id) {
-          setTabs(tabs().filter((t) => t.id !== oldSid));
+          setTabs((prev) => prev.filter((t) => t.id !== oldSid));
         }
       }
       return;
@@ -375,7 +375,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
       openNodeId: null,
       browseBaseModel: "",
     };
-    setTabs([...tabs(), blankSplit]);
+    setTabs((prev) => [...prev, blankSplit]);
     setSplitTabId(id);
     setSplitPickerOpen(false);
     setActivePane("split");

@@ -1,4 +1,4 @@
-import type { Accessor } from "solid-js";
+import type { Accessor, Setter } from "solid-js";
 import {
   collectionTemplateBlockId,
   encodeFlatDcf,
@@ -20,6 +20,7 @@ import {
 import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 // Page, layout and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
@@ -161,9 +162,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         }
       }
 
-      setNodes([...nodes(), created, ...cloned.createdNodes]);
+      setNodes((prev) => [...prev, created, ...cloned.createdNodes]);
       if (cloned.createdBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
       }
       const colLabel = ownerCol
         ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim()
@@ -239,9 +240,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         });
         extraBlocks.push(docBlock);
       }
-      setNodes([...nodes(), created, ...extraNodes]);
+      setNodes((prev) => [...prev, created, ...extraNodes]);
       if (extraBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...extraBlocks]);
+        setAllBlocks((prev) => [...prev, ...extraBlocks]);
       }
       openNode(created);
       showToast(`Created page from "${tpl.name}"`);
@@ -255,7 +256,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     if (!ws || tpl.builtin || !tpl.nodeId) return;
     try {
       await client().deleteNode(ws.id, tpl.nodeId);
-      setNodes(nodes().filter((n) => n.id !== tpl.nodeId));
+      setNodes((prev) => prev.filter((n) => n.id !== tpl.nodeId));
       if (defaultPageTemplateId() === tpl.id) setDefaultPageTemplate(null);
       showToast(`Deleted template "${tpl.name}"`);
     } catch (e) {
@@ -327,9 +328,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
           created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
         }
       }
-      setNodes([...nodes(), created, ...cloned.createdNodes]);
+      setNodes((prev) => [...prev, created, ...cloned.createdNodes]);
       if (cloned.createdBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
       }
       const openMode: OpenDisplayMode =
         cfg.open_in === "side" || cfg.open_in === "full"
@@ -366,7 +367,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         },
         body_md: "",
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       openNode(created);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -399,7 +400,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         },
         body_md: tpl.body_md,
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       // Remove the static preset copy so there are no duplicates
       const remaining = parseCollectionTemplates(cfg).filter((x) => x.id !== tpl.id);
       if (remaining.length > 0) cfg.item_templates_json = JSON.stringify(remaining);
@@ -424,7 +425,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       }
       if (tpl.nodeId) {
         await client().deleteNode(ws.id, tpl.nodeId);
-        setNodes(nodes().filter((n) => n.id !== tpl.nodeId));
+        setNodes((prev) => prev.filter((n) => n.id !== tpl.nodeId));
         if (openNodeId() === tpl.nodeId) setOpenNodeId(null);
       } else {
         const remaining = parseCollectionTemplates(cfg).filter((x) => x.id !== tpl.id);
@@ -452,7 +453,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         body_md: "",
         props: { _page_template: "true" },
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       openNode(created);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -480,7 +481,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
           ...(tpl.icon ? { icon: tpl.icon } : {}),
         },
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       openNode(created);
       showToast(`Opened editable copy of "${tpl.name}"`);
     } catch (e) {
@@ -549,9 +550,9 @@ interface TemplateActionDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
   nodes: Accessor<TrackrNode[]>;
-  setNodes: (next: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: (next: ContainerBlock[]) => void;
+  setAllBlocks: Setter<ContainerBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   openNodeId: Accessor<number | null>;
   setOpenNodeId: (next: number | null) => void;

@@ -21,6 +21,7 @@ import {
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "../QuickCaptureModal";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface QuickCaptureDeps {
   activeContainerId: () => number | null;
@@ -30,7 +31,7 @@ export interface QuickCaptureDeps {
   formsByModel: Accessor<Record<string, ModelForm>>;
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
-  setNodes: (nextActive: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   openNode: (n: TrackrNode) => void;
   setGlobalError: Setter<string>;
@@ -126,7 +127,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
             _collection_template: String(opts.collectionBlockId),
           },
         });
-        setNodes([...nodes(), created]);
+        setNodes((prev) => [...prev, created]);
         showToast(`Saved template "${created.title}"`);
         if (opts.openInEditor) openNode(created);
         return `node_${created.id}`;
@@ -142,7 +143,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           _page_template: "true",
         },
       });
-      setNodes([...nodes(), created]);
+      setNodes((prev) => [...prev, created]);
       showToast(`Saved page template "${created.title}"`);
       if (opts.openInEditor) openNode(created);
       return `node_${created.id}`;
@@ -251,7 +252,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         allNodes: nodes(),
       });
       if (cloned.createdBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
       }
       extraNodes = cloned.createdNodes;
       if (cloned.blockIdMap.size > 0 && created.body_md) {
@@ -261,7 +262,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         }
       }
     }
-    setNodes([...nodes(), created, ...extraNodes]);
+    setNodes((prev) => [...prev, created, ...extraNodes]);
     recordRecent(created.id);
 
     const destLabel = targetCol

@@ -16,6 +16,7 @@ import {
 } from "../api";
 import { makeTabId, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
+import { descendantIdSet } from "./workspaceHelpers";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -46,80 +47,116 @@ export function createDeletionActions(deps: DeletionDeps) {
     askConfirm, activeContainer, refreshContainerBlocks, activeTabId, setActiveTabId,
   } = deps;
 
-  async function handleDeletePageNode(node: TrackrNode) {
-    if (node.kind === "container") {
-      await deleteContainer(node);
-      return;
-    }
-    const ws = workspace();
-    if (!ws) return;
-    const nowIso = new Date().toISOString();
-    const prevRaw = rawNodes();
-    const prevBlocks = allBlocks();
-    const prevTabs = tabs();
-
-    // Cascade to any nested descendants under this node
-    const cascadeIds = new Set<number>([node.id]);
+  // The live (not yet trashed) subtree under rootId, root included.
+  function liveSubtreeIds(rootId: number): Set<number> {
+    const raw = rawNodes();
+    const out = new Set<number>([rootId]);
     let grew = true;
     while (grew) {
       grew = false;
-      for (const n of prevRaw) {
-        if (n.parent_id !== null && cascadeIds.has(n.parent_id) && !cascadeIds.has(n.id)) {
-          cascadeIds.add(n.id);
+      for (const n of raw) {
+        if (n.parent_id !== null && out.has(n.parent_id) && !out.has(n.id) && !isTrashedNode(n)) {
+          out.add(n.id);
           grew = true;
         }
       }
     }
+    return out;
+  }
 
-    const linkedDocBlocks = prevBlocks.filter(
-      (b) => b.kind === "doc" && cascadeIds.has(Number(parseFlatDcf(b.config_dcf).node_id || 0)),
-    );
-    const linkedIds = new Set(linkedDocBlocks.map((b) => b.id));
+  // Tiles elsewhere that point at the given nodes: doc tiles, and container
+  // tiles on canvases outside the removed set.
+  function tilesPointingAt(ids: Set<number>): ContainerBlock[] {
+    return allBlocks().filter((b) => {
+      if (ids.has(b.container_id)) return false;
+      const cfg = parseFlatDcf(b.config_dcf);
+      if (b.kind === "doc") return ids.has(Number(cfg.node_id || 0));
+      if (b.kind === "container") return ids.has(Number(cfg.container_id || 0));
+      return false;
+    });
+  }
 
-    setRawNodes(
-      prevRaw.map((n) =>
-        cascadeIds.has(n.id)
-          ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-          : n,
+  function markTrashed(ids: Set<number>, nowIso: string) {
+    setRawNodes((prev) =>
+      prev.map((n) =>
+        ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } } : n,
       ),
     );
-    if (linkedIds.size > 0) {
-      setAllBlocks(prevBlocks.filter((b) => !linkedIds.has(b.id)));
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
+      ),
+    );
+    pruneNodeIdsFromHistory(ids);
+  }
+
+  // Moves the nodes to Trash and removes the tiles pointing at them.
+  async function trashNodes(wsId: number, ids: Set<number>, tiles: ContainerBlock[], nowIso: string) {
+    const tileIds = new Set(tiles.map((b) => b.id));
+    markTrashed(ids, nowIso);
+    if (tileIds.size > 0) setAllBlocks((prev) => prev.filter((b) => !tileIds.has(b.id)));
+    await Promise.all(
+      Array.from(ids).map((id) =>
+        client().updateNode(wsId, id, { props: { _trashed: "true", _trashed_at: nowIso } }),
+      ),
+    );
+    for (const blk of tiles) {
+      await client().deleteBlock(wsId, blk.container_id, blk.id).catch(() => undefined);
     }
-    setTabs(
-      prevTabs.map((t) =>
-        t.openNodeId !== null && cascadeIds.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
+  }
+
+  // Brings the nodes back from Trash and recreates the given tiles. Returns the
+  // recreated tiles (they get new ids).
+  async function untrashNodes(wsId: number, ids: Set<number>, tiles: ContainerBlock[]): Promise<ContainerBlock[]> {
+    setRawNodes((prev) =>
+      prev.map((n) => (ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "", _trashed_at: "" } } : n)),
+    );
+    const restored = await Promise.all(
+      Array.from(ids).map((id) =>
+        client().updateNode(wsId, id, { props: { _trashed: "", _trashed_at: "" } }),
       ),
     );
-    pruneNodeIdsFromHistory(cascadeIds);
-    const trashToastLabel =
-      cascadeIds.size > 1
-        ? `Moved "${node.title}" + ${cascadeIds.size - 1} nested item${cascadeIds.size - 1 === 1 ? "" : "s"} to Trash`
-        : `Moved "${node.title}" to Trash`;
+    const byId = new Map(restored.map((n) => [n.id, n]));
+    setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
+    const recreated: ContainerBlock[] = [];
+    for (const t of tiles) {
+      const r = await client().upsertBlock(wsId, t.container_id, {
+        kind: t.kind,
+        config_dcf: t.config_dcf,
+        x: t.x,
+        y: t.y,
+        w: t.w,
+        h: t.h,
+      });
+      recreated.push(r);
+    }
+    if (recreated.length > 0) setAllBlocks((prev) => [...prev, ...recreated]);
+    return recreated;
+  }
+
+  // Trash a subtree with one undo entry. Undo restores every trashed node and
+  // tile; redo trashes them again without pushing a new history entry.
+  async function trashSubtreeWithUndo(root: TrackrNode, label: string, toast: string) {
+    const ws = workspace();
+    if (!ws) return;
+    const nowIso = new Date().toISOString();
+    const ids = liveSubtreeIds(root.id);
+    let tiles = tilesPointingAt(ids);
+    const prevRaw = rawNodes();
+    const prevBlocks = allBlocks();
+    const prevTabs = tabs();
     try {
-      await Promise.all(
-        Array.from(cascadeIds).map((id) =>
-          client().updateNode(ws.id, id, {
-            props: { _trashed: "true", _trashed_at: nowIso },
-          }),
-        ),
-      );
-      for (const blk of linkedDocBlocks) {
-        await client().deleteBlock(ws.id, blk.container_id, blk.id);
-      }
+      await trashNodes(ws.id, ids, tiles, nowIso);
       pushHistory({
-        label: `Move "${node.title}" to Trash`,
+        label,
         undo: async () => {
-          await restoreTrashedNode({
-            ...node,
-            props: { ...node.props, _trashed: "true", _trashed_at: nowIso },
-          });
+          tiles = await untrashNodes(ws.id, ids, tiles);
         },
         redo: async () => {
-          await handleDeletePageNode(node);
+          await trashNodes(ws.id, ids, tiles, nowIso);
         },
       });
-      showToast(trashToastLabel, true);
+      showToast(toast, true);
     } catch (e) {
       setRawNodes(prevRaw);
       setAllBlocks(prevBlocks);
@@ -128,24 +165,50 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
   }
 
+  async function handleDeletePageNode(node: TrackrNode) {
+    if (node.kind === "container") {
+      await deleteContainer(node);
+      return;
+    }
+    const nested = liveSubtreeIds(node.id).size - 1;
+    await trashSubtreeWithUndo(
+      node,
+      `Move "${node.title}" to Trash`,
+      nested > 0
+        ? `Moved "${node.title}" + ${nested} nested item${nested === 1 ? "" : "s"} to Trash`
+        : `Moved "${node.title}" to Trash`,
+    );
+  }
+
+  // Restores a node from Trash together with the sub-pages trashed along with
+  // it (same _trashed_at), and gives restored docs a tile on their container.
   async function restoreTrashedNode(node: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
     const prevRaw = rawNodes();
-    setRawNodes(
-      prevRaw.map((n) =>
-        n.id === node.id
-          ? { ...n, props: { ...n.props, _trashed: "", _trashed_at: "" } }
-          : n,
-      ),
-    );
+    const stamp = String(node.props?._trashed_at ?? "");
+    const ids = new Set<number>([node.id]);
+    let grew = stamp !== "";
+    while (grew) {
+      grew = false;
+      for (const n of prevRaw) {
+        if (
+          n.parent_id !== null &&
+          ids.has(n.parent_id) &&
+          !ids.has(n.id) &&
+          isTrashedNode(n) &&
+          String(n.props?._trashed_at ?? "") === stamp
+        ) {
+          ids.add(n.id);
+          grew = true;
+        }
+      }
+    }
     try {
-      const updated = await client().updateNode(ws.id, node.id, {
-        props: { _trashed: "", _trashed_at: "" },
-      });
-      setRawNodes(rawNodes().map((n) => (n.id === updated.id ? updated : n)));
-      // If restoring a doc whose parent container still exists and has no tile pointing to it, recreate its canvas tile!
-      if (updated.kind === "doc" && updated.parent_id !== null) {
+      await untrashNodes(ws.id, ids, []);
+      for (const id of ids) {
+        const updated = rawNodes().find((n) => n.id === id);
+        if (!updated || updated.kind !== "doc" || updated.parent_id === null) continue;
         const parentCont = nodes().find(
           (n) => n.id === updated.parent_id && n.kind === "container",
         );
@@ -164,10 +227,14 @@ export function createDeletionActions(deps: DeletionDeps) {
             h: 4,
             config_dcf: encodeFlatDcf({ title: updated.title, node_id: String(updated.id) }),
           });
-          setAllBlocks([...allBlocks(), recreatedTile]);
+          setAllBlocks((prev) => [...prev, recreatedTile]);
         }
       }
-      showToast(`Restored "${node.title}"`);
+      showToast(
+        ids.size > 1
+          ? `Restored "${node.title}" + ${ids.size - 1} nested item${ids.size - 1 === 1 ? "" : "s"}`
+          : `Restored "${node.title}"`,
+      );
     } catch (e) {
       setRawNodes(prevRaw);
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -178,13 +245,18 @@ export function createDeletionActions(deps: DeletionDeps) {
     const ws = workspace();
     if (!ws) return;
     const prevRaw = rawNodes();
-    setRawNodes(prevRaw.filter((n) => n.id !== node.id));
-    pruneNodeIdsFromHistory(new Set([node.id]));
+    const prevBlocks = allBlocks();
+    // The server cascades the delete to children and their blocks.
+    const gone = descendantIdSet(node.id, prevRaw);
+    setRawNodes((prev) => prev.filter((n) => !gone.has(n.id)));
+    setAllBlocks((prev) => prev.filter((b) => !gone.has(b.container_id)));
+    pruneNodeIdsFromHistory(gone);
     try {
       await client().deleteNode(ws.id, node.id);
       showToast(`Permanently deleted "${node.title}"`);
     } catch (e) {
       setRawNodes(prevRaw);
+      setAllBlocks(prevBlocks);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -211,7 +283,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     if (!ws || list.length === 0) return;
     const ids = new Set(list.map((n) => n.id));
     const prevRaw = rawNodes();
-    setRawNodes(prevRaw.filter((n) => !ids.has(n.id)));
+    setRawNodes((prev) => prev.filter((n) => !ids.has(n.id)));
     pruneNodeIdsFromHistory(ids);
     try {
       await client().batchDeleteNodes(
@@ -244,9 +316,9 @@ export function createDeletionActions(deps: DeletionDeps) {
     const blocksToDelete: ContainerBlock[] = [deleted, ...sectionChildBlocks];
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
-    // Collect every underlying item / collection / nested child container owned by any deleted block
+    // Collect every underlying item / collection owned by any deleted block.
+    // A container tile only links to its container: removing it leaves the container alone.
     const trashIds = new Set<number>();
-    const containersToCascade: TrackrNode[] = [];
     let linkedDocNode: TrackrNode | null = null;
 
     for (const blk of blocksToDelete) {
@@ -271,8 +343,12 @@ export function createDeletionActions(deps: DeletionDeps) {
         }
       }
 
-      // 2. Collection block -> trash all templates & items belonging exclusively to this collection
+      // 2. Collection block -> trash its templates, and the items it owns: only a
+      // local collection owns items, and only those that live in its host.
+      // Global, subtree and custom-source collections just show other pages' items.
       if (blk.kind === "collection") {
+        const ownsItems =
+          (cfg.scope || "local") === "local" && !(cfg.source_containers || "").trim();
         const tag = (cfg.collection_tag || "").trim();
         const otherUsesTag =
           Boolean(tag) &&
@@ -300,6 +376,8 @@ export function createDeletionActions(deps: DeletionDeps) {
           if (collectionTemplateBlockId(n) === blk.id) {
             trashIds.add(n.id);
           } else if (
+            ownsItems &&
+            n.parent_id === blk.container_id &&
             tag &&
             !otherUsesTag &&
             String(n.props?._collection ?? "").trim() === tag &&
@@ -308,31 +386,12 @@ export function createDeletionActions(deps: DeletionDeps) {
             trashIds.add(n.id);
           }
         }
-        if (!tag && !otherColInHost) {
+        if (ownsItems && !tag && !otherColInHost) {
           for (const n of resolveCollectionNodes(blk, nodes(), prevBlocks)) {
+            if (n.parent_id !== blk.container_id) continue;
             if (n.kind !== "container" && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
           }
         }
-      }
-
-      // 3. Linked child Container tile -> if it's a direct child container with no other block references, cascade-delete it too!
-      if (blk.kind === "container") {
-        const cid = Number(cfg.container_id || 0);
-        const otherRef =
-          cid > 0 &&
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              x.kind === "container" &&
-              Number(parseFlatDcf(x.config_dcf).container_id || 0) === cid,
-          );
-        const childCont =
-          cid > 0 && !otherRef
-            ? nodes().find(
-                (n) => n.id === cid && n.kind === "container" && n.parent_id === hostContainerId,
-              )
-            : undefined;
-        if (childCont) containersToCascade.push(childCont);
       }
     }
 
@@ -341,7 +400,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     while (grew) {
       grew = false;
       for (const n of rawNodes()) {
-        if (n.parent_id !== null && trashIds.has(n.parent_id) && !trashIds.has(n.id)) {
+        if (n.parent_id !== null && trashIds.has(n.parent_id) && !trashIds.has(n.id) && !isTrashedNode(n)) {
           trashIds.add(n.id);
           grew = true;
         }
@@ -352,7 +411,7 @@ export function createDeletionActions(deps: DeletionDeps) {
 
     if (
       deleted.kind === "section" &&
-      (sectionChildBlocks.length > 0 || nodesToTrash.length > 0 || containersToCascade.length > 0)
+      (sectionChildBlocks.length > 0 || nodesToTrash.length > 0)
     ) {
       const ok = await askConfirm({
         title: "Delete Section",
@@ -363,18 +422,18 @@ export function createDeletionActions(deps: DeletionDeps) {
       if (!ok) return;
     }
 
-    setAllBlocks(prevBlocks.filter((b) => !deleteBlockIds.has(b.id)));
+    setAllBlocks((prev) => prev.filter((b) => !deleteBlockIds.has(b.id)));
     const nowIso = new Date().toISOString();
     if (trashIds.size > 0) {
       setRawNodes(
-        rawNodes().map((n) =>
+        (prev) => prev.map((n) =>
           trashIds.has(n.id)
             ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
             : n,
         ),
       );
       setTabs(
-        tabs().map((t) =>
+        (prev) => prev.map((t) =>
           (t.openNodeId !== null && trashIds.has(t.openNodeId)) ||
           (t.expandedBlockId !== null && deleteBlockIds.has(t.expandedBlockId))
             ? { ...t, openNodeId: null, expandedBlockId: null }
@@ -384,8 +443,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       pruneNodeIdsFromHistory(trashIds);
     }
 
-    const undoableBlockDelete =
-      Boolean(deleted) && sectionChildBlocks.length === 0 && containersToCascade.length === 0;
+    const undoableBlockDelete = sectionChildBlocks.length === 0;
     if (deleted.kind === "section" && sectionChildBlocks.length > 0) {
       showToast(
         `Deleted section & ${sectionChildBlocks.length} nested block${sectionChildBlocks.length === 1 ? "" : "s"}`,
@@ -397,6 +455,10 @@ export function createDeletionActions(deps: DeletionDeps) {
         `Removed ${deleted.kind} & moved ${nodesToTrash.length} item${nodesToTrash.length === 1 ? "" : "s"} to Trash`,
         undoableBlockDelete,
       );
+    } else if (deleted.kind === "container") {
+      const cfg = parseFlatDcf(deleted.config_dcf);
+      const linked = nodes().find((n) => n.id === Number(cfg.container_id || 0));
+      showToast(`Removed the tile for "${linked?.title ?? cfg.title ?? "container"}"`, true);
     }
 
     try {
@@ -412,10 +474,7 @@ export function createDeletionActions(deps: DeletionDeps) {
           ),
         );
       }
-      for (const childCont of containersToCascade) {
-        await deleteContainer(childCont, true);
-      }
-      if (deleted && sectionChildBlocks.length === 0 && containersToCascade.length === 0) {
+      if (undoableBlockDelete) {
         let restoredId = deleted.id;
         pushHistory({
           label: linkedDocNode
@@ -431,7 +490,7 @@ export function createDeletionActions(deps: DeletionDeps) {
                 ),
               );
               const byId = new Map(restoredNodes.map((n) => [n.id, n]));
-              setRawNodes(rawNodes().map((n) => byId.get(n.id) ?? n));
+              setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
             }
             const recreated = await client().upsertBlock(ws.id, hostContainerId, {
               kind: deleted.kind,
@@ -442,14 +501,14 @@ export function createDeletionActions(deps: DeletionDeps) {
               h: deleted.h,
             });
             restoredId = recreated.id;
-            setAllBlocks([...allBlocks().filter((x) => x.id !== recreated.id), recreated]);
+            setAllBlocks((prev) => [...prev.filter((x) => x.id !== recreated.id), recreated]);
           },
           redo: async () => {
-            setAllBlocks(allBlocks().filter((x) => x.id !== restoredId));
+            setAllBlocks((prev) => prev.filter((x) => x.id !== restoredId));
             await client().deleteBlock(ws.id, hostContainerId, restoredId);
             if (nodesToTrash.length > 0) {
               setRawNodes(
-                rawNodes().map((n) =>
+                (prev) => prev.map((n) =>
                   trashIds.has(n.id)
                     ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
                     : n,
@@ -472,83 +531,33 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
   }
 
-  async function deleteContainer(target: TrackrNode, skipConfirm = false) {
+  // Moves a container and everything inside it to Trash (with undo). Tiles
+  // linking to it elsewhere are removed and come back on undo.
+  async function deleteContainer(target: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
-    // Collect target + ALL nested descendants (across rawNodes so even hidden/trashed/orphaned children are cleaned up!)
-    const prevRaw = rawNodes();
-    const prevBlocks = allBlocks();
-    const toRemove = new Set<number>([target.id]);
-    const depthById = new Map<number, number>([[target.id, 0]]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of prevRaw) {
-        if (n.parent_id !== null && toRemove.has(n.parent_id) && !toRemove.has(n.id)) {
-          toRemove.add(n.id);
-          depthById.set(n.id, (depthById.get(n.parent_id) ?? 0) + 1);
-          grew = true;
-        }
-      }
-    }
-    // Also collect any collection template nodes or doc-tile nodes belonging to blocks inside any removed container
-    const ownedAllBlocks = prevBlocks.filter((b) => toRemove.has(b.container_id));
-    const ownedBlockIds = new Set(ownedAllBlocks.map((b) => b.id));
-    for (const n of prevRaw) {
-      const tplBid = collectionTemplateBlockId(n);
-      if (tplBid !== null && ownedBlockIds.has(tplBid) && !toRemove.has(n.id)) {
-        toRemove.add(n.id);
-        depthById.set(n.id, 99);
-      }
-    }
-
-    const ownedCanvasBlocks = ownedAllBlocks.filter((b) => isCanvasBlock(b));
-    const liveChildCount = nodes().filter((n) => n.id !== target.id && toRemove.has(n.id)).length;
-    if (!skipConfirm && (liveChildCount > 0 || ownedCanvasBlocks.length > 0)) {
+    const ids = liveSubtreeIds(target.id);
+    const liveChildCount = ids.size - 1;
+    const ownedCanvasBlocks = allBlocks().filter((b) => ids.has(b.container_id) && isCanvasBlock(b));
+    if (liveChildCount > 0 || ownedCanvasBlocks.length > 0) {
       const ok = await askConfirm({
         title: "Delete Container",
-        message: `Delete container "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"})?`,
-        confirmLabel: "Delete container",
+        message: `Move container "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"}) to Trash?`,
+        confirmLabel: "Move to Trash",
         danger: true,
       });
       if (!ok) return;
     }
 
-    const prevTabs = tabs();
+    // Close tabs showing the trashed containers; keep at least one tab open.
     const prevActiveTab = activeTabId();
-
-    const linkedContainerBlocks = prevBlocks.filter(
-      (b) =>
-        !toRemove.has(b.container_id) &&
-        b.kind === "container" &&
-        toRemove.has(Number(parseFlatDcf(b.config_dcf).container_id || 0)),
-    );
-    const linkedDocBlocksOutside = prevBlocks.filter(
-      (b) =>
-        !toRemove.has(b.container_id) &&
-        b.kind === "doc" &&
-        toRemove.has(Number(parseFlatDcf(b.config_dcf).node_id || 0)),
-    );
-    const extraBlocksToDelete = [...linkedContainerBlocks, ...linkedDocBlocksOutside];
-    const extraBlockIds = new Set(extraBlocksToDelete.map((b) => b.id));
-
-    const remainingRaw = prevRaw.filter((n) => !toRemove.has(n.id));
-    setRawNodes(remainingRaw);
-    pruneNodeIdsFromHistory(toRemove);
-    setAllBlocks(
-      prevBlocks.filter((b) => !toRemove.has(b.container_id) && !extraBlockIds.has(b.id)),
-    );
-    const next = remainingRaw.find((n) => n.kind === "container" && !isTrashedNode(n)) ?? null;
-    const keptTabs = prevTabs
-      .filter((t) => !toRemove.has(t.containerId))
-      .map((t) =>
-        t.openNodeId !== null && toRemove.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
-      );
+    const keptTabs = tabs()
+      .filter((t) => !ids.has(t.containerId))
+      .map((t) => (t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t));
+    const next = nodes().find((n) => n.kind === "container" && !ids.has(n.id)) ?? null;
     if (keptTabs.length > 0) {
       setTabs(keptTabs);
-      if (!keptTabs.some((t) => t.id === prevActiveTab)) {
-        setActiveTabId(keptTabs[0].id);
-      }
+      if (!keptTabs.some((t) => t.id === prevActiveTab)) setActiveTabId(keptTabs[0].id);
     } else if (next) {
       const tid = makeTabId();
       setTabs([
@@ -566,39 +575,14 @@ export function createDeletionActions(deps: DeletionDeps) {
       setTabs([]);
       setActiveTabId("");
     }
-    if (!skipConfirm) {
-      showToast(
-        liveChildCount > 0
-          ? `Deleted "${target.title}" + ${liveChildCount} nested item${liveChildCount === 1 ? "" : "s"}`
-          : `Deleted "${target.title}"`,
-      );
-    }
 
-    try {
-      // Delete all blocks inside removed containers & external links first
-      await Promise.all(
-        [...ownedAllBlocks, ...extraBlocksToDelete].map((blk) =>
-          client()
-            .deleteBlock(ws.id, blk.container_id, blk.id)
-            .catch(() => undefined),
-        ),
-      );
-      // Delete all descendant nodes deepest-first, then the container itself
-      const orderedIds = Array.from(toRemove).sort(
-        (a, b) => (depthById.get(b) ?? 0) - (depthById.get(a) ?? 0),
-      );
-      for (const nid of orderedIds) {
-        await client()
-          .deleteNode(ws.id, nid)
-          .catch(() => undefined);
-      }
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setAllBlocks(prevBlocks);
-      setTabs(prevTabs);
-      setActiveTabId(prevActiveTab);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    await trashSubtreeWithUndo(
+      target,
+      `Move "${target.title}" to Trash`,
+      liveChildCount > 0
+        ? `Moved "${target.title}" + ${liveChildCount} nested item${liveChildCount === 1 ? "" : "s"} to Trash`
+        : `Moved "${target.title}" to Trash`,
+    );
   }
 
   return { handleDeleteBlock, handleDeletePageNode, deleteContainer, restoreTrashedNode, permanentlyDeleteNode, confirmAndEmptyTrash, emptyTrash };

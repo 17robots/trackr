@@ -135,7 +135,7 @@ export function CreateNodeModal(props: {
 
   const setPropField = (name: string, val: string | boolean) => {
     dirtyKeys.add(name);
-    setPropMap({ ...propMap(), [name]: val });
+    setPropMap((prev) => ({ ...prev, [name]: val }));
   };
 
   const fields = () => {

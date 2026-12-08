@@ -4,7 +4,9 @@
 import type { Accessor } from "solid-js";
 import {
   encodeFlatDcf,
+  formatMultiValue,
   parseCollectionFields,
+  parseMultiValue,
   parseFlatDcf,
   resolveCollectionNodes,
   type CollectionFieldSpec,
@@ -15,13 +17,15 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
+import { removeFieldFromViews, renameFieldInViews } from "../collection/collectionHelpers";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface CollectionFieldDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
   workspace: Accessor<Workspace | null>;
   nodes: Accessor<TrackrNode[]>;
-  setNodes: (nextActive: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   client: () => TrackrClient;
   showToast: (msg: string, canUndo?: boolean) => void;
 }
@@ -30,6 +34,33 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   const {
     allBlocks, commitBlock, workspace, nodes, setNodes, client, showToast,
   } = deps;
+
+  // Rewrites cfg.views_json in place; true when anything changed.
+  function migrateViews(cfg: Record<string, string>, fn: (views: SavedBaseView[]) => SavedBaseView[]): boolean {
+    if (!cfg.views_json) return false;
+    try {
+      const saved = JSON.parse(cfg.views_json) as SavedBaseView[];
+      if (!Array.isArray(saved) || saved.length === 0) return false;
+      const next = JSON.stringify(fn(saved));
+      if (next === JSON.stringify(saved)) return false;
+      cfg.views_json = next;
+      return true;
+    } catch {
+      return false; // malformed views_json
+    }
+  }
+
+  // A rename must not take the name of another field: it would merge the two
+  // and overwrite the other field's values.
+  function fieldNameTaken(block: ContainerBlock, cfg: Record<string, string>, name: string): boolean {
+    if (name === "title" || name === "kind" || name === "updated_at" || name === "container") return true;
+    if (parseCollectionFields(cfg).some((f) => f.name === name)) return true;
+    const extra = (cfg.extra_fields || "").split(",").map((s) => s.trim());
+    if (extra.includes(name)) return true;
+    return resolveCollectionNodes(block, nodes(), allBlocks()).some(
+      (n) => n.props[name] !== undefined && n.props[name] !== "",
+    );
+  }
 
   function addExtraFieldToBlock(b: ContainerBlock, fieldName: string) {
     const clean = fieldName.trim().replace(/,/g, "");
@@ -56,6 +87,10 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
     const cfg = parseFlatDcf(fresh.config_dcf);
     const existingSpecs = parseCollectionFields(cfg);
+    if (prevName && prevName !== cleanName && fieldNameTaken(fresh, cfg, cleanName)) {
+      showToast(`A property named "${cleanName}" already exists`);
+      return;
+    }
     const matchName = prevName || cleanName;
     const cleanSpec: CollectionFieldSpec = { ...spec, name: cleanName };
     const idx = existingSpecs.findIndex((f) => f.name === matchName || f.name === cleanName);
@@ -75,32 +110,8 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     }
 
     // Keep saved views in sync when a property is renamed
-    if (cfg.views_json && prevName && prevName !== cleanName) {
-      try {
-        const saved = JSON.parse(cfg.views_json) as SavedBaseView[];
-        if (Array.isArray(saved) && saved.length > 0) {
-          const nextSaved = saved.map((v) => {
-            const copy: SavedBaseView = { ...v };
-            if (copy.hiddenCols) copy.hiddenCols = copy.hiddenCols.map((c) => (c === prevName ? cleanName : c));
-            if (copy.sortField === prevName) copy.sortField = cleanName;
-            if (copy.groupBy === prevName) copy.groupBy = cleanName;
-            if (copy.dateField === prevName) copy.dateField = cleanName;
-            if (copy.startDateField === prevName) copy.startDateField = cleanName;
-            if (copy.endDateField === prevName) copy.endDateField = cleanName;
-            if (copy.chartGroupBy === prevName) copy.chartGroupBy = cleanName;
-            if (copy.chartValueField === prevName) copy.chartValueField = cleanName;
-            if (Array.isArray(copy.filters) && copy.filters.some((f) => f.field === prevName)) {
-              copy.filters = copy.filters.map((f) =>
-                f.field === prevName ? { ...f, field: cleanName } : f,
-              );
-            }
-            return copy;
-          });
-          cfg.views_json = JSON.stringify(nextSaved);
-        }
-      } catch {
-        // ignore malformed views_json
-      }
+    if (prevName && prevName !== cleanName) {
+      migrateViews(cfg, (views) => renameFieldInViews(views, prevName, cleanName));
     }
 
     await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
@@ -108,8 +119,9 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     // Migrate item property values if property was renamed or select/multiselect options were renamed
     const ws = workspace();
     const hasPropRename = Boolean(prevName && prevName !== cleanName);
+    // A choice renamed to "" was deleted: it is cleared from every item.
     const renameEntries = Object.entries(choiceRenames ?? {}).filter(
-      ([oldOpt, newOpt]) => oldOpt && newOpt && oldOpt !== newOpt,
+      ([oldOpt, newOpt]) => oldOpt && oldOpt !== newOpt,
     );
     const hasChoiceRenames = renameEntries.length > 0;
     if (ws && (hasPropRename || hasChoiceRenames)) {
@@ -119,12 +131,8 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
         if (!hasChoiceRenames) return raw;
         if (typeof raw === "string") {
           if (spec.type === "multiselect") {
-            return raw
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean)
-              .map((item) => renameMap.get(item) ?? item)
-              .join(", ");
+            const items = parseMultiValue(raw).map((item) => renameMap.get(item) ?? item);
+            return formatMultiValue(items, raw.trim().startsWith("[") ? "list" : undefined);
           }
           return renameMap.get(raw.trim()) ?? raw;
         }
@@ -142,7 +150,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       if (updates.length > 0) {
         const updateMap = new Map(updates.map((u) => [u.node.id, u.nextVal]));
         setNodes(
-          nodes().map((n) => {
+          (prev) => prev.map((n) => {
             if (!updateMap.has(n.id)) return n;
             const nextProps = { ...n.props, [cleanName]: updateMap.get(n.id)! };
             if (hasPropRename && prevName) delete nextProps[prevName];
@@ -175,6 +183,10 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     if (!ws || !cleanNew || cleanNew === oldName) return;
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
     const cfg = parseFlatDcf(fresh.config_dcf);
+    if (fieldNameTaken(fresh, cfg, cleanNew)) {
+      showToast(`A property named "${cleanNew}" already exists`);
+      return;
+    }
     const existingSpecs = parseCollectionFields(cfg);
     if (existingSpecs.some((f) => f.name === oldName)) {
       cfg.fields_json = JSON.stringify(
@@ -189,6 +201,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       ? existing.map((f) => (f === oldName ? cleanNew : f))
       : [...existing, cleanNew];
     cfg.extra_fields = Array.from(new Set(nextFields)).join(", ");
+    migrateViews(cfg, (views) => renameFieldInViews(views, oldName, cleanNew));
     await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
 
     const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
@@ -197,7 +210,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     if (affected.length === 0) return;
     const affectedIds = new Set(affected.map((n) => n.id));
     setNodes(
-      nodes().map((n) => {
+      (prev) => prev.map((n) => {
         if (!affectedIds.has(n.id)) return n;
         const val = n.props[oldName];
         const nextProps = { ...n.props, [cleanNew]: val };
@@ -238,61 +251,8 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       else delete cfg.extra_fields;
       blockChanged = true;
     }
-    // Clean any view references to the deleted property (hiddenCols, groupBy, filters, sort, dates, charts)
-    if (cfg.views_json) {
-      try {
-        const saved = JSON.parse(cfg.views_json) as SavedBaseView[];
-        if (Array.isArray(saved) && saved.length > 0) {
-          let viewsTouched = false;
-          const nextSaved = saved.map((v) => {
-            const copy: SavedBaseView = { ...v };
-            if (copy.hiddenCols?.includes(fieldName)) {
-              copy.hiddenCols = copy.hiddenCols.filter((c) => c !== fieldName);
-              viewsTouched = true;
-            }
-            if (copy.sortField === fieldName) {
-              copy.sortField = "title";
-              viewsTouched = true;
-            }
-            if (copy.groupBy === fieldName) {
-              delete copy.groupBy;
-              viewsTouched = true;
-            }
-            if (copy.dateField === fieldName) {
-              delete copy.dateField;
-              viewsTouched = true;
-            }
-            if (copy.startDateField === fieldName) {
-              delete copy.startDateField;
-              viewsTouched = true;
-            }
-            if (copy.endDateField === fieldName) {
-              delete copy.endDateField;
-              viewsTouched = true;
-            }
-            if (copy.chartGroupBy === fieldName) {
-              delete copy.chartGroupBy;
-              viewsTouched = true;
-            }
-            if (copy.chartValueField === fieldName) {
-              delete copy.chartValueField;
-              viewsTouched = true;
-            }
-            if (Array.isArray(copy.filters) && copy.filters.some((f) => f.field === fieldName)) {
-              copy.filters = copy.filters.filter((f) => f.field !== fieldName);
-              viewsTouched = true;
-            }
-            return copy;
-          });
-          if (viewsTouched) {
-            cfg.views_json = JSON.stringify(nextSaved);
-            blockChanged = true;
-          }
-        }
-      } catch {
-        // ignore malformed views_json
-      }
-    }
+    // Clean any view references to the deleted property (columns, sorts, groups, filters, dates, charts)
+    if (migrateViews(cfg, (views) => removeFieldFromViews(views, fieldName))) blockChanged = true;
     if (blockChanged) {
       await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
     }
@@ -302,7 +262,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     if (affected.length > 0) {
       const affectedIds = new Set(affected.map((n) => n.id));
       setNodes(
-        nodes().map((n) => {
+        (prev) => prev.map((n) => {
           if (!affectedIds.has(n.id)) return n;
           const nextProps = { ...n.props };
           delete nextProps[fieldName];

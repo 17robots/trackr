@@ -37,6 +37,11 @@ export function createSelectOptionActions(deps: CollectionState) {
     const isMulti = Boolean(fld && isMultiSelectField(fld));
     const defined = isMulti && fld ? multiSelectChoicesOf(fld) : (fld?.choices ?? []);
     const colors = fld ? choiceColorsOf(fld) : {};
+    // Item values only stand in for choices when the field defines none; a
+    // deleted choice must not come back from items that still hold it.
+    if (defined.length > 0) {
+      return { type: isMulti ? "multiselect" : "select", choices: [...defined], colors };
+    }
     const seen = new Set<string>(defined);
     const merged = [...defined];
     for (const extra of existingChoicesListForCol(col)) {

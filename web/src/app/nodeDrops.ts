@@ -1,4 +1,4 @@
-import type { Accessor } from "solid-js";
+import type { Accessor, Setter } from "solid-js";
 import {
   encodeFlatDcf,
   isCanvasBlock,
@@ -12,6 +12,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 // Drag-and-drop moves of pages and items between collections, containers,
 // host pages and Unfiled. Extracted from App.tsx; App passes its state in.
@@ -19,7 +20,6 @@ export function createNodeDropActions(deps: NodeDropDeps) {
   const {
     workspace,
     client,
-    nodes,
     nodesById,
     setNodes,
     allBlocks,
@@ -79,7 +79,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         }
         if (oldDocTiles.length > 0) {
           const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
+          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
         }
 
         const patch: {
@@ -95,7 +95,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         }
         const clearedKeys = targetTag ? ["_unfiled"] : ["_unfiled", "_collection"];
         const updated = await updateNodeClearProps(ws.id, node.id, patch, clearedKeys);
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         movedCount += 1;
         lastTitle = updated.title;
       }
@@ -158,7 +158,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         }
         if (oldDocTiles.length > 0) {
           const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
+          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
         }
 
         const updated = await updateNodeClearProps(
@@ -170,7 +170,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           },
           ["_collection", "_unfiled"],
         );
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
         // Place a clean standalone tile on the Space canvas (or inside dropped Section)
         const targetBlks = allBlocks().filter(
@@ -190,7 +190,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), docBlk]);
+        setAllBlocks((prev) => [...prev, docBlk]);
 
         movedCount += 1;
         lastTitle = updated.title;
@@ -237,7 +237,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           },
           ["_collection", "_unfiled"],
         );
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
         // Embed it right onto the host page as a standalone node block!
         const blk = await handleAddDocNode(hostNode, updated);
@@ -285,7 +285,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         }
         if (oldDocTiles.length > 0) {
           const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
+          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
         }
 
         const updated = await updateNodeClearProps(
@@ -294,7 +294,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           { props: nextProps },
           ["_collection"],
         );
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         movedCount += 1;
         lastTitle = updated.title;
       }
@@ -322,11 +322,10 @@ export function createNodeDropActions(deps: NodeDropDeps) {
 interface NodeDropDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
-  nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
-  setNodes: (next: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: (next: ContainerBlock[]) => void;
+  setAllBlocks: Setter<ContainerBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   markLocalMutation: () => void;
   updateNodeClearProps: (

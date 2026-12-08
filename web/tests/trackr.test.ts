@@ -16,7 +16,9 @@ import {
   resolveCollectionNodes,
   resolveModelsForScope,
   type ContainerBlock,
+  type FormField,
   type Model,
+  type SavedBaseView,
   type TrackrNode,
 } from "../src/api";
 import { compileFilterScript, evaluateFormula, evaluateRollup } from "../src/formulas";
@@ -67,8 +69,12 @@ import {
 } from "../src/canvas/layoutOps";
 import { collectionCreateOpts, collectionItemTemplates } from "../src/canvas/collectionBlocks";
 import {
+  cleanQuickAddProps,
   groupNodesByValue,
+  inferQuickAddProps,
   pastedListItems,
+  removeFieldFromViews,
+  renameFieldInViews,
   sortByManualOrder,
   sortByRules,
   sortFieldLabel,
@@ -2207,3 +2213,134 @@ describe("Export", () => {
   });
 });
 
+
+describe("[D] collection filters, view migration and quick-add props", () => {
+  function field(partial: Partial<FormField> & { name: string }): FormField {
+    return {
+      widget: "text",
+      dcf_type: "string",
+      format: "",
+      doc: "",
+      required: false,
+      default: "",
+      min: "",
+      max: "",
+      choices: [],
+      ...partial,
+    };
+  }
+  function view(partial: Partial<SavedBaseView> = {}): SavedBaseView {
+    return { id: "v1", name: "All", type: "table", filters: [], sortField: "title", sortDir: "asc", ...partial };
+  }
+
+  test("> and < skip blank values and compare percentages as numbers", () => {
+    const blank = makeNode({ id: 1, title: "No estimate", props: {} });
+    const empty = makeNode({ id: 2, title: "Empty", props: { pct: "" } });
+    const low = makeNode({ id: 3, title: "Low", props: { pct: "9%" } });
+    const high = makeNode({ id: 4, title: "High", props: { pct: "50%" } });
+    const lt = [{ id: "f", field: "pct", op: "lt" as const, value: "10" }];
+    const gt = [{ id: "f", field: "pct", op: "gt" as const, value: "10%" }];
+    expect(matchesFilters(blank, lt)).toBe(false);
+    expect(matchesFilters(empty, lt)).toBe(false);
+    expect(matchesFilters(low, lt)).toBe(true);
+    expect(matchesFilters(high, lt)).toBe(false);
+    // "9%" > "10%" as strings; numerically it is not.
+    expect(matchesFilters(low, gt)).toBe(false);
+    expect(matchesFilters(high, gt)).toBe(true);
+    expect(matchesFilters(blank, gt)).toBe(false);
+    // Dates still compare as text.
+    const due = makeNode({ id: 5, title: "Due", props: { due: "2026-12-09" } });
+    expect(matchesFilters(due, [{ id: "f", field: "due", op: "gt", value: "2026-12-01" }])).toBe(true);
+  });
+
+  test("renaming a property moves every view setting that names it", () => {
+    const [v] = renameFieldInViews(
+      [
+        view({
+          sortField: "Est",
+          sorts: [{ field: "Est", dir: "desc" }, { field: "title", dir: "asc" }],
+          hiddenCols: ["Est"],
+          colOrder: ["title", "Est", "status"],
+          colWidths: { Est: 120, status: 90 },
+          colSummaries: { Est: "sum" },
+          groupBy: "Est",
+          filters: [{ id: "f", field: "Est", op: "gt", value: "1" }],
+        }),
+      ],
+      "Est",
+      "Estimate",
+    );
+    expect(v.sortField).toBe("Estimate");
+    expect(v.sorts).toEqual([{ field: "Estimate", dir: "desc" }, { field: "title", dir: "asc" }]);
+    expect(v.hiddenCols).toEqual(["Estimate"]);
+    expect(v.colOrder).toEqual(["title", "Estimate", "status"]);
+    expect(v.colWidths).toEqual({ Estimate: 120, status: 90 });
+    expect(v.colSummaries).toEqual({ Estimate: "sum" });
+    expect(v.groupBy).toBe("Estimate");
+    expect(v.filters[0].field).toBe("Estimate");
+  });
+
+  test("deleting a property removes it from sorts, columns, widths and summaries", () => {
+    const [v] = removeFieldFromViews(
+      [
+        view({
+          sortField: "Est",
+          sortDir: "desc",
+          sorts: [{ field: "Est", dir: "desc" }, { field: "status", dir: "asc" }],
+          colOrder: ["title", "Est"],
+          colWidths: { Est: 120 },
+          colSummaries: { Est: "sum" },
+          filters: [{ id: "f", field: "Est", op: "gt", value: "1" }],
+        }),
+      ],
+      "Est",
+    );
+    expect(v.sorts).toEqual([{ field: "status", dir: "asc" }]);
+    expect(v.sortField).toBe("status");
+    expect(v.sortDir).toBe("asc");
+    expect(v.colOrder).toEqual(["title"]);
+    expect(v.colWidths).toEqual({});
+    expect(v.colSummaries).toEqual({});
+    expect(v.filters).toEqual([]);
+  });
+
+  test("quick add infers defaults, filter values and the group's stored value", () => {
+    const fields = [
+      field({ name: "status", widget: "select", choices: ["Todo", "Done"], default: "Todo" }),
+      field({ name: "points", widget: "number" }),
+      field({ name: "project", widget: "relation", relation_model: "project" }),
+    ];
+    const byName = (c: string) => fields.find((f) => f.name === c);
+    const props = inferQuickAddProps({
+      fields,
+      fieldByCol: byName,
+      view: view({
+        groupBy: "project",
+        filters: [
+          { id: "a", field: "points", op: "is", value: "3" },
+          { id: "b", field: "container", op: "is", value: "Inbox" },
+        ],
+      }),
+      groupValue: "42",
+      defaultDateField: "due",
+      today: "2026-12-08",
+    });
+    // The relation group stores the target id, never its title; "container" is not a property.
+    expect(props).toEqual({ status: "Todo", points: 3, project: "42" });
+
+    const byContainer = inferQuickAddProps({
+      fields,
+      fieldByCol: byName,
+      view: view({ groupBy: "container" }),
+      groupValue: "Inbox",
+      defaultDateField: "due",
+      today: "2026-12-08",
+    });
+    expect(byContainer).toEqual({ status: "Todo" });
+
+    expect(cleanQuickAddProps({ status: "Todo", points: "5", note: "" }, byName)).toEqual({
+      status: "Todo",
+      points: 5,
+    });
+  });
+});

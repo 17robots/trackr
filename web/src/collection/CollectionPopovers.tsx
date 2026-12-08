@@ -153,6 +153,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
                 return {
                   choices: cur.choices.filter((c) => c !== targetOpt),
                   colors: nextColors,
+                  // Renaming to "" clears the option from every item that has it.
+                  choiceRenames: { [targetOpt]: "" },
                 };
               });
               setBoardOptMenu(null);

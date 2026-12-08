@@ -17,7 +17,7 @@ import {
 import { stripEmbedMarker } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
-import { descendantIdSet, saveJsonIds } from "./workspaceHelpers";
+import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -25,9 +25,8 @@ export interface NodeMoveDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   client: () => TrackrClient;
   setAllBlocks: Setter<ContainerBlock[]>;
-  setNodes: (nextActive: TrackrNode[]) => void;
+  setNodes: (next: NodesUpdate) => void;
   nodes: Accessor<TrackrNode[]>;
-  remapNodeIdEverywhere: (oldId: number, newId: number) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   updateNodeClearProps: (wsId: number, nodeId: number, patch: { title?: string; parent_id?: number | null; body_md?: string; models?: string[] | undefined; props?: Record<string, PropValue | null> | undefined; }, clearedKeys: string[]) => Promise<TrackrNode>;
@@ -35,10 +34,8 @@ export interface NodeMoveDeps {
   setRawNodes: Setter<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   setExpanded: Setter<Record<number, boolean>>;
-  expanded: Accessor<Record<number, boolean>>;
   ownedLocalItemsForBlock: (block: ContainerBlock) => TrackrNode[];
   setTabs: Setter<WorkspaceTab[]>;
-  tabs: Accessor<WorkspaceTab[]>;
   handleMoveNode: (node: TrackrNode, targetContainerId: number) => Promise<void>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   setSidebarOrderRaw: Setter<number[]>;
@@ -48,24 +45,20 @@ export interface NodeMoveDeps {
 export function createNodeMoveActions(deps: NodeMoveDeps) {
   const {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
-    remapNodeIdEverywhere, showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
-    nodesById, setExpanded, expanded, ownedLocalItemsForBlock, setTabs, tabs, handleMoveNode,
+    showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
+    nodesById, setExpanded, ownedLocalItemsForBlock, setTabs, handleMoveNode,
     sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
   } = deps;
 
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
     const ws = workspace();
     if (!ws) return;
+    const targetContainerId = col.containerId;
+    if (descendantIdSet(node.id, rawNodes()).has(targetContainerId)) {
+      showToast("Cannot move a page inside itself or one of its sub-pages");
+      return;
+    }
     try {
-      const targetContainerId = col.containerId;
-      const desiredKind: "item" | "doc" =
-        col.itemKind === "doc"
-          ? "doc"
-          : col.itemKind === "item"
-            ? "item"
-            : node.kind === "container"
-              ? "item"
-              : node.kind;
 
       const nextModels = [...node.models];
       if (col.models.length > 0 && !col.models.some((m) => nextModels.includes(m))) {
@@ -97,28 +90,17 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       }
       if (oldDocTiles.length > 0) {
         const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
+        setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
       }
 
-      if (node.parent_id === targetContainerId) {
-        const updated = await client().updateNode(ws.id, node.id, {
-          models: nextModels,
-          props: nextProps,
-        });
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
-      } else {
-        const moved = await client().createNode(ws.id, {
-          title: node.title,
-          kind: desiredKind,
-          parent_id: targetContainerId,
-          body_md: node.body_md,
-          models: nextModels,
-          props: nextProps,
-        });
-        await client().deleteNode(ws.id, node.id);
-        setNodes([...nodes().filter((n) => n.id !== node.id), moved]);
-        remapNodeIdEverywhere(node.id, moved.id);
-      }
+      // Move the node itself (never copy + delete): its sub-pages, embedded
+      // blocks, attachments and relations stay attached to the same id.
+      const updated = await client().updateNode(ws.id, node.id, {
+        ...(node.parent_id !== targetContainerId ? { parent_id: targetContainerId } : {}),
+        models: nextModels,
+        props: nextProps,
+      });
+      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       showToast(`Assigned "${node.title}" → ⊞ ${col.title}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -128,17 +110,16 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
   async function handleMoveNodeToContainerStandalone(node: TrackrNode, targetContainer: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
+    if (descendantIdSet(node.id, rawNodes()).has(targetContainer.id)) {
+      showToast("Cannot move a page inside itself or one of its sub-pages");
+      return;
+    }
     try {
       const nextPropsForPatch: Record<string, PropValue | null> = {
         ...node.props,
         _collection: null,
         _unfiled: "true",
       };
-      const nextPropsForCreate: Record<string, PropValue> = {
-        ...node.props,
-        _unfiled: "true",
-      };
-      delete nextPropsForCreate._collection;
 
       const oldDocTiles = allBlocks().filter(
         (b) =>
@@ -150,32 +131,21 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       }
       if (oldDocTiles.length > 0) {
         const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
+        setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
       }
 
-      let finalNode: TrackrNode;
-      if (node.parent_id === targetContainer.id) {
-        finalNode = await updateNodeClearProps(
-          ws.id,
-          node.id,
-          { props: nextPropsForPatch },
-          ["_collection"],
-        );
-        setNodes(nodes().map((n) => (n.id === finalNode.id ? finalNode : n)));
-      } else {
-        const moved = await client().createNode(ws.id, {
-          title: node.title,
-          kind: node.kind === "container" ? "item" : node.kind,
-          parent_id: targetContainer.id,
-          body_md: node.body_md,
-          models: node.models,
-          props: nextPropsForCreate,
-        });
-        await client().deleteNode(ws.id, node.id);
-        setNodes([...nodes().filter((n) => n.id !== node.id), moved]);
-        remapNodeIdEverywhere(node.id, moved.id);
-        finalNode = moved;
-      }
+      // Reparent in place, like drag-and-drop: copy + delete would cascade
+      // away the page's sub-pages and embedded blocks.
+      const finalNode = await updateNodeClearProps(
+        ws.id,
+        node.id,
+        {
+          ...(node.parent_id !== targetContainer.id ? { parent_id: targetContainer.id } : {}),
+          props: nextPropsForPatch,
+        },
+        ["_collection"],
+      );
+      setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
       // If standalone doc in a grid container, place a clean doc tile on that canvas
       if (finalNode.kind === "doc" && targetContainer.view_mode !== "database") {
@@ -191,7 +161,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), docBlk]);
+        setAllBlocks((prev) => [...prev, docBlk]);
       }
 
       showToast(`Moved "${finalNode.title}" → ▣ ${targetContainer.title}`);
@@ -214,7 +184,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       const updated = await client().updateNode(ws.id, container.id, {
         parent_id: targetParentId,
       });
-      setRawNodes(rawNodes().map((n) => (n.id === updated.id ? updated : n)));
+      setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
       // Move or clean up any linked container tile on the old parent's canvas
       const oldTiles = allBlocks().filter(
@@ -251,15 +221,15 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
             w: 12,
             h: firstTile.h,
           });
-          setAllBlocks(
-            allBlocks()
+          setAllBlocks((prev) =>
+            prev
               .filter((b) => !removedIds.has(b.id))
               .map((b) => (b.id === movedTile.id ? movedTile : b)),
           );
         } else {
           await client().deleteBlock(ws.id, firstTile.container_id, firstTile.id);
           removedIds.add(firstTile.id);
-          setAllBlocks(allBlocks().filter((b) => !removedIds.has(b.id)));
+          setAllBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
         }
       } else if (shouldPlaceTileOnTarget && targetParentId !== null) {
         const targetBlks = allBlocks().filter(
@@ -277,11 +247,11 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
           w: 12,
           h: 2,
         });
-        setAllBlocks([...allBlocks(), createdTile]);
+        setAllBlocks((prev) => [...prev, createdTile]);
       }
 
       if (targetParentId !== null) {
-        setExpanded({ ...expanded(), [targetParentId]: true });
+        setExpanded((prev) => ({ ...prev, [targetParentId]: true }));
       }
       showToast(
         targetNode
@@ -357,7 +327,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         for (const r of results) updatedItemsById.set(r.id, r);
       }
 
-      setAllBlocks(allBlocks().map((b) => (b.id === movedBlock.id ? movedBlock : b)));
+      setAllBlocks((prev) => prev.map((b) => (b.id === movedBlock.id ? movedBlock : b)));
 
       // Strip inline embed marker from old host document's body_md if present
       const oldHost = nodesById().get(liveBlock.container_id);
@@ -372,12 +342,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       }
 
       if (updatedItemsById.size > 0) {
-        setRawNodes(rawNodes().map((n) => updatedItemsById.get(n.id) ?? n));
+        setRawNodes((prev) => prev.map((n) => updatedItemsById.get(n.id) ?? n));
       }
 
       // Keep any tab that had this collection expanded cleanly aligned
       setTabs(
-        tabs().map((t) => {
+        (prev) => prev.map((t) => {
           if (t.expandedBlockId !== movedBlock.id) return t;
           if (targetNode.kind === "container") {
             return { ...t, containerId: targetNode.id, openNodeId: null };

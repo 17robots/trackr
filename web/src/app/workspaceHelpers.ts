@@ -6,6 +6,9 @@ import {
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
 
+// App's setNodes: a new active-node list, or an updater over the latest one.
+export type NodesUpdate = TrackrNode[] | ((prev: TrackrNode[]) => TrackrNode[]);
+
 export type PickerCandidate =
   | {
       kind: "tab";

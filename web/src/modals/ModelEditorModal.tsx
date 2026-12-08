@@ -824,9 +824,8 @@ export function ModelEditorModal(props: {
   }
 
   function updateField(id: number, patch: Partial<BuilderField>) {
-    const cur = fieldMap()[id];
-    if (!cur) return;
-    setFieldMap({ ...fieldMap(), [id]: { ...cur, ...patch } });
+    if (!fieldMap()[id]) return;
+    setFieldMap((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...patch } } : prev));
   }
 
   function updateFieldOptions(id: number, nextOpts: OptionDraft[]) {
@@ -885,8 +884,8 @@ export function ModelEditorModal(props: {
               high: "red",
             })
           : [];
-    setFieldMap({
-      ...fieldMap(),
+    setFieldMap((prev) => ({
+      ...prev,
       [id]: {
         id,
         name: raw,
@@ -901,8 +900,8 @@ export function ModelEditorModal(props: {
         required: false,
         doc: "",
       },
-    });
-    setFieldOrder([...fieldOrder(), id]);
+    }));
+    setFieldOrder((prev) => [...prev, id]);
     setQuickName("");
     setQuickKind("text");
     setQuickKindPinned(false);
@@ -924,7 +923,7 @@ export function ModelEditorModal(props: {
   }
 
   function removeField(id: number) {
-    setFieldOrder(fieldOrder().filter((fid) => fid !== id));
+    setFieldOrder((prev) => prev.filter((fid) => fid !== id));
     const nextMap = { ...fieldMap() };
     delete nextMap[id];
     setFieldMap(nextMap);
