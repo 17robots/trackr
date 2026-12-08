@@ -1,0 +1,346 @@
+import { StateField, type EditorState, type Range } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { EMBED_MARKER_RE } from "../docEmbeds";
+import {
+  CALLOUT_HEAD_RE,
+  isMarkdownTableSeparator,
+  parseCalloutHeader,
+  parseTableAlignments,
+  splitMarkdownTableRow,
+} from "../markdownHelpers";
+import { renderMathHtml } from "../mathRender";
+import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
+import { MarkdownTableWidget } from "./tableWidget";
+import { resolveTransclusionData } from "./transclusion";
+
+/* ============================================================================
+ * Live Preview Rich Widgets (Callouts, Math, Tables, Transclusions)
+ * ============================================================================ */
+
+class MathBlockWidget extends WidgetType {
+  constructor(
+    readonly expr: string,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+  eq(other: MathBlockWidget) {
+    return other.expr === this.expr && other.editPos === this.editPos;
+  }
+  toDOM(view: EditorView) {
+    const div = document.createElement("div");
+    div.className = "cm-md-math-block";
+    div.title = "Click to edit LaTeX math block";
+    const inner = document.createElement("div");
+    inner.className = "md-math-block-inner";
+    inner.innerHTML = renderMathHtml(this.expr);
+    div.appendChild(inner);
+    div.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: this.editPos } });
+      view.focus();
+    });
+    return div;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class TransclusionWidget extends WidgetType {
+  constructor(
+    readonly target: string,
+    readonly alias: string,
+    readonly resolvedTitle: string,
+    readonly excerptLines: string[],
+    readonly exists: boolean,
+    readonly editPos: number,
+    readonly opts: LivePreviewCallbacks,
+  ) {
+    super();
+  }
+  eq(other: TransclusionWidget) {
+    return (
+      other.target === this.target &&
+      other.alias === this.alias &&
+      other.exists === this.exists &&
+      other.editPos === this.editPos &&
+      other.excerptLines.join("\n") === this.excerptLines.join("\n")
+    );
+  }
+  toDOM(view: EditorView) {
+    const card = document.createElement("div");
+    card.className = this.exists
+      ? "md-transclusion-card"
+      : "md-transclusion-card missing";
+
+    const head = document.createElement("div");
+    head.className = "md-transclusion-head";
+
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "md-transclusion-title";
+    titleBtn.textContent = `¶ ${this.resolvedTitle}`;
+    titleBtn.title = this.exists
+      ? `Open "${this.target}"`
+      : `Create & open "${this.target}"`;
+    titleBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    titleBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.opts.onOpenWikilink(this.target, e.ctrlKey || e.metaKey);
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "md-transclusion-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "ghost-tool";
+    editBtn.textContent = "✎";
+    editBtn.title = "Edit ![[embed]] markdown";
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: this.editPos + 3 } });
+      view.focus();
+    });
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "ghost-tool";
+    openBtn.textContent = "↗";
+    openBtn.title = `Open "${this.target}"`;
+    openBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    openBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.opts.onOpenWikilink(this.target, e.ctrlKey || e.metaKey);
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(openBtn);
+    head.appendChild(titleBtn);
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "md-transclusion-body";
+    if (!this.exists) {
+      const msg = document.createElement("div");
+      msg.className = "muted";
+      msg.textContent = `Note "${this.target}" not found — click title to create.`;
+      body.appendChild(msg);
+    } else if (this.excerptLines.length === 0) {
+      const msg = document.createElement("div");
+      msg.className = "muted";
+      msg.textContent = "(Empty note)";
+      body.appendChild(msg);
+    } else {
+      for (const ln of this.excerptLines) {
+        const p = document.createElement("div");
+        p.className = "md-transclusion-line";
+        appendSafeInlineDom(p, ln, this.opts);
+        body.appendChild(p);
+      }
+    }
+    card.appendChild(body);
+    return card;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+function buildRichBlockDecorations(
+  state: EditorState,
+  opts: LivePreviewCallbacks,
+): DecorationSet {
+  const decos: Range<Decoration>[] = [];
+  const doc = state.doc;
+  const ranges = state.selection.ranges;
+  const touches = (from: number, to: number) =>
+    ranges.some((r) => r.from <= to && r.to >= from);
+
+  let inCode = false;
+  let inComment = false;
+  let ln = 1;
+  while (ln <= doc.lines) {
+    const line = doc.line(ln);
+    const trimmed = line.text.trim();
+
+    if (EMBED_MARKER_RE.test(trimmed)) {
+      ln++;
+      continue;
+    }
+
+    if (trimmed.startsWith("```")) {
+      inCode = !inCode;
+      ln++;
+      continue;
+    }
+    if (inCode) {
+      ln++;
+      continue;
+    }
+    if (trimmed === "%%") {
+      inComment = !inComment;
+      ln++;
+      continue;
+    }
+    if (inComment) {
+      ln++;
+      continue;
+    }
+
+    // 1. Folded callout bodies (> [!type]- Title)
+    const callout = parseCalloutHeader(line.text);
+    if (callout && callout.fold === "closed") {
+      let endLn = ln;
+      while (
+        endLn < doc.lines &&
+        /^\s*>/.test(doc.line(endLn + 1).text) &&
+        !CALLOUT_HEAD_RE.test(doc.line(endLn + 1).text)
+      ) {
+        endLn++;
+      }
+      if (endLn > ln) {
+        const bodyStart = doc.line(ln + 1).from;
+        const bodyEnd = doc.line(endLn).to;
+        if (!touches(bodyStart, bodyEnd)) {
+          decos.push(Decoration.replace({}).range(line.to, bodyEnd));
+        }
+        ln = endLn + 1;
+        continue;
+      }
+    }
+
+    // 2. Block math ($$...$$ single-line or multi-line)
+    if (trimmed.startsWith("$$")) {
+      let endLn = ln;
+      let expr = "";
+      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+        expr = trimmed.slice(2, -2).trim();
+      } else {
+        const buf: string[] = [];
+        const firstRest = trimmed.slice(2).trim();
+        if (firstRest) buf.push(firstRest);
+        endLn = ln + 1;
+        while (endLn <= doc.lines && !doc.line(endLn).text.trim().endsWith("$$")) {
+          buf.push(doc.line(endLn).text);
+          endLn++;
+        }
+        if (endLn <= doc.lines) {
+          const endTrim = doc.line(endLn).text.trim();
+          const beforeClose = endTrim.slice(0, -2).trim();
+          if (beforeClose) buf.push(beforeClose);
+        } else {
+          endLn = doc.lines;
+        }
+        expr = buf.join("\n").trim();
+      }
+      const blockFrom = line.from;
+      const blockTo = doc.line(endLn).to;
+      if (expr && !touches(blockFrom, blockTo)) {
+        const editPos = endLn > ln ? doc.line(ln + 1).from : line.from + 2;
+        decos.push(
+          Decoration.replace({
+            widget: new MathBlockWidget(expr, editPos),
+            block: true,
+          }).range(blockFrom, blockTo),
+        );
+      }
+      ln = endLn + 1;
+      continue;
+    }
+
+    // 3. Standalone note transclusion (![[Page]] or ![[Page#Heading|Alias]])
+    const transM = trimmed.match(/^!\[\[([^\]]+)\]\]$/);
+    if (transM && !touches(line.from, line.to)) {
+      const inner = transM[1];
+      const pipe = inner.indexOf("|");
+      const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+      const alias = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
+      const resolved = resolveTransclusionData(target, alias, opts.getAllNodes());
+      decos.push(
+        Decoration.replace({
+          widget: new TransclusionWidget(
+            target,
+            alias,
+            resolved.resolvedTitle,
+            resolved.excerptLines,
+            resolved.exists,
+            line.from,
+            opts,
+          ),
+          block: true,
+        }).range(line.from, line.to),
+      );
+      ln++;
+      continue;
+    }
+
+    // 4. Rendered GFM Pipe Table (when cursor is outside the table)
+    if (
+      line.text.includes("|") &&
+      ln < doc.lines &&
+      isMarkdownTableSeparator(doc.line(ln + 1).text)
+    ) {
+      const headers = splitMarkdownTableRow(line.text);
+      const alignments = parseTableAlignments(doc.line(ln + 1).text, headers.length);
+      const rows: string[][] = [];
+      let endLn = ln + 1;
+      while (endLn < doc.lines && doc.line(endLn + 1).text.trim().includes("|")) {
+        endLn++;
+        const rLine = doc.line(endLn);
+        const cells = splitMarkdownTableRow(rLine.text);
+        while (cells.length < headers.length) cells.push("");
+        rows.push(cells.slice(0, headers.length));
+      }
+      const tableFrom = line.from;
+      const tableTo = doc.line(endLn).to;
+      if (!touches(tableFrom, tableTo)) {
+        decos.push(
+          Decoration.replace({
+            widget: new MarkdownTableWidget(
+              headers,
+              alignments,
+              rows,
+              tableFrom,
+              tableTo,
+              opts,
+            ),
+            block: true,
+          }).range(tableFrom, tableTo),
+        );
+      }
+      ln = endLn + 1;
+      continue;
+    }
+
+    ln++;
+  }
+
+  return Decoration.set(decos, true);
+}
+
+export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
+  const field = StateField.define<DecorationSet>({
+    create(state) {
+      return buildRichBlockDecorations(state, opts);
+    },
+    update(decos, tr) {
+      if (!tr.docChanged && !tr.selection) return decos;
+      return buildRichBlockDecorations(tr.state, opts);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  return field;
+}

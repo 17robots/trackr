@@ -52,6 +52,22 @@ import {
   serializeCanvasDocument,
 } from "../src/canvasDiagram";
 
+import { EditorState, Text, type TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import {
+  duplicateLinesDown,
+  handleSmartBackspace,
+  handleSmartEnter,
+  indentListLine,
+  moveLinesVertically,
+  toggleLinePrefix,
+  toggleTaskLine,
+  toggleWrapSelection,
+  wrapAsLink,
+} from "../src/editor/commands";
+import { findWikilinkAtPos, formatAttachmentMarkdown } from "../src/editor/editorHelpers";
+import { resolveTransclusionData } from "../src/editor/transclusion";
+
 function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }): TrackrNode {
   return {
     id: partial.id,
@@ -1549,5 +1565,186 @@ describe("Local date helpers (dates)", () => {
     expect(isoDate(parseIsoDay("2026-02-03 -> 2026-02-04")!)).toBe("2026-02-03");
     expect(parseIsoDay(undefined)).toBeNull();
     expect(parseIsoDay("soon")).toBeNull();
+  });
+});
+
+// The editor commands only read view.state and call view.dispatch, so a real
+// EditorState behind a minimal stand-in view exercises them without a DOM.
+// `|` marks the cursor, or `«` and `»` mark a selection.
+function commandView(marked: string) {
+  const anchor = marked.includes("«") ? marked.indexOf("«") : marked.indexOf("|");
+  const doc = marked.replace(/[|«»]/g, "");
+  const head = marked.includes("»") ? marked.indexOf("»") - 1 : anchor;
+  let state = EditorState.create({ doc, selection: { anchor, head } });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(spec: TransactionSpec) {
+      state = state.update(spec).state;
+    },
+  };
+  const show = () => {
+    const { from, to } = state.selection.main;
+    const text = state.doc.toString();
+    return from === to
+      ? `${text.slice(0, from)}|${text.slice(from)}`
+      : `${text.slice(0, from)}«${text.slice(from, to)}»${text.slice(to)}`;
+  };
+  return { view: view as unknown as EditorView, show };
+}
+
+describe("Editor commands (editor/commands)", () => {
+  test("toggleWrapSelection wraps a selection and unwraps it again", () => {
+    const ed = commandView("say «hello» now");
+    expect(toggleWrapSelection(ed.view, "**")).toBe(true);
+    expect(ed.show()).toBe("say **«hello»** now");
+    toggleWrapSelection(ed.view, "**");
+    expect(ed.show()).toBe("say «hello» now");
+  });
+
+  test("handleSmartEnter continues lists and clears an empty item", () => {
+    const bullet = commandView("- one|");
+    expect(handleSmartEnter(bullet.view)).toBe(true);
+    expect(bullet.show()).toBe("- one\n- |");
+    handleSmartEnter(bullet.view);
+    expect(bullet.show()).toBe("- one\n|");
+
+    const ordered = commandView("  3. three|");
+    handleSmartEnter(ordered.view);
+    expect(ordered.show()).toBe("  3. three\n  4. |");
+
+    const task = commandView("- [x] done|");
+    handleSmartEnter(task.view);
+    expect(task.show()).toBe("- [x] done\n- [ ] |");
+
+    const quote = commandView("> said|");
+    handleSmartEnter(quote.view);
+    expect(quote.show()).toBe("> said\n> |");
+
+    expect(handleSmartEnter(commandView("plain|").view)).toBe(false);
+    expect(handleSmartEnter(commandView("- «a»b").view)).toBe(false);
+  });
+
+  test("handleSmartBackspace drops an empty list prefix but keeps indent", () => {
+    const ed = commandView("  - [ ] |");
+    expect(handleSmartBackspace(ed.view)).toBe(true);
+    expect(ed.show()).toBe("  |");
+    expect(handleSmartBackspace(commandView("- item|").view)).toBe(false);
+  });
+
+  test("indentListLine indents by two spaces and outdents by up to two", () => {
+    const ed = commandView("- a|");
+    indentListLine(ed.view, false);
+    expect(ed.show()).toBe("  - a|");
+    indentListLine(ed.view, true);
+    expect(ed.show()).toBe("- a|");
+    expect(indentListLine(ed.view, true)).toBe(true);
+    expect(ed.show()).toBe("- a|");
+  });
+
+  test("toggleTaskLine cycles plain line, task, and done", () => {
+    const ed = commandView("buy milk|");
+    toggleTaskLine(ed.view);
+    expect(ed.view.state.doc.toString()).toBe("- [ ] buy milk");
+    toggleTaskLine(ed.view);
+    expect(ed.view.state.doc.toString()).toBe("- [x] buy milk");
+    toggleTaskLine(ed.view);
+    expect(ed.view.state.doc.toString()).toBe("- [ ] buy milk");
+
+    const bullet = commandView("- milk|");
+    toggleTaskLine(bullet.view);
+    expect(bullet.view.state.doc.toString()).toBe("- [ ] milk");
+  });
+
+  test("toggleLinePrefix adds, swaps and removes heading or quote prefixes", () => {
+    const ed = commandView("Title|");
+    toggleLinePrefix(ed.view, "# ");
+    expect(ed.view.state.doc.toString()).toBe("# Title");
+    toggleLinePrefix(ed.view, "## ");
+    expect(ed.view.state.doc.toString()).toBe("## Title");
+    toggleLinePrefix(ed.view, "## ");
+    expect(ed.view.state.doc.toString()).toBe("Title");
+  });
+
+  test("wrapAsLink selects the URL placeholder, or the label for a pasted URL", () => {
+    const text = commandView("«docs»");
+    wrapAsLink(text.view);
+    expect(text.show()).toBe("[docs](«https://»)");
+
+    const url = commandView("«https://x.dev»");
+    wrapAsLink(url.view);
+    expect(url.show()).toBe("[«link»](https://x.dev)");
+  });
+
+  test("moveLinesVertically and duplicateLinesDown keep the cursor on the moved text", () => {
+    const ed = commandView("a\nb|\nc");
+    expect(moveLinesVertically(ed.view, -1)).toBe(true);
+    expect(ed.show()).toBe("b|\na\nc");
+    expect(moveLinesVertically(ed.view, -1)).toBe(false);
+    moveLinesVertically(ed.view, 1);
+    moveLinesVertically(ed.view, 1);
+    expect(ed.show()).toBe("a\nc\nb|");
+    expect(moveLinesVertically(ed.view, 1)).toBe(false);
+
+    const dup = commandView("x|y\nz");
+    duplicateLinesDown(dup.view);
+    expect(dup.show()).toBe("xy\nx|y\nz");
+  });
+});
+
+describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
+  test("findWikilinkAtPos returns the target under the cursor, brackets included", () => {
+    const doc = Text.of(["see [[Alpha|the alpha]] and [[ Beta ]] here"]);
+    expect(findWikilinkAtPos(doc, 4)).toBe("Alpha");
+    expect(findWikilinkAtPos(doc, 10)).toBe("Alpha");
+    expect(findWikilinkAtPos(doc, 23)).toBe("Alpha");
+    expect(findWikilinkAtPos(doc, 26)).toBeNull();
+    expect(findWikilinkAtPos(doc, 32)).toBe("Beta");
+  });
+
+  test("formatAttachmentMarkdown embeds images and links other files", () => {
+    const att = {
+      id: 1,
+      workspace_id: 1,
+      node_id: null,
+      hash: "h",
+      filename: "shot [1].png",
+      mime_type: "image/png",
+      size_bytes: 10,
+      url: "/blobs/h",
+      created_at: "",
+    };
+    expect(formatAttachmentMarkdown(att)).toBe("![shot 1.png](/blobs/h)");
+    expect(formatAttachmentMarkdown({ ...att, filename: "notes.pdf", mime_type: "application/pdf" })).toBe(
+      "[notes.pdf](/blobs/h)",
+    );
+  });
+
+  test("resolveTransclusionData excerpts a note, a heading section or a container", () => {
+    const nodes = [
+      makeNode({ id: 2, title: "Recipe", kind: "doc", body_md: "# Pie\n\nApples\n%% hidden %%\n## Crust\nFlour" }),
+      makeNode({ id: 3, title: "Box", kind: "container" }),
+      makeNode({ id: 4, title: "Kid", parent_id: 3 }),
+      makeNode({ id: 5, title: "Gone", parent_id: 3, props: { _trashed: true } }),
+    ];
+    expect(resolveTransclusionData("Recipe", "Recipe", nodes)).toEqual({
+      exists: true,
+      resolvedTitle: "Recipe",
+      excerptLines: ["# Pie", "Apples", "## Crust", "Flour"],
+    });
+    const section = resolveTransclusionData("Recipe#Crust", "Recipe#Crust", nodes);
+    expect(section.resolvedTitle).toBe("Recipe › Crust");
+    expect(section.excerptLines).toContain("Flour");
+    expect(section.excerptLines).not.toContain("Apples");
+    expect(resolveTransclusionData("Box", "Box", nodes).excerptLines).toEqual([
+      "▣ Container · 1 item",
+      "• [[Kid]]",
+    ]);
+    expect(resolveTransclusionData("Nope", "Alias", nodes)).toEqual({
+      exists: false,
+      resolvedTitle: "Alias",
+      excerptLines: [],
+    });
   });
 });

@@ -1,0 +1,594 @@
+import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { resolveBlobUrl, type TrackrNode } from "../api";
+import { writeClipboardText } from "../clipboardText";
+import {
+  extractFootnoteDefs,
+  highlightCodeLine,
+  parseMarkdownBlocks,
+  parseWikilinkRef,
+  tokenizeInline,
+  type FootnoteDef,
+} from "../markdownHelpers";
+import { renderMathHtml } from "../mathRender";
+import { resolveTransclusionData } from "./transclusion";
+
+/* ============================================================================
+ * Pure Reading Mode Renderer (used when user switches to Reading mode)
+ * ============================================================================ */
+
+function InlineRich(props: {
+  text: string;
+  allNodes?: TrackrNode[];
+  blobBaseUrl?: string;
+  footnoteDefs?: Map<string, FootnoteDef>;
+  onOpenWikilink?: (target: string, inNewTab?: boolean) => void;
+  onJumpToHeading?: (heading: string) => void;
+  onClickTag?: (tag: string) => void;
+  onOpenLightbox?: (src: string, alt: string) => void;
+}) {
+  function targetExists(rawTarget: string): boolean {
+    const ref = parseWikilinkRef(rawTarget);
+    if (!ref.page) return true;
+    const low = ref.page.toLowerCase();
+    return (props.allNodes ?? []).some((n) => n.title.trim().toLowerCase() === low);
+  }
+
+  return (
+    <For each={tokenizeInline(props.text)}>
+      {(tok) => {
+        if (tok.kind === "comment") return null;
+        if (tok.kind === "bolditalic") {
+          return (
+            <strong>
+              <em>{tok.text}</em>
+            </strong>
+          );
+        }
+        if (tok.kind === "bold") return <strong>{tok.text}</strong>;
+        if (tok.kind === "italic") return <em>{tok.text}</em>;
+        if (tok.kind === "strike") return <del class="md-strike">{tok.text}</del>;
+        if (tok.kind === "highlight") return <mark class="md-highlight">{tok.text}</mark>;
+        if (tok.kind === "code") return <code class="md-code">{tok.text}</code>;
+        if (tok.kind === "math") {
+          return <span class="md-math-inline" innerHTML={renderMathHtml(tok.expr)} />;
+        }
+        if (tok.kind === "footnote") {
+          const def = props.footnoteDefs?.get(tok.id);
+          return (
+            <sup
+              class={def ? "md-footnote-ref" : "md-footnote-ref missing"}
+              title={def ? def.text : `Footnote [^${tok.id}]`}
+              onClick={(e) => {
+                e.stopPropagation();
+                const el = document.getElementById(`md-fn-${tok.id}`);
+                el?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              [{tok.id}]
+            </sup>
+          );
+        }
+        if (tok.kind === "tag") {
+          return (
+            <button
+              type="button"
+              class="md-tag-pill"
+              title={`Search #${tok.tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onClickTag?.(tok.tag);
+              }}
+            >
+              #{tok.tag}
+            </button>
+          );
+        }
+        if (tok.kind === "image") {
+          const src = resolveBlobUrl(props.blobBaseUrl, tok.src);
+          return (
+            <img
+              class="md-preview-img"
+              src={src}
+              alt={tok.alt || "Image"}
+              loading="lazy"
+              title="Click to zoom"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpenLightbox?.(src, tok.alt);
+              }}
+            />
+          );
+        }
+        if (tok.kind === "wikilink" || tok.kind === "transclusion") {
+          const target = tok.target;
+          const label = tok.kind === "transclusion" ? `¶ ${tok.alias}` : tok.label;
+          const exists = () => targetExists(target);
+          return (
+            <button
+              type="button"
+              class={exists() ? "md-wikilink" : "md-wikilink missing"}
+              title={
+                exists()
+                  ? `Open "${target}" (Ctrl/⌘-click for new tab)`
+                  : `Create & open "${target}" (Ctrl/⌘-click for new tab)`
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                const ref = parseWikilinkRef(target);
+                if (!ref.page && ref.heading) {
+                  props.onJumpToHeading?.(ref.heading);
+                } else {
+                  props.onOpenWikilink?.(target, e.ctrlKey || e.metaKey);
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.onOpenWikilink?.(target, true);
+                }
+              }}
+            >
+              {label}
+            </button>
+          );
+        }
+        if (tok.kind === "link" || tok.kind === "autolink") {
+          const href =
+            tok.kind === "link" ? resolveBlobUrl(props.blobBaseUrl, tok.href) : tok.href;
+          const label =
+            tok.kind === "link"
+              ? tok.label
+              : tok.href.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "");
+          return (
+            <a
+              class="md-link"
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {label}
+            </a>
+          );
+        }
+        return <>{tok.text}</>;
+      }}
+    </For>
+  );
+}
+
+function CodeBlockPreview(props: { lang: string; code: string }) {
+  const [copied, setCopied] = createSignal(false);
+  const lines = () => props.code.split("\n");
+  return (
+    <pre class="md-pre">
+      <div class="md-pre-head">
+        <span class="md-pre-lang">{props.lang || "code"}</span>
+        <button
+          type="button"
+          class={copied() ? "cm-md-copy-btn copied" : "cm-md-copy-btn"}
+          title="Copy code block"
+          onClick={(e) => {
+            e.stopPropagation();
+            void writeClipboardText(props.code).then((ok) => {
+              if (!ok) return;
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1400);
+            });
+          }}
+        >
+          {copied() ? "✓ Copied" : "Copy"}
+        </button>
+      </div>
+      <code>
+        <For each={lines()}>
+          {(ln, idx) => (
+            <>
+              <For each={highlightCodeLine(ln, props.lang)}>
+                {(tok) =>
+                  tok.kind === "plain" ? (
+                    <>{tok.text}</>
+                  ) : (
+                    <span class={`cm-tok-${tok.kind}`}>{tok.text}</span>
+                  )
+                }
+              </For>
+              <Show when={idx() < lines().length - 1}>{"\n"}</Show>
+            </>
+          )}
+        </For>
+      </code>
+    </pre>
+  );
+}
+
+/** Reading mode: the whole document rendered as static Markdown. */
+export interface MarkdownPreviewProps {
+  value: string;
+  expanded?: boolean;
+  allNodes?: TrackrNode[];
+  blobBaseUrl?: string;
+  renderEmbed?: (
+    blockId: number,
+    nav: { exitUp: () => void; exitDown: () => void },
+  ) => SolidElement;
+  onModeChange: (next: "live") => void;
+  onOpenWikilink?: (target: string, inNewTab?: boolean) => void;
+  onClickTag?: (tag: string) => void;
+  onJumpToHeading: (heading: string) => void;
+  onOpenLightbox: (src: string, alt: string) => void;
+  onToggleTask: (lineIdx: number) => void;
+  onToggleCalloutFold: (lineIdx: number) => void;
+}
+
+export function MarkdownPreview(props: MarkdownPreviewProps) {
+  const blocks = () => parseMarkdownBlocks(props.value);
+  const fnDefs = () => extractFootnoteDefs(props.value);
+  return (
+    <div
+      class={props.expanded ? "md-preview expanded" : "md-preview"}
+      onDblClick={() => props.onModeChange("live")}
+      title="Double-click or press ⌘E to edit in Live Preview"
+    >
+      <Show
+        when={blocks().length > 0}
+        fallback={
+          <div
+            class="muted"
+            style="padding: 6px 0; cursor: text"
+            onClick={() => props.onModeChange("live")}
+          >
+            Empty document — click to start writing in Live Preview...
+          </div>
+        }
+      >
+        <For each={blocks()}>
+          {(blk) => {
+            if (blk.kind === "heading") {
+              return (
+                <div class={`md-h md-h${blk.level}`} data-heading-slug={blk.slug}>
+                  <InlineRich
+                    text={blk.text}
+                    allNodes={props.allNodes}
+                    blobBaseUrl={props.blobBaseUrl}
+                    footnoteDefs={fnDefs()}
+                    onOpenWikilink={props.onOpenWikilink}
+                    onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                    onClickTag={props.onClickTag}
+                    onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                  />
+                </div>
+              );
+            }
+            if (blk.kind === "task") {
+              return (
+                <label
+                  class={blk.indent > 0 ? "md-task md-list-nested" : "md-task"}
+                  style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={blk.checked}
+                    onChange={() => props.onToggleTask(blk.lineIdx)}
+                  />
+                  <span class={blk.checked ? "md-task-done" : ""}>
+                    <InlineRich
+                      text={blk.text}
+                      allNodes={props.allNodes}
+                      blobBaseUrl={props.blobBaseUrl}
+                      footnoteDefs={fnDefs()}
+                      onOpenWikilink={props.onOpenWikilink}
+                      onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                      onClickTag={props.onClickTag}
+                      onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                    />
+                  </span>
+                </label>
+              );
+            }
+            if (blk.kind === "bullet") {
+              return (
+                <div
+                  class={blk.indent > 0 ? "md-bullet md-list-nested" : "md-bullet"}
+                  style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
+                >
+                  <span class="md-dot">•</span>
+                  <span>
+                    <InlineRich
+                      text={blk.text}
+                      allNodes={props.allNodes}
+                      blobBaseUrl={props.blobBaseUrl}
+                      footnoteDefs={fnDefs()}
+                      onOpenWikilink={props.onOpenWikilink}
+                      onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                      onClickTag={props.onClickTag}
+                      onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                    />
+                  </span>
+                </div>
+              );
+            }
+            if (blk.kind === "ordered") {
+              return (
+                <div
+                  class={blk.indent > 0 ? "md-ordered md-list-nested" : "md-ordered"}
+                  style={blk.indent > 0 ? { "--md-indent": String(blk.indent) } : undefined}
+                >
+                  <span class="md-ol-num">{blk.num}.</span>
+                  <span>
+                    <InlineRich
+                      text={blk.text}
+                      allNodes={props.allNodes}
+                      blobBaseUrl={props.blobBaseUrl}
+                      footnoteDefs={fnDefs()}
+                      onOpenWikilink={props.onOpenWikilink}
+                      onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                      onClickTag={props.onClickTag}
+                      onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                    />
+                  </span>
+                </div>
+              );
+            }
+            if (blk.kind === "callout") {
+              const isFolded = () => blk.fold === "closed";
+              return (
+                <div class={`md-callout callout-${blk.tone}`}>
+                  <div
+                    class={blk.lines.length > 0 ? "md-callout-title clickable" : "md-callout-title"}
+                    onClick={(e) => {
+                      if (blk.lines.length === 0) return;
+                      e.stopPropagation();
+                      props.onToggleCalloutFold(blk.lineIdx);
+                    }}
+                    title={
+                      blk.lines.length > 0
+                        ? isFolded()
+                          ? "Click to expand callout"
+                          : "Click to collapse callout"
+                        : undefined
+                    }
+                  >
+                    <Show when={blk.lines.length > 0}>
+                      <span class="md-callout-fold-chevron">
+                        {isFolded() ? "▸" : "▾"}
+                      </span>
+                    </Show>
+                    <span class="md-callout-icon">{blk.icon}</span>
+                    <span>{blk.title}</span>
+                  </div>
+                  <Show when={blk.lines.length > 0 && !isFolded()}>
+                    <div class="md-callout-body">
+                      <For each={blk.lines}>
+                        {(ln) => (
+                          <div class="md-callout-line">
+                            <InlineRich
+                              text={ln}
+                              allNodes={props.allNodes}
+                              blobBaseUrl={props.blobBaseUrl}
+                              footnoteDefs={fnDefs()}
+                              onOpenWikilink={props.onOpenWikilink}
+                              onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                              onClickTag={props.onClickTag}
+                              onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                            />
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              );
+            }
+            if (blk.kind === "math") {
+              return (
+                <div class="md-math-block">
+                  <div class="md-math-block-inner" innerHTML={renderMathHtml(blk.expr)} />
+                </div>
+              );
+            }
+            if (blk.kind === "transclusion") {
+              const resolved = resolveTransclusionData(
+                blk.target,
+                blk.alias,
+                props.allNodes ?? [],
+              );
+              return (
+                <div
+                  class={
+                    resolved.exists ? "md-transclusion-card" : "md-transclusion-card missing"
+                  }
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div class="md-transclusion-head">
+                    <button
+                      type="button"
+                      class="md-transclusion-title"
+                      onClick={(e) =>
+                        props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
+                      }
+                    >
+                      ¶ {resolved.resolvedTitle}
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost-tool"
+                      title={`Open "${blk.target}"`}
+                      onClick={(e) =>
+                        props.onOpenWikilink?.(blk.target, e.ctrlKey || e.metaKey)
+                      }
+                    >
+                      ↗
+                    </button>
+                  </div>
+                  <div class="md-transclusion-body">
+                    <Show
+                      when={resolved.exists}
+                      fallback={
+                        <div class="muted">
+                          Note "{blk.target}" not found — click title to create.
+                        </div>
+                      }
+                    >
+                      <Show
+                        when={resolved.excerptLines.length > 0}
+                        fallback={<div class="muted">(Empty note)</div>}
+                      >
+                        <For each={resolved.excerptLines}>
+                          {(ln) => (
+                            <div class="md-transclusion-line">
+                              <InlineRich
+                                text={ln}
+                                allNodes={props.allNodes}
+                                blobBaseUrl={props.blobBaseUrl}
+                                onOpenWikilink={props.onOpenWikilink}
+                                onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                                onClickTag={props.onClickTag}
+                                onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                              />
+                            </div>
+                          )}
+                        </For>
+                      </Show>
+                    </Show>
+                  </div>
+                </div>
+              );
+            }
+            if (blk.kind === "table") {
+              return (
+                <div class="md-table-wrap">
+                  <table class="md-table">
+                    <thead>
+                      <tr>
+                        <For each={blk.headers}>
+                          {(h, colIdx) => (
+                            <th style={{ "text-align": blk.alignments[colIdx()] ?? "left" }}>
+                              <InlineRich
+                                text={h}
+                                allNodes={props.allNodes}
+                                blobBaseUrl={props.blobBaseUrl}
+                                footnoteDefs={fnDefs()}
+                                onOpenWikilink={props.onOpenWikilink}
+                                onJumpToHeading={(hd) => props.onJumpToHeading(hd)}
+                                onClickTag={props.onClickTag}
+                                onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                              />
+                            </th>
+                          )}
+                        </For>
+                      </tr>
+                    </thead>
+                    <Show when={blk.rows.length > 0}>
+                      <tbody>
+                        <For each={blk.rows}>
+                          {(row) => (
+                            <tr>
+                              <For each={row}>
+                                {(cell, colIdx) => (
+                                  <td
+                                    style={{ "text-align": blk.alignments[colIdx()] ?? "left" }}
+                                  >
+                                    <InlineRich
+                                      text={cell}
+                                      allNodes={props.allNodes}
+                                      blobBaseUrl={props.blobBaseUrl}
+                                      footnoteDefs={fnDefs()}
+                                      onOpenWikilink={props.onOpenWikilink}
+                                      onJumpToHeading={(hd) => props.onJumpToHeading(hd)}
+                                      onClickTag={props.onClickTag}
+                                      onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                                    />
+                                  </td>
+                                )}
+                              </For>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </Show>
+                  </table>
+                </div>
+              );
+            }
+            if (blk.kind === "quote") {
+              return (
+                <blockquote class="md-quote">
+                  <InlineRich
+                    text={blk.text}
+                    allNodes={props.allNodes}
+                    blobBaseUrl={props.blobBaseUrl}
+                    footnoteDefs={fnDefs()}
+                    onOpenWikilink={props.onOpenWikilink}
+                    onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                    onClickTag={props.onClickTag}
+                    onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                  />
+                </blockquote>
+              );
+            }
+            if (blk.kind === "code") {
+              return <CodeBlockPreview lang={blk.lang} code={blk.code} />;
+            }
+            if (blk.kind === "footnotes") {
+              return (
+                <section class="md-footnotes" onClick={(e) => e.stopPropagation()}>
+                  <div class="md-footnotes-head">Footnotes</div>
+                  <For each={blk.defs}>
+                    {(def) => (
+                      <div class="md-footnote-item" id={`md-fn-${def.id}`}>
+                        <span class="md-footnote-id">[{def.id}]</span>
+                        <span>
+                          <InlineRich
+                            text={def.text}
+                            allNodes={props.allNodes}
+                            blobBaseUrl={props.blobBaseUrl}
+                            onOpenWikilink={props.onOpenWikilink}
+                            onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                            onClickTag={props.onClickTag}
+                            onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                          />
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </section>
+              );
+            }
+            if (blk.kind === "embed") {
+              return (
+                <Show when={props.renderEmbed}>
+                  <div class="cm-embed-slot preview-embed-slot">
+                    {props.renderEmbed!(blk.blockId, {
+                      exitUp: () => {},
+                      exitDown: () => {},
+                    })}
+                  </div>
+                </Show>
+              );
+            }
+            if (blk.kind === "hr") {
+              return <hr class="md-hr" />;
+            }
+            return (
+              <p class="md-p">
+                <InlineRich
+                  text={blk.text}
+                  allNodes={props.allNodes}
+                  blobBaseUrl={props.blobBaseUrl}
+                  footnoteDefs={fnDefs()}
+                  onOpenWikilink={props.onOpenWikilink}
+                  onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                  onClickTag={props.onClickTag}
+                  onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                />
+              </p>
+            );
+          }}
+        </For>
+      </Show>
+    </div>
+  );
+}
