@@ -529,7 +529,7 @@
 .tracker-table th.tracker-day-th {
   text-align: center;
   width: 54px;
-  padding: 6px 4px !important;
+  padding: 6px 4px;
 }
 
 .tracker-day-th.today {
