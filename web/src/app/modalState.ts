@@ -1,5 +1,5 @@
-// Shapes of App-level dialog and overlay state, shared by App.tsx and the
-// modules it hands that state to.
+// Shapes of App-level state (dialogs, overlays, undo history), shared by
+// App.tsx and the modules it hands that state to.
 
 import type {
   CollectionFieldSpec,
@@ -56,3 +56,9 @@ export type MoveParentTarget =
   | { kind: "container"; node: TrackrNode }
   | { kind: "block"; block: ContainerBlock };
 
+/** One undoable action on the App-wide undo / redo stacks. */
+export interface HistoryEntry {
+  label: string;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+}

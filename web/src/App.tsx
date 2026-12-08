@@ -1,8 +1,6 @@
 import { createEffect, createMemo, createSignal, flush, lazy, Loading, onSettled, Show } from "solid-js";
-import { stripEmbedMarker } from "./docEmbeds";
 import {
   BUILTIN_PAGE_TEMPLATES,
-  COLLECTION_PRESETS,
   collectionTemplateBlockId,
   encodeFlatDcf,
   encodeTemplateConfig,
@@ -10,9 +8,7 @@ import {
   isPageTemplateNode,
   isTemplateNode,
   isTrashedNode,
-  mergeCollectionForm,
   parseCollectionFields,
-  parseCollectionTemplates,
   parseFlatDcf,
   parseMultiValue,
   parseTemplateBlock,
@@ -21,9 +17,7 @@ import {
   resolveModelsForScope,
   TrackrClient,
   type Attachment,
-  type BaseViewStyle,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
   type ContainerBlock,
   type ContainerTemplate,
   type Model,
@@ -49,12 +43,19 @@ import { parseWikilinkRef, rewriteWikilinksInMarkdown } from "./markdownHelpers"
 import type { ContainerSettingsTab, ContainerSettingsViewProps } from "./ContainerSettingsView";
 import { GridCanvas, type GridCanvasProps } from "./GridCanvas";
 import { createAppKeyHandler } from "./app/keyboard";
+import { createCreationActions } from "./app/creation";
+import { createDocBlockActions } from "./app/docBlocks";
+import { createQuickCaptureActions } from "./app/quickCapture";
+import { createNodeMoveActions } from "./app/nodeMoves";
+import { createDeletionActions } from "./app/deletion";
+import { createCollectionFieldActions } from "./app/collectionFields";
 import { createModalSubmitActions } from "./app/modalSubmits";
 import type {
   AddBlockKind,
   AutoModalState,
   ContainerModalState,
   CreateModalState,
+  HistoryEntry,
   ModelModalState,
   MoveParentTarget,
   PeekState,
@@ -97,7 +98,7 @@ const ImportVaultModal = lazy(() => import("./modals/ImportVaultModal"), {
 const MoveParentModal = lazy(() => import("./modals/MoveParentModal"), {
   export: "MoveParentModal",
 });
-import { emptyCanvasJson, isCanvasPageNode } from "./canvasDiagram";
+import { isCanvasPageNode } from "./canvasDiagram";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
   encodeInputConfig,
@@ -149,9 +150,7 @@ import { createNodeDropActions } from "./app/nodeDrops";
 import { createTemplateActions } from "./app/templateActions";
 import { createTabManager } from "./app/useTabManager";
 import {
-  cloneNodeLayoutBlocks,
   instantiateTemplateSpecsToContainer,
-  remapEmbedMarkersInBody,
 } from "./app/templateCloning";
 import {
   collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
@@ -174,7 +173,6 @@ import {
   sortNodesBySidebarOrder,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
-import type { CaptureCollectionTarget, CaptureCreateKind } from "./QuickCaptureModal";
 import { isTypingTarget } from "./shortcuts";
 import { todayIso } from "./dates";
 import {
@@ -308,6 +306,15 @@ export function App() {
   const nodes = createMemo(() =>
     rawNodes().filter((n) => !isTrashedNode(n) && !isOrphanedNode(n)),
   );
+  const {
+    addExtraFieldToBlock,
+    upsertCollectionField,
+    renameExtraFieldOnBlock,
+    deleteExtraFieldOnBlock,
+  } = createCollectionFieldActions({
+    allBlocks, commitBlock, workspace, nodes, setNodes, client, showToast,
+  });
+
   const nodesById = createMemo(() => {
     const m = new Map<number, TrackrNode>();
     for (const n of nodes()) m.set(n.id, n);
@@ -429,6 +436,15 @@ export function App() {
       setNodeSettingsId(null);
     },
   });
+  const {
+    allCollectionTargets,
+    handleQuickCaptureSubmit,
+    handleSaveTemplateFromQuickCapture,
+  } = createQuickCaptureActions({
+    activeContainerId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
+    showToast, openNode, setGlobalError, setAllBlocks, recordRecent,
+  });
+
 
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
@@ -688,58 +704,6 @@ export function App() {
     }
   }
 
-  function allCollectionTargets(): CaptureCollectionTarget[] {
-    const activeCid = activeContainerId();
-    const byId = nodesById();
-    const allNodesList = nodes();
-    return allBlocks()
-      .filter((b) => {
-        if (b.kind !== "collection") return false;
-        const owner = byId.get(b.container_id);
-        return !owner || !isTemplateNode(owner);
-      })
-      .map((b) => {
-        const cfg = parseFlatDcf(b.config_dcf);
-        const modelsRaw = (cfg.models || cfg.model || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const merged = mergeCollectionForm(
-          modelsRaw[0] ? formsByModel()[modelsRaw[0]] : undefined,
-          parseCollectionFields(cfg),
-        );
-        const nodeTpls: CollectionItemTemplate[] = allNodesList
-          .filter((n) => collectionTemplateBlockId(n) === b.id)
-          .map((n) => ({
-            id: `node_${n.id}`,
-            name: n.title,
-            icon: typeof n.props.icon === "string" ? n.props.icon : undefined,
-            props: n.props,
-            body_md: n.body_md,
-            nodeId: n.id,
-          }));
-        const allTpls = [...nodeTpls, ...parseCollectionTemplates(cfg)];
-        return {
-          block: b,
-          title: (cfg.title || "Collection").trim() || "Collection",
-          containerId: b.container_id,
-          containerTitle: byId.get(b.container_id)?.title ?? "Hub",
-          tag: (cfg.collection_tag || "").trim(),
-          models: modelsRaw,
-          itemKind: (cfg.item_kind || "").trim(),
-          fields: merged?.fields ?? [],
-          templates: allTpls,
-          defaultTemplateId: (cfg.default_template_id || "").trim() || undefined,
-        };
-      })
-      .sort((a, b) => {
-        const aLocal = a.containerId === activeCid ? 0 : 1;
-        const bLocal = b.containerId === activeCid ? 0 : 1;
-        if (aLocal !== bLocal) return aLocal - bLocal;
-        return a.title.localeCompare(b.title);
-      });
-  }
-
   function collectionBadgeLabelForNode(node: TrackrNode): string {
     return resolveCollectionBadgeLabel(node, allBlocks());
   }
@@ -761,78 +725,6 @@ export function App() {
       const next = pinnedIds().map((id) => (id === oldId ? newId : id));
       setPinnedIdsRaw(next);
       saveJsonIds("trackr.pinned.v1", next);
-    }
-  }
-
-  async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const targetContainerId = col.containerId;
-      const desiredKind: "item" | "doc" =
-        col.itemKind === "doc"
-          ? "doc"
-          : col.itemKind === "item"
-            ? "item"
-            : node.kind === "container"
-              ? "item"
-              : node.kind;
-
-      const nextModels = [...node.models];
-      if (col.models.length > 0 && !col.models.some((m) => nextModels.includes(m))) {
-        nextModels.push(col.models[0]);
-      }
-
-      const defaults =
-        col.models[0] && formsByModel()[col.models[0]]
-          ? resolveDefaultProps(formsByModel()[col.models[0]])
-          : {};
-      const nextProps: Record<string, PropValue> = {
-        ...defaults,
-        ...node.props,
-        _unfiled: "",
-        _collection: col.tag ? col.tag : "",
-      };
-
-      // Remove any old standalone doc tile pointing to this node so pinnedDocNodeIds doesn't exclude it
-      const oldDocTiles =
-        col.itemKind !== "doc"
-          ? allBlocks().filter(
-              (b) =>
-                b.kind === "doc" &&
-                Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
-            )
-          : [];
-      for (const dt of oldDocTiles) {
-        await client().deleteBlock(ws.id, dt.container_id, dt.id);
-      }
-      if (oldDocTiles.length > 0) {
-        const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
-      }
-
-      if (node.parent_id === targetContainerId) {
-        const updated = await client().updateNode(ws.id, node.id, {
-          models: nextModels,
-          props: nextProps,
-        });
-        setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
-      } else {
-        const moved = await client().createNode(ws.id, {
-          title: node.title,
-          kind: desiredKind,
-          parent_id: targetContainerId,
-          body_md: node.body_md,
-          models: nextModels,
-          props: nextProps,
-        });
-        await client().deleteNode(ws.id, node.id);
-        setNodes([...nodes().filter((n) => n.id !== node.id), moved]);
-        remapNodeIdEverywhere(node.id, moved.id);
-      }
-      showToast(`Assigned "${node.title}" → ⊞ ${col.title}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -859,384 +751,8 @@ export function App() {
     return updated;
   }
 
-  async function handleMoveNodeToContainerStandalone(node: TrackrNode, targetContainer: TrackrNode) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const nextPropsForPatch: Record<string, PropValue | null> = {
-        ...node.props,
-        _collection: null,
-        _unfiled: "true",
-      };
-      const nextPropsForCreate: Record<string, PropValue> = {
-        ...node.props,
-        _unfiled: "true",
-      };
-      delete nextPropsForCreate._collection;
-
-      const oldDocTiles = allBlocks().filter(
-        (b) =>
-          b.kind === "doc" &&
-          Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
-      );
-      for (const dt of oldDocTiles) {
-        await client().deleteBlock(ws.id, dt.container_id, dt.id);
-      }
-      if (oldDocTiles.length > 0) {
-        const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks(allBlocks().filter((b) => !removed.has(b.id)));
-      }
-
-      let finalNode: TrackrNode;
-      if (node.parent_id === targetContainer.id) {
-        finalNode = await updateNodeClearProps(
-          ws.id,
-          node.id,
-          { props: nextPropsForPatch },
-          ["_collection"],
-        );
-        setNodes(nodes().map((n) => (n.id === finalNode.id ? finalNode : n)));
-      } else {
-        const moved = await client().createNode(ws.id, {
-          title: node.title,
-          kind: node.kind === "container" ? "item" : node.kind,
-          parent_id: targetContainer.id,
-          body_md: node.body_md,
-          models: node.models,
-          props: nextPropsForCreate,
-        });
-        await client().deleteNode(ws.id, node.id);
-        setNodes([...nodes().filter((n) => n.id !== node.id), moved]);
-        remapNodeIdEverywhere(node.id, moved.id);
-        finalNode = moved;
-      }
-
-      // If standalone doc in a grid container, place a clean doc tile on that canvas
-      if (finalNode.kind === "doc" && targetContainer.view_mode !== "database") {
-        const targetBlks = allBlocks().filter(
-          (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
-        );
-        const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-        const docBlk = await client().upsertBlock(ws.id, targetContainer.id, {
-          kind: "doc",
-          config_dcf: encodeFlatDcf({ title: finalNode.title, node_id: String(finalNode.id) }),
-          x: 0,
-          y: nextY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks([...allBlocks(), docBlk]);
-      }
-
-      showToast(`Moved "${finalNode.title}" → ▣ ${targetContainer.title}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   const [extractDockHover, setExtractDockHover] = createSignal<string | null>(null);
 
-  const {
-    handleDropNodesToCollectionBlock,
-    handleDropNodesToContainer,
-    handleDropNodesToHostPage,
-    handleDropNodesToUnfiled,
-  } = createNodeDropActions({
-    workspace,
-    client,
-    nodes,
-    nodesById,
-    setNodes,
-    allBlocks,
-    setAllBlocks,
-    formsByModel,
-    markLocalMutation,
-    updateNodeClearProps,
-    handleAddDocNode,
-    showToast,
-    setGlobalError,
-  });
-
-  async function handleSaveTemplateFromQuickCapture(opts: {
-    name: string;
-    body_md: string;
-    props: Record<string, PropValue>;
-    collectionBlockId: number | null;
-    openInEditor: boolean;
-  }): Promise<string | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const cleanProps: Record<string, PropValue> = { ...opts.props };
-      delete cleanProps._collection;
-      delete cleanProps._unfiled;
-      delete cleanProps._page_template;
-      delete cleanProps._collection_template;
-
-      if (opts.collectionBlockId !== null) {
-        const targetCol = allCollectionTargets().find((c) => c.block.id === opts.collectionBlockId);
-        const primaryModel = targetCol?.models[0];
-        const created = await client().createNode(ws.id, {
-          title: opts.name.trim() || "New Collection Template",
-          kind: targetCol?.itemKind === "doc" ? "doc" : "item",
-          parent_id: targetCol?.containerId ?? null,
-          body_md: opts.body_md,
-          models: primaryModel ? [primaryModel] : [],
-          props: {
-            ...cleanProps,
-            _collection_template: String(opts.collectionBlockId),
-          },
-        });
-        setNodes([...nodes(), created]);
-        showToast(`Saved template "${created.title}"`);
-        if (opts.openInEditor) openNode(created);
-        return `node_${created.id}`;
-      }
-
-      const created = await client().createNode(ws.id, {
-        title: opts.name.trim() || "New Page Template",
-        kind: "doc",
-        parent_id: null,
-        body_md: opts.body_md,
-        props: {
-          ...cleanProps,
-          _page_template: "true",
-        },
-      });
-      setNodes([...nodes(), created]);
-      showToast(`Saved page template "${created.title}"`);
-      if (opts.openInEditor) openNode(created);
-      return `node_${created.id}`;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleQuickCaptureSubmit(opts: {
-    title: string;
-    body_md: string;
-    kind: "item" | "doc" | "container";
-    createKind?: CaptureCreateKind;
-    containerId: number | null;
-    collectionBlockId: number | null;
-    props: Record<string, PropValue>;
-    models?: string[];
-    templateId?: string | null;
-    openAfter: boolean;
-  }): Promise<TrackrNode | null> {
-    const ws = workspace();
-    if (!ws) return null;
-
-    const targetCol =
-      opts.collectionBlockId !== null
-        ? allCollectionTargets().find((c) => c.block.id === opts.collectionBlockId) ?? null
-        : null;
-
-    const destParentId = targetCol ? targetCol.containerId : opts.containerId;
-    const isCanvas = !targetCol && opts.createKind === "canvas";
-    const isLayout = !targetCol && (opts.createKind === "layout" || opts.kind === "container");
-    const desiredKind: "item" | "doc" | "container" = targetCol
-      ? targetCol.itemKind === "doc"
-        ? "doc"
-        : targetCol.itemKind === "item"
-          ? "item"
-          : opts.kind === "container"
-            ? "doc"
-            : opts.kind
-      : isLayout
-        ? "container"
-        : "doc";
-
-    const modelsToAttach =
-      opts.models && opts.models.length > 0
-        ? opts.models
-        : targetCol && targetCol.models.length > 0
-          ? [targetCol.models[0]]
-          : [];
-
-    // Inherit default template from target Collection ONLY when caller did not explicitly specify templateId
-    let defTplBody = "";
-    let defTplProps: Record<string, PropValue> = {};
-    let defTplModels: string[] = [];
-    let defTplNodeId: number | undefined;
-    if (targetCol && opts.templateId === undefined) {
-      const colCfg = parseFlatDcf(targetCol.block.config_dcf);
-      const defId = (colCfg.default_template_id || "").trim();
-      if (defId) {
-        const hit = (targetCol.templates ?? []).find((t) => t.id === defId);
-        if (hit) {
-          const liveNode = hit.nodeId ? nodes().find((n) => n.id === hit.nodeId) : undefined;
-          defTplNodeId = liveNode?.id;
-          defTplBody = liveNode ? liveNode.body_md : hit.body_md;
-          defTplModels = liveNode && liveNode.models.length > 0 ? liveNode.models : [];
-          const rawP: Record<string, PropValue> = {
-            ...(liveNode ? liveNode.props : (hit.props ?? {})),
-          };
-          delete rawP._collection_template;
-          delete rawP._page_template;
-          delete rawP._collection;
-          if (hit.icon && !rawP.icon) rawP.icon = hit.icon;
-          defTplProps = rawP;
-        }
-      }
-    }
-
-    const mergedProps: Record<string, PropValue> = {
-      ...(modelsToAttach[0] ? resolveDefaultProps(formsByModel()[modelsToAttach[0]]) : {}),
-      ...defTplProps,
-      ...(isCanvas
-        ? { source_format: "obsidian_canvas", page_view: "canvas", icon: "❖" }
-        : {}),
-      ...(isLayout ? { _surface: "grid" } : {}),
-      ...(targetCol?.tag ? { _collection: targetCol.tag } : {}),
-      ...opts.props,
-    };
-
-    let created = await client().createNode(ws.id, {
-      title: opts.title,
-      kind: desiredKind,
-      parent_id: destParentId,
-      body_md: isCanvas ? emptyCanvasJson() : opts.body_md || defTplBody,
-      models: defTplModels.length > 0 ? defTplModels : modelsToAttach,
-      props: mergedProps,
-    });
-    let extraNodes: TrackrNode[] = [];
-    if (defTplNodeId) {
-      const cloned = await cloneNodeLayoutBlocks({
-        client: client(),
-        workspaceId: ws.id,
-        sourceNodeId: defTplNodeId,
-        targetNodeId: created.id,
-        allBlocks: allBlocks(),
-        allNodes: nodes(),
-      });
-      if (cloned.createdBlocks.length > 0) {
-        setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
-      }
-      extraNodes = cloned.createdNodes;
-      if (cloned.blockIdMap.size > 0 && created.body_md) {
-        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-        if (remappedBody !== created.body_md) {
-          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-        }
-      }
-    }
-    setNodes([...nodes(), created, ...extraNodes]);
-    recordRecent(created.id);
-
-    const destLabel = targetCol
-      ? `⊞ ${targetCol.title}`
-      : destParentId !== null
-        ? `${nodesById().get(destParentId)?.title ?? "Parent"}`
-        : ws.name;
-    showToast(`Created "${created.title}" → ${destLabel}`);
-    if (opts.openAfter) {
-      openNode(created);
-    }
-    return created;
-  }
-
-  async function handleQuickInsertBlock(
-    preset:
-      | "tasks"
-      | "notes"
-      | "checklist"
-      | "button_new"
-      | "button_daily"
-      | "section"
-      | "container",
-    sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
-    const ws = workspace();
-    const cur = host;
-    if (!ws || !cur) return;
-    if (preset === "container") {
-      setModalError("");
-      setContainerModal({ parentId: cur.id, parentLabel: cur.title });
-      return;
-    }
-    const secPatch: Record<string, string> = sectionId ? { section_id: String(sectionId) } : {};
-    const maxY = canvasBlocksForNode(cur.id).reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-    try {
-      if (preset === "section") {
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "section",
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 2,
-          config_dcf: encodeFlatDcf({ title: "Section", collapsed: "false" }),
-        });
-        setAllBlocks([...allBlocks(), created]);
-        showToast("Added collapsible section");
-      } else if (preset === "tasks") {
-        const tasksPreset = COLLECTION_PRESETS.find((p) => p.id === "tasks") ?? COLLECTION_PRESETS[1];
-        const presetViews = tasksPreset.views ?? [];
-        const cfg: Record<string, string> = {
-          title: "Tasks",
-          fields_json: JSON.stringify(tasksPreset.fields),
-          ...(presetViews.length > 0
-            ? { views_json: JSON.stringify(presetViews), active_view: presetViews[0].id }
-            : {}),
-          open_in: "center",
-          ...secPatch,
-        };
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "collection",
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 6,
-          config_dcf: encodeFlatDcf(cfg),
-        });
-        setAllBlocks([...allBlocks(), created]);
-        showToast('Inserted "Tasks" collection');
-      } else if (preset === "notes" || preset === "checklist") {
-        const docNode = await client().createNode(ws.id, {
-          title: preset === "checklist" ? "Checklist" : "Quick Notes",
-          kind: "doc",
-          parent_id: cur.id,
-          body_md: preset === "checklist" ? "- [ ] First task\n- [ ] Second task\n" : "",
-          models: [],
-          props: {},
-        });
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 4,
-          config_dcf: encodeFlatDcf({
-            title: docNode.title,
-            node_id: String(docNode.id),
-            ...secPatch,
-          }),
-        });
-        setNodes([...nodes(), docNode]);
-        setAllBlocks([...allBlocks(), created]);
-        showToast(preset === "checklist" ? "Inserted Checklist block" : "Inserted Quick Note");
-      } else if (preset === "button_new" || preset === "button_daily") {
-        const cfg: Record<string, string> =
-          preset === "button_daily"
-            ? { label: "◷ Open Today's Note", action: "daily", ...secPatch }
-            : { label: "+ New Item", action: "create", kind: "item", ...secPatch };
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "button",
-          x: 0,
-          y: maxY,
-          w: 4,
-          h: 1,
-          config_dcf: encodeFlatDcf(cfg),
-        });
-        setAllBlocks([...allBlocks(), created]);
-        showToast(`Inserted "${cfg.label}" button`);
-      }
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
 
   async function handlePromoteCollectionToModel(block: ContainerBlock) {
     const ws = workspace();
@@ -1430,99 +946,6 @@ export function App() {
     return sortNodesBySidebarOrder(list, sidebarOrder());
   }
 
-  async function handleReparentContainer(container: TrackrNode, targetParentId: number | null) {
-    const ws = workspace();
-    if (!ws || container.parent_id === targetParentId) return;
-    if (targetParentId !== null) {
-      const forbidden = descendantIdSet(container.id, rawNodes());
-      if (forbidden.has(targetParentId)) {
-        showToast("Cannot move a container inside itself or one of its descendants");
-        return;
-      }
-    }
-    try {
-      const updated = await client().updateNode(ws.id, container.id, {
-        parent_id: targetParentId,
-      });
-      setRawNodes(rawNodes().map((n) => (n.id === updated.id ? updated : n)));
-
-      // Move or clean up any linked container tile on the old parent's canvas
-      const oldTiles = allBlocks().filter(
-        (b) =>
-          b.kind === "container" &&
-          Number(parseFlatDcf(b.config_dcf).container_id || 0) === container.id,
-      );
-      const targetNode =
-        targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
-      const shouldPlaceTileOnTarget =
-        targetNode !== null &&
-        targetNode.kind === "container" &&
-        targetNode.view_mode !== "database";
-
-      if (oldTiles.length > 0) {
-        const [firstTile, ...restTiles] = oldTiles;
-        for (const extra of restTiles) {
-          await client().deleteBlock(ws.id, extra.container_id, extra.id);
-        }
-        const removedIds = new Set(restTiles.map((b) => b.id));
-        if (shouldPlaceTileOnTarget && targetParentId !== null) {
-          const targetBlks = allBlocks().filter(
-            (b) => b.container_id === targetParentId && isCanvasBlock(b),
-          );
-          const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-          const tileCfg = parseFlatDcf(firstTile.config_dcf);
-          delete tileCfg.section_id;
-          const movedTile = await client().upsertBlock(ws.id, targetParentId, {
-            id: firstTile.id,
-            kind: "container",
-            config_dcf: encodeFlatDcf(tileCfg),
-            x: 0,
-            y: nextY,
-            w: 12,
-            h: firstTile.h,
-          });
-          setAllBlocks(
-            allBlocks()
-              .filter((b) => !removedIds.has(b.id))
-              .map((b) => (b.id === movedTile.id ? movedTile : b)),
-          );
-        } else {
-          await client().deleteBlock(ws.id, firstTile.container_id, firstTile.id);
-          removedIds.add(firstTile.id);
-          setAllBlocks(allBlocks().filter((b) => !removedIds.has(b.id)));
-        }
-      } else if (shouldPlaceTileOnTarget && targetParentId !== null) {
-        const targetBlks = allBlocks().filter(
-          (b) => b.container_id === targetParentId && isCanvasBlock(b),
-        );
-        const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-        const createdTile = await client().upsertBlock(ws.id, targetParentId, {
-          kind: "container",
-          config_dcf: encodeFlatDcf({
-            title: container.title,
-            container_id: String(container.id),
-          }),
-          x: 0,
-          y: nextY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks([...allBlocks(), createdTile]);
-      }
-
-      if (targetParentId !== null) {
-        setExpanded({ ...expanded(), [targetParentId]: true });
-      }
-      showToast(
-        targetNode
-          ? `Moved "${container.title}" into ${targetNode.title}`
-          : `Moved "${container.title}" to top level`,
-      );
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   function ownedLocalItemsForBlock(block: ContainerBlock): TrackrNode[] {
     if (block.kind !== "collection") return [];
     const cfg = parseFlatDcf(block.config_dcf);
@@ -1532,151 +955,6 @@ export function App() {
     return resolveCollectionNodes(block, nodes(), allBlocks()).filter(
       (n) => n.parent_id === block.container_id,
     );
-  }
-
-  async function handleMoveCollectionBlock(block: ContainerBlock, targetParentId: number) {
-    const ws = workspace();
-    if (!ws || block.container_id === targetParentId) return;
-    const targetNode = nodesById().get(targetParentId);
-    if (!targetNode) return;
-
-    const liveBlock = allBlocks().find((b) => b.id === block.id) ?? block;
-    const cfg = parseFlatDcf(liveBlock.config_dcf);
-    const title = cfg.title || cfg.model || "Collection";
-    const ownedItems = ownedLocalItemsForBlock(liveBlock);
-
-    // Prevent circular move into one of the collection's own items
-    if (ownedItems.some((n) => n.id === targetParentId)) {
-      showToast("Cannot move a collection inside one of its own items");
-      return;
-    }
-
-    try {
-      const nextCfg: Record<string, string> = { ...cfg };
-      delete nextCfg.section_id;
-
-      // Ensure collection_tag isolation if target already has other blocks or children
-      let tagToApply = (nextCfg.collection_tag || "").trim();
-      let addedNewTag = false;
-      if (liveBlock.kind === "collection" && (nextCfg.scope || "local") === "local" && !tagToApply) {
-        const targetHasOthers =
-          allBlocks().some((b) => b.container_id === targetParentId && b.id !== liveBlock.id) ||
-          nodes().some((n) => n.parent_id === targetParentId);
-        if (targetHasOthers) {
-          tagToApply = `col_${liveBlock.id}`;
-          nextCfg.collection_tag = tagToApply;
-          addedNewTag = true;
-        }
-      }
-
-      const targetBlks = allBlocks().filter((b) => b.container_id === targetParentId);
-      const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-
-      const movedBlock = await client().upsertBlock(ws.id, targetParentId, {
-        id: liveBlock.id,
-        kind: liveBlock.kind,
-        config_dcf: encodeFlatDcf(nextCfg),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: Math.max(liveBlock.h, 5),
-      });
-
-      // Reparent owned local items in parallel batches so large collections move quickly
-      const updatedItemsById = new Map<number, TrackrNode>();
-      const BATCH_SIZE = 16;
-      for (let i = 0; i < ownedItems.length; i += BATCH_SIZE) {
-        const chunk = ownedItems.slice(i, i + BATCH_SIZE);
-        const results = await Promise.all(
-          chunk.map((item) =>
-            client().updateNode(ws.id, item.id, {
-              parent_id: targetParentId,
-              ...(addedNewTag ? { props: { _collection: tagToApply } } : {}),
-            }),
-          ),
-        );
-        for (const r of results) updatedItemsById.set(r.id, r);
-      }
-
-      setAllBlocks(allBlocks().map((b) => (b.id === movedBlock.id ? movedBlock : b)));
-
-      // Strip inline embed marker from old host document's body_md if present
-      const oldHost = nodesById().get(liveBlock.container_id);
-      if (oldHost) {
-        const cleanedOldBody = stripEmbedMarker(oldHost.body_md, liveBlock.id);
-        if (cleanedOldBody !== oldHost.body_md) {
-          const updatedOldHost = await client().updateNode(ws.id, oldHost.id, {
-            body_md: cleanedOldBody,
-          });
-          updatedItemsById.set(updatedOldHost.id, updatedOldHost);
-        }
-      }
-
-      if (updatedItemsById.size > 0) {
-        setRawNodes(rawNodes().map((n) => updatedItemsById.get(n.id) ?? n));
-      }
-
-      // Keep any tab that had this collection expanded cleanly aligned
-      setTabs(
-        tabs().map((t) => {
-          if (t.expandedBlockId !== movedBlock.id) return t;
-          if (targetNode.kind === "container") {
-            return { ...t, containerId: targetNode.id, openNodeId: null };
-          }
-          return { ...t, expandedBlockId: null, openNodeId: targetNode.id };
-        }),
-      );
-
-      const itemCountSuffix =
-        ownedItems.length > 0
-          ? ` (${ownedItems.length} ${ownedItems.length === 1 ? "item" : "items"})`
-          : "";
-      showToast(`Moved "${title}"${itemCountSuffix} to ${targetNode.title}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  function handleSidebarContainerDrop(
-    srcId: number,
-    targetId: number,
-    pos: "before" | "inside" | "after",
-  ) {
-    if (srcId === targetId) return;
-    const srcNode = nodesById().get(srcId);
-    const targetNode = nodesById().get(targetId);
-    if (!srcNode || !targetNode) return;
-
-    if (pos === "inside") {
-      if (srcNode.kind === "container") {
-        void handleReparentContainer(srcNode, targetId);
-      } else {
-        void handleMoveNode(srcNode, targetId);
-      }
-      return;
-    }
-
-    // Dropping before/after a container at a different nesting level also reparents to match it
-    if (srcNode.kind === "container" && srcNode.parent_id !== targetNode.parent_id) {
-      void handleReparentContainer(srcNode, targetNode.parent_id);
-    }
-
-    const allContainers = nodes().filter((n) => n.kind === "container");
-    const curIds = sortBySidebarOrder(allContainers).map((c) => c.id);
-    const filtered = curIds.filter((id) => id !== srcId);
-    const tIdx = filtered.indexOf(targetId);
-    if (tIdx < 0) return;
-    if (pos === "before") {
-      filtered.splice(tIdx, 0, srcId);
-    } else {
-      filtered.splice(tIdx + 1, 0, srcId);
-    }
-    setSidebarOrderRaw(filtered);
-    saveJsonIds("trackr.sidebarOrder.v1", filtered);
-    persistWorkspaceSettings({ sidebarOrder: filtered });
-    if (srcNode.parent_id === targetNode.parent_id) {
-      showToast("Reordered container");
-    }
   }
 
   function tabDisplayInfo(t: WorkspaceTab): { icon: string; title: string } {
@@ -2030,11 +1308,6 @@ export function App() {
   const [modalError, setModalError] = createSignal("");
 
   // Undo / Redo history + subtle toast feedback
-  interface HistoryEntry {
-    label: string;
-    undo: () => Promise<void>;
-    redo: () => Promise<void>;
-  }
   const [undoStack, setUndoStack] = createSignal<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = createSignal<HistoryEntry[]>([]);
   const [toastMsg, setToastMsg] = createSignal("");
@@ -2214,356 +1487,6 @@ export function App() {
   const EMPTY_DOC_BLOCKS: ContainerBlock[] = [];
   function docBlocksForNode(nodeId: number): ContainerBlock[] {
     return docBlocksByContainerId().get(nodeId) ?? EMPTY_DOC_BLOCKS;
-  }
-
-  async function handleAddDocContainer(
-    hostNode: TrackrNode,
-    opts?: { containerId?: number; title?: string },
-  ): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      let targetContainer: TrackrNode | null = null;
-      if (opts?.containerId) {
-        targetContainer = nodesById().get(opts.containerId) ?? null;
-      }
-      if (!targetContainer) {
-        const title = (opts?.title || "Sub-container").trim() || "Sub-container";
-        targetContainer = await client().createNode(ws.id, {
-          title,
-          kind: "container",
-          parent_id: hostNode.id,
-          view_mode: "grid",
-        });
-        setRawNodes([...rawNodes(), targetContainer]);
-      }
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "container",
-        config_dcf: encodeFlatDcf({
-          title: targetContainer.title,
-          container_id: String(targetContainer.id),
-          inline: targetContainer.view_mode === "database" ? "true" : "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: targetContainer.view_mode === "database" ? 6 : 2,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast(`Embedded container "${targetContainer.title}"`);
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocNode(
-    hostNode: TrackrNode,
-    targetNode: TrackrNode,
-  ): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws || hostNode.id === targetNode.id) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
-        config_dcf: encodeFlatDcf({
-          title: targetNode.title,
-          node_id: String(targetNode.id),
-          inline: "true",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 5,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast(`Embedded "${targetNode.title}" in ${hostNode.title}`);
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleCreateSubPageInNode(
-    hostNode: TrackrNode,
-    title?: string,
-  ): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const pageTitle = (title || "Untitled Page").trim() || "Untitled Page";
-      const createdNode = await client().createNode(ws.id, {
-        title: pageTitle,
-        kind: "doc",
-        parent_id: hostNode.id,
-        body_md: "",
-      });
-      setRawNodes([...rawNodes(), createdNode]);
-
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const createdBlk = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
-        config_dcf: encodeFlatDcf({
-          title: createdNode.title,
-          node_id: String(createdNode.id),
-          display: "compact",
-          inline: "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks([...allBlocks(), createdBlk]);
-      showToast(`Created sub-page "${createdNode.title}"`);
-      return createdBlk;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocColumns(hostNode: TrackrNode): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const cols = [
-        { id: `c_${Date.now().toString(36)}_1`, title: "Column 1", body: "" },
-        { id: `c_${Date.now().toString(36)}_2`, title: "Column 2", body: "" },
-      ];
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "columns",
-        config_dcf: encodeFlatDcf({ cols_json: JSON.stringify(cols) }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 4,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast("Added side-by-side columns");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocSection(
-    hostNode: TrackrNode,
-    title?: string,
-  ): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const secTitle = (title || "Section").trim() || "Section";
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "section",
-        config_dcf: encodeFlatDcf({
-          title: secTitle,
-          body: "",
-          collapsed: "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 4,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast(`Added section "${secTitle}"`);
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocButton(hostNode: TrackrNode): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "button",
-        config_dcf: encodeFlatDcf({
-          label: "New Item",
-          action: "create",
-          kind: "item",
-        }),
-        x: 0,
-        y: nextY,
-        w: 4,
-        h: 1,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      setEditBlockModal(created);
-      showToast("Added action button");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocCanvas(hostNode: TrackrNode): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const diagramTitle = `Diagram`;
-      const diagramNode = await client().createNode(ws.id, {
-        title: diagramTitle,
-        kind: "doc",
-        parent_id: hostNode.id,
-        body_md: emptyCanvasJson(),
-        props: {
-          source_format: "obsidian_canvas",
-          page_view: "canvas",
-          icon: "❖",
-        },
-      });
-      setRawNodes([...rawNodes(), diagramNode]);
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
-        config_dcf: encodeFlatDcf({
-          title: diagramNode.title,
-          node_id: String(diagramNode.id),
-          inline: "true",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 6,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast("Embedded new Canvas Diagram");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  function handleRunButtonBlock(blk: ContainerBlock) {
-    const cfg = parseFlatDcf(blk.config_dcf);
-    const action = cfg.action || "create";
-    if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
-      triggerAutomationById(Number(cfg.automation_id));
-      return;
-    }
-    if (action === "output" && Number(cfg.output_id || 0) > 0) {
-      void handleRunOutputById(Number(cfg.output_id));
-      return;
-    }
-    if (action === "daily") {
-      void openDailyNote();
-      return;
-    }
-    if (action === "integration" && Number(cfg.integration_id || 0) > 0) {
-      const integ = allBlocks()
-        .map(parseIntegrationBlock)
-        .find((x) => x && x.id === Number(cfg.integration_id));
-      if (integ) void handleSyncIntegration(integ);
-      return;
-    }
-    if (action === "open" && Number(cfg.target_node_id || 0) > 0) {
-      const target = nodesById().get(Number(cfg.target_node_id));
-      if (target) openNode(target);
-      return;
-    }
-    const host = nodesById().get(blk.container_id) ?? activeContainer();
-    if (!host) return;
-    setModalError("");
-    if (cfg.kind === "container") {
-      setContainerModal({ parentId: host.id, parentLabel: host.title });
-    } else {
-      setCreateModal({
-        parentId: host.id,
-        parentLabel: host.title,
-        defaultKind: cfg.kind === "doc" ? "doc" : "item",
-        collectionModel: cfg.model || undefined,
-      });
-    }
-  }
-
-  async function handleAddDocCollection(
-    hostNode: TrackrNode,
-    opts?: {
-      title?: string;
-      model?: string;
-      viewType?: BaseViewStyle;
-      scope?: "local" | "global";
-    },
-  ): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    const existing = docBlocksForNode(hostNode.id);
-    const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-    const viewType: BaseViewStyle = opts?.viewType ?? "table";
-    const viewName =
-      viewType === "board"
-        ? "Board"
-        : viewType === "calendar"
-          ? "Calendar"
-          : "Table";
-    const defaultView: SavedBaseView = {
-      id: "default",
-      name: viewName,
-      type: viewType,
-      filters: [],
-      sortField: "title",
-      sortDir: "asc",
-    };
-    const isGlobal = opts?.scope === "global";
-    const cfg: Record<string, string> = {
-      title: opts?.title || (opts?.model ? opts.model : "Collection"),
-      views_json: JSON.stringify([defaultView]),
-      active_view: "default",
-    };
-    if (isGlobal) {
-      cfg.scope = "global";
-      if (opts?.model) cfg.model = opts.model;
-    } else {
-      cfg.scope = "local";
-      cfg.collection_tag = `doccol_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      if (opts?.model) cfg.model = opts.model;
-    }
-    try {
-      markLocalMutation();
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: isGlobal ? "hoist" : "collection",
-        config_dcf: encodeFlatDcf(cfg),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 6,
-      });
-      setAllBlocks([...allBlocks(), created]);
-      showToast(`Embedded "${cfg.title}" in ${hostNode.title}`);
-      return created;
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
-      return null;
-    }
   }
 
   function saveVaults(list: VaultConnection[]) {
@@ -3109,6 +2032,37 @@ export function App() {
     const id = activeContainerId();
     return id !== null ? (nodesById().get(id) ?? null) : null;
   });
+  const {
+    handleAddDocCollection,
+    handleAddDocContainer,
+    handleAddDocNode,
+    handleCreateSubPageInNode,
+    handleAddDocColumns,
+    handleAddDocSection,
+    handleAddDocButton,
+    handleAddDocCanvas,
+    handleRunButtonBlock,
+  } = createDocBlockActions({
+    workspace, markLocalMutation, nodesById, client, setRawNodes, rawNodes, docBlocksForNode,
+    setAllBlocks, allBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
+    handleRunOutputById, openDailyNote, handleSyncIntegration, openNode, activeContainer,
+    setModalError, setContainerModal, setCreateModal,
+  });
+
+  const {
+    handleDeleteBlock,
+    handleDeletePageNode,
+    deleteContainer,
+    restoreTrashedNode,
+    permanentlyDeleteNode,
+    confirmAndEmptyTrash,
+    emptyTrash,
+  } = createDeletionActions({
+    workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
+    pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
+    askConfirm, activeContainer, refreshContainerBlocks, activeTabId, setActiveTabId,
+  });
+
 
   const breadcrumbs = createMemo(
     (): TrackrNode[] => {
@@ -3216,140 +2170,6 @@ export function App() {
     });
   }
 
-  async function handleMaterializeAutoBase(
-    nextViews: SavedBaseView[],
-    nextActiveId: string,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
-    const ws = workspace();
-    const cur = host;
-    if (!ws || !cur) return;
-    const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
-    const cfg = encodeFlatDcf({
-      title: cur.title,
-      scope: "local",
-      view: active.type,
-      active_view: active.id,
-      views_json: JSON.stringify(nextViews),
-    });
-    try {
-      const created = await client().upsertBlock(ws.id, cur.id, {
-        kind: "collection",
-        config_dcf: cfg,
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 7,
-      });
-      setAllBlocks([...allBlocks(), created]);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function instantCreateDoc(
-    title?: string,
-    sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
-    const ws = workspace();
-    const cur = host;
-    if (!ws || !cur) return;
-    const defTplId = defaultPageTemplateId();
-    const defTpl = defTplId ? (pageTemplates().find((t) => t.id === defTplId) ?? null) : null;
-    const docTitle = title?.trim() || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
-    const initProps: Record<string, PropValue> = {};
-    if (defTpl?.icon) initProps.icon = defTpl.icon;
-    try {
-      const docNode = await client().createNode(ws.id, {
-        title: docTitle,
-        kind: "doc",
-        parent_id: cur.id,
-        body_md: defTpl?.body_md ?? "",
-        props: initProps,
-      });
-
-      // Place it as a clean Notion page row right on the current Space canvas (or inside focused Section)!
-      const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-      const docCfg: Record<string, string> = {
-        title: docTitle,
-        node_id: String(docNode.id),
-      };
-      if (sectionId) docCfg.section_id = String(sectionId);
-      const docBlock = await client().upsertBlock(ws.id, cur.id, {
-        kind: "doc",
-        config_dcf: encodeFlatDcf(docCfg),
-        x: 0,
-        y: nextRowY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks([...allBlocks(), docBlock]);
-      setNodes([...nodes(), docNode]);
-
-      patchActiveTab({
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: docNode.id,
-      });
-      showToast(`Created "${docTitle}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function instantCreateCanvasDiagram(
-    title?: string,
-    sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
-    const ws = workspace();
-    const cur = host;
-    if (!ws) return;
-    const diagramTitle = title?.trim() || `Untitled Diagram`;
-    try {
-      const docNode = await client().createNode(ws.id, {
-        title: diagramTitle,
-        kind: "doc",
-        parent_id: cur ? cur.id : null,
-        body_md: emptyCanvasJson(),
-        props: {
-          source_format: "obsidian_canvas",
-          page_view: "canvas",
-          icon: "❖",
-        },
-      });
-
-      if (cur) {
-        const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-        const docCfg: Record<string, string> = {
-          title: diagramTitle,
-          node_id: String(docNode.id),
-        };
-        if (sectionId) docCfg.section_id = String(sectionId);
-        const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
-          config_dcf: encodeFlatDcf(docCfg),
-          x: 0,
-          y: nextRowY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks([...allBlocks(), docBlock]);
-      }
-      setNodes([...nodes(), docNode]);
-
-      patchActiveTab({
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: docNode.id,
-      });
-      showToast(`Created diagram "${diagramTitle}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   async function openDocTileAsPage(b: ContainerBlock, inNewTab = false) {
     const ws = workspace();
     if (!ws) return;
@@ -3398,38 +2218,6 @@ export function App() {
     }
   }
 
-  async function instantCreateContainer(title: string) {
-    const ws = workspace();
-    if (!ws || !title.trim()) return;
-    try {
-      const created = await client().createNode(ws.id, {
-        title: title.trim(),
-        kind: "container",
-        parent_id: activeContainer()?.id ?? null,
-      });
-      setNodes([...nodes(), created]);
-      openContainer(created);
-      showToast(`Created container "${created.title}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function instantCreateItem(title?: string) {
-    const cur = activeContainer();
-    if (!cur) return;
-    if (title?.trim()) {
-      await handleQuickCreate({ title: title.trim(), kind: "item" });
-      return;
-    }
-    setModalError("");
-    setCreateModal({
-      parentId: cur.id,
-      parentLabel: cur.title,
-      defaultKind: "item",
-    });
-  }
-
   function openModelEditorByName(
     modelName: string,
     autoAddField = false,
@@ -3451,291 +2239,6 @@ export function App() {
           : settingsHostNode();
     setModalError("");
     setModelModal({ open: true, initial: found, autoAddField, scopeNode });
-  }
-
-  function addExtraFieldToBlock(b: ContainerBlock, fieldName: string) {
-    const clean = fieldName.trim().replace(/,/g, "");
-    if (!clean) return;
-    const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    const existing = (cfg.extra_fields || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (existing.includes(clean)) return;
-    cfg.extra_fields = [...existing, clean].join(", ");
-    void commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) });
-  }
-
-  async function upsertCollectionField(
-    b: ContainerBlock,
-    spec: CollectionFieldSpec,
-    prevName?: string,
-    choiceRenames?: Record<string, string>,
-  ) {
-    const cleanName = spec.name.trim().replace(/,/g, "");
-    if (!cleanName) return;
-    const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    const existingSpecs = parseCollectionFields(cfg);
-    const matchName = prevName || cleanName;
-    const cleanSpec: CollectionFieldSpec = { ...spec, name: cleanName };
-    const idx = existingSpecs.findIndex((f) => f.name === matchName || f.name === cleanName);
-    const nextSpecs =
-      idx >= 0
-        ? existingSpecs.map((f, i) => (i === idx ? cleanSpec : f))
-        : [...existingSpecs, cleanSpec];
-    cfg.fields_json = JSON.stringify(nextSpecs);
-
-    // Keep extra_fields clean (remove old name if renamed)
-    const extra = (cfg.extra_fields || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (prevName && prevName !== cleanName && extra.includes(prevName)) {
-      cfg.extra_fields = extra.map((f) => (f === prevName ? cleanName : f)).join(", ");
-    }
-
-    // Keep saved views in sync when a property is renamed
-    if (cfg.views_json && prevName && prevName !== cleanName) {
-      try {
-        const saved = JSON.parse(cfg.views_json) as SavedBaseView[];
-        if (Array.isArray(saved) && saved.length > 0) {
-          const nextSaved = saved.map((v) => {
-            const copy: SavedBaseView = { ...v };
-            if (copy.hiddenCols) copy.hiddenCols = copy.hiddenCols.map((c) => (c === prevName ? cleanName : c));
-            if (copy.sortField === prevName) copy.sortField = cleanName;
-            if (copy.groupBy === prevName) copy.groupBy = cleanName;
-            if (copy.dateField === prevName) copy.dateField = cleanName;
-            if (copy.startDateField === prevName) copy.startDateField = cleanName;
-            if (copy.endDateField === prevName) copy.endDateField = cleanName;
-            if (copy.chartGroupBy === prevName) copy.chartGroupBy = cleanName;
-            if (copy.chartValueField === prevName) copy.chartValueField = cleanName;
-            if (Array.isArray(copy.filters) && copy.filters.some((f) => f.field === prevName)) {
-              copy.filters = copy.filters.map((f) =>
-                f.field === prevName ? { ...f, field: cleanName } : f,
-              );
-            }
-            return copy;
-          });
-          cfg.views_json = JSON.stringify(nextSaved);
-        }
-      } catch {
-        // ignore malformed views_json
-      }
-    }
-
-    await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-
-    // Migrate item property values if property was renamed or select/multiselect options were renamed
-    const ws = workspace();
-    const hasPropRename = Boolean(prevName && prevName !== cleanName);
-    const renameEntries = Object.entries(choiceRenames ?? {}).filter(
-      ([oldOpt, newOpt]) => oldOpt && newOpt && oldOpt !== newOpt,
-    );
-    const hasChoiceRenames = renameEntries.length > 0;
-    if (ws && (hasPropRename || hasChoiceRenames)) {
-      const renameMap = new Map(renameEntries);
-      const sourceKey = hasPropRename && prevName ? prevName : cleanName;
-      const remapVal = (raw: PropValue): PropValue => {
-        if (!hasChoiceRenames) return raw;
-        if (typeof raw === "string") {
-          if (spec.type === "multiselect") {
-            return raw
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean)
-              .map((item) => renameMap.get(item) ?? item)
-              .join(", ");
-          }
-          return renameMap.get(raw.trim()) ?? raw;
-        }
-        return raw;
-      };
-      const updates: { node: TrackrNode; nextVal: PropValue }[] = [];
-      for (const n of resolveCollectionNodes(fresh, nodes(), allBlocks())) {
-        const curVal = n.props[sourceKey];
-        if (curVal === undefined || curVal === "") continue;
-        const nextVal = remapVal(curVal);
-        if (hasPropRename || JSON.stringify(nextVal) !== JSON.stringify(curVal)) {
-          updates.push({ node: n, nextVal });
-        }
-      }
-      if (updates.length > 0) {
-        const updateMap = new Map(updates.map((u) => [u.node.id, u.nextVal]));
-        setNodes(
-          nodes().map((n) => {
-            if (!updateMap.has(n.id)) return n;
-            const nextProps = { ...n.props, [cleanName]: updateMap.get(n.id)! };
-            if (hasPropRename && prevName) delete nextProps[prevName];
-            return { ...n, props: nextProps };
-          }),
-        );
-        await Promise.all(
-          updates.map((u) =>
-            client().updateNode(ws.id, u.node.id, {
-              props:
-                hasPropRename && prevName
-                  ? { [cleanName]: u.nextVal, [prevName]: "" }
-                  : { [cleanName]: u.nextVal },
-            }),
-          ),
-        );
-      }
-    }
-
-    if (hasPropRename) {
-      showToast(`Updated "${cleanName}" (${spec.type})`);
-    } else if (!hasChoiceRenames) {
-      showToast(idx >= 0 ? `Updated "${cleanName}" (${spec.type})` : `Added "${cleanName}" (${spec.type})`);
-    }
-  }
-
-  async function renameExtraFieldOnBlock(b: ContainerBlock, oldName: string, newName: string) {
-    const ws = workspace();
-    const cleanNew = newName.trim().replace(/,/g, "");
-    if (!ws || !cleanNew || cleanNew === oldName) return;
-    const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    const existingSpecs = parseCollectionFields(cfg);
-    if (existingSpecs.some((f) => f.name === oldName)) {
-      cfg.fields_json = JSON.stringify(
-        existingSpecs.map((f) => (f.name === oldName ? { ...f, name: cleanNew } : f)),
-      );
-    }
-    const existing = (cfg.extra_fields || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const nextFields = existing.includes(oldName)
-      ? existing.map((f) => (f === oldName ? cleanNew : f))
-      : [...existing, cleanNew];
-    cfg.extra_fields = Array.from(new Set(nextFields)).join(", ");
-    await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-
-    const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
-      (n) => n.props[oldName] !== undefined && n.props[oldName] !== "",
-    );
-    if (affected.length === 0) return;
-    const affectedIds = new Set(affected.map((n) => n.id));
-    setNodes(
-      nodes().map((n) => {
-        if (!affectedIds.has(n.id)) return n;
-        const val = n.props[oldName];
-        const nextProps = { ...n.props, [cleanNew]: val };
-        delete nextProps[oldName];
-        return { ...n, props: nextProps };
-      }),
-    );
-    await Promise.all(
-      affected.map((n) =>
-        client().updateNode(ws.id, n.id, {
-          props: { [cleanNew]: n.props[oldName], [oldName]: "" },
-        }),
-      ),
-    );
-    showToast(`Renamed "${oldName}" → "${cleanNew}"`);
-  }
-
-  async function deleteExtraFieldOnBlock(b: ContainerBlock, fieldName: string) {
-    const ws = workspace();
-    if (!ws || !fieldName) return;
-    const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    let blockChanged = false;
-    const existingSpecs = parseCollectionFields(cfg);
-    if (existingSpecs.some((f) => f.name === fieldName)) {
-      const remainingSpecs = existingSpecs.filter((f) => f.name !== fieldName);
-      if (remainingSpecs.length > 0) cfg.fields_json = JSON.stringify(remainingSpecs);
-      else delete cfg.fields_json;
-      blockChanged = true;
-    }
-    const existing = (cfg.extra_fields || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (existing.includes(fieldName)) {
-      const remainingExtra = existing.filter((f) => f !== fieldName);
-      if (remainingExtra.length > 0) cfg.extra_fields = remainingExtra.join(", ");
-      else delete cfg.extra_fields;
-      blockChanged = true;
-    }
-    // Clean any view references to the deleted property (hiddenCols, groupBy, filters, sort, dates, charts)
-    if (cfg.views_json) {
-      try {
-        const saved = JSON.parse(cfg.views_json) as SavedBaseView[];
-        if (Array.isArray(saved) && saved.length > 0) {
-          let viewsTouched = false;
-          const nextSaved = saved.map((v) => {
-            const copy: SavedBaseView = { ...v };
-            if (copy.hiddenCols?.includes(fieldName)) {
-              copy.hiddenCols = copy.hiddenCols.filter((c) => c !== fieldName);
-              viewsTouched = true;
-            }
-            if (copy.sortField === fieldName) {
-              copy.sortField = "title";
-              viewsTouched = true;
-            }
-            if (copy.groupBy === fieldName) {
-              delete copy.groupBy;
-              viewsTouched = true;
-            }
-            if (copy.dateField === fieldName) {
-              delete copy.dateField;
-              viewsTouched = true;
-            }
-            if (copy.startDateField === fieldName) {
-              delete copy.startDateField;
-              viewsTouched = true;
-            }
-            if (copy.endDateField === fieldName) {
-              delete copy.endDateField;
-              viewsTouched = true;
-            }
-            if (copy.chartGroupBy === fieldName) {
-              delete copy.chartGroupBy;
-              viewsTouched = true;
-            }
-            if (copy.chartValueField === fieldName) {
-              delete copy.chartValueField;
-              viewsTouched = true;
-            }
-            if (Array.isArray(copy.filters) && copy.filters.some((f) => f.field === fieldName)) {
-              copy.filters = copy.filters.filter((f) => f.field !== fieldName);
-              viewsTouched = true;
-            }
-            return copy;
-          });
-          if (viewsTouched) {
-            cfg.views_json = JSON.stringify(nextSaved);
-            blockChanged = true;
-          }
-        }
-      } catch {
-        // ignore malformed views_json
-      }
-    }
-    if (blockChanged) {
-      await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-    }
-    const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
-      (n) => n.props[fieldName] !== undefined && n.props[fieldName] !== "",
-    );
-    if (affected.length > 0) {
-      const affectedIds = new Set(affected.map((n) => n.id));
-      setNodes(
-        nodes().map((n) => {
-          if (!affectedIds.has(n.id)) return n;
-          const nextProps = { ...n.props };
-          delete nextProps[fieldName];
-          return { ...n, props: nextProps };
-        }),
-      );
-      await Promise.all(
-        affected.map((n) => client().updateNode(ws.id, n.id, { props: { [fieldName]: "" } })),
-      );
-    }
-    showToast(`Deleted property "${fieldName}"`);
   }
 
   const pageTemplates = (): PageTemplate[] => {
@@ -3839,6 +2342,19 @@ export function App() {
     showToast,
     setGlobalError,
   });
+  const {
+    handleAssignNodeToCollection,
+    handleMoveNodeToContainerStandalone,
+    handleReparentContainer,
+    handleMoveCollectionBlock,
+    handleSidebarContainerDrop,
+  } = createNodeMoveActions({
+    workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
+    remapNodeIdEverywhere, showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
+    nodesById, setExpanded, expanded, ownedLocalItemsForBlock, setTabs, tabs, handleMoveNode,
+    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
+  });
+
 
   const peekNode = () => {
     const ps = peekState();
@@ -3941,185 +2457,6 @@ export function App() {
       });
     } catch (e) {
       setNodes(nodes().map((n) => (n.id === node.id ? { ...n, body_md: prevBody } : n)));
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function handleDeletePageNode(node: TrackrNode) {
-    if (node.kind === "container") {
-      await deleteContainer(node);
-      return;
-    }
-    const ws = workspace();
-    if (!ws) return;
-    const nowIso = new Date().toISOString();
-    const prevRaw = rawNodes();
-    const prevBlocks = allBlocks();
-    const prevTabs = tabs();
-
-    // Cascade to any nested descendants under this node
-    const cascadeIds = new Set<number>([node.id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of prevRaw) {
-        if (n.parent_id !== null && cascadeIds.has(n.parent_id) && !cascadeIds.has(n.id)) {
-          cascadeIds.add(n.id);
-          grew = true;
-        }
-      }
-    }
-
-    const linkedDocBlocks = prevBlocks.filter(
-      (b) => b.kind === "doc" && cascadeIds.has(Number(parseFlatDcf(b.config_dcf).node_id || 0)),
-    );
-    const linkedIds = new Set(linkedDocBlocks.map((b) => b.id));
-
-    setRawNodes(
-      prevRaw.map((n) =>
-        cascadeIds.has(n.id)
-          ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-          : n,
-      ),
-    );
-    if (linkedIds.size > 0) {
-      setAllBlocks(prevBlocks.filter((b) => !linkedIds.has(b.id)));
-    }
-    setTabs(
-      prevTabs.map((t) =>
-        t.openNodeId !== null && cascadeIds.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
-      ),
-    );
-    pruneNodeIdsFromHistory(cascadeIds);
-    const trashToastLabel =
-      cascadeIds.size > 1
-        ? `Moved "${node.title}" + ${cascadeIds.size - 1} nested item${cascadeIds.size - 1 === 1 ? "" : "s"} to Trash`
-        : `Moved "${node.title}" to Trash`;
-    try {
-      await Promise.all(
-        Array.from(cascadeIds).map((id) =>
-          client().updateNode(ws.id, id, {
-            props: { _trashed: "true", _trashed_at: nowIso },
-          }),
-        ),
-      );
-      for (const blk of linkedDocBlocks) {
-        await client().deleteBlock(ws.id, blk.container_id, blk.id);
-      }
-      pushHistory({
-        label: `Move "${node.title}" to Trash`,
-        undo: async () => {
-          await restoreTrashedNode({
-            ...node,
-            props: { ...node.props, _trashed: "true", _trashed_at: nowIso },
-          });
-        },
-        redo: async () => {
-          await handleDeletePageNode(node);
-        },
-      });
-      showToast(trashToastLabel, true);
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setAllBlocks(prevBlocks);
-      setTabs(prevTabs);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function restoreTrashedNode(node: TrackrNode) {
-    const ws = workspace();
-    if (!ws) return;
-    const prevRaw = rawNodes();
-    setRawNodes(
-      prevRaw.map((n) =>
-        n.id === node.id
-          ? { ...n, props: { ...n.props, _trashed: "", _trashed_at: "" } }
-          : n,
-      ),
-    );
-    try {
-      const updated = await client().updateNode(ws.id, node.id, {
-        props: { _trashed: "", _trashed_at: "" },
-      });
-      setRawNodes(rawNodes().map((n) => (n.id === updated.id ? updated : n)));
-      // If restoring a doc whose parent container still exists and has no tile pointing to it, recreate its canvas tile!
-      if (updated.kind === "doc" && updated.parent_id !== null) {
-        const parentCont = nodes().find(
-          (n) => n.id === updated.parent_id && n.kind === "container",
-        );
-        const alreadyHasTile = allBlocks().some(
-          (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === updated.id,
-        );
-        if (parentCont && !alreadyHasTile && parentCont.view_mode !== "database") {
-          const nextY = allBlocks()
-            .filter((b) => b.container_id === parentCont.id)
-            .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-          const recreatedTile = await client().upsertBlock(ws.id, parentCont.id, {
-            kind: "doc",
-            x: 0,
-            y: nextY,
-            w: 12,
-            h: 4,
-            config_dcf: encodeFlatDcf({ title: updated.title, node_id: String(updated.id) }),
-          });
-          setAllBlocks([...allBlocks(), recreatedTile]);
-        }
-      }
-      showToast(`Restored "${node.title}"`);
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function permanentlyDeleteNode(node: TrackrNode) {
-    const ws = workspace();
-    if (!ws) return;
-    const prevRaw = rawNodes();
-    setRawNodes(prevRaw.filter((n) => n.id !== node.id));
-    pruneNodeIdsFromHistory(new Set([node.id]));
-    try {
-      await client().deleteNode(ws.id, node.id);
-      showToast(`Permanently deleted "${node.title}"`);
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function confirmAndEmptyTrash() {
-    const list = trashedNodes();
-    if (list.length === 0) {
-      showToast("Trash is already empty");
-      return;
-    }
-    const ok = await askConfirm({
-      title: "Empty Trash?",
-      message: `Permanently delete ${list.length} item${list.length === 1 ? "" : "s"} in Trash? This cannot be undone.`,
-      confirmLabel: "Empty Trash",
-      danger: true,
-    });
-    if (!ok) return;
-    await emptyTrash();
-  }
-
-  async function emptyTrash() {
-    const ws = workspace();
-    const list = trashedNodes();
-    if (!ws || list.length === 0) return;
-    const ids = new Set(list.map((n) => n.id));
-    const prevRaw = rawNodes();
-    setRawNodes(prevRaw.filter((n) => !ids.has(n.id)));
-    pruneNodeIdsFromHistory(ids);
-    try {
-      await client().batchDeleteNodes(
-        ws.id,
-        list.map((n) => n.id),
-      );
-      showToast(`Emptied Trash (${list.length} item${list.length === 1 ? "" : "s"})`);
-    } catch (e) {
-      setRawNodes(prevRaw);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -4330,312 +2667,6 @@ export function App() {
     }
   }
 
-  async function handleAddBlock(input: {
-    kind: string;
-    title: string;
-    config_dcf: string;
-    w: number;
-    h: number;
-    existingContainerId?: number;
-  }) {
-    const ws = workspace();
-    const hostId = addBlockHostId();
-    const cur = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
-    if (!ws || !cur) return;
-
-    let finalCfg = input.config_dcf;
-
-    if (input.kind === "doc") {
-      const docNode = await client().createNode(ws.id, {
-        title: input.title || "Notes",
-        kind: "doc",
-        parent_id: cur.id,
-        body_md: "",
-      });
-      setNodes([...nodes(), docNode]);
-      const parsed = parseFlatDcf(finalCfg);
-      parsed.node_id = String(docNode.id);
-      finalCfg = encodeFlatDcf(parsed);
-    } else if (input.kind === "container" && !input.existingContainerId) {
-      const subNode = await client().createNode(ws.id, {
-        title: input.title || "New Container",
-        kind: "container",
-        parent_id: cur.id,
-      });
-      setNodes([...nodes(), subNode]);
-      const parsed = parseFlatDcf(finalCfg);
-      parsed.container_id = String(subNode.id);
-      finalCfg = encodeFlatDcf(parsed);
-    }
-
-    const targetSecId = addBlockTargetSectionId();
-    if (targetSecId) {
-      const parsed = parseFlatDcf(finalCfg);
-      parsed.section_id = String(targetSecId);
-      finalCfg = encodeFlatDcf(parsed);
-      setAddBlockTargetSectionId(null);
-    }
-
-    const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-    const created = await client().upsertBlock(ws.id, cur.id, {
-      kind: input.kind,
-      config_dcf: finalCfg,
-      x: 0,
-      y: nextRowY,
-      w: 12,
-      h: input.h,
-    });
-    setAllBlocks([...allBlocks(), created]);
-    setAddBlockKind(null);
-  }
-
-  async function handleDeleteBlock(blockId: number) {
-    const ws = workspace();
-    const prevBlocks = allBlocks();
-    const deleted = prevBlocks.find((b) => b.id === blockId);
-    const hostContainerId = deleted?.container_id ?? activeContainer()?.id ?? null;
-    if (!ws || hostContainerId === null || !deleted) return;
-
-    // Collect this block + ALL nested child blocks if deleting a collapsible Section!
-    const sectionChildBlocks =
-      deleted.kind === "section"
-        ? prevBlocks.filter(
-            (b) =>
-              b.container_id === hostContainerId &&
-              Number(parseFlatDcf(b.config_dcf).section_id || 0) === blockId,
-          )
-        : [];
-    const blocksToDelete: ContainerBlock[] = [deleted, ...sectionChildBlocks];
-    const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
-
-    // Collect every underlying item / collection / nested child container owned by any deleted block
-    const trashIds = new Set<number>();
-    const containersToCascade: TrackrNode[] = [];
-    let linkedDocNode: TrackrNode | null = null;
-
-    for (const blk of blocksToDelete) {
-      const cfg = parseFlatDcf(blk.config_dcf);
-
-      // 1. Page / Doc tile -> trash its underlying node if not referenced by another surviving block
-      if (blk.kind === "doc") {
-        const nid = Number(cfg.node_id || 0);
-        const otherRef =
-          nid > 0 &&
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              x.kind === "doc" &&
-              Number(parseFlatDcf(x.config_dcf).node_id || 0) === nid,
-          );
-        if (nid > 0 && !otherRef) {
-          trashIds.add(nid);
-          if (blk.id === blockId) {
-            linkedDocNode = nodes().find((n) => n.id === nid && n.kind !== "container") ?? null;
-          }
-        }
-      }
-
-      // 2. Collection block -> trash all templates & items belonging exclusively to this collection
-      if (blk.kind === "collection") {
-        const tag = (cfg.collection_tag || "").trim();
-        const otherUsesTag =
-          Boolean(tag) &&
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              x.kind === "collection" &&
-              (parseFlatDcf(x.config_dcf).collection_tag || "").trim() === tag,
-          );
-        const otherColInHost = prevBlocks.some(
-          (x) =>
-            !deleteBlockIds.has(x.id) &&
-            x.container_id === blk.container_id &&
-            x.kind === "collection",
-        );
-        const isEmbeddedElsewhere = (nid: number) =>
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              (x.kind === "node" || x.kind === "doc") &&
-              Number(parseFlatDcf(x.config_dcf).node_id || 0) === nid,
-          );
-        for (const n of rawNodes()) {
-          if (isTrashedNode(n)) continue;
-          if (collectionTemplateBlockId(n) === blk.id) {
-            trashIds.add(n.id);
-          } else if (
-            tag &&
-            !otherUsesTag &&
-            String(n.props?._collection ?? "").trim() === tag &&
-            !isEmbeddedElsewhere(n.id)
-          ) {
-            trashIds.add(n.id);
-          }
-        }
-        if (!tag && !otherColInHost) {
-          for (const n of resolveCollectionNodes(blk, nodes(), prevBlocks)) {
-            if (n.kind !== "container" && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
-          }
-        }
-      }
-
-      // 3. Linked child Container tile -> if it's a direct child container with no other block references, cascade-delete it too!
-      if (blk.kind === "container") {
-        const cid = Number(cfg.container_id || 0);
-        const otherRef =
-          cid > 0 &&
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              x.kind === "container" &&
-              Number(parseFlatDcf(x.config_dcf).container_id || 0) === cid,
-          );
-        const childCont =
-          cid > 0 && !otherRef
-            ? nodes().find(
-                (n) => n.id === cid && n.kind === "container" && n.parent_id === hostContainerId,
-              )
-            : undefined;
-        if (childCont) containersToCascade.push(childCont);
-      }
-    }
-
-    // Cascade any nested descendants of trashed nodes as well
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of rawNodes()) {
-        if (n.parent_id !== null && trashIds.has(n.parent_id) && !trashIds.has(n.id)) {
-          trashIds.add(n.id);
-          grew = true;
-        }
-      }
-    }
-
-    const nodesToTrash = rawNodes().filter((n) => trashIds.has(n.id) && !isTrashedNode(n));
-
-    if (
-      deleted.kind === "section" &&
-      (sectionChildBlocks.length > 0 || nodesToTrash.length > 0 || containersToCascade.length > 0)
-    ) {
-      const ok = await askConfirm({
-        title: "Delete Section",
-        message: `Delete section "${parseFlatDcf(deleted.config_dcf).title || "Section"}" and everything inside it (${sectionChildBlocks.length} ${sectionChildBlocks.length === 1 ? "block" : "blocks"}${nodesToTrash.length > 0 ? `, ${nodesToTrash.length} ${nodesToTrash.length === 1 ? "item" : "items"}` : ""})?`,
-        confirmLabel: "Delete section",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-
-    setAllBlocks(prevBlocks.filter((b) => !deleteBlockIds.has(b.id)));
-    const nowIso = new Date().toISOString();
-    if (trashIds.size > 0) {
-      setRawNodes(
-        rawNodes().map((n) =>
-          trashIds.has(n.id)
-            ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-            : n,
-        ),
-      );
-      setTabs(
-        tabs().map((t) =>
-          (t.openNodeId !== null && trashIds.has(t.openNodeId)) ||
-          (t.expandedBlockId !== null && deleteBlockIds.has(t.expandedBlockId))
-            ? { ...t, openNodeId: null, expandedBlockId: null }
-            : t,
-        ),
-      );
-      pruneNodeIdsFromHistory(trashIds);
-    }
-
-    const undoableBlockDelete =
-      Boolean(deleted) && sectionChildBlocks.length === 0 && containersToCascade.length === 0;
-    if (deleted.kind === "section" && sectionChildBlocks.length > 0) {
-      showToast(
-        `Deleted section & ${sectionChildBlocks.length} nested block${sectionChildBlocks.length === 1 ? "" : "s"}`,
-      );
-    } else if (linkedDocNode) {
-      showToast(`Moved "${linkedDocNode.title}" to Trash`, undoableBlockDelete);
-    } else if (nodesToTrash.length > 0) {
-      showToast(
-        `Removed ${deleted.kind} & moved ${nodesToTrash.length} item${nodesToTrash.length === 1 ? "" : "s"} to Trash`,
-        undoableBlockDelete,
-      );
-    }
-
-    try {
-      await Promise.all(
-        blocksToDelete.map((b) => client().deleteBlock(ws.id, b.container_id, b.id)),
-      );
-      if (nodesToTrash.length > 0) {
-        await Promise.all(
-          nodesToTrash.map((n) =>
-            client().updateNode(ws.id, n.id, {
-              props: { _trashed: "true", _trashed_at: nowIso },
-            }),
-          ),
-        );
-      }
-      for (const childCont of containersToCascade) {
-        await deleteContainer(childCont, true);
-      }
-      if (deleted && sectionChildBlocks.length === 0 && containersToCascade.length === 0) {
-        let restoredId = deleted.id;
-        pushHistory({
-          label: linkedDocNode
-            ? `Move "${linkedDocNode.title}" to Trash`
-            : `Delete ${deleted.kind} block`,
-          undo: async () => {
-            if (nodesToTrash.length > 0) {
-              const restoredNodes = await Promise.all(
-                nodesToTrash.map((n) =>
-                  client().updateNode(ws.id, n.id, {
-                    props: { _trashed: "", _trashed_at: "" },
-                  }),
-                ),
-              );
-              const byId = new Map(restoredNodes.map((n) => [n.id, n]));
-              setRawNodes(rawNodes().map((n) => byId.get(n.id) ?? n));
-            }
-            const recreated = await client().upsertBlock(ws.id, hostContainerId, {
-              kind: deleted.kind,
-              config_dcf: deleted.config_dcf,
-              x: deleted.x,
-              y: deleted.y,
-              w: deleted.w,
-              h: deleted.h,
-            });
-            restoredId = recreated.id;
-            setAllBlocks([...allBlocks().filter((x) => x.id !== recreated.id), recreated]);
-          },
-          redo: async () => {
-            setAllBlocks(allBlocks().filter((x) => x.id !== restoredId));
-            await client().deleteBlock(ws.id, hostContainerId, restoredId);
-            if (nodesToTrash.length > 0) {
-              setRawNodes(
-                rawNodes().map((n) =>
-                  trashIds.has(n.id)
-                    ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-                    : n,
-                ),
-              );
-              await Promise.all(
-                nodesToTrash.map((n) =>
-                  client().updateNode(ws.id, n.id, {
-                    props: { _trashed: "true", _trashed_at: nowIso },
-                  }),
-                ),
-              );
-              pruneNodeIdsFromHistory(trashIds);
-            }
-          },
-        });
-      }
-    } catch {
-      await refreshContainerBlocks(ws.id, hostContainerId);
-    }
-  }
-
   async function handleQuickPropChange(node: TrackrNode, key: string, val: PropValue) {
     const ws = workspace();
     if (!ws) return;
@@ -4813,84 +2844,25 @@ export function App() {
   }
 
   let nextOptimisticId = -1;
+  const {
+    instantCreateDoc,
+    instantCreateCanvasDiagram,
+    instantCreateItem,
+    instantCreateContainer,
+    handleQuickCreate,
+    handleAddBlock,
+    handleQuickInsertBlock,
+    handleMaterializeAutoBase,
+  } = createCreationActions({
+    activeLayoutHostNode, workspace, setModalError, setContainerModal, canvasBlocksForNode, client,
+    setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
+    pageTemplates, patchActiveTab, activeContainer, openContainer, setCreateModal, addBlockHostId,
+    nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
+    takeOptimisticId, markLocalMutation, fireReactiveTriggers,
+  });
+
   function takeOptimisticId() {
     return nextOptimisticId--;
-  }
-
-  async function handleQuickCreate(opts: {
-    title: string;
-    kind: "container" | "doc" | "item";
-    parentId?: number;
-    model?: string;
-    models?: string[];
-    body_md?: string;
-    props?: Record<string, PropValue>;
-    templateNodeId?: number;
-  }) {
-    const ws = workspace();
-    const cur = activeContainer();
-    if (!ws || !cur || !opts.title.trim()) return;
-    const cleanTitle = opts.title.trim();
-    const targetParent = opts.parentId ?? cur.id;
-    const finalModels =
-      opts.models && opts.models.length > 0 ? opts.models : opts.model ? [opts.model] : [];
-    const finalProps = opts.props ?? {};
-    const tempId = nextOptimisticId--;
-    const optimistic: TrackrNode = {
-      id: tempId,
-      workspace_id: ws.id,
-      parent_id: targetParent,
-      kind: opts.kind,
-      title: cleanTitle,
-      body_md: opts.body_md ?? "",
-      view_mode: "grid",
-      updated_at: new Date().toISOString(),
-      models: finalModels,
-      props: finalProps,
-    };
-    // Optimistic frame-0 insertion!
-    setNodes([...nodes(), optimistic]);
-    markLocalMutation();
-    try {
-      let created = await client().createNode(ws.id, {
-        title: cleanTitle,
-        kind: opts.kind,
-        parent_id: targetParent,
-        models: finalModels,
-        body_md: opts.body_md ?? "",
-        props: finalProps,
-      });
-      let extraNodes: TrackrNode[] = [];
-      if (opts.templateNodeId) {
-        const cloned = await cloneNodeLayoutBlocks({
-          client: client(),
-          workspaceId: ws.id,
-          sourceNodeId: opts.templateNodeId,
-          targetNodeId: created.id,
-          allBlocks: allBlocks(),
-          allNodes: nodes(),
-        });
-        if (cloned.createdBlocks.length > 0) {
-          setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
-        }
-        extraNodes = cloned.createdNodes;
-        if (cloned.blockIdMap.size > 0 && created.body_md) {
-          const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-          if (remappedBody !== created.body_md) {
-            created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-          }
-        }
-      }
-      setNodes([
-        ...nodes().map((n) => (n.id === tempId ? created : n)),
-        ...extraNodes,
-      ]);
-      showToast(`Added "${created.title}"`);
-      fireReactiveTriggers("node.created", created);
-    } catch (e) {
-      setNodes(nodes().filter((n) => n.id !== tempId));
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
   }
 
   async function saveCurrentContainerAsTemplate(
@@ -5376,140 +3348,32 @@ export function App() {
     }
   }
 
-  async function deleteContainer(target: TrackrNode, skipConfirm = false) {
-    const ws = workspace();
-    if (!ws) return;
-    // Collect target + ALL nested descendants (across rawNodes so even hidden/trashed/orphaned children are cleaned up!)
-    const prevRaw = rawNodes();
-    const prevBlocks = allBlocks();
-    const toRemove = new Set<number>([target.id]);
-    const depthById = new Map<number, number>([[target.id, 0]]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of prevRaw) {
-        if (n.parent_id !== null && toRemove.has(n.parent_id) && !toRemove.has(n.id)) {
-          toRemove.add(n.id);
-          depthById.set(n.id, (depthById.get(n.parent_id) ?? 0) + 1);
-          grew = true;
-        }
-      }
-    }
-    // Also collect any collection template nodes or doc-tile nodes belonging to blocks inside any removed container
-    const ownedAllBlocks = prevBlocks.filter((b) => toRemove.has(b.container_id));
-    const ownedBlockIds = new Set(ownedAllBlocks.map((b) => b.id));
-    for (const n of prevRaw) {
-      const tplBid = collectionTemplateBlockId(n);
-      if (tplBid !== null && ownedBlockIds.has(tplBid) && !toRemove.has(n.id)) {
-        toRemove.add(n.id);
-        depthById.set(n.id, 99);
-      }
-    }
-
-    const ownedCanvasBlocks = ownedAllBlocks.filter((b) => isCanvasBlock(b));
-    const liveChildCount = nodes().filter((n) => n.id !== target.id && toRemove.has(n.id)).length;
-    if (!skipConfirm && (liveChildCount > 0 || ownedCanvasBlocks.length > 0)) {
-      const ok = await askConfirm({
-        title: "Delete Container",
-        message: `Delete container "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"})?`,
-        confirmLabel: "Delete container",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-
-    const prevTabs = tabs();
-    const prevActiveTab = activeTabId();
-
-    const linkedContainerBlocks = prevBlocks.filter(
-      (b) =>
-        !toRemove.has(b.container_id) &&
-        b.kind === "container" &&
-        toRemove.has(Number(parseFlatDcf(b.config_dcf).container_id || 0)),
-    );
-    const linkedDocBlocksOutside = prevBlocks.filter(
-      (b) =>
-        !toRemove.has(b.container_id) &&
-        b.kind === "doc" &&
-        toRemove.has(Number(parseFlatDcf(b.config_dcf).node_id || 0)),
-    );
-    const extraBlocksToDelete = [...linkedContainerBlocks, ...linkedDocBlocksOutside];
-    const extraBlockIds = new Set(extraBlocksToDelete.map((b) => b.id));
-
-    const remainingRaw = prevRaw.filter((n) => !toRemove.has(n.id));
-    setRawNodes(remainingRaw);
-    pruneNodeIdsFromHistory(toRemove);
-    setAllBlocks(
-      prevBlocks.filter((b) => !toRemove.has(b.container_id) && !extraBlockIds.has(b.id)),
-    );
-    const next = remainingRaw.find((n) => n.kind === "container" && !isTrashedNode(n)) ?? null;
-    const keptTabs = prevTabs
-      .filter((t) => !toRemove.has(t.containerId))
-      .map((t) =>
-        t.openNodeId !== null && toRemove.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
-      );
-    if (keptTabs.length > 0) {
-      setTabs(keptTabs);
-      if (!keptTabs.some((t) => t.id === prevActiveTab)) {
-        setActiveTabId(keptTabs[0].id);
-      }
-    } else if (next) {
-      const tid = makeTabId();
-      setTabs([
-        {
-          id: tid,
-          containerId: next.id,
-          containerTab: "layout",
-          expandedBlockId: null,
-          openNodeId: null,
-          browseBaseModel: "",
-        },
-      ]);
-      setActiveTabId(tid);
-    } else {
-      setTabs([]);
-      setActiveTabId("");
-    }
-    if (!skipConfirm) {
-      showToast(
-        liveChildCount > 0
-          ? `Deleted "${target.title}" + ${liveChildCount} nested item${liveChildCount === 1 ? "" : "s"}`
-          : `Deleted "${target.title}"`,
-      );
-    }
-
-    try {
-      // Delete all blocks inside removed containers & external links first
-      await Promise.all(
-        [...ownedAllBlocks, ...extraBlocksToDelete].map((blk) =>
-          client()
-            .deleteBlock(ws.id, blk.container_id, blk.id)
-            .catch(() => undefined),
-        ),
-      );
-      // Delete all descendant nodes deepest-first, then the container itself
-      const orderedIds = Array.from(toRemove).sort(
-        (a, b) => (depthById.get(b) ?? 0) - (depthById.get(a) ?? 0),
-      );
-      for (const nid of orderedIds) {
-        await client()
-          .deleteNode(ws.id, nid)
-          .catch(() => undefined);
-      }
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setAllBlocks(prevBlocks);
-      setTabs(prevTabs);
-      setActiveTabId(prevActiveTab);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   const { submitContainerModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, expanded, fireReactiveTriggers, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace,
+  });
+
+  const {
+    handleDropNodesToCollectionBlock,
+    handleDropNodesToContainer,
+    handleDropNodesToHostPage,
+    handleDropNodesToUnfiled,
+  } = createNodeDropActions({
+    workspace,
+    client,
+    nodes,
+    nodesById,
+    setNodes,
+    allBlocks,
+    setAllBlocks,
+    formsByModel,
+    markLocalMutation,
+    updateNodeClearProps,
+    handleAddDocNode,
+    showToast,
+    setGlobalError,
   });
 
   const onKeyDown = createAppKeyHandler({

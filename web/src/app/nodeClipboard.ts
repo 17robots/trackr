@@ -9,6 +9,7 @@ import {
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { writeClipboardText } from "../clipboardText";
+import type { HistoryEntry } from "./modalState";
 
 // Copy / cut / paste, duplicate, move and bulk delete of pages and items.
 // Extracted from App.tsx; App passes its state in.
@@ -313,12 +314,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
   };
 }
 
-interface UndoEntry {
-  label: string;
-  undo: () => Promise<void>;
-  redo: () => Promise<void>;
-}
-
 interface NodeClipboardDeps {
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
@@ -338,7 +333,7 @@ interface NodeClipboardDeps {
     changedKey?: string,
     changedVal?: PropValue,
   ) => void;
-  pushHistory: (entry: UndoEntry) => void;
+  pushHistory: (entry: HistoryEntry) => void;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   markLocalMutation: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
