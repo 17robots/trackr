@@ -220,6 +220,19 @@ fn looks_typed(text: str) bool {
   return true
 }
 
+// A property name that reads back as exactly key and never as one of the
+// note's own fields: written bare when plain, else as a quoted string.
+fn frontmatter_key(arena: *mem.Arena, key: str) str {
+  quote := key.len == 0 || key.len != bytes.trim(key).len
+  quote = quote || bytes.equal(key, "id") || bytes.equal(key, "kind") || bytes.equal(key, "title") || bytes.equal(key, "models")
+  if key.len > 0 && (key[0] == '#' || key[0] == '-' || key[0] == '\'' || key[0] == '[' || key[0] == '{') { quote = true }
+  for i in 0..key.len {
+    c := key[i]
+    if c == ':' || c == '"' || c == '\\' || c < 0x20 || c == 0x7f { quote = true }
+  }
+  return frontmatter_value(arena, key, quote)
+}
+
 fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
   b := strings.make_builder(arena, 512)
   strings.push(&b, "---\n")
@@ -241,7 +254,7 @@ fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
   for p in props {
     // Strings that would read back as a bool or number stay strings.
     force := bytes.equal(p.val_type, "string") && looks_typed(p.val_text)
-    strings.push_format(&b, "{}: {}\n", p.key, frontmatter_value(arena, p.val_text, force))
+    strings.push_format(&b, "{}: {}\n", frontmatter_key(arena, p.key), frontmatter_value(arena, p.val_text, force))
   }
 
   strings.push(&b, "---\n")
@@ -252,6 +265,24 @@ fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
     }
   }
   return strings.bytes(&b)
+}
+
+// Identifies one workspace in one database: its creation time and id.
+fn workspace_origin(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) str {
+  all := list_workspaces(arena, eng) catch []
+  for w in all {
+    if w.id == workspace_id { return strings.format(arena, "{}#{}", w.created_at, w.id) }
+  }
+  return ""
+}
+
+// The origin a folder's _sync.dcf records, or "" when it has none.
+fn read_sync_origin(arena: *mem.Arena, dir: str) str {
+  path := strings.format(arena, "{}/_sync.dcf", dir)
+  if !fs.exists(path) { return "" }
+  src := fs.read_all(arena, path, 64 * mem.KiB) catch { return "" }
+  root := dcf.parse_value(arena, src) catch { return "" }
+  return dcf.text(dcf.get(root, "origin"))
 }
 
 pub fn export_workspace_dir(
@@ -269,6 +300,11 @@ pub fn export_workspace_dir(
   // 1. Export workspace.dcf blueprint
   bp := try export_blueprint_dcf(arena, eng, workspace_id)
   try fs.write_all(strings.format(arena, "{}/workspace.dcf", dir_path), bp)
+
+  // Marks the folder as this workspace's, so a later import trusts its ids.
+  sb := strings.make_builder(arena, 96)
+  strings.push_format(&sb, "origin = {}\n", dcf_str_lit(arena, workspace_origin(arena, eng, workspace_id)))
+  try fs.write_all(strings.format(arena, "{}/_sync.dcf", dir_path), strings.bytes(&sb))
 
   // 2. Export DCF 0.6 Model schemas as models/<name>.schema.dcf
   models := try list_models(arena, eng, workspace_id)
@@ -339,6 +375,7 @@ fn import_markdown_file(
   arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
+  trust_ids: bool,
   parent_container_id: orm.Null<i64>,
   fallback_title: str,
   content: str,
@@ -394,7 +431,18 @@ fn import_markdown_file(
 
         colon: usize = 0
         has_colon := false
-        for j in 0..line.len {
+        key_start: usize = 0
+        if line[0] == '"' {
+          // A quoted key: skip to its closing quote, past escapes.
+          key_start = 1
+          for key_start < line.len && line[key_start] != '"' {
+            if line[key_start] == '\\' { key_start += 1 }
+            key_start += 1
+          }
+          key_start += 1
+          if key_start > line.len { key_start = line.len }
+        }
+        for j in key_start..line.len {
           if line[j] == ':' {
             colon = j
             has_colon = true
@@ -403,11 +451,18 @@ fn import_markdown_file(
         }
         if !has_colon || colon == 0 { continue }
 
-        k := bytes.trim(line[..colon])
+        key_quoted := false
+        k := frontmatter_unquote(arena, bytes.trim(line[..colon]), &key_quoted)
         quoted := false
         v := frontmatter_unquote(arena, bytes.trim(line[colon + 1..]), &quoted)
 
-        if bytes.equal(k, "id") {
+        if key_quoted {
+          if quoted {
+            array.push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+          } else {
+            array.push(&props, parse_prop_value(k, v))
+          }
+        } else if bytes.equal(k, "id") {
           node_id = parse.value<i64>(v) catch 0
         } else if bytes.equal(k, "kind") {
           kind_str = v
@@ -434,11 +489,13 @@ fn import_markdown_file(
     }
   }
 
-  // Update existing node by ID if it exists, otherwise create a new node!
+  // Update the node the id names when it exists. Ids from a folder this
+  // workspace did not export only count when the title matches too, so a
+  // note from another database never overwrites an unrelated one.
   if node_id > 0 {
-    _ = get_node(arena, eng, workspace_id, node_id) catch {
+    existing := get_node(arena, eng, workspace_id, node_id) catch { break Node{} }
+    if existing.id == 0 || (!trust_ids && !bytes.equal(existing.title, title)) {
       node_id = 0
-      break Node{}
     }
   }
 
@@ -526,6 +583,7 @@ fn import_container(
   arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
+  trust_ids: bool,
   parent_id: orm.Null<i64>,
   dir_name: str,
   meta: ContainerMeta,
@@ -533,7 +591,8 @@ fn import_container(
 ) Node!io.IoErr {
   if meta.id > 0 {
     existing := get_node(arena, eng, workspace_id, meta.id) catch { break Node{} }
-    if existing.id > 0 && bytes.equal(existing.kind, "container") { return existing }
+    same := trust_ids || bytes.equal(existing.title, meta.title)
+    if existing.id > 0 && same && bytes.equal(existing.kind, "container") { return existing }
   }
   title := dir_name
   if bytes.trim(meta.title).len > 0 { title = meta.title }
@@ -544,6 +603,7 @@ fn walk_import_dir(
   arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
+  trust_ids: bool,
   dir_path: str,
   parent_container_id: orm.Null<i64>,
   is_root: bool,
@@ -562,12 +622,12 @@ fn walk_import_dir(
       // never written there (it gets "models (id)"), but one placed there by
       // hand is recognised by its _container.dcf.
       if is_root && bytes.equal(name, "models") && !meta.found { continue }
-      cont := try import_container(arena, eng, workspace_id, parent_container_id, name, meta, report)
-      try walk_import_dir(arena, eng, workspace_id, full, orm.some<i64>(cont.id), false, report)
+      cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
+      try walk_import_dir(arena, eng, workspace_id, trust_ids, full, orm.some<i64>(cont.id), false, report)
     } else if bytes.ends_with(name, ".md") {
       raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }
       stem := name[..name.len - 3]
-      try import_markdown_file(arena, eng, workspace_id, parent_container_id, stem, raw, report)
+      try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, stem, raw, report)
     }
   }
 }
@@ -599,7 +659,11 @@ pub fn import_workspace_dir(
     }
   }
 
-  // 2. Recursively import containers & Markdown files
-  try walk_import_dir(arena, eng, workspace_id, dir_path, orm.none<i64>(), true, &report)
+  // 2. Recursively import containers & Markdown files. Node ids are only
+  // trusted when this workspace wrote the folder.
+  origin := workspace_origin(arena, eng, workspace_id)
+  marker := read_sync_origin(arena, dir_path)
+  trust_ids := origin.len > 0 && bytes.equal(origin, marker)
+  try walk_import_dir(arena, eng, workspace_id, trust_ids, dir_path, orm.none<i64>(), true, &report)
   return report
 }

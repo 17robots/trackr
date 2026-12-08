@@ -157,10 +157,13 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
   }) catch { break Node{} }
   first := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Dup", body_md: "one" }) catch { break Node{} }
   second := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "dup", body_md: "two" }) catch { break Node{} }
-  tricky: [3]PropInput = [
+  tricky: [6]PropInput = [
     PropInput{ key: "notes", val_type: .String, val_text: "line one\n---\nline: three" },
     PropInput{ key: "flag", val_type: .String, val_text: "true" },
     PropInput{ key: "padded", val_type: .String, val_text: "  spaced  " },
+    PropInput{ key: "title", val_type: .String, val_text: "a prop, not the title" },
+    PropInput{ key: "Cost: \"net\"", val_type: .String, val_text: "12 USD" },
+    PropInput{ key: "#tag", val_type: .String, val_text: "x" },
   ]
   weird := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
@@ -218,6 +221,17 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
   testing.expect(ok_notes, "multi-line prop with --- round-trips")
   testing.expect(ok_flag, "string \"true\" stays a string")
   testing.expect(ok_padded, "surrounding spaces round-trip")
+  ok_title_prop := false
+  ok_colon_key := false
+  ok_hash_key := false
+  for p in props {
+    if bytes.equal(p.key, "title") && bytes.equal(p.val_text, "a prop, not the title") { ok_title_prop = true }
+    if bytes.equal(p.key, "Cost: \"net\"") && bytes.equal(p.val_text, "12 USD") { ok_colon_key = true }
+    if bytes.equal(p.key, "#tag") && bytes.equal(p.val_text, "x") { ok_hash_key = true }
+  }
+  testing.expect(ok_title_prop, "a prop named title stays a prop")
+  testing.expect(ok_colon_key, "a key with a colon and quotes round-trips")
+  testing.expect(ok_hash_key, "a key starting with # round-trips")
 
   // Folder names are lossy; _container.dcf keeps the real title and id.
   root := strings.format(arena, "{}/models ({})", dir, models_box.id)
@@ -286,4 +300,50 @@ fn test_blob_types_are_normalized_and_classified() {
   testing.expect(!blob_inline_safe("text/html") && !blob_inline_safe("image/svg+xml") && !blob_inline_safe("application/xhtml+xml"), "markup is not inline-safe")
   testing.expect(blob_active("application/xhtml+xml") && blob_active("image/svg+xml") && blob_active("text/javascript") && blob_active("text/xml"), "script-capable types are active")
   testing.expect(!blob_active("image/png") && !blob_active("text/plain"), "media and text are not active")
+}
+
+fn test_sync_import_ignores_ids_from_another_database() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := "/tmp/trackr_core_sync_origin_test"
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  defer {
+    _ = fs.remove_tree_in(arena, dir) catch {}
+  }
+
+  src := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(src)
+  src_ws := ensure_workspace(arena, src, "a", "Source") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  from := create_node(arena, src, CreateNode{ workspace_id: src_ws.id, kind: .Doc, title: "Imported", body_md: "new" }) catch { break Node{} }
+  _ = export_workspace_dir(arena, src, src_ws.id, dir) catch {
+    testing.expect(false, "export failed")
+    return
+  }
+
+  dst := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(dst)
+  _ = ensure_workspace(arena, dst, "other", "Other") catch { break Workspace{} }
+  dst_ws := ensure_workspace(arena, dst, "b", "Target") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  mine := create_node(arena, dst, CreateNode{ workspace_id: dst_ws.id, kind: .Doc, title: "Mine", body_md: "keep" }) catch { break Node{} }
+  testing.expect(mine.id == from.id, "the two databases share a node id")
+
+  report := import_workspace_dir(arena, dst, dst_ws.id, dir) catch {
+    testing.expect(false, "import failed")
+    return
+  }
+  kept := get_node(arena, dst, dst_ws.id, mine.id) catch { break Node{} }
+  testing.expect(bytes.equal(kept.title, "Mine") && bytes.equal(kept.body_md, "keep"), "an unrelated node with the same id is left alone")
+  testing.expect(report.nodes_created == 1 && report.nodes_updated == 0, "the foreign note is created as a new node")
 }
