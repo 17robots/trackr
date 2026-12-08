@@ -1,0 +1,473 @@
+// Submit handlers for the creation dialogs App opens: new container (with
+// its blueprint or preset collection), new page or item (with its template's
+// layout blocks), and the model editor's save.
+
+import type { Accessor, Setter } from "solid-js";
+import {
+  COLLECTION_PRESETS,
+  encodeFlatDcf,
+  isCanvasBlock,
+  parseFlatDcf,
+  type ContainerBlock,
+  type Model,
+  type ModelForm,
+  type PropValue,
+  type TrackrClient,
+  type TrackrNode,
+  type Workspace,
+} from "../api";
+import type { CreateContainerModal } from "../modals/CreateContainerModal";
+import type { CreateNodeModal } from "../modals/CreateNodeModal";
+import type { ModelEditorModal } from "../modals/ModelEditorModal";
+import type { ContainerModalState, CreateModalState, ModelModalState } from "./modalState";
+import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+
+type ContainerSubmit = Parameters<typeof CreateContainerModal>[0]["onSubmit"];
+type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
+type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
+
+export interface ModalSubmitDeps {
+  allBlocks: Accessor<ContainerBlock[]>;
+  client: () => TrackrClient;
+  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  expanded: Accessor<Record<number, boolean>>;
+  fireReactiveTriggers: (kind: "node.created" | "prop.changed", node: TrackrNode, changedKey?: string, changedVal?: PropValue) => void;
+  formsByModelId: Accessor<Record<number, ModelForm>>;
+  instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
+  models: Accessor<Model[]>;
+  nodes: Accessor<TrackrNode[]>;
+  openContainer: (c: TrackrNode) => void;
+  setAllBlocks: Setter<ContainerBlock[]>;
+  setContainerModal: Setter<ContainerModalState | null>;
+  setCreateModal: Setter<CreateModalState | null>;
+  setExpanded: Setter<Record<number, boolean>>;
+  setFormsByModelId: Setter<Record<number, ModelForm>>;
+  setModalError: Setter<string>;
+  setModelModal: Setter<ModelModalState | null>;
+  setModels: Setter<Model[]>;
+  setNodes: (nextActive: TrackrNode[]) => void;
+  showToast: (msg: string, canUndo?: boolean) => void;
+  workspace: Accessor<Workspace | null>;
+}
+
+export function createModalSubmitActions(deps: ModalSubmitDeps) {
+  const {
+    allBlocks, client, commitBlock, expanded, fireReactiveTriggers, formsByModelId,
+    instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
+    setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
+    setModelModal, setModels, setNodes, showToast, workspace
+  } = deps;
+
+  async function submitContainerModal(cm: Accessor<ContainerModalState>, ...[title, opts]: Parameters<ContainerSubmit>) {
+    const ws = workspace();
+    if (!ws) return;
+    setModalError("");
+    try {
+      const isDb = Boolean(opts?.isDatabase);
+      const created = await client().createNode(ws.id, {
+        title,
+        kind: "container",
+        parent_id: cm().parentId,
+        view_mode: isDb ? "database" : "grid",
+      });
+      setNodes([...nodes(), created]);
+
+      const addedBlocks: ContainerBlock[] = [];
+      if (isDb) {
+        const chosenPreset = opts?.presetId
+          ? COLLECTION_PRESETS.find((p) => p.id === opts.presetId)
+          : undefined;
+        const starterViews =
+          chosenPreset?.views && chosenPreset.views.length > 0
+            ? chosenPreset.views
+            : [
+                {
+                  id: "default",
+                  name: "Table",
+                  type: "table" as const,
+                  filters: [],
+                  sortField: "title",
+                  sortDir: "asc" as const,
+                },
+              ];
+        const dbBlock = await client().upsertBlock(ws.id, created.id, {
+          kind: "collection",
+          config_dcf: encodeFlatDcf({
+            title,
+            scope: "local",
+            model: opts?.model ?? "",
+            models: opts?.model ?? "",
+            view: starterViews[0].type,
+            active_view: starterViews[0].id,
+            open_in: opts?.openIn ?? chosenPreset?.defaultOpenIn ?? "center",
+            views_json: JSON.stringify(starterViews),
+            fields_json:
+              chosenPreset && chosenPreset.fields.length > 0
+                ? JSON.stringify(chosenPreset.fields)
+                : "",
+            item_templates_json:
+              chosenPreset?.templates && chosenPreset.templates.length > 0
+                ? JSON.stringify(chosenPreset.templates)
+                : "",
+          }),
+          x: 0,
+          y: 0,
+          w: 12,
+          h: 8,
+        });
+        addedBlocks.push(dbBlock);
+      } else if (opts?.templateId) {
+        await instantiateTemplateIntoContainer(created.id, opts.templateId);
+      } else if (opts?.blueprintId) {
+        const bp = opts.blueprintId;
+        const newDocs: TrackrNode[] = [];
+        const makeNoteBlock = async (noteTitle: string, md: string, y: number) => {
+          const doc = await client().createNode(ws.id, {
+            title: noteTitle,
+            kind: "doc",
+            parent_id: created.id,
+            body_md: md,
+            models: [],
+            props: {},
+          });
+          newDocs.push(doc);
+          const blk = await client().upsertBlock(ws.id, created.id, {
+            kind: "doc",
+            x: 0,
+            y,
+            w: 12,
+            h: 4,
+            config_dcf: encodeFlatDcf({ title: noteTitle, node_id: String(doc.id) }),
+          });
+          addedBlocks.push(blk);
+        };
+        const makePresetColBlock = async (
+          presetKey: string,
+          colTitle: string,
+          y: number,
+          openInMode?: "center" | "side" | "full",
+        ) => {
+          const pr =
+            COLLECTION_PRESETS.find((p) => p.id === presetKey) ?? COLLECTION_PRESETS[1];
+          const views = pr.views ?? [];
+          const blk = await client().upsertBlock(ws.id, created.id, {
+            kind: "collection",
+            x: 0,
+            y,
+            w: 12,
+            h: 6,
+            config_dcf: encodeFlatDcf({
+              title: colTitle,
+              scope: "local",
+              view: views[0]?.type ?? "table",
+              active_view: views[0]?.id ?? "default",
+              open_in: openInMode ?? pr.defaultOpenIn ?? "center",
+              views_json: views.length > 0 ? JSON.stringify(views) : "",
+              fields_json: pr.fields.length > 0 ? JSON.stringify(pr.fields) : "",
+              item_templates_json:
+                pr.templates && pr.templates.length > 0
+                  ? JSON.stringify(pr.templates)
+                  : "",
+            }),
+          });
+          addedBlocks.push(blk);
+        };
+
+        if (bp === "project_hub") {
+          addedBlocks.push(
+            await client().upsertBlock(ws.id, created.id, {
+              kind: "button",
+              x: 0,
+              y: 0,
+              w: 4,
+              h: 1,
+              config_dcf: encodeFlatDcf({
+                label: "＋ New Task",
+                action: "create",
+                kind: "item",
+              }),
+            }),
+          );
+          await makePresetColBlock("tasks", "Tasks", 1, "center");
+          await makeNoteBlock(
+            "Project Brief",
+            "## Goals\n- [ ] Define milestones\n- [ ] Ship v1\n\n## Key Links & Notes\n",
+            7,
+          );
+        } else if (bp === "personal_hq") {
+          addedBlocks.push(
+            await client().upsertBlock(ws.id, created.id, {
+              kind: "button",
+              x: 0,
+              y: 0,
+              w: 4,
+              h: 1,
+              config_dcf: encodeFlatDcf({
+                label: "◷ Open Today's Note",
+                action: "daily",
+              }),
+            }),
+          );
+          await makeNoteBlock(
+            "Daily Focus",
+            "## Top 3 Today\n- [ ] \n- [ ] \n- [ ] \n",
+            1,
+          );
+          await makePresetColBlock("tasks", "Priorities", 5, "center");
+        } else if (bp === "wiki") {
+          await makeNoteBlock(
+            "Index & Overview",
+            "Welcome to your Wiki. Type `[[` to link entries or `/` to insert callouts, tables, and templates.\n",
+            0,
+          );
+          await makePresetColBlock("characters", "Entries", 4, "full");
+        } else if (bp === "crm_pipeline") {
+          addedBlocks.push(
+            await client().upsertBlock(ws.id, created.id, {
+              kind: "button",
+              x: 0,
+              y: 0,
+              w: 4,
+              h: 1,
+              config_dcf: encodeFlatDcf({
+                label: "＋ New Lead",
+                action: "create",
+                kind: "item",
+              }),
+            }),
+          );
+          await makePresetColBlock("crm", "Pipeline", 1, "side");
+          await makeNoteBlock(
+            "Outreach Playbook",
+            "## Follow-up Cadence\n- [ ] Day 1: Intro note\n- [ ] Day 4: Check-in\n",
+            7,
+          );
+        }
+        if (newDocs.length > 0) {
+          setNodes([...nodes(), ...newDocs]);
+        }
+      }
+
+      // If created inside a parent Space (like Home), also place it right on that Space's canvas!
+      if (cm().parentId !== null) {
+        const parentNode = nodes().find((n) => n.id === cm().parentId);
+        if (parentNode && parentNode.view_mode !== "database") {
+          const parentBlocks = allBlocks().filter(
+            (b) => b.container_id === parentNode.id && isCanvasBlock(b),
+          );
+          const nextRowY = parentBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
+          const linkBlock = await client().upsertBlock(ws.id, parentNode.id, {
+            kind: "container",
+            config_dcf: encodeFlatDcf({ title, container_id: String(created.id) }),
+            x: 0,
+            y: nextRowY,
+            w: 12,
+            h: 2,
+          });
+          addedBlocks.push(linkBlock);
+        }
+        setExpanded({ ...expanded(), [cm().parentId!]: true });
+      }
+
+      if (addedBlocks.length > 0) {
+        setAllBlocks([...allBlocks(), ...addedBlocks]);
+      }
+      setContainerModal(null);
+      openContainer(created);
+    } catch (e) {
+      setModalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function submitCreateNodeModal(cm: Accessor<CreateModalState>, ...[data, opts]: Parameters<CreateNodeSubmit>) {
+    const ws = workspace();
+    if (!ws) return;
+    setModalError("");
+    try {
+      const tpl = data.template ?? null;
+      const liveTplNode = tpl?.nodeId
+        ? nodes().find((n) => n.id === tpl.nodeId)
+        : undefined;
+      const tplMetaProps: Record<string, PropValue> = {};
+      if (tpl) {
+        const srcProps = liveTplNode ? liveTplNode.props : (tpl.props ?? {});
+        for (const key of [
+          "_surface",
+          "full_width",
+          "icon",
+          "page_view",
+          "source_format",
+        ]) {
+          if (srcProps[key] !== undefined) tplMetaProps[key] = srcProps[key];
+        }
+        if (tpl.icon && tplMetaProps.icon === undefined) {
+          tplMetaProps.icon = tpl.icon;
+        }
+      }
+      const finalProps: Record<string, PropValue> = {
+        ...tplMetaProps,
+        ...data.props,
+      };
+      delete finalProps._collection_template;
+      delete finalProps._page_template;
+
+      const finalModels = data.model
+        ? [data.model]
+        : liveTplNode && liveTplNode.models.length > 0
+          ? liveTplNode.models
+          : [];
+
+      let created = await client().createNode(ws.id, {
+        title: data.title,
+        kind: data.kind,
+        parent_id: cm().parentId,
+        body_md: data.body_md,
+        models: finalModels,
+        props: finalProps,
+      });
+
+      let extraNodes: TrackrNode[] = [];
+      if (liveTplNode) {
+        const cloned = await cloneNodeLayoutBlocks({
+          client: client(),
+          workspaceId: ws.id,
+          sourceNodeId: liveTplNode.id,
+          targetNodeId: created.id,
+          allBlocks: allBlocks(),
+          allNodes: nodes(),
+        });
+        if (cloned.createdBlocks.length > 0) {
+          setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
+        }
+        extraNodes = cloned.createdNodes;
+        if (cloned.blockIdMap.size > 0 && created.body_md) {
+          const remappedBody = remapEmbedMarkersInBody(
+            created.body_md,
+            cloned.blockIdMap,
+          );
+          if (remappedBody !== created.body_md) {
+            created = await client().updateNode(ws.id, created.id, {
+              body_md: remappedBody,
+            });
+          }
+        }
+      }
+
+      setNodes([...nodes(), created, ...extraNodes]);
+      if (!opts?.keepOpen) setCreateModal(null);
+      showToast(
+        tpl
+          ? `Created "${created.title}" from "${tpl.name}"`
+          : `Created "${created.title}"`,
+      );
+      fireReactiveTriggers("node.created", created);
+    } catch (e) {
+      setModalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function saveModelModal(mm: Accessor<ModelModalState>, ...[name, schemaDcf, scopeNodeId]: Parameters<ModelSave>) {
+    const ws = workspace();
+    if (!ws) return;
+    setModalError("");
+    try {
+      const prevInitial = mm().initial;
+      const saved = await client().upsertModel(ws.id, name, schemaDcf, scopeNodeId);
+      const oldName =
+        prevInitial && prevInitial.name !== saved.name ? prevInitial.name : null;
+      const scopeChanged =
+        prevInitial &&
+        (prevInitial.scope_node_id ?? null) !== (saved.scope_node_id ?? null);
+
+      let form: ModelForm | null = null;
+      try {
+        form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
+      } catch {
+        // Older server binary without %20 URL decoding or scope query -> ignore
+      }
+
+      // If renamed, migrate nodes & blocks referencing the old model name and delete old model
+      if (oldName) {
+        const affectedNodes = nodes().filter((n) => n.models.includes(oldName));
+        for (const n of affectedNodes) {
+          const nextModels = Array.from(
+            new Set(n.models.map((m) => (m === oldName ? saved.name : m))),
+          );
+          await client().updateNode(ws.id, n.id, { models: nextModels });
+        }
+        if (affectedNodes.length > 0) {
+          const byId = new Set(affectedNodes.map((n) => n.id));
+          setNodes(
+            nodes().map((n) =>
+              byId.has(n.id)
+                ? {
+                    ...n,
+                    models: Array.from(
+                      new Set(n.models.map((m) => (m === oldName ? saved.name : m))),
+                    ),
+                  }
+                : n,
+            ),
+          );
+        }
+        const affectedBlocks = allBlocks().filter((b) => {
+          if (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "button") {
+            return false;
+          }
+          const cfg = parseFlatDcf(b.config_dcf);
+          return (
+            cfg.model === oldName ||
+            (cfg.models || "")
+              .split(",")
+              .map((s) => s.trim())
+              .includes(oldName)
+          );
+        });
+        for (const b of affectedBlocks) {
+          const cfg = parseFlatDcf(b.config_dcf);
+          if (cfg.model === oldName) cfg.model = saved.name;
+          if (cfg.models) {
+            cfg.models = cfg.models
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .map((s) => (s === oldName ? saved.name : s))
+              .join(",");
+          }
+          await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
+        }
+      }
+
+      if ((oldName || scopeChanged) && prevInitial && prevInitial.id !== saved.id) {
+        await client()
+          .deleteModelById(ws.id, prevInitial.id)
+          .catch(() =>
+            client()
+              .deleteModel(ws.id, prevInitial.name, prevInitial.scope_node_id)
+              .catch(() => undefined),
+          );
+      }
+
+      const rest = models().filter(
+        (m) => m.id !== saved.id && (!prevInitial || m.id !== prevInitial.id),
+      );
+      setModels([...rest, saved].sort((a, b) => a.name.localeCompare(b.name)));
+      const nextFormsById = { ...formsByModelId() };
+      if (prevInitial && prevInitial.id !== saved.id) {
+        delete nextFormsById[prevInitial.id];
+      }
+      if (form) nextFormsById[saved.id] = form;
+      setFormsByModelId(nextFormsById);
+      setModelModal(null);
+      showToast(
+        oldName
+          ? `Renamed model "${oldName}" → "${saved.name}"`
+          : `Saved model "${saved.name}"`,
+      );
+    } catch (e) {
+      setModalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return { submitContainerModal, submitCreateNodeModal, saveModelModal };
+}

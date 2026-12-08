@@ -46,8 +46,19 @@ import {
 import { CollectionViews } from "./CollectionViews";
 import type { PaletteMode } from "./CommandPalette";
 import { parseWikilinkRef, rewriteWikilinksInMarkdown } from "./markdownHelpers";
-import type { ContainerSettingsTab } from "./ContainerSettingsView";
+import type { ContainerSettingsTab, ContainerSettingsViewProps } from "./ContainerSettingsView";
 import { GridCanvas, type GridCanvasProps } from "./GridCanvas";
+import { createAppKeyHandler } from "./app/keyboard";
+import { createModalSubmitActions } from "./app/modalSubmits";
+import type {
+  AddBlockKind,
+  AutoModalState,
+  ContainerModalState,
+  CreateModalState,
+  ModelModalState,
+  MoveParentTarget,
+  PeekState,
+} from "./app/modalState";
 import { writeClipboardText } from "./clipboardText";
 
 const CommandPaletteModal = lazy(() => import("./CommandPalette"), {
@@ -126,7 +137,7 @@ const ShortcutsModal = lazy(() => import("./modals/ShortcutsModal"), { export: "
 const TrashModal = lazy(() => import("./modals/TrashModal"), { export: "TrashModal" });
 import { DailyDueStrip } from "./DailyDueStrip";
 import { EmptyTabView } from "./EmptyTabView";
-import { NodePageView, type OpenDisplayMode } from "./NodePageView";
+import { NodePageView, type NodePageViewProps, type OpenDisplayMode } from "./NodePageView";
 import { reconcileBlocksById, reconcileNodesById, shallowArrayEqual } from "./reactive";
 import { downloadMarkdownVaultZip } from "./vaultTransfer";
 import { Sidebar } from "./Sidebar";
@@ -164,7 +175,7 @@ import {
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "./QuickCaptureModal";
-import { componentOwnsKey, isTypingTarget, resolveShortcutScope } from "./shortcuts";
+import { isTypingTarget } from "./shortcuts";
 import { todayIso } from "./dates";
 import {
   applyScale,
@@ -501,11 +512,7 @@ export function App() {
   const [sidebarRenameDraft, setSidebarRenameDraft] = createSignal("");
   const [quickCaptureOpen, setQuickCaptureOpen] = createSignal(false);
   const [moveNodeTarget, setMoveNodeTarget] = createSignal<TrackrNode | null>(null);
-  const [moveParentTarget, setMoveParentTarget] = createSignal<
-    | { kind: "container"; node: TrackrNode }
-    | { kind: "block"; block: ContainerBlock }
-    | null
-  >(null);
+  const [moveParentTarget, setMoveParentTarget] = createSignal<MoveParentTarget | null>(null);
   const [slashMenuTrigger, setSlashMenuTrigger] = createSignal(0);
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>(
     (() => {
@@ -1864,7 +1871,7 @@ export function App() {
 
   const [settingsSection, setSettingsSection] = createSignal<ContainerSettingsTab>("general");
 
-  const [autoModal, setAutoModal] = createSignal<{ open: true; initial: AutomationDef | null } | null>(null);
+  const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
   const [runAutoPrompt, setRunAutoPrompt] = createSignal<AutomationDef | null>(null);
   const [runOutputModal, setRunOutputModal] = createSignal<{
     output: ContainerOutputDef;
@@ -1964,50 +1971,22 @@ export function App() {
 
   // Modals & Grid focus state
   const [editBlockModal, setEditBlockModal] = createSignal<ContainerBlock | null>(null);
-  const [addBlockKind, setAddBlockKind] = createSignal<
-    "collection" | "doc" | "container" | "button" | "hoist" | null
-  >(null);
+  const [addBlockKind, setAddBlockKind] = createSignal<AddBlockKind | null>(null);
   const [addBlockTargetSectionId, setAddBlockTargetSectionId] = createSignal<number | null>(null);
   // The node the Add Block modal adds to; null means the active layout host.
   const [addBlockHostId, setAddBlockHostId] = createSignal<number | null>(null);
   function openAddBlock(
-    kind: "collection" | "doc" | "container" | "button" | "hoist",
+    kind: AddBlockKind,
     opts: { hostId?: number; sectionId?: number | null } = {},
   ) {
     setAddBlockHostId(opts.hostId ?? null);
     setAddBlockTargetSectionId(opts.sectionId ?? null);
     setAddBlockKind(kind);
   }
-  const [containerModal, setContainerModal] = createSignal<{
-    parentId: number | null;
-    parentLabel: string;
-    initialKind?: "page" | "database";
-  } | null>(null);
-  const [createModal, setCreateModal] = createSignal<{
-    parentId: number | null;
-    parentLabel: string;
-    defaultKind: "doc" | "item";
-    collectionModel?: string;
-    collectionFields?: CollectionFieldSpec[];
-    extraFields?: string[];
-    initialProps?: Record<string, PropValue>;
-    itemTemplates?: CollectionItemTemplate[];
-    defaultTemplateId?: string;
-    startBlank?: boolean;
-    collectionBlockId?: number;
-  } | null>(null);
-  const [modelModal, setModelModal] = createSignal<{
-    open: true;
-    initial: Model | null;
-    initialName?: string;
-    autoAddField?: boolean;
-    scopeNode?: TrackrNode | null;
-  } | null>(null);
-  const [peekState, setPeekState] = createSignal<{
-    nodeId: number;
-    mode: "center" | "side";
-    sourceBlockId?: number;
-  } | null>(null);
+  const [containerModal, setContainerModal] = createSignal<ContainerModalState | null>(null);
+  const [createModal, setCreateModal] = createSignal<CreateModalState | null>(null);
+  const [modelModal, setModelModal] = createSignal<ModelModalState | null>(null);
+  const [peekState, setPeekState] = createSignal<PeekState | null>(null);
 
   let peekReturnFocusEl: HTMLElement | null = null;
   let lastPeekFocusState: readonly [number | null, number | null] = [null, openNodeId()];
@@ -2962,745 +2941,6 @@ export function App() {
     return null;
   }
 
-  function onKeyDown(e: KeyboardEvent) {
-    const mod = e.metaKey || e.ctrlKey;
-    const low = (e.key || "").toLowerCase();
-
-    // Always-available modifier shortcuts (capture phase so CodeMirror / inputs can't swallow them!)
-    // Ctrl/⌘+O -> Quick Open (overrides browser Open File; keeps Ctrl/⌘+K free for editor Insert Link)
-    if (mod && !e.altKey && !e.shiftKey && (low === "o" || e.code === "KeyO")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
-      setMoveNodeTarget(null);
-      setPaletteMode(paletteMode() === "open" ? null : "open");
-      return;
-    }
-    // Ctrl/⌘+P (and Ctrl/⌘+Shift+P alias) -> Command Palette (overrides browser Print)
-    if (mod && !e.altKey && (low === "p" || e.code === "KeyP")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
-      setMoveNodeTarget(null);
-      setPaletteMode(paletteMode() === "commands" ? null : "commands");
-      return;
-    }
-    // Alt+M -> Move / Assign active note or item to any Collection (Base) or Container (works even while editing!)
-    if (e.altKey && !mod && !e.shiftKey && (low === "m" || e.code === "KeyM")) {
-      const target =
-        peekNode() ??
-        (openNodeId() !== null ? (nodes().find((n) => n.id === openNodeId()) ?? null) : null);
-      if (target && target.kind !== "container") {
-        e.preventDefault();
-        e.stopPropagation();
-        setMoveNodeTarget(target);
-        return;
-      }
-      // Also support Alt+M on a keyboard-focused doc block on the canvas
-      const focusedEl = document.querySelector(
-        ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]",
-      );
-      if (focusedEl instanceof HTMLElement) {
-        const bid = Number(focusedEl.dataset.blockId || 0);
-        const blk = bid > 0 ? allBlocks().find((b) => b.id === bid && b.kind === "doc") : undefined;
-        const nid = blk ? Number(parseFlatDcf(blk.config_dcf).node_id || 0) : 0;
-        const docNode = nid > 0 ? nodes().find((n) => n.id === nid) : undefined;
-        if (docNode) {
-          e.preventDefault();
-          e.stopPropagation();
-          setMoveNodeTarget(docNode);
-          return;
-        }
-      }
-    }
-    // Ctrl/⌘+Shift+F -> Global Full-Text Search across workspace
-    if (mod && e.shiftKey && !e.altKey && (low === "f" || e.code === "KeyF")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
-      setGlobalSearchOpen(!globalSearchOpen());
-      return;
-    }
-    // Ctrl/⌘+Shift+G -> Interactive Knowledge Graph View (toggles local/workspace graph cleanly)
-    if (mod && e.shiftKey && !e.altKey && (low === "g" || e.code === "KeyG")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setGlobalSearchOpen(false);
-      const ft = focusedTab();
-      if (ft?.containerTab === "graph") {
-        closeGraphView();
-      } else {
-        const curPage = ft ? (ft.openNodeId ?? ft.containerId) : activeContainerId();
-        openGraphView(curPage);
-      }
-      return;
-    }
-    // Alt+[ / Alt+] (and Alt+PageUp/PageDown) -> Cycle previous / next open tab (works anywhere!)
-    if (
-      e.altKey &&
-      !mod &&
-      !e.shiftKey &&
-      (e.key === "[" ||
-        e.key === "]" ||
-        e.code === "BracketLeft" ||
-        e.code === "BracketRight" ||
-        e.key === "PageUp" ||
-        e.key === "PageDown")
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      const prev = e.key === "[" || e.code === "BracketLeft" || e.key === "PageUp";
-      stepOpenTab(prev ? -1 : 1);
-      return;
-    }
-    // Alt+Shift+[ / Alt+Shift+] -> Vim-style Jump History Back / Forward across pages
-    if (
-      e.altKey &&
-      !mod &&
-      e.shiftKey &&
-      (e.key === "{" || e.key === "}" || e.code === "BracketLeft" || e.code === "BracketRight")
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "{" || e.code === "BracketLeft") navJumpBack();
-      else navJumpForward();
-      return;
-    }
-    // Alt+1..9 -> Jump directly to Tab 1–9 (when no modal/palette is open)
-    if (e.altKey && !mod && !e.shiftKey && !hasOpenModal() && (e.key >= "1" && e.key <= "9" || /^Digit[1-9]$/.test(e.code))) {
-      const idx = (e.key >= "1" && e.key <= "9" ? Number(e.key) : Number(e.code.slice(5))) - 1;
-      if (activatePrimaryTabByIndex(idx)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      return;
-    }
-    // Alt+\ -> Jump focus between Left ↔ Right split pane (works anywhere, even while editing!)
-    if (e.altKey && !mod && !e.shiftKey && (e.key === "\\" || e.code === "Backslash")) {
-      if (splitTabId()) {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleActivePaneFocus();
-      }
-      return;
-    }
-    // Alt+S / Alt+Shift+S / Alt+X -> Toggle or swap Split View panes (works anywhere!)
-    if (e.altKey && !mod && (low === "s" || e.code === "KeyS")) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.shiftKey && splitTabId()) swapSplitPanes();
-      else toggleSplitView();
-      return;
-    }
-    if (e.altKey && !mod && !e.shiftKey && (low === "x" || e.code === "KeyX") && splitTabId()) {
-      e.preventDefault();
-      e.stopPropagation();
-      swapSplitPanes();
-      return;
-    }
-    // Alt+Shift+L -> Instant Page ↔ Container / Layout view toggle on any node (keeps Alt+h/j/k/l free for moving blocks!)
-    if (e.altKey && e.shiftKey && !mod && (low === "l" || e.code === "KeyL")) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleCurrentNodeSurface();
-      return;
-    }
-    // Alt+Shift+T -> Reopen last closed tab
-    if (e.altKey && e.shiftKey && !mod && (low === "t" || e.code === "KeyT")) {
-      e.preventDefault();
-      e.stopPropagation();
-      handleReopenClosedTab();
-      return;
-    }
-    // Alt+T -> Open new blank tab (works anywhere, even while editing a Page!)
-    if (e.altKey && !e.shiftKey && !mod && (low === "t" || e.code === "KeyT")) {
-      e.preventDefault();
-      e.stopPropagation();
-      openBlankTab();
-      return;
-    }
-    // Alt+W -> Close current split pane (if focused) or current tab (opens a blank tab if last!)
-    if (e.altKey && !e.shiftKey && !mod && (low === "w" || e.code === "KeyW")) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        const curTab = activeTab();
-        if (curTab) closeTab(curTab.id);
-      }
-      return;
-    }
-    if (mod && !e.altKey && (low === "j" || e.code === "KeyJ")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(!quickCaptureOpen());
-      return;
-    }
-    if (mod && !e.altKey && (e.key === "\\" || e.code === "Backslash")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setSidebarCollapsed(!sidebarCollapsed());
-      return;
-    }
-    // Ctrl/⌘+Shift+, -> Trackr Settings (app-wide: theme, size, servers, shortcuts)
-    if (
-      mod &&
-      e.shiftKey &&
-      !e.altKey &&
-      (e.key === "," || e.key === "<" || e.code === "Comma")
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
-      setVaultOpen(false);
-      setAppSettingsSection("general");
-      setAppSettingsOpen(!appSettingsOpen());
-      return;
-    }
-
-    // Ctrl/⌘+, -> Context-aware Settings for the currently selected thing
-    // (open Peek/Page -> Item Inspector · expanded/focused Collection or Block -> Block Settings · Container -> Container Settings)
-    if (mod && !e.shiftKey && !e.altKey && (e.key === "," || e.code === "Comma")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setAppSettingsOpen(false);
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-
-      // 1. Toggle off if already editing block or viewing node Hub Settings
-      if (editBlockModal()) {
-        setEditBlockModal(null);
-        return;
-      }
-      if (splitTabId() && activePane() === "split") {
-        const st = focusedTab();
-        if (st) {
-          if (st.containerTab === "settings") {
-            patchTabById(st.id, { containerTab: "layout" });
-          } else {
-            setSettingsSection("general");
-            patchTabById(st.id, { containerTab: "settings" });
-          }
-        }
-        return;
-      }
-      if (nodeSettingsId() !== null) {
-        setNodeSettingsId(null);
-        return;
-      }
-
-      // 2. Open Peek card or open Document/Item in Page view -> unified Hub Settings
-      const targetPage =
-        peekNode() ??
-        (openNodeId() !== null
-          ? (nodes().find((n) => n.id === openNodeId()) ?? null)
-          : null);
-      if (targetPage && (peekNode() !== null || !isLayoutSurface(targetPage))) {
-        setSettingsSection("general");
-        setNodeSettingsId(targetPage.id);
-        return;
-      }
-
-      // 3. Expanded full-page Collection -> Collection Settings
-      const expId = expandedBlockId();
-      if (expId !== null) {
-        const blk = allBlocks().find((b) => b.id === expId);
-        if (blk) {
-          setEditBlockModal(blk);
-          return;
-        }
-      }
-
-      // 4. Focused inline Collection or keyboard-focused block on the Layout canvas
-      const activeEl =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const focusedBlockEl =
-        activeEl?.closest("[data-block-id]") ??
-        document.querySelector(".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]");
-      if (focusedBlockEl instanceof HTMLElement) {
-        const bid = Number(focusedBlockEl.dataset.blockId || 0);
-        const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
-        if (blk) {
-          if (blk.kind === "container") {
-            const linkedId = Number(parseFlatDcf(blk.config_dcf).container_id || 0);
-            const linked = linkedId > 0 ? nodes().find((n) => n.id === linkedId) : undefined;
-            if (linked) {
-              openContainer(linked);
-              setSettingsSection("general");
-              setContainerTab("settings");
-              return;
-            }
-          }
-          setEditBlockModal(blk);
-          return;
-        }
-      }
-
-      // 5. Fallback -> Active Node/Container Hub Settings (toggles back to layout if already open)
-      if (targetPage && isLayoutSurface(targetPage)) {
-        setSettingsSection("general");
-        setNodeSettingsId(targetPage.id);
-        return;
-      }
-      if (activeContainer()) {
-        if (containerTab() === "settings") {
-          setContainerTab("layout");
-        } else {
-          setSettingsSection("general");
-          setContainerTab("settings");
-        }
-      }
-      return;
-    }
-
-    if (mod && !e.altKey && (e.key === "." || e.code === "Period")) {
-      e.preventDefault();
-      e.stopPropagation();
-      const next: ThemeId =
-        theme() === "notion-light" || theme() === "paper" ? "notion" : "notion-light";
-      selectTheme(next);
-      showToast(`Theme: ${next === "notion" ? "Notion Dark" : "Notion Light"}`);
-      return;
-    }
-    if (mod && low === "z" && !isTypingTarget(e.target)) {
-      e.preventDefault();
-      if (e.shiftKey) void performRedo();
-      else void performUndo();
-      return;
-    }
-    if (mod && low === "y" && !isTypingTarget(e.target)) {
-      e.preventDefault();
-      void performRedo();
-      return;
-    }
-
-    // Layered Escape: closes topmost overlay / modal / expanded block / edit mode
-    if (e.key === "Escape") {
-      if (e.defaultPrevented) return;
-      if (
-        vimMode() &&
-        e.target instanceof HTMLElement &&
-        e.target.closest(".cm-editor") &&
-        !e.target.closest(".cm-embed-slot") &&
-        (peekState() === null || Boolean(e.target.closest(".peek-panel")))
-      ) {
-        return;
-      }
-      if (spaceMenu() !== null) setSpaceMenu(null);
-      else if (globalSearchOpen()) setGlobalSearchOpen(false);
-      else if (moveParentTarget() !== null) setMoveParentTarget(null);
-      else if (moveNodeTarget() !== null) setMoveNodeTarget(null);
-      else if (quickCaptureOpen()) setQuickCaptureOpen(false);
-      else if (splitPickerOpen()) setSplitPickerOpen(false);
-      else if (newTabPickerOpen()) setNewTabPickerOpen(false);
-      else if (shortcutsOpen()) setShortcutsOpen(false);
-      else if (appSettingsOpen()) setAppSettingsOpen(false);
-      else if (trashOpen()) setTrashOpen(false);
-      else if (paletteOpen()) setPaletteOpen(false);
-      else if (addBlockKind()) setAddBlockKind(null);
-      else if (editBlockModal()) setEditBlockModal(null);
-      else if (containerModal()) setContainerModal(null);
-      else if (createModal()) setCreateModal(null);
-      else if (modelModal()) setModelModal(null);
-      else if (autoModal()) setAutoModal(null);
-      else if (runAutoPrompt()) setRunAutoPrompt(null);
-      else if (runOutputModal()) setRunOutputModal(null);
-      else if (blueprintModal() !== null) setBlueprintModal(null);
-      else if (vaultOpen()) setVaultOpen(false);
-      else if (document.querySelector(".modal-backdrop")) return;
-      else if (peekState() !== null) {
-        // When a Peek Card / Side Peek overlay is open, only typing targets, popovers, or embedded
-        // collections inside `.peek-panel` may intercept Escape — never background collections behind it.
-        const targetEl = e.target instanceof HTMLElement ? e.target : null;
-        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (targetEl && targetEl.closest(".peek-panel") && isTypingTarget(targetEl)) {
-          if (!targetEl.closest(".base-wrap, .page-prop-add-box, .editor-find-bar")) {
-            e.preventDefault();
-            targetEl.blur();
-          }
-          return;
-        }
-        if (
-          document.querySelector(
-            ".peek-panel .editor-find-bar, .peek-panel .base-popover, .peek-panel .opt-cell-popover, .peek-panel .col-menu-popover, .peek-panel .add-prop-popover, .peek-panel .row-context-popover, .peek-panel .tpl-menu-popover, .tab-context-menu",
-          )
-        ) {
-          return;
-        }
-        if (activeEl && activeEl.closest(".peek-panel .base-wrap")) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        setPeekState(null);
-      } else if (isTypingTarget(e.target)) {
-        // Let inline inputs / cell editors / quick-add / property-add inputs exit cleanly before closing Peek/Page/Expanded Collection
-        const el = e.target as HTMLElement | null;
-        if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar")) {
-          e.preventDefault();
-          el.blur();
-        }
-        return;
-      } else if (
-        document.querySelector(
-          ".editor-find-bar, .tab-context-menu, .base-popover, .opt-cell-popover, .col-menu-popover, .add-prop-popover, .row-context-popover, .tpl-menu-popover",
-        )
-      ) {
-        // Let any open Page / Container / Collection popover handle Escape first
-        return;
-      } else if (
-        document.activeElement instanceof HTMLElement &&
-        document.activeElement.closest(".base-wrap") &&
-        expandedBlockId() === null
-      ) {
-        // Let inline Collection handle Escape (unfocus & exit back to Page/Container)
-        return;
-      } else if (openNodeId() !== null) setOpenNodeId(null);
-      else if (expandedBlockId() !== null) {
-        setExpandedBlockId(null);
-      } else if (activeContainer()?.view_mode === "database") {
-        const cur = activeContainer();
-        if (cur && cur.parent_id !== null) {
-          const parent = nodes().find((n) => n.id === cur.parent_id);
-          if (parent) {
-            e.preventDefault();
-            openContainer(parent);
-          }
-        }
-      }
-      return;
-    }
-
-    // Alt + quick navigation shortcuts (when not typing)
-    if (e.altKey && !mod && !isTypingTarget(e.target)) {
-      if (low === "n") {
-        e.preventDefault();
-        void instantCreateDoc();
-        return;
-      }
-      if (low === "q") {
-        e.preventDefault();
-        setQuickCaptureOpen(!quickCaptureOpen());
-        return;
-      }
-      if (low === "d") {
-        e.preventDefault();
-        void openDailyNote();
-        return;
-      }
-      if (e.key === "0") {
-        e.preventDefault();
-        if (sidebarCollapsed()) setSidebarCollapsed(false);
-        queueMicrotask(() => {
-          const first = document.querySelector(".sidebar .tree-item");
-          if (first instanceof HTMLElement) first.focus();
-        });
-        return;
-      }
-    }
-
-    // Sidebar arrow-key navigation when focus is inside the sidebar tree
-    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (activeEl && activeEl.closest(".sidebar") && !isTypingTarget(activeEl)) {
-      const items = Array.from(document.querySelectorAll(".sidebar .tree-item")).filter(
-        (el): el is HTMLElement => el instanceof HTMLElement && el.offsetParent !== null,
-      );
-      const curIdx = items.indexOf(activeEl);
-      if (e.key === "ArrowDown" || e.key === "j") {
-        e.preventDefault();
-        items[curIdx < 0 ? 0 : Math.min(curIdx + 1, items.length - 1)]?.focus();
-        return;
-      }
-      if (e.key === "ArrowUp" || e.key === "k") {
-        e.preventDefault();
-        items[curIdx <= 0 ? 0 : curIdx - 1]?.focus();
-        return;
-      }
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        activeEl.click();
-        return;
-      }
-      if (e.key === "ArrowRight") {
-        const chev = activeEl.querySelector(".tree-chevron");
-        if (chev instanceof HTMLElement) {
-          e.preventDefault();
-          chev.click();
-        }
-        return;
-      }
-      if (e.key === "ArrowLeft") {
-        const chev = activeEl.querySelector(".tree-chevron");
-        if (chev instanceof HTMLElement) {
-          e.preventDefault();
-          chev.click();
-        }
-        return;
-      }
-      if (e.key === "Delete") {
-        const nid = Number(activeEl.dataset.sidebarNodeId || 0);
-        if (nid > 0) {
-          const target = nodes().find((n) => n.id === nid);
-          if (target) {
-            e.preventDefault();
-            e.stopPropagation();
-            const nextFocus = items[curIdx + 1] ?? items[curIdx - 1];
-            if (target.kind === "container") {
-              void deleteContainer(target);
-            } else {
-              void handleDeletePageNode(target);
-            }
-            if (nextFocus) queueMicrotask(() => nextFocus.focus());
-          }
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        activeEl.blur();
-        return;
-      }
-    }
-
-    // Single-key & Shift+key shortcuts. Which surface owns the key is decided once,
-    // by resolveShortcutScope (see shortcuts.ts), most specific surface first.
-    if (mod || e.altKey) return;
-
-    const activeSurfaceNode =
-      openNodeId() !== null
-        ? (nodesById().get(openNodeId()!) ?? null)
-        : activeContainer();
-    const onPageSurface =
-      peekState() !== null ||
-      (activeSurfaceNode !== null &&
-        !isLayoutSurface(activeSurfaceNode) &&
-        (openNodeId() !== null || containerTab() === "layout"));
-    const scope = resolveShortcutScope({
-      typing: isTypingTarget(e.target),
-      overlayOpen: hasOpenModal() || intakeFormId() !== null,
-      inPopover: Boolean(activeEl && activeEl.closest(".base-popover")),
-      focusInCollection: Boolean(activeEl && activeEl.closest(".base-wrap")),
-      collectionExpanded: expandedBlockId() !== null,
-      fullPageDatabase:
-        activeSurfaceNode?.view_mode === "database" && isLayoutSurface(activeSurfaceNode),
-      pageSurface: onPageSurface,
-      collectionBlockSelected: kbdFocusedCollectionBlock() !== null,
-    });
-    if (scope === "blocked") return;
-    const inCollection = scope === "collection";
-
-    // Backspace moves up to parent (Peek -> Container, Page -> Container, Settings/Expanded Collection -> Container, Nested Container -> Parent Container)
-    if (e.key === "Backspace" && !e.shiftKey) {
-      if (!onPageSurface) {
-        if (openNodeId() !== null) {
-          const curNode = activeSurfaceNode;
-          const parent =
-            curNode?.parent_id != null ? (nodesById().get(curNode.parent_id) ?? null) : null;
-          e.preventDefault();
-          e.stopPropagation();
-          if (parent && parent.kind !== "container") {
-            setOpenNodeId(parent.id);
-          } else {
-            setOpenNodeId(null);
-          }
-          return;
-        }
-        if (containerTab() !== "layout") {
-          e.preventDefault();
-          e.stopPropagation();
-          setContainerTab("layout");
-          return;
-        }
-        if (expandedBlockId() !== null) {
-          e.preventDefault();
-          e.stopPropagation();
-          setExpandedBlockId(null);
-          return;
-        }
-        const cur = activeContainer();
-        if (cur && cur.parent_id !== null) {
-          const parent = nodes().find((n) => n.id === cur.parent_id);
-          if (parent) {
-            e.preventDefault();
-            e.stopPropagation();
-            openContainer(parent);
-            return;
-          }
-        }
-      }
-    }
-
-    // Tab open/close single-key shortcuts work across Pages, Containers, Blank tabs, Graph & Settings!
-    if (!e.shiftKey && low === "w") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        closeTab(activeTabId());
-      }
-      return;
-    }
-    if (!e.shiftKey && low === "t" && !inCollection) {
-      e.preventDefault();
-      e.stopPropagation();
-      openBlankTab();
-      return;
-    }
-
-    if (e.key === "?") {
-      e.preventDefault();
-      setShortcutsOpen(true);
-      return;
-    }
-
-    // Collections, Pages / Peek Cards and selected collection blocks handle their own keys
-    if (componentOwnsKey(scope, e.key)) return;
-
-    if (
-      e.key === "/" &&
-      activeSurfaceNode &&
-      isLayoutSurface(activeSurfaceNode) &&
-      (openNodeId() !== null || containerTab() === "layout") &&
-      expandedBlockId() === null &&
-      peekState() === null
-    ) {
-      e.preventDefault();
-      setSlashMenuTrigger(slashMenuTrigger() + 1);
-      return;
-    }
-
-    // Tab switching: 1-4
-    if (!e.shiftKey && activeContainer()) {
-      if (e.key === "1") {
-        e.preventDefault();
-        setContainerTab("layout");
-        return;
-      }
-      if (e.key === "2") {
-        e.preventDefault();
-        setSettingsSection("models");
-        setContainerTab("settings");
-        return;
-      }
-      if (e.key === "3") {
-        e.preventDefault();
-        setContainerTab("automations");
-        return;
-      }
-      if (e.key === "4") {
-        e.preventDefault();
-        setContainerTab("settings");
-        return;
-      }
-    }
-
-    // Container navigation: [ previous, ] next, u parent
-    if (e.key === "[") {
-      e.preventDefault();
-      stepContainer(-1);
-      return;
-    }
-    if (e.key === "]") {
-      e.preventDefault();
-      stepContainer(1);
-      return;
-    }
-    if (!e.shiftKey && low === "u") {
-      const cur = activeContainer();
-      if (cur && cur.parent_id !== null) {
-        const parent = nodes().find((n) => n.id === cur.parent_id);
-        if (parent) {
-          e.preventDefault();
-          openContainer(parent);
-          return;
-        }
-      }
-    }
-
-    // Shift + key: quick-add blocks directly to the active container!
-    if (e.shiftKey && activeContainer() && expandedBlockId() === null) {
-      if (low === "c") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("collection");
-        return;
-      }
-      if (low === "d") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("doc");
-        return;
-      }
-      if (low === "b") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("button");
-        return;
-      }
-      if (low === "g") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("container");
-        return;
-      }
-      if (low === "h") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("hoist");
-        return;
-      }
-    }
-
-    // Single-key quick actions
-    if (!e.shiftKey) {
-      if (low === "n" && activeContainer()) {
-        e.preventDefault();
-        void instantCreateDoc();
-        return;
-      }
-      if (low === "i" && activeContainer()) {
-        e.preventDefault();
-        void instantCreateItem();
-        return;
-      }
-      if (low === "e" && activeContainer() && containerTab() === "layout" && expandedBlockId() === null) {
-        e.preventDefault();
-        setEditLayout(!editLayout());
-        return;
-      }
-      if (low === "c") {
-        e.preventDefault();
-        setModalError("");
-        setContainerModal({
-          parentId: activeContainer()?.id ?? null,
-          parentLabel: activeContainer()?.title ?? workspace()?.name ?? "Workspace",
-        });
-        return;
-      }
-      if (low === "m") {
-        e.preventDefault();
-        setModalError("");
-        setModelModal({ open: true, initial: null });
-        return;
-      }
-      if (low === "a") {
-        e.preventDefault();
-        setAutoModal({ open: true, initial: null });
-        return;
-      }
-    }
-  }
 
   function onDocPointerDown(e: PointerEvent) {
     const target = e.target as HTMLElement | null;
@@ -5653,14 +4893,18 @@ export function App() {
     }
   }
 
-  async function saveCurrentContainerAsTemplate(name: string, description = "") {
+  async function saveCurrentContainerAsTemplate(
+    name: string,
+    description = "",
+    source: TrackrNode | null = activeContainer(),
+  ) {
     const ws = workspace();
-    const cur = activeContainer();
+    const cur = source;
     const hostContainer =
       rootContainers()[0] ?? cur ?? nodes().find((n) => n.kind === "container");
     if (!ws || !cur || !hostContainer) return;
     const cleanName = name.trim() || `${cur.title} Template`;
-    const specs: TemplateBlockSpec[] = blocks().map((b) => {
+    const specs: TemplateBlockSpec[] = canvasBlocksForNode(cur.id).map((b) => {
       const cfg = parseFlatDcf(b.config_dcf);
       if (b.kind === "doc") {
         const nid = Number(cfg.node_id || 0);
@@ -6261,6 +5505,222 @@ export function App() {
     }
   }
 
+  const { submitContainerModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
+    allBlocks, client, commitBlock, expanded, fireReactiveTriggers, formsByModelId,
+    instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
+    setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
+    setModelModal, setModels, setNodes, showToast, workspace,
+  });
+
+  const onKeyDown = createAppKeyHandler({
+    intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
+    vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, workspace, allBlocks,
+    nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
+    newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
+    activeContainerId, containerTab, expandedBlockId, openNodeId, focusedTab, patchTabById,
+    setContainerTab, setExpandedBlockId, setOpenNodeId, openBlankTab, closeSplitPane, closeTab,
+    activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
+    toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
+    quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
+    setSlashMenuTrigger, slashMenuTrigger, openDailyNote, isLayoutSurface,
+    toggleCurrentNodeSurface, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
+    setAutoModal, runAutoPrompt, setRunAutoPrompt, runOutputModal, setRunOutputModal,
+    setEditLayout, editLayout, setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
+    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
+    setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
+    setAddBlockKind, openAddBlock, containerModal, setContainerModal, createModal,
+    setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
+    setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
+    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, activeContainer,
+    openContainer, instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
+    deleteContainer,
+  });
+
+  // NodePageView props shared by the main pane, the split pane and the Peek
+  // Card. Everything here acts on `node`; `sourceBlockId` is the collection block
+  // the page was opened from, when known. Each call site adds its own
+  // navigation (back, open, siblings, settings, display mode).
+  function sharedPageProps(node: () => TrackrNode, sourceBlockId: () => number | undefined = () => undefined) {
+    return {
+      get node() { return node(); },
+      get allNodes() { return nodes(); },
+      get availableModels() { return modelsForScope(node().id); },
+      get formsByModel() { return formsForScope(node().id); },
+      get collectionFields() { return collectionFieldsForNode(node()); },
+      get pageTemplates() { return pageTemplates(); },
+      get defaultFullWidth() { return collectionDefaultFullWidthForNode(node(), sourceBlockId()); },
+      get siblingNodes() { return siblingsForNode(node(), sourceBlockId()); },
+      get scrollToHeading() {
+        const target = pendingHeadingTarget();
+        return target?.nodeId === node().id ? target.heading : null;
+      },
+      get vimMode() { return vimMode(); },
+      get templateContextLabel() { return templateContextLabelForNode(node()); },
+      get isDefaultTemplate() { return isTemplateNodeDefault(node()); },
+      get isPinned() { return isPinned(node().id); },
+      get nodeWorkflowCount() { return workflowCountForNode(node().id); },
+      get collectionBadgeLabel() { return collectionBadgeLabelForNode(node()); },
+      get onAddCollectionProperty() {
+        return owningCollectionsForNode(node()).length > 0
+          ? handleAddCollectionPropertyFromPage
+          : undefined;
+      },
+      get blobBaseUrl() { return activeUrl(); },
+      get docBlocks() { return docBlocksForNode(node().id); },
+      get allBlocks() { return allBlocks(); },
+      onOpenNodeNewTab: openNodeInNewTab,
+      onClickTag: openTagSearch,
+      onEditModel: (mName: string) => openModelEditorByName(mName, false, node().id),
+      onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
+      onUpdateTitle: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
+      onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
+      onUpdateProp: ((n, k, v) => void handleQuickPropChange(n, k, v)) satisfies NodePageViewProps["onUpdateProp"],
+      onSaveAsTemplate: (n: TrackrNode) => void handleSavePageAsTemplate(n),
+      onToggleDefaultTemplate: (n: TrackrNode) => void handleToggleDefaultTemplateNode(n),
+      onUseTemplate: (n: TrackrNode) => void handleUseTemplateNode(n),
+      onTogglePin: (n: TrackrNode) => togglePin(n.id, n.title),
+      onPromoteChecklistLine: ((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies NodePageViewProps["onPromoteChecklistLine"],
+      onMoveToCollection: (n: TrackrNode) => setMoveNodeTarget(n),
+      onUploadFile: handleUploadFile,
+      onListAttachments: handleListAttachments,
+      onDeleteAttachment: handleDeleteAttachment,
+      onAddDocCollection: handleAddDocCollection,
+      onAddDocContainer: handleAddDocContainer,
+      onAddDocNode: handleAddDocNode,
+      onCreateSubPage: handleCreateSubPageInNode,
+      onAddDocColumns: handleAddDocColumns,
+      onAddDocSection: handleAddDocSection,
+      onAddDocButton: handleAddDocButton,
+      onAddDocCanvas: handleAddDocCanvas,
+      onRunButtonBlock: handleRunButtonBlock,
+      onCommitBlock: (b: ContainerBlock) => void commitBlock(b),
+      onEditBlock: (b: ContainerBlock) => setEditBlockModal(b),
+      onMoveBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
+      onDeleteBlock: (id: number) => void handleDeleteBlock(id),
+      onQuickCreateItem: handleQuickCreate,
+      onDeleteItem: (n: TrackrNode) => void handleDeletePageNode(n),
+      onDuplicateItem: (n: TrackrNode) => void handleDuplicateNode(n),
+      onUpsertCollectionField: ((b, spec, prevName, choiceRenames) =>
+        void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies NodePageViewProps["onUpsertCollectionField"],
+      onRenameExtraField: (b: ContainerBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
+      onDeleteExtraField: (b: ContainerBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
+      onCreateItemFromTemplate: ((b, tpl) => void handleCreateItemFromTemplate(b, tpl)) satisfies NodePageViewProps["onCreateItemFromTemplate"],
+      onNewCollectionTemplate: (b: ContainerBlock) => void handleNewCollectionTemplate(b),
+      onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies NodePageViewProps["onEditCollectionTemplate"],
+      onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies NodePageViewProps["onDeleteCollectionTemplate"],
+      onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies NodePageViewProps["onSaveCollectionTemplates"],
+      onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
+      onDropNodesToContainer: (ids: number[], cid: number) => void handleDropNodesToContainer(ids, cid),
+      onDropNodesToHostPage: ((ids, host) => handleDropNodesToHostPage(ids, host)) satisfies NodePageViewProps["onDropNodesToHostPage"],
+      onOpenCreateModal: ((opts) => {
+        setModalError("");
+        setCreateModal(opts);
+      }) satisfies NodePageViewProps["onOpenCreateModal"],
+    } satisfies Partial<NodePageViewProps>;
+  }
+
+  // ContainerSettingsView props shared by the page settings view and both
+  // panes' container settings. Everything here acts on `container`; each call
+  // site adds its own back, delete, browse and open navigation.
+  function sharedSettingsProps(container: () => TrackrNode) {
+    return {
+      get container() { return container(); },
+      get workspaceId() { return workspace()?.id ?? 1; },
+      get apiBaseUrl() { return activeUrl(); },
+      get section() { return settingsSection(); },
+      onChangeSection: setSettingsSection,
+      onNotify: showToast,
+      get canvasBlocks() { return canvasBlocksForNode(container().id); },
+      get allBlocks() { return allBlocks(); },
+      get allNodes() { return nodes(); },
+      get templates() { return templates(); },
+      get models() { return modelsForScope(container().id); },
+      get formsByModel() { return formsForScope(container().id); },
+      onRenameContainer: async (nextTitle: string) => {
+        await handleQuickRename(container(), nextTitle);
+      },
+      onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(container(), "full_width", fw),
+      onMoveContainer: () => setMoveParentTarget({ kind: "container", node: container() }),
+      onSaveLayoutTemplate: async (name: string) => {
+        const target = container();
+        if (target.kind === "container") {
+          await saveCurrentContainerAsTemplate(name, "", target);
+        } else {
+          await handleSavePageAsTemplate(target);
+        }
+      },
+      onDeleteLayoutTemplate: async (tpl: ContainerTemplate) => {
+        await deleteTemplate(tpl);
+      },
+      onExportBlueprint: () => openBlueprint(),
+      onNewModel: () => {
+        setModalError("");
+        setModelModal({ open: true, initial: null, scopeNode: container() });
+      },
+      onEditModel: (m: Model) => {
+        const target = container();
+        const sc = m.scope_node_id != null ? (nodesById().get(m.scope_node_id) ?? target) : target;
+        setModalError("");
+        setModelModal({ open: true, initial: m, scopeNode: sc });
+      },
+      onDeleteModel: handleDeleteModel,
+      get inputs() { return containerInputs(); },
+      onSaveInput: saveContainerInput,
+      onDeleteInput: deleteContainerInput,
+      onRunInputSubmission: runInputSubmission,
+      onBulkImport: handleBulkImport,
+      get outputs() { return containerOutputs(); },
+      onSaveOutput: saveContainerOutput,
+      onDeleteOutput: deleteContainerOutput,
+      onTestOutput: (out: ContainerOutputDef) => fireOutputWebhook(out, container().title),
+      get automations() { return automations(); },
+      get runLogs() { return autoRunLogs(); },
+      onNewAutomation: () => setAutoModal({ open: true, initial: null }),
+      onEditAutomation: (a: AutomationDef) => setAutoModal({ open: true, initial: a }),
+      onRunAutomation: (a: AutomationDef) => triggerAutomationById(a.id),
+      onOpenIntakeForm: openIntakeForm,
+      onToggleAutomation: (a: AutomationDef) =>
+        void saveAutomation(
+          {
+            name: a.name,
+            description: a.description,
+            enabled: !a.enabled,
+            trigger: a.trigger,
+            inputs: a.inputs,
+            steps: a.steps,
+          },
+          a.id,
+        ),
+      onDeleteAutomation: (a: AutomationDef) => void deleteAutomation(a),
+      get integrations() { return containerIntegrations(); },
+      onSaveIntegration: saveContainerIntegration,
+      onDeleteIntegration: deleteContainerIntegration,
+      onSyncIntegration: handleSyncIntegration,
+    } satisfies Partial<ContainerSettingsViewProps>;
+  }
+
+  // EmptyTabView props shared by both panes; each pane adds its own open and graph handlers.
+  function sharedEmptyTabProps() {
+    const liveNodes = (ids: number[]) =>
+      ids
+        .map((id) => nodesById().get(id))
+        .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)));
+    return {
+      get pinnedNodes() { return liveNodes(pinnedIds()); },
+      get recentNodes() { return liveNodes(recentIds()); },
+      get rootContainers() { return rootContainers(); },
+      nodeIconOf,
+      onOpenQuickOpen: () => setPaletteMode("open"),
+      onOpenQuickCapture: () => setQuickCaptureOpen(true),
+      onNewPage: () => void instantCreateDoc(),
+      onNewContainer: () => {
+        setModalError("");
+        setContainerModal({ parentId: null, parentLabel: workspace()?.name ?? "Workspace" });
+      },
+      onOpenDailyNote: () => void openDailyNote(),
+    };
+  }
+
   // GridCanvas props shared by the main and split panes. Everything here acts
   // on `host`, the node that pane shows. Each pane adds its own navigation,
   // focus and expanded-block state at the call site.
@@ -6567,29 +6027,11 @@ export function App() {
             when={containerTab() !== "empty"}
             fallback={
               <EmptyTabView
-                pinnedNodes={pinnedIds()
-                  .map((id) => nodesById().get(id))
-                  .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)))}
-                recentNodes={recentIds()
-                  .map((id) => nodesById().get(id))
-                  .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)))}
-                rootContainers={rootContainers()}
-                nodeIconOf={nodeIconOf}
+                {...sharedEmptyTabProps()}
                 onOpenNode={(n, inNewTab) => {
                   if (inNewTab) openNodeInNewTab(n);
                   else openNode(n);
                 }}
-                onOpenQuickOpen={() => setPaletteMode("open")}
-                onOpenQuickCapture={() => setQuickCaptureOpen(true)}
-                onNewPage={() => void instantCreateDoc()}
-                onNewContainer={() => {
-                  setModalError("");
-                  setContainerModal({
-                    parentId: null,
-                    parentLabel: workspace()?.name ?? "Workspace",
-                  });
-                }}
-                onOpenDailyNote={() => void openDailyNote()}
                 onOpenGraph={() => openGraphView(null)}
               />
             }
@@ -6653,57 +6095,12 @@ export function App() {
                     fallback={
                       <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading hub settings...</span></div>}>
                         <ContainerSettingsView
-                          container={displayedNode()}
-                          workspaceId={workspace()?.id ?? 1}
-                          apiBaseUrl={activeUrl()}
-                          section={settingsSection()}
-                          onChangeSection={setSettingsSection}
+                          {...sharedSettingsProps(displayedNode)}
                           onBackToContainer={() => setNodeSettingsId(null)}
-                          onNotify={showToast}
-                          canvasBlocks={canvasBlocksForNode(displayedNode().id)}
-                          allBlocks={allBlocks()}
-                          allNodes={nodes()}
-                          templates={templates()}
-                          models={modelsForScope(displayedNode().id)}
-                          formsByModel={formsForScope(displayedNode().id)}
-                          onRenameContainer={async (nextTitle) => {
-                            await handleQuickRename(displayedNode(), nextTitle);
-                          }}
-                          onToggleFullWidth={(fw) => {
-                            void handleQuickPropChange(displayedNode(), "full_width", fw);
-                          }}
-                          onMoveContainer={() => {
-                            setMoveParentTarget({ kind: "container", node: displayedNode() });
-                          }}
-                          onSaveLayoutTemplate={async (name) => {
-                            const target = displayedNode();
-                            if (target.kind === "container") {
-                              await saveCurrentContainerAsTemplate(name);
-                            } else {
-                              await handleSavePageAsTemplate(target);
-                            }
-                          }}
-                          onDeleteLayoutTemplate={async (tpl) => {
-                            await deleteTemplate(tpl);
-                          }}
-                          onExportBlueprint={() => openBlueprint()}
                           onDeleteContainer={async () => {
                             const target = displayedNode();
                             setNodeSettingsId(null);
                             await handleDeletePageNode(target);
-                          }}
-                          onNewModel={() => {
-                            setModalError("");
-                            setModelModal({ open: true, initial: null, scopeNode: displayedNode() });
-                          }}
-                          onEditModel={(m) => {
-                            const target = displayedNode();
-                            const sc =
-                              m.scope_node_id != null
-                                ? (nodesById().get(m.scope_node_id) ?? target)
-                                : target;
-                            setModalError("");
-                            setModelModal({ open: true, initial: m, scopeNode: sc });
                           }}
                           onBrowseModel={(mName) => {
                             setNodeSettingsId(null);
@@ -6711,46 +6108,10 @@ export function App() {
                             setBrowseBaseModel(mName);
                             setContainerTab("base");
                           }}
-                          onDeleteModel={handleDeleteModel}
-                          inputs={containerInputs()}
-                          onSaveInput={saveContainerInput}
-                          onDeleteInput={deleteContainerInput}
-                          onRunInputSubmission={runInputSubmission}
-                          onBulkImport={handleBulkImport}
-                          outputs={containerOutputs()}
-                          onSaveOutput={saveContainerOutput}
-                          onDeleteOutput={deleteContainerOutput}
-                          onTestOutput={(out) =>
-                            fireOutputWebhook(out, displayedNode().title)
-                          }
-                          automations={automations()}
-                          runLogs={autoRunLogs()}
-                          onNewAutomation={() => setAutoModal({ open: true, initial: null })}
-                          onEditAutomation={(a) => setAutoModal({ open: true, initial: a })}
-                          onRunAutomation={(a) => triggerAutomationById(a.id)}
-                          onOpenIntakeForm={openIntakeForm}
-                          onToggleAutomation={(a) =>
-                            void saveAutomation(
-                              {
-                                name: a.name,
-                                description: a.description,
-                                enabled: !a.enabled,
-                                trigger: a.trigger,
-                                inputs: a.inputs,
-                                steps: a.steps,
-                              },
-                              a.id,
-                            )
-                          }
-                          onDeleteAutomation={(a) => void deleteAutomation(a)}
                           onOpenNode={(n) => {
                             setNodeSettingsId(null);
                             openNode(n);
                           }}
-                          integrations={containerIntegrations()}
-                          onSaveIntegration={saveContainerIntegration}
-                          onDeleteIntegration={deleteContainerIntegration}
-                          onSyncIntegration={handleSyncIntegration}
                         />
                       </Loading>
                     }
@@ -6770,15 +6131,8 @@ export function App() {
                       />
                     </Show>
                     <NodePageView
-                      node={displayedNode()}
-                      allNodes={nodes()}
-                      availableModels={modelsForScope(displayedNode().id)}
-                      formsByModel={formsForScope(displayedNode().id)}
-                      collectionFields={collectionFieldsForNode(displayedNode())}
-                      pageTemplates={pageTemplates()}
-                      defaultFullWidth={collectionDefaultFullWidthForNode(displayedNode())}
+                      {...sharedPageProps(displayedNode)}
                       paneActive={splitTabId() ? activePane() === "primary" : true}
-                      siblingNodes={siblingsForNode(displayedNode())}
                       onSelectSibling={(next) => openNode(next)}
                       onChangeDisplayMode={(m) => {
                         const target = displayedNode();
@@ -6805,94 +6159,16 @@ export function App() {
                         }
                       }}
                       onOpenNode={openNode}
-                      onOpenNodeNewTab={openNodeInNewTab}
                       onOpenWikilink={(t, inNewTab) => void openWikilink(t, inNewTab)}
-                      onClickTag={openTagSearch}
-                      scrollToHeading={
-                        pendingHeadingTarget()?.nodeId === displayedNode().id
-                          ? pendingHeadingTarget()!.heading
-                          : null
-                      }
-                      vimMode={vimMode()}
-                      onEditModel={(mName) =>
-                        openModelEditorByName(mName, false, displayedNode().id)
-                      }
-                      onUpdateModels={(n, nextModels) => void handleUpdateNodeModels(n, nextModels)}
-                      onUpdateTitle={(n, t) => void handleQuickRename(n, t)}
-                      onUpdateBody={(n, b) => void handleQuickBodyChange(n, b)}
-                      onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
-                      onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
-                      templateContextLabel={templateContextLabelForNode(displayedNode())}
-                      isDefaultTemplate={isTemplateNodeDefault(displayedNode())}
-                      onToggleDefaultTemplate={(n) => void handleToggleDefaultTemplateNode(n)}
-                      onUseTemplate={(n) => void handleUseTemplateNode(n)}
-                      isPinned={isPinned(displayedNode().id)}
-                      onTogglePin={(n) => togglePin(n.id, n.title)}
                       onSwitchToLayout={(n) => void handleSwitchSurface(n, "grid")}
                       onOpenNodeSettings={(n) => {
                         setSettingsSection("models");
                         setNodeSettingsId(n.id);
                       }}
-                      nodeWorkflowCount={workflowCountForNode(displayedNode().id)}
-                      onPromoteChecklistLine={(n, txt, idx) =>
-                        void handlePromoteChecklistLine(n, txt, idx)
-                      }
-                      onAddCollectionProperty={
-                        owningCollectionsForNode(displayedNode()).length > 0
-                          ? handleAddCollectionPropertyFromPage
-                          : undefined
-                      }
-                      collectionBadgeLabel={collectionBadgeLabelForNode(displayedNode())}
-                      onMoveToCollection={(n) => setMoveNodeTarget(n)}
-                      blobBaseUrl={activeUrl()}
-                      onUploadFile={handleUploadFile}
-                      onListAttachments={handleListAttachments}
-                      onDeleteAttachment={handleDeleteAttachment}
-                      docBlocks={docBlocksForNode(displayedNode().id)}
-                      allBlocks={allBlocks()}
                       expandedDocBlockId={activeTab()?.expandedBlockId ?? null}
                       onExpandDocBlock={(blk) =>
                         patchActiveTab({ expandedBlockId: blk ? blk.id : null })
                       }
-                      onAddDocCollection={handleAddDocCollection}
-                      onAddDocContainer={handleAddDocContainer}
-                      onAddDocNode={handleAddDocNode}
-                      onCreateSubPage={handleCreateSubPageInNode}
-                      onAddDocColumns={handleAddDocColumns}
-                      onAddDocSection={handleAddDocSection}
-                      onAddDocButton={handleAddDocButton}
-                      onAddDocCanvas={handleAddDocCanvas}
-                      onRunButtonBlock={handleRunButtonBlock}
-                      onCommitBlock={(b) => void commitBlock(b)}
-                      onEditBlock={(b) => setEditBlockModal(b)}
-                      onMoveBlock={(b) => setMoveParentTarget({ kind: "block", block: b })}
-                      onDeleteBlock={(id) => void handleDeleteBlock(id)}
-                      onQuickCreateItem={handleQuickCreate}
-                      onDeleteItem={(n) => void handleDeletePageNode(n)}
-                      onDuplicateItem={(n) => void handleDuplicateNode(n)}
-                      onUpsertCollectionField={(b, spec, prevName, choiceRenames) =>
-                        void upsertCollectionField(b, spec, prevName, choiceRenames)
-                      }
-                      onRenameExtraField={(b, oldN, newN) =>
-                        void renameExtraFieldOnBlock(b, oldN, newN)
-                      }
-                      onDeleteExtraField={(b, fn) => void deleteExtraFieldOnBlock(b, fn)}
-                      onCreateItemFromTemplate={(b, tpl) => void handleCreateItemFromTemplate(b, tpl)}
-                      onNewCollectionTemplate={(b) => void handleNewCollectionTemplate(b)}
-                      onEditCollectionTemplate={(b, tpl) => void handleEditCollectionTemplate(b, tpl)}
-                      onDeleteCollectionTemplate={(b, tpl) => void handleDeleteCollectionTemplate(b, tpl)}
-                      onSaveCollectionTemplates={(b, list) => void handleSaveCollectionTemplates(b, list)}
-                      onDropNodesToCollectionBlock={(ids, blk) =>
-                        void handleDropNodesToCollectionBlock(ids, blk)
-                      }
-                      onDropNodesToContainer={(ids, cid) =>
-                        void handleDropNodesToContainer(ids, cid)
-                      }
-                      onDropNodesToHostPage={(ids, host) => handleDropNodesToHostPage(ids, host)}
-                      onOpenCreateModal={(opts) => {
-                        setModalError("");
-                        setCreateModal(opts);
-                      }}
                       onOpenLocalGraph={(n) => openGraphView(n.id)}
                       onDelete={(n) => handleDeletePageNode(n)}
                     />
@@ -7069,19 +6345,9 @@ export function App() {
                 <Show when={containerTab() === "settings"}>
                   <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading settings...</span></div>}>
                   <ContainerSettingsView
-                    container={cur()}
-                    workspaceId={workspace()?.id ?? 1}
-                    apiBaseUrl={activeUrl()}
-                    section={settingsSection()}
-                    onChangeSection={setSettingsSection}
+                    {...sharedSettingsProps(cur)}
                     onBackToContainer={() => setContainerTab("layout")}
-                    onNotify={showToast}
                     canvasBlocks={blocks()}
-                    allBlocks={allBlocks()}
-                    allNodes={nodes()}
-                    templates={templates()}
-                    models={modelsForScope(cur().id)}
-                    formsByModel={formsForScope(cur().id)}
                     onRenameContainer={async (nextTitle) => {
                       const ws = workspace();
                       if (!ws) return;
@@ -7091,67 +6357,12 @@ export function App() {
                       setNodes(nodes().map((n) => (n.id === updated.id ? updated : n)));
                       showToast(`Renamed to "${nextTitle}"`);
                     }}
-                    onToggleFullWidth={(fw) => void handleQuickPropChange(cur(), "full_width", fw)}
-                    onMoveContainer={() => setMoveParentTarget({ kind: "container", node: cur() })}
-                    onSaveLayoutTemplate={async (name) => {
-                      await saveCurrentContainerAsTemplate(name);
-                    }}
-                    onDeleteLayoutTemplate={async (tpl) => {
-                      await deleteTemplate(tpl);
-                    }}
-                    onExportBlueprint={() => openBlueprint()}
                     onDeleteContainer={() => deleteContainer(cur())}
-                    onNewModel={() => {
-                      setModalError("");
-                      setModelModal({ open: true, initial: null, scopeNode: cur() });
-                    }}
-                    onEditModel={(m) => {
-                      setModalError("");
-                      const sc =
-                        m.scope_node_id != null
-                          ? (nodesById().get(m.scope_node_id) ?? cur())
-                          : cur();
-                      setModelModal({ open: true, initial: m, scopeNode: sc });
-                    }}
                     onBrowseModel={(mName) => {
                       setBrowseBaseModel(mName);
                       setContainerTab("base");
                     }}
-                    onDeleteModel={handleDeleteModel}
-                    inputs={containerInputs()}
-                    onSaveInput={saveContainerInput}
-                    onDeleteInput={deleteContainerInput}
-                    onRunInputSubmission={runInputSubmission}
-                    onBulkImport={handleBulkImport}
-                    outputs={containerOutputs()}
-                    onSaveOutput={saveContainerOutput}
-                    onDeleteOutput={deleteContainerOutput}
-                    onTestOutput={(out) => fireOutputWebhook(out, cur().title)}
-                    automations={automations()}
-                    runLogs={autoRunLogs()}
-                    onNewAutomation={() => setAutoModal({ open: true, initial: null })}
-                    onEditAutomation={(a) => setAutoModal({ open: true, initial: a })}
-                    onRunAutomation={(a) => triggerAutomationById(a.id)}
-                    onOpenIntakeForm={openIntakeForm}
-                    onToggleAutomation={(a) =>
-                      void saveAutomation(
-                        {
-                          name: a.name,
-                          description: a.description,
-                          enabled: !a.enabled,
-                          trigger: a.trigger,
-                          inputs: a.inputs,
-                          steps: a.steps,
-                        },
-                        a.id,
-                      )
-                    }
-                    onDeleteAutomation={(a) => void deleteAutomation(a)}
                     onOpenNode={openNode}
-                    integrations={containerIntegrations()}
-                    onSaveIntegration={saveContainerIntegration}
-                    onDeleteIntegration={deleteContainerIntegration}
-                    onSyncIntegration={handleSyncIntegration}
                   />
                   </Loading>
                 </Show>
@@ -7261,15 +6472,7 @@ export function App() {
                       when={sTab().containerTab !== "empty"}
                       fallback={
                         <EmptyTabView
-                          pinnedNodes={pinnedIds()
-                            .map((id) => nodesById().get(id))
-                            .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)))}
-                          recentNodes={recentIds()
-                            .map((id) => nodesById().get(id))
-                            .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)))}
-                          rootContainers={rootContainers()}
-                          nodeIconOf={nodeIconOf}
-                          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+                          {...sharedEmptyTabProps()}
                           onOpenNode={(n, inNewTab) => {
                             if (inNewTab) {
                               openNodeInNewTab(n);
@@ -7307,16 +6510,6 @@ export function App() {
                               );
                             }
                           }}
-                          onOpenQuickOpen={() => setPaletteMode("open")}
-                          onNewPage={() => void instantCreateDoc()}
-                          onNewContainer={() => {
-                            setModalError("");
-                            setContainerModal({
-                              parentId: null,
-                              parentLabel: workspace()?.name ?? "Workspace",
-                            });
-                          }}
-                          onOpenDailyNote={() => void openDailyNote()}
                           onOpenGraph={() =>
                             setTabs(
                               tabs().map((t) =>
@@ -7378,103 +6571,20 @@ export function App() {
                       fallback={
                         <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading hub settings...</span></div>}>
                           <ContainerSettingsView
-                            container={sDisplayedNode()!}
-                            workspaceId={workspace()?.id ?? 1}
-                            apiBaseUrl={activeUrl()}
-                            section={settingsSection()}
-                            onChangeSection={setSettingsSection}
+                            {...sharedSettingsProps(() => sDisplayedNode()!)}
                             onBackToContainer={() =>
                               patchTabById(sTab().id, { containerTab: "layout" })
                             }
-                            onNotify={showToast}
-                            canvasBlocks={canvasBlocksForNode(sDisplayedNode()!.id)}
-                            allBlocks={allBlocks()}
-                            allNodes={nodes()}
-                            templates={templates()}
-                            models={modelsForScope(sDisplayedNode()!.id)}
-                            formsByModel={formsForScope(sDisplayedNode()!.id)}
-                            onRenameContainer={async (nextTitle) => {
-                              await handleQuickRename(sDisplayedNode()!, nextTitle);
-                            }}
-                            onToggleFullWidth={(fw) => {
-                              void handleQuickPropChange(sDisplayedNode()!, "full_width", fw);
-                            }}
-                            onMoveContainer={() => {
-                              setMoveParentTarget({ kind: "container", node: sDisplayedNode()! });
-                            }}
-                            onSaveLayoutTemplate={async (name) => {
-                              const target = sDisplayedNode()!;
-                              if (target.kind === "container") {
-                                await saveCurrentContainerAsTemplate(name);
-                              } else {
-                                await handleSavePageAsTemplate(target);
-                              }
-                            }}
-                            onDeleteLayoutTemplate={async (tpl) => {
-                              await deleteTemplate(tpl);
-                            }}
-                            onExportBlueprint={() => openBlueprint()}
                             onDeleteContainer={async () => {
                               const target = sDisplayedNode()!;
                               patchTabById(sTab().id, { containerTab: "layout" });
                               await handleDeletePageNode(target);
                             }}
-                            onNewModel={() => {
-                              setModalError("");
-                              setModelModal({
-                                open: true,
-                                initial: null,
-                                scopeNode: sDisplayedNode()!,
-                              });
-                            }}
-                            onEditModel={(m) => {
-                              const target = sDisplayedNode()!;
-                              const sc =
-                                m.scope_node_id != null
-                                  ? (nodesById().get(m.scope_node_id) ?? target)
-                                  : target;
-                              setModalError("");
-                              setModelModal({ open: true, initial: m, scopeNode: sc });
-                            }}
                             onBrowseModel={(mName) => {
                               setBrowseBaseModel(mName);
                               setContainerTab("base");
                             }}
-                            onDeleteModel={handleDeleteModel}
-                            inputs={containerInputs()}
-                            onSaveInput={saveContainerInput}
-                            onDeleteInput={deleteContainerInput}
-                            onRunInputSubmission={runInputSubmission}
-                            onBulkImport={handleBulkImport}
-                            outputs={containerOutputs()}
-                            onSaveOutput={saveContainerOutput}
-                            onDeleteOutput={deleteContainerOutput}
-                            onTestOutput={(out) => fireOutputWebhook(out, sDisplayedNode()!.title)}
-                            automations={automations()}
-                            runLogs={autoRunLogs()}
-                            onNewAutomation={() => setAutoModal({ open: true, initial: null })}
-                            onEditAutomation={(a) => setAutoModal({ open: true, initial: a })}
-                            onRunAutomation={(a) => triggerAutomationById(a.id)}
-                            onOpenIntakeForm={openIntakeForm}
-                            onToggleAutomation={(a) =>
-                              void saveAutomation(
-                                {
-                                  name: a.name,
-                                  description: a.description,
-                                  enabled: !a.enabled,
-                                  trigger: a.trigger,
-                                  inputs: a.inputs,
-                                  steps: a.steps,
-                                },
-                                a.id,
-                              )
-                            }
-                            onDeleteAutomation={(a) => void deleteAutomation(a)}
                             onOpenNode={openNode}
-                            integrations={containerIntegrations()}
-                            onSaveIntegration={saveContainerIntegration}
-                            onDeleteIntegration={deleteContainerIntegration}
-                            onSyncIntegration={handleSyncIntegration}
                           />
                         </Loading>
                       }
@@ -7524,18 +6634,8 @@ export function App() {
                     >
                       {(spn) => (
                         <NodePageView
-                          node={spn()}
-                          allNodes={nodes()}
-                          availableModels={modelsForScope(spn().id)}
-                          formsByModel={formsForScope(spn().id)}
-                          collectionFields={collectionFieldsForNode(spn())}
-                          pageTemplates={pageTemplates()}
-                          defaultFullWidth={collectionDefaultFullWidthForNode(
-                            spn(),
-                            sTab().expandedBlockId ?? undefined,
-                          )}
+                          {...sharedPageProps(spn, () => sTab().expandedBlockId ?? undefined)}
                           paneActive={activePane() === "split"}
-                          siblingNodes={siblingsForNode(spn(), sTab().expandedBlockId ?? undefined)}
                           onSelectSibling={(next) =>
                             setTabs(
                               tabs().map((t) =>
@@ -7574,16 +6674,7 @@ export function App() {
                               );
                             }
                           }}
-                          onOpenNodeNewTab={openNodeInNewTab}
                           onOpenWikilink={(t, inNewTab) => void openWikilink(t, inNewTab)}
-                          onClickTag={openTagSearch}
-                          scrollToHeading={
-                            pendingHeadingTarget()?.nodeId === spn().id
-                              ? pendingHeadingTarget()!.heading
-                              : null
-                          }
-                          vimMode={vimMode()}
-                          onEditModel={(mName) => openModelEditorByName(mName, false, spn().id)}
                           onOpenNodeSettings={() => {
                             setActivePane("split");
                             setSettingsSection("general");
@@ -7593,30 +6684,6 @@ export function App() {
                             setActivePane("split");
                             void handleSwitchSurface(n, "grid");
                           }}
-                          isPinned={pinnedIds().includes(spn().id)}
-                          onTogglePin={(n) => togglePin(n.id, n.title)}
-                          nodeWorkflowCount={workflowCountForNode(spn().id)}
-                          onUpdateModels={(n, nextModels) =>
-                            void handleUpdateNodeModels(n, nextModels)
-                          }
-                          onUpdateTitle={(n, t) => void handleQuickRename(n, t)}
-                          onUpdateBody={(n, b) => void handleQuickBodyChange(n, b)}
-                          onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
-                          onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
-                          templateContextLabel={templateContextLabelForNode(spn())}
-                          isDefaultTemplate={isTemplateNodeDefault(spn())}
-                          onToggleDefaultTemplate={(n) =>
-                            void handleToggleDefaultTemplateNode(n)
-                          }
-                          onUseTemplate={(n) => void handleUseTemplateNode(n)}
-                          collectionBadgeLabel={collectionBadgeLabelForNode(spn())}
-                          onMoveToCollection={(n) => setMoveNodeTarget(n)}
-                          blobBaseUrl={activeUrl()}
-                          onUploadFile={handleUploadFile}
-                          onListAttachments={handleListAttachments}
-                          onDeleteAttachment={handleDeleteAttachment}
-                          docBlocks={docBlocksForNode(spn().id)}
-                          allBlocks={allBlocks()}
                           expandedDocBlockId={sTab().expandedBlockId ?? null}
                           onExpandDocBlock={(blk) =>
                             setTabs(
@@ -7627,47 +6694,6 @@ export function App() {
                               ),
                             )
                           }
-                          onAddDocCollection={handleAddDocCollection}
-                          onAddDocContainer={handleAddDocContainer}
-                          onAddDocNode={handleAddDocNode}
-                          onCreateSubPage={handleCreateSubPageInNode}
-                          onAddDocColumns={handleAddDocColumns}
-                          onAddDocSection={handleAddDocSection}
-                          onAddDocButton={handleAddDocButton}
-                          onAddDocCanvas={handleAddDocCanvas}
-                          onRunButtonBlock={handleRunButtonBlock}
-                          onCommitBlock={(b) => void commitBlock(b)}
-                          onEditBlock={(b) => setEditBlockModal(b)}
-                          onMoveBlock={(b) => setMoveParentTarget({ kind: "block", block: b })}
-                          onDeleteBlock={(id) => void handleDeleteBlock(id)}
-                          onQuickCreateItem={handleQuickCreate}
-                          onDeleteItem={(n) => void handleDeletePageNode(n)}
-                          onDuplicateItem={(n) => void handleDuplicateNode(n)}
-                          onUpsertCollectionField={(b, spec, prevName, choiceRenames) =>
-                            void upsertCollectionField(b, spec, prevName, choiceRenames)
-                          }
-                          onRenameExtraField={(b, oldN, newN) =>
-                            void renameExtraFieldOnBlock(b, oldN, newN)
-                          }
-                          onDeleteExtraField={(b, fn) => void deleteExtraFieldOnBlock(b, fn)}
-                          onCreateItemFromTemplate={(b, tpl) => void handleCreateItemFromTemplate(b, tpl)}
-                          onNewCollectionTemplate={(b) => void handleNewCollectionTemplate(b)}
-                          onEditCollectionTemplate={(b, tpl) => void handleEditCollectionTemplate(b, tpl)}
-                          onDeleteCollectionTemplate={(b, tpl) => void handleDeleteCollectionTemplate(b, tpl)}
-                          onSaveCollectionTemplates={(b, list) => void handleSaveCollectionTemplates(b, list)}
-                          onDropNodesToCollectionBlock={(ids, blk) =>
-                            void handleDropNodesToCollectionBlock(ids, blk)
-                          }
-                          onDropNodesToContainer={(ids, cid) =>
-                            void handleDropNodesToContainer(ids, cid)
-                          }
-                          onDropNodesToHostPage={(ids, host) =>
-                            handleDropNodesToHostPage(ids, host)
-                          }
-                          onOpenCreateModal={(opts) => {
-                            setModalError("");
-                            setCreateModal(opts);
-                          }}
                           onOpenLocalGraph={(n) => openGraphView(n.id, { inSplit: true })}
                           onDelete={(n) => handleDeletePageNode(n)}
                         />
@@ -7711,19 +6737,9 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <NodePageView
-              node={peekNode()!}
-              allNodes={nodes()}
-              availableModels={modelsForScope(peekNode()!.id)}
-              formsByModel={formsForScope(peekNode()!.id)}
-              collectionFields={collectionFieldsForNode(peekNode()!)}
-              pageTemplates={pageTemplates()}
+              {...sharedPageProps(() => peekNode()!, () => peekState()!.sourceBlockId)}
               displayMode={peekState()!.mode}
-              defaultFullWidth={collectionDefaultFullWidthForNode(
-                peekNode()!,
-                peekState()!.sourceBlockId,
-              )}
               onChangeDisplayMode={handleChangePeekMode}
-              siblingNodes={siblingsForNode(peekNode()!, peekState()!.sourceBlockId)}
               onSelectSibling={(next) => {
                 const ps = peekState();
                 if (ps) setPeekState({ ...ps, nodeId: next.id });
@@ -7733,53 +6749,16 @@ export function App() {
                 setPeekState(null);
                 openNode(n);
               }}
-              onOpenNodeNewTab={openNodeInNewTab}
               onOpenWikilink={(t, inNewTab) => {
                 if (!inNewTab) setPeekState(null);
                 void openWikilink(t, inNewTab);
               }}
-              onClickTag={openTagSearch}
-              scrollToHeading={
-                pendingHeadingTarget()?.nodeId === peekNode()!.id
-                  ? pendingHeadingTarget()!.heading
-                  : null
-              }
-              vimMode={vimMode()}
-              onEditModel={(mName) => openModelEditorByName(mName, false, peekNode()?.id ?? null)}
               onOpenNodeSettings={(n) => {
                 setPeekState(null);
                 openNode(n);
                 setSettingsSection("models");
                 setNodeSettingsId(n.id);
               }}
-              nodeWorkflowCount={workflowCountForNode(peekNode()!.id)}
-              onUpdateModels={(n, nextModels) => void handleUpdateNodeModels(n, nextModels)}
-              onUpdateTitle={(n, t) => void handleQuickRename(n, t)}
-              onUpdateBody={(n, b) => void handleQuickBodyChange(n, b)}
-              onUpdateProp={(n, k, v) => void handleQuickPropChange(n, k, v)}
-              onSaveAsTemplate={(n) => void handleSavePageAsTemplate(n)}
-              templateContextLabel={templateContextLabelForNode(peekNode()!)}
-              isDefaultTemplate={isTemplateNodeDefault(peekNode()!)}
-              onToggleDefaultTemplate={(n) => void handleToggleDefaultTemplateNode(n)}
-              onUseTemplate={(n) => void handleUseTemplateNode(n)}
-              isPinned={isPinned(peekNode()!.id)}
-              onTogglePin={(n) => togglePin(n.id, n.title)}
-              onPromoteChecklistLine={(n, txt, idx) =>
-                void handlePromoteChecklistLine(n, txt, idx)
-              }
-              onAddCollectionProperty={
-                owningCollectionsForNode(peekNode()!).length > 0
-                  ? handleAddCollectionPropertyFromPage
-                  : undefined
-              }
-              collectionBadgeLabel={collectionBadgeLabelForNode(peekNode()!)}
-              onMoveToCollection={(n) => setMoveNodeTarget(n)}
-              blobBaseUrl={activeUrl()}
-              onUploadFile={handleUploadFile}
-              onListAttachments={handleListAttachments}
-              onDeleteAttachment={handleDeleteAttachment}
-              docBlocks={docBlocksForNode(peekNode()!.id)}
-              allBlocks={allBlocks()}
               onExpandDocBlock={(blk) => {
                 const target = peekNode();
                 setPeekState(null);
@@ -7791,49 +6770,10 @@ export function App() {
                   });
                 }
               }}
-              onAddDocCollection={handleAddDocCollection}
-              onAddDocContainer={handleAddDocContainer}
-              onAddDocNode={handleAddDocNode}
-              onCreateSubPage={handleCreateSubPageInNode}
-              onAddDocColumns={handleAddDocColumns}
-              onAddDocSection={handleAddDocSection}
-              onAddDocButton={handleAddDocButton}
-              onAddDocCanvas={handleAddDocCanvas}
-              onRunButtonBlock={handleRunButtonBlock}
               onSwitchToLayout={(n) => {
                 setPeekState(null);
                 openNode(n);
                 void handleSwitchSurface(n, "grid");
-              }}
-              onCommitBlock={(b) => void commitBlock(b)}
-              onEditBlock={(b) => setEditBlockModal(b)}
-              onMoveBlock={(b) => setMoveParentTarget({ kind: "block", block: b })}
-              onDeleteBlock={(id) => void handleDeleteBlock(id)}
-              onQuickCreateItem={handleQuickCreate}
-              onDeleteItem={(n) => void handleDeletePageNode(n)}
-              onDuplicateItem={(n) => void handleDuplicateNode(n)}
-              onUpsertCollectionField={(b, spec, prevName, choiceRenames) =>
-                void upsertCollectionField(b, spec, prevName, choiceRenames)
-              }
-              onRenameExtraField={(b, oldN, newN) =>
-                void renameExtraFieldOnBlock(b, oldN, newN)
-              }
-              onDeleteExtraField={(b, fn) => void deleteExtraFieldOnBlock(b, fn)}
-              onCreateItemFromTemplate={(b, tpl) => void handleCreateItemFromTemplate(b, tpl)}
-              onNewCollectionTemplate={(b) => void handleNewCollectionTemplate(b)}
-              onEditCollectionTemplate={(b, tpl) => void handleEditCollectionTemplate(b, tpl)}
-              onDeleteCollectionTemplate={(b, tpl) => void handleDeleteCollectionTemplate(b, tpl)}
-              onSaveCollectionTemplates={(b, list) => void handleSaveCollectionTemplates(b, list)}
-              onDropNodesToCollectionBlock={(ids, blk) =>
-                void handleDropNodesToCollectionBlock(ids, blk)
-              }
-              onDropNodesToContainer={(ids, cid) =>
-                void handleDropNodesToContainer(ids, cid)
-              }
-              onDropNodesToHostPage={(ids, host) => handleDropNodesToHostPage(ids, host)}
-              onOpenCreateModal={(opts) => {
-                setModalError("");
-                setCreateModal(opts);
               }}
               onOpenLocalGraph={(n) => {
                 setPeekState(null);
@@ -7859,226 +6799,7 @@ export function App() {
             templates={templates()}
             error={modalError()}
             onClose={() => setContainerModal(null)}
-            onSubmit={async (title, opts) => {
-              const ws = workspace();
-              if (!ws) return;
-              setModalError("");
-              try {
-                const isDb = Boolean(opts?.isDatabase);
-                const created = await client().createNode(ws.id, {
-                  title,
-                  kind: "container",
-                  parent_id: cm().parentId,
-                  view_mode: isDb ? "database" : "grid",
-                });
-                setNodes([...nodes(), created]);
-
-                const addedBlocks: ContainerBlock[] = [];
-                if (isDb) {
-                  const chosenPreset = opts?.presetId
-                    ? COLLECTION_PRESETS.find((p) => p.id === opts.presetId)
-                    : undefined;
-                  const starterViews =
-                    chosenPreset?.views && chosenPreset.views.length > 0
-                      ? chosenPreset.views
-                      : [
-                          {
-                            id: "default",
-                            name: "Table",
-                            type: "table" as const,
-                            filters: [],
-                            sortField: "title",
-                            sortDir: "asc" as const,
-                          },
-                        ];
-                  const dbBlock = await client().upsertBlock(ws.id, created.id, {
-                    kind: "collection",
-                    config_dcf: encodeFlatDcf({
-                      title,
-                      scope: "local",
-                      model: opts?.model ?? "",
-                      models: opts?.model ?? "",
-                      view: starterViews[0].type,
-                      active_view: starterViews[0].id,
-                      open_in: opts?.openIn ?? chosenPreset?.defaultOpenIn ?? "center",
-                      views_json: JSON.stringify(starterViews),
-                      fields_json:
-                        chosenPreset && chosenPreset.fields.length > 0
-                          ? JSON.stringify(chosenPreset.fields)
-                          : "",
-                      item_templates_json:
-                        chosenPreset?.templates && chosenPreset.templates.length > 0
-                          ? JSON.stringify(chosenPreset.templates)
-                          : "",
-                    }),
-                    x: 0,
-                    y: 0,
-                    w: 12,
-                    h: 8,
-                  });
-                  addedBlocks.push(dbBlock);
-                } else if (opts?.templateId) {
-                  await instantiateTemplateIntoContainer(created.id, opts.templateId);
-                } else if (opts?.blueprintId) {
-                  const bp = opts.blueprintId;
-                  const newDocs: TrackrNode[] = [];
-                  const makeNoteBlock = async (noteTitle: string, md: string, y: number) => {
-                    const doc = await client().createNode(ws.id, {
-                      title: noteTitle,
-                      kind: "doc",
-                      parent_id: created.id,
-                      body_md: md,
-                      models: [],
-                      props: {},
-                    });
-                    newDocs.push(doc);
-                    const blk = await client().upsertBlock(ws.id, created.id, {
-                      kind: "doc",
-                      x: 0,
-                      y,
-                      w: 12,
-                      h: 4,
-                      config_dcf: encodeFlatDcf({ title: noteTitle, node_id: String(doc.id) }),
-                    });
-                    addedBlocks.push(blk);
-                  };
-                  const makePresetColBlock = async (
-                    presetKey: string,
-                    colTitle: string,
-                    y: number,
-                    openInMode?: "center" | "side" | "full",
-                  ) => {
-                    const pr =
-                      COLLECTION_PRESETS.find((p) => p.id === presetKey) ?? COLLECTION_PRESETS[1];
-                    const views = pr.views ?? [];
-                    const blk = await client().upsertBlock(ws.id, created.id, {
-                      kind: "collection",
-                      x: 0,
-                      y,
-                      w: 12,
-                      h: 6,
-                      config_dcf: encodeFlatDcf({
-                        title: colTitle,
-                        scope: "local",
-                        view: views[0]?.type ?? "table",
-                        active_view: views[0]?.id ?? "default",
-                        open_in: openInMode ?? pr.defaultOpenIn ?? "center",
-                        views_json: views.length > 0 ? JSON.stringify(views) : "",
-                        fields_json: pr.fields.length > 0 ? JSON.stringify(pr.fields) : "",
-                        item_templates_json:
-                          pr.templates && pr.templates.length > 0
-                            ? JSON.stringify(pr.templates)
-                            : "",
-                      }),
-                    });
-                    addedBlocks.push(blk);
-                  };
-
-                  if (bp === "project_hub") {
-                    addedBlocks.push(
-                      await client().upsertBlock(ws.id, created.id, {
-                        kind: "button",
-                        x: 0,
-                        y: 0,
-                        w: 4,
-                        h: 1,
-                        config_dcf: encodeFlatDcf({
-                          label: "＋ New Task",
-                          action: "create",
-                          kind: "item",
-                        }),
-                      }),
-                    );
-                    await makePresetColBlock("tasks", "Tasks", 1, "center");
-                    await makeNoteBlock(
-                      "Project Brief",
-                      "## Goals\n- [ ] Define milestones\n- [ ] Ship v1\n\n## Key Links & Notes\n",
-                      7,
-                    );
-                  } else if (bp === "personal_hq") {
-                    addedBlocks.push(
-                      await client().upsertBlock(ws.id, created.id, {
-                        kind: "button",
-                        x: 0,
-                        y: 0,
-                        w: 4,
-                        h: 1,
-                        config_dcf: encodeFlatDcf({
-                          label: "◷ Open Today's Note",
-                          action: "daily",
-                        }),
-                      }),
-                    );
-                    await makeNoteBlock(
-                      "Daily Focus",
-                      "## Top 3 Today\n- [ ] \n- [ ] \n- [ ] \n",
-                      1,
-                    );
-                    await makePresetColBlock("tasks", "Priorities", 5, "center");
-                  } else if (bp === "wiki") {
-                    await makeNoteBlock(
-                      "Index & Overview",
-                      "Welcome to your Wiki. Type `[[` to link entries or `/` to insert callouts, tables, and templates.\n",
-                      0,
-                    );
-                    await makePresetColBlock("characters", "Entries", 4, "full");
-                  } else if (bp === "crm_pipeline") {
-                    addedBlocks.push(
-                      await client().upsertBlock(ws.id, created.id, {
-                        kind: "button",
-                        x: 0,
-                        y: 0,
-                        w: 4,
-                        h: 1,
-                        config_dcf: encodeFlatDcf({
-                          label: "＋ New Lead",
-                          action: "create",
-                          kind: "item",
-                        }),
-                      }),
-                    );
-                    await makePresetColBlock("crm", "Pipeline", 1, "side");
-                    await makeNoteBlock(
-                      "Outreach Playbook",
-                      "## Follow-up Cadence\n- [ ] Day 1: Intro note\n- [ ] Day 4: Check-in\n",
-                      7,
-                    );
-                  }
-                  if (newDocs.length > 0) {
-                    setNodes([...nodes(), ...newDocs]);
-                  }
-                }
-
-                // If created inside a parent Space (like Home), also place it right on that Space's canvas!
-                if (cm().parentId !== null) {
-                  const parentNode = nodes().find((n) => n.id === cm().parentId);
-                  if (parentNode && parentNode.view_mode !== "database") {
-                    const parentBlocks = allBlocks().filter(
-                      (b) => b.container_id === parentNode.id && isCanvasBlock(b),
-                    );
-                    const nextRowY = parentBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-                    const linkBlock = await client().upsertBlock(ws.id, parentNode.id, {
-                      kind: "container",
-                      config_dcf: encodeFlatDcf({ title, container_id: String(created.id) }),
-                      x: 0,
-                      y: nextRowY,
-                      w: 12,
-                      h: 2,
-                    });
-                    addedBlocks.push(linkBlock);
-                  }
-                  setExpanded({ ...expanded(), [cm().parentId!]: true });
-                }
-
-                if (addedBlocks.length > 0) {
-                  setAllBlocks([...allBlocks(), ...addedBlocks]);
-                }
-                setContainerModal(null);
-                openContainer(created);
-              } catch (e) {
-                setModalError(e instanceof Error ? e.message : String(e));
-              }
-            }}
+            onSubmit={(title, opts) => submitContainerModal(cm, title, opts)}
           />
         )}
       </Show>
@@ -8119,92 +6840,7 @@ export function App() {
             allNodes={nodes()}
             error={modalError()}
             onClose={() => setCreateModal(null)}
-            onSubmit={async (data, opts) => {
-              const ws = workspace();
-              if (!ws) return;
-              setModalError("");
-              try {
-                const tpl = data.template ?? null;
-                const liveTplNode = tpl?.nodeId
-                  ? nodes().find((n) => n.id === tpl.nodeId)
-                  : undefined;
-                const tplMetaProps: Record<string, PropValue> = {};
-                if (tpl) {
-                  const srcProps = liveTplNode ? liveTplNode.props : (tpl.props ?? {});
-                  for (const key of [
-                    "_surface",
-                    "full_width",
-                    "icon",
-                    "page_view",
-                    "source_format",
-                  ]) {
-                    if (srcProps[key] !== undefined) tplMetaProps[key] = srcProps[key];
-                  }
-                  if (tpl.icon && tplMetaProps.icon === undefined) {
-                    tplMetaProps.icon = tpl.icon;
-                  }
-                }
-                const finalProps: Record<string, PropValue> = {
-                  ...tplMetaProps,
-                  ...data.props,
-                };
-                delete finalProps._collection_template;
-                delete finalProps._page_template;
-
-                const finalModels = data.model
-                  ? [data.model]
-                  : liveTplNode && liveTplNode.models.length > 0
-                    ? liveTplNode.models
-                    : [];
-
-                let created = await client().createNode(ws.id, {
-                  title: data.title,
-                  kind: data.kind,
-                  parent_id: cm().parentId,
-                  body_md: data.body_md,
-                  models: finalModels,
-                  props: finalProps,
-                });
-
-                let extraNodes: TrackrNode[] = [];
-                if (liveTplNode) {
-                  const cloned = await cloneNodeLayoutBlocks({
-                    client: client(),
-                    workspaceId: ws.id,
-                    sourceNodeId: liveTplNode.id,
-                    targetNodeId: created.id,
-                    allBlocks: allBlocks(),
-                    allNodes: nodes(),
-                  });
-                  if (cloned.createdBlocks.length > 0) {
-                    setAllBlocks([...allBlocks(), ...cloned.createdBlocks]);
-                  }
-                  extraNodes = cloned.createdNodes;
-                  if (cloned.blockIdMap.size > 0 && created.body_md) {
-                    const remappedBody = remapEmbedMarkersInBody(
-                      created.body_md,
-                      cloned.blockIdMap,
-                    );
-                    if (remappedBody !== created.body_md) {
-                      created = await client().updateNode(ws.id, created.id, {
-                        body_md: remappedBody,
-                      });
-                    }
-                  }
-                }
-
-                setNodes([...nodes(), created, ...extraNodes]);
-                if (!opts?.keepOpen) setCreateModal(null);
-                showToast(
-                  tpl
-                    ? `Created "${created.title}" from "${tpl.name}"`
-                    : `Created "${created.title}"`,
-                );
-                fireReactiveTriggers("node.created", created);
-              } catch (e) {
-                setModalError(e instanceof Error ? e.message : String(e));
-              }
-            }}
+            onSubmit={(data, opts) => submitCreateNodeModal(cm, data, opts)}
           />
           );
         }}
@@ -8278,108 +6914,7 @@ export function App() {
             allNodes={nodes()}
             error={modalError()}
             onClose={() => setModelModal(null)}
-            onSave={async (name, schemaDcf, scopeNodeId) => {
-              const ws = workspace();
-              if (!ws) return;
-              setModalError("");
-              try {
-                const prevInitial = mm().initial;
-                const saved = await client().upsertModel(ws.id, name, schemaDcf, scopeNodeId);
-                const oldName =
-                  prevInitial && prevInitial.name !== saved.name ? prevInitial.name : null;
-                const scopeChanged =
-                  prevInitial &&
-                  (prevInitial.scope_node_id ?? null) !== (saved.scope_node_id ?? null);
-
-                let form: ModelForm | null = null;
-                try {
-                  form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
-                } catch {
-                  // Older server binary without %20 URL decoding or scope query -> ignore
-                }
-
-                // If renamed, migrate nodes & blocks referencing the old model name and delete old model
-                if (oldName) {
-                  const affectedNodes = nodes().filter((n) => n.models.includes(oldName));
-                  for (const n of affectedNodes) {
-                    const nextModels = Array.from(
-                      new Set(n.models.map((m) => (m === oldName ? saved.name : m))),
-                    );
-                    await client().updateNode(ws.id, n.id, { models: nextModels });
-                  }
-                  if (affectedNodes.length > 0) {
-                    const byId = new Set(affectedNodes.map((n) => n.id));
-                    setNodes(
-                      nodes().map((n) =>
-                        byId.has(n.id)
-                          ? {
-                              ...n,
-                              models: Array.from(
-                                new Set(n.models.map((m) => (m === oldName ? saved.name : m))),
-                              ),
-                            }
-                          : n,
-                      ),
-                    );
-                  }
-                  const affectedBlocks = allBlocks().filter((b) => {
-                    if (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "button") {
-                      return false;
-                    }
-                    const cfg = parseFlatDcf(b.config_dcf);
-                    return (
-                      cfg.model === oldName ||
-                      (cfg.models || "")
-                        .split(",")
-                        .map((s) => s.trim())
-                        .includes(oldName)
-                    );
-                  });
-                  for (const b of affectedBlocks) {
-                    const cfg = parseFlatDcf(b.config_dcf);
-                    if (cfg.model === oldName) cfg.model = saved.name;
-                    if (cfg.models) {
-                      cfg.models = cfg.models
-                        .split(",")
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                        .map((s) => (s === oldName ? saved.name : s))
-                        .join(",");
-                    }
-                    await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
-                  }
-                }
-
-                if ((oldName || scopeChanged) && prevInitial && prevInitial.id !== saved.id) {
-                  await client()
-                    .deleteModelById(ws.id, prevInitial.id)
-                    .catch(() =>
-                      client()
-                        .deleteModel(ws.id, prevInitial.name, prevInitial.scope_node_id)
-                        .catch(() => undefined),
-                    );
-                }
-
-                const rest = models().filter(
-                  (m) => m.id !== saved.id && (!prevInitial || m.id !== prevInitial.id),
-                );
-                setModels([...rest, saved].sort((a, b) => a.name.localeCompare(b.name)));
-                const nextFormsById = { ...formsByModelId() };
-                if (prevInitial && prevInitial.id !== saved.id) {
-                  delete nextFormsById[prevInitial.id];
-                }
-                if (form) nextFormsById[saved.id] = form;
-                setFormsByModelId(nextFormsById);
-                setModelModal(null);
-                showToast(
-                  oldName
-                    ? `Renamed model "${oldName}" → "${saved.name}"`
-                    : `Saved model "${saved.name}"`,
-                );
-              } catch (e) {
-                setModalError(e instanceof Error ? e.message : String(e));
-              }
-            }}
+            onSave={(name, schemaDcf, scopeNodeId) => saveModelModal(mm, name, schemaDcf, scopeNodeId)}
             onDelete={handleDeleteModel}
           />
         )}
