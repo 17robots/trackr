@@ -1,12 +1,10 @@
 import { createEffect, createMemo, createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
 import {
-  collectionTemplateBlockId,
   computeBacklinks,
   encodeFlatDcf,
   isTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
-  parseCollectionTemplates,
   parseCsvIds,
   parseCsvStrings,
   parseFlatDcf,
@@ -29,19 +27,21 @@ import { BlockContextMenu } from "./canvas/BlockContextMenu";
 import { CanvasAddBar } from "./canvas/CanvasAddBar";
 import { ContainerHeroHeader } from "./canvas/ContainerHeroHeader";
 import { NodePropertiesPanel } from "./canvas/NodePropertiesPanel";
-import { SlashInsertPopover } from "./canvas/SlashInsertPopover";
+import { SlashInsertPopover, type SlashInsertItem } from "./canvas/SlashInsertPopover";
+import { createCanvasModel } from "./canvas/canvasModel";
+import { createCanvasKeyboard } from "./canvas/canvasKeyboard";
+import { createCollectionBlockActions } from "./canvas/collectionBlocks";
+import { createLayoutActions } from "./canvas/layoutActions";
+import { findBlockCoords } from "./canvas/layoutOps";
+import { slashInsertItems as buildSlashInsertItems } from "./canvas/slashInsertItems";
 import { UnfiledTray } from "./UnfiledTray";
 import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import { hasOpenOverlayBackdrop, isTypingTarget } from "./shortcuts";
 import {
-  groupIntoLayout,
-  normalizeLayout,
   parseCsvList,
   type DropZone,
   type LayoutColumn,
-  type LayoutRow,
 } from "./gridLayout";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
@@ -323,121 +323,22 @@ export function GridCanvas(props: GridCanvasProps) {
   }
 
   const [focusedBlockId, setFocusedBlockId] = createSignal<number | null>(null);
-  let lastGridGAt = 0;
   const isBlockFocused = createKeySelector(focusedBlockId);
   const isBlockDragging = createKeySelector(draggingBlockId);
   let canvasRootEl: HTMLDivElement | undefined;
 
-  const nodesByIdMap = createMemo(() => {
-    const m = new Map<number, TrackrNode>();
-    for (const n of props.allNodes) m.set(n.id, n);
-    return m;
-  });
-
-  const blocksByIdMap = createMemo(() => {
-    const m = new Map<number, ContainerBlock>();
-    for (const b of props.blocks) m.set(b.id, b);
-    return m;
-  });
-
-  const parsedConfigMap = createMemo(() => {
-    const m = new Map<number, Record<string, string>>();
-    for (const b of props.allBlocks) m.set(b.id, parseFlatDcf(b.config_dcf));
-    for (const b of props.blocks) {
-      if (!m.has(b.id)) m.set(b.id, parseFlatDcf(b.config_dcf));
-    }
-    return m;
-  });
-
-  const resolvedCollectionNodesMap = createMemo(() => {
-    const m = new Map<number, TrackrNode[]>();
-    for (const b of props.blocks) {
-      if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
-        m.set(b.id, resolveCollectionNodes(b, props.allNodes, props.allBlocks));
-      }
-    }
-    return m;
-  });
-
-  function cfgOf(b: ContainerBlock): Record<string, string> {
-    return parsedConfigMap().get(b.id) ?? parseFlatDcf(b.config_dcf);
-  }
-
-  const sectionIdSet = createMemo(
-    () => new Set(props.blocks.filter((b) => b.kind === "section").map((b) => b.id)),
-  );
-
-  const blocksBySectionMap = createMemo(() => {
-    const map = new Map<number, ContainerBlock[]>();
-    const cfgMap = parsedConfigMap();
-    for (const b of props.blocks) {
-      if (b.kind === "section") continue;
-      const sid = Number((cfgMap.get(b.id)?.section_id) || 0);
-      if (sid > 0) {
-        const list = map.get(sid);
-        if (list) list.push(b);
-        else map.set(sid, [b]);
-      }
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => a.y - b.y || a.id - b.id);
-    }
-    return map;
-  });
-
-  const topLevelBlocks = createMemo(() => {
-    const validSecs = sectionIdSet();
-    const cfgMap = parsedConfigMap();
-    return props.blocks.filter((b) => {
-      if (b.kind === "section") return true;
-      const sid = Number((cfgMap.get(b.id)?.section_id) || 0);
-      return !(sid > 0 && validSecs.has(sid));
-    });
-  });
-
-  function blocksInSection(sectionId: number): ContainerBlock[] {
-    return blocksBySectionMap().get(sectionId) ?? [];
-  }
-
-  const layoutRows = createMemo(() => groupIntoLayout(topLevelBlocks()));
-  const rowLeadIds = createMemo(() =>
-    layoutRows().map((row) => {
-      let minId = Infinity;
-      for (const col of row) {
-        for (const b of col) {
-          if (b.id < minId) minId = b.id;
-        }
-      }
-      return minId;
-    }),
-  );
-
-  const visibleGridRows = createMemo((): ContainerBlock[][][] =>
-    layoutRows().map((row) =>
-      row.map((col) => {
-        const expandedCol: ContainerBlock[] = [];
-        for (const b of col) {
-          expandedCol.push(b);
-          if (b.kind === "section" && cfgOf(b).collapsed !== "true") {
-            for (const ch of blocksInSection(b.id)) {
-              expandedCol.push(ch);
-            }
-          }
-        }
-        return expandedCol;
-      }),
-    ),
-  );
-
-  const orderedVisibleBlocks = createMemo((): ContainerBlock[] => {
-    const out: ContainerBlock[] = [];
-    for (const row of visibleGridRows()) {
-      for (const col of row) {
-        for (const b of col) out.push(b);
-      }
-    }
-    return out;
-  });
+  const {
+    nodesByIdMap,
+    blocksByIdMap,
+    resolvedCollectionNodesMap,
+    cfgOf,
+    sectionIdSet,
+    blocksInSection,
+    layoutRows,
+    rowLeadIds,
+    visibleGridRows,
+    orderedVisibleBlocks,
+  } = createCanvasModel(props);
 
   function focusBlockById(id: number | null) {
     if (id !== null) setFocusedPropSlot(-1);
@@ -453,704 +354,38 @@ export function GridCanvas(props: GridCanvasProps) {
     }
   }
 
-  async function pasteIntoCollectionBlock(
-    b: ContainerBlock,
-    overrideProps?: Record<string, PropValue>,
-  ): Promise<TrackrNode[]> {
-    if (!props.onPasteNodes) return [];
-    let colBlk: ContainerBlock | null = null;
-    if (b.kind === "collection" || b.kind === "containers") {
-      colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    } else if (b.kind === "container") {
-      const target = linkedContainerForBlock(cfgOf(b));
-      if (target?.view_mode === "database") {
-        colBlk = dbBlockForContainer(target.id) ?? null;
-      }
-    }
-    if (!colBlk) return [];
-    const c = cfgOf(colBlk);
-    const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
-    const modelNames = parseCsvStrings(c.models || c.model);
-    const primaryModel = modelNames[0] || "";
-    const merged = !isContCol
-      ? mergeCollectionForm(
-          primaryModel ? props.formsByModel[primaryModel] : undefined,
-          parseCollectionFields(c),
-          c.title || "Collection",
-        )
-      : undefined;
-    const colTag = (c.collection_tag || "").trim();
-    return props.onPasteNodes({
-      parentId: colBlk.container_id,
-      kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
-      model: isContCol ? undefined : primaryModel || undefined,
-      collectionTag: !isContCol && colTag ? colTag : undefined,
-      defaultProps: resolveDefaultProps(merged),
-      overrideProps,
-    });
-  }
+  const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
+  const {
+    linkedContainerForBlock,
+    dbBlockForContainer,
+    pasteIntoCollectionBlock,
+    collectionTemplatesFor,
+    openCreateFormForCollection,
+    toggleBlockCollapsed,
+    toggleCollectionPageMode,
+    toggleContainerInlineMode,
+    updateBlockViews,
+  } = collections;
 
-  function collectionTemplatesFor(colBlk: ContainerBlock): CollectionItemTemplate[] {
-    const nodeTpls: CollectionItemTemplate[] = props.allNodes
-      .filter((n) => collectionTemplateBlockId(n) === colBlk.id)
-      .map((n) => ({
-        id: `node_${n.id}`,
-        name: n.title,
-        icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "¶",
-        props: n.props,
-        body_md: n.body_md,
-        nodeId: n.id,
-      }));
-    return [...nodeTpls, ...parseCollectionTemplates(cfgOf(colBlk))];
-  }
-
-  // One Create form for every "add to this collection" entry point (New button,
-  // Shift+N inside the collection, Shift+N on a focused or collapsed block).
-  function openCreateFormForCollection(
-    colBlk: ContainerBlock,
-    extraInitialProps?: Record<string, PropValue>,
-    opts?: { useDefaultTemplate?: boolean },
-  ) {
-    const c = cfgOf(colBlk);
-    const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
-    const colTag = (c.collection_tag || "").trim();
-    const mergedInit: Record<string, PropValue> = {
-      ...(extraInitialProps ?? {}),
-      ...(!isContCol && colTag ? { _collection: colTag } : {}),
-    };
-    const defId = (c.default_template_id || "").trim();
-    props.onCreateChild({
-      kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
-      parentId: colBlk.container_id,
-      parentLabel: c.title || undefined,
-      model: isContCol ? undefined : c.model || undefined,
-      collectionFields: isContCol ? undefined : parseCollectionFields(c),
-      extraFields: parseCsvList(c.extra_fields),
-      initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
-      itemTemplates: isContCol ? undefined : collectionTemplatesFor(colBlk),
-      defaultTemplateId: !isContCol ? defId || undefined : undefined,
-      startBlank: opts?.useDefaultTemplate === false,
-      collectionBlockId: isContCol ? undefined : colBlk.id,
-    });
-  }
-
-  function triggerAddNewForCollectionBlock(b: ContainerBlock): boolean {
-    let colBlk: ContainerBlock | null = null;
-    if (b.kind === "collection" || b.kind === "containers") {
-      colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    } else if (b.kind === "container") {
-      const target = linkedContainerForBlock(cfgOf(b));
-      if (target?.view_mode === "database") {
-        colBlk = dbBlockForContainer(target.id) ?? null;
-      }
-    }
-    if (!colBlk) return false;
-    openCreateFormForCollection(colBlk);
-    return true;
-  }
-
-  function isCollapsibleCollectionBlock(b: ContainerBlock): boolean {
-    if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
-      return cfgOf(b).display !== "page";
-    }
-    if (b.kind === "container") {
-      const c = cfgOf(b);
-      const linked = linkedContainerForBlock(c);
-      return Boolean(linked && linked.view_mode === "database" && c.inline === "true");
-    }
-    return false;
-  }
-
-  function toggleBlockCollapsed(b: ContainerBlock) {
-    const nextCfg = parseFlatDcf(b.config_dcf);
-    nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
-    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
-  }
-
-  function activateFocusedBlock(b: ContainerBlock, shiftKey = false) {
-    const cfg = parseFlatDcf(b.config_dcf);
-    if (b.kind === "section") {
-      toggleBlockCollapsed(b);
-      return;
-    }
-    if (isCollapsibleCollectionBlock(b) && !shiftKey && cfg.collapsed === "true") {
-      toggleBlockCollapsed(b);
-      return;
-    }
-    if (b.kind === "doc") {
-      if (props.onOpenDocTile) props.onOpenDocTile(b, false);
-      else props.onExpandBlock(b.id);
-      return;
-    }
-    if (b.kind === "container") {
-      const target = linkedContainerForBlock(cfg);
-      if (target) props.onOpenNode(target);
-      return;
-    }
-    if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
-      if (shiftKey || cfg.display === "page") {
-        props.onExpandBlock(b.id);
-      } else {
-        // Focus directly into the inline collection so arrow keys + `n` work right away!
-        const scope: ParentNode = canvasRootEl ?? document;
-        const el = scope.querySelector(`[data-block-id="${b.id}"] .base-wrap`);
-        if (el instanceof HTMLElement) {
-          setFocusedBlockId(null);
-          el.focus();
-          if (el.querySelector(".calendar-view")) {
-            el.dispatchEvent(new CustomEvent("trackr:enter-calendar"));
-          } else {
-            el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-          }
-        } else {
-          props.onExpandBlock(b.id);
-        }
-      }
-      return;
-    }
-    if (b.kind === "button") {
-      const action = cfg.action || "create";
-      if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
-        props.onRunAutomation(Number(cfg.automation_id));
-      } else if (action === "output" && Number(cfg.output_id || 0) > 0) {
-        props.onRunOutputById?.(Number(cfg.output_id));
-      } else if (action === "daily") {
-        props.onOpenDailyNote?.();
-      } else if (action === "integration" && Number(cfg.integration_id || 0) > 0) {
-        props.onSyncIntegrationById?.(Number(cfg.integration_id));
-      } else if (action === "open" && Number(cfg.target_node_id || 0) > 0) {
-        const target = props.allNodes.find((n) => n.id === Number(cfg.target_node_id));
-        if (target) props.onOpenNode(target);
-      } else {
-        props.onCreateChild({
-          kind: (cfg.kind as "container" | "doc" | "item") || "item",
-          model: cfg.model || undefined,
-        });
-      }
-    }
-  }
-
-  function findBlockCoords(
-    rows: LayoutRow[],
-    blockId: number,
-  ): { rowIdx: number; colIdx: number; stackIdx: number } | null {
-    for (let r = 0; r < rows.length; r += 1) {
-      for (let c = 0; c < rows[r].length; c += 1) {
-        const s = rows[r][c].findIndex((x) => x.id === blockId);
-        if (s >= 0) return { rowIdx: r, colIdx: c, stackIdx: s };
-      }
-    }
-    return null;
-  }
-
-  function moveFocusedBlockVertical(b: ContainerBlock, dir: -1 | 1) {
-    const parentSecId = Number(cfgOf(b).section_id || 0);
-    if (parentSecId > 0 && sectionIdSet().has(parentSecId)) {
-      const siblings = blocksInSection(parentSecId);
-      const sIdx = siblings.findIndex((x) => x.id === b.id);
-      const nextIdx = sIdx + dir;
-      if (sIdx >= 0 && nextIdx >= 0 && nextIdx < siblings.length) {
-        const reordered = [...siblings];
-        const [moved] = reordered.splice(sIdx, 1);
-        reordered.splice(nextIdx, 0, moved);
-        commitMany(
-          reordered.map((blk, i) => ({ ...blk, y: i })),
-          "Reorder block in section",
-        );
-        return;
-      }
-      // At top/bottom edge of section -> pop right out onto a row above/below the section!
-      const secPos = findBlockCoords(layoutRows(), parentSecId);
-      if (secPos) {
-        applyRowGapDrop(b.id, dir < 0 ? secPos.rowIdx : secPos.rowIdx + 1);
-      } else {
-        moveBlockToSection(b, null);
-      }
-      return;
-    }
-
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    const pos = findBlockCoords(current, b.id);
-    if (!pos) return;
-    const col = current[pos.rowIdx][pos.colIdx];
-
-    // If stacked with sibling blocks in the same column, move within that column first
-    if (col.length > 1) {
-      const targetStack = pos.stackIdx + dir;
-      if (targetStack >= 0 && targetStack < col.length) {
-        const [moved] = col.splice(pos.stackIdx, 1);
-        col.splice(targetStack, 0, moved);
-        commitMany(normalizeLayout(current, new Set()), "Reorder block");
-        return;
-      }
-      // At top/bottom of column stack -> pop onto its own row above/below
-      applyRowGapDrop(b.id, dir < 0 ? pos.rowIdx : pos.rowIdx + 1);
-      return;
-    }
-
-    // Single block in its column of a multi-column row -> pop out onto its own full-width row above/below
-    if (current[pos.rowIdx].length > 1) {
-      applyRowGapDrop(b.id, dir < 0 ? pos.rowIdx : pos.rowIdx + 1);
-      focusBlockById(b.id);
-      return;
-    }
-
-    // Full-width single-column row -> move INTO adjacent row!
-    // - If adjacent row has 1 column: split it into 2 columns with `b` in column 0!
-    // - If adjacent row already has 2+ columns: enter column 0 (then Alt+→ steps across & adds another split!)
-    const targetRowIdx = pos.rowIdx + dir;
-    if (targetRowIdx < 0 || targetRowIdx >= current.length) return;
-    const [movedRow] = current.splice(pos.rowIdx, 1);
-    const movedBlock = movedRow[0][0];
-    const adjTargetIdx = dir < 0 ? targetRowIdx : targetRowIdx - 1;
-    const targetRow = current[adjTargetIdx];
-    const rebalance = new Set<number>();
-    if (targetRow.length === 1) {
-      targetRow.unshift([movedBlock]);
-      rebalance.add(adjTargetIdx);
-      commitMany(normalizeLayout(current, rebalance), "Split row");
-    } else {
-      const col0 = targetRow[0];
-      const nextBlk = { ...movedBlock, w: col0[0]?.w ?? movedBlock.w };
-      if (dir < 0) col0.push(nextBlk);
-      else col0.unshift(nextBlk);
-      commitMany(normalizeLayout(current, rebalance), "Move into first column");
-    }
-    focusBlockById(b.id);
-  }
-
-  function moveFocusedBlockHorizontal(b: ContainerBlock, dir: -1 | 1) {
-    const parentSecId = Number(cfgOf(b).section_id || 0);
-    if (parentSecId > 0 && sectionIdSet().has(parentSecId)) {
-      // Alt+← on a block inside a section pops it straight out of the section!
-      if (dir < 0) {
-        moveBlockToSection(b, null);
-        focusBlockById(b.id);
-      }
-      return;
-    }
-
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    const pos = findBlockCoords(current, b.id);
-    if (!pos) return;
-    const row = current[pos.rowIdx];
-
-    // Case 1: Already in a multi-column row
-    if (row.length > 1) {
-      const nextCol = pos.colIdx + dir;
-      if (nextCol >= 0 && nextCol < row.length) {
-        if (row[pos.colIdx].length === 1) {
-          // Swap column positions cleanly
-          const [movedCol] = row.splice(pos.colIdx, 1);
-          row.splice(nextCol, 0, movedCol);
-          commitMany(normalizeLayout(current, new Set()), "Move column");
-        } else {
-          // Move just this stacked block into the adjacent column
-          const [moved] = row[pos.colIdx].splice(pos.stackIdx, 1);
-          row[nextCol].push({ ...moved, w: row[nextCol][0]?.w ?? moved.w });
-          commitMany(normalizeLayout(current, new Set()), "Move block to column");
-        }
-        focusBlockById(b.id);
-        return;
-      }
-      // Stacked block pushed past left/right edge -> ADD ANOTHER SPLIT COLUMN (up to 4 cols)!
-      if (row[pos.colIdx].length > 1 && row.length < 4) {
-        const [moved] = row[pos.colIdx].splice(pos.stackIdx, 1);
-        if (dir < 0) row.unshift([moved]);
-        else row.push([moved]);
-        commitMany(normalizeLayout(current, new Set([pos.rowIdx])), "Add column split");
-        focusBlockById(b.id);
-        return;
-      }
-      // Otherwise un-split onto its own full-width row above/below
-      applyRowGapDrop(b.id, dir < 0 ? pos.rowIdx : pos.rowIdx + 1);
-      focusBlockById(b.id);
-      return;
-    }
-
-    // Case 2: Full-width single-column row -> pair side-by-side with neighbor row (above, or below if row 0)
-    const neighborRowIdx = pos.rowIdx > 0 ? pos.rowIdx - 1 : pos.rowIdx + 1;
-    if (neighborRowIdx < 0 || neighborRowIdx >= current.length) return;
-    if (current[neighborRowIdx].length >= 4) return;
-    const neighborTarget =
-      dir < 0
-        ? current[neighborRowIdx][0]?.[0]
-        : current[neighborRowIdx][current[neighborRowIdx].length - 1]?.[0];
-    if (!neighborTarget) return;
-    applyBlockDrop(b.id, neighborTarget.id, dir < 0 ? "left" : "right");
-    focusBlockById(b.id);
-  }
-
-  function makeBlockFullWidth(b: ContainerBlock) {
-    const current = layoutRows();
-    const pos = findBlockCoords(current, b.id);
-    if (!pos || current[pos.rowIdx].length <= 1) return;
-    applyRowGapDrop(b.id, pos.rowIdx + 1);
-  }
-
-  function equalizeRowColumns(rowIdx: number) {
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    if (!current[rowIdx] || current[rowIdx].length <= 1) return;
-    commitMany(normalizeLayout(current, new Set([rowIdx])), "Equalize column widths");
-  }
-
-  function closeMenuOnEsc(e: KeyboardEvent) {
-    if (e.defaultPrevented) return;
-    if (props.paneActive === false) return;
-
-    if (e.key === "Escape") {
-      if (slashInsertOpen()) {
-        e.preventDefault();
-        setSlashInsertOpen(false);
-        return;
-      }
-      if (blockMenu() !== null) {
-        e.preventDefault();
-        setBlockMenu(null);
-        return;
-      }
-      if (spaceIntroOpen() && !(spaceBodyDraft() ?? spaceIntroProse()).trim()) {
-        e.preventDefault();
-        setSpaceIntroOpen(false);
-        setSpaceBodyDraft(null);
-        return;
-      }
-      if (focusedBlockId() !== null) {
-        setFocusedBlockId(null);
-        return;
-      }
-    }
-
-    // Container keyboard navigation (Arrow keys, Alt+Arrows to reorder, Enter to open/toggle, Delete to remove)
-    if (
-      expandedBlock() !== null ||
-      isFullPageDb() ||
-      slashInsertOpen() ||
-      blockMenu() !== null ||
-      hasOpenOverlayBackdrop()
-    ) {
-      return;
-    }
-    const target = e.target instanceof HTMLElement ? e.target : null;
-    if (isTypingTarget(target)) {
-      return;
-    }
-    // Don't steal keys when user is inside a focused Collection, inline editor, or diagram
-    if (
-      (target && target.closest(".base-wrap, .cm-editor, .cd-viewport")) ||
-      (document.activeElement instanceof HTMLElement &&
-        document.activeElement.closest(".base-wrap, .cm-editor, .cd-viewport"))
-    ) {
-      return;
-    }
-    if (e.metaKey || e.ctrlKey) {
-      if (
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "v" &&
-        (props.copiedItemCount ?? 0) > 0 &&
-        props.onPasteNodes
-      ) {
-        const list = orderedVisibleBlocks();
-        const curId = focusedBlockId();
-        const curBlk = curId !== null ? list.find((x) => x.id === curId) ?? null : null;
-        if (
-          curBlk &&
-          (curBlk.kind === "collection" ||
-            curBlk.kind === "containers" ||
-            (curBlk.kind === "container" &&
-              linkedContainerForBlock(cfgOf(curBlk))?.view_mode === "database"))
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          void pasteIntoCollectionBlock(curBlk);
-          return;
-        }
-      }
-      if (e.key === "Enter" && e.shiftKey && !e.altKey) {
-        const list = orderedVisibleBlocks();
-        const curId = focusedBlockId();
-        const curBlk = curId !== null ? list.find((x) => x.id === curId) ?? null : null;
-        if (curBlk) {
-          e.preventDefault();
-          if (curBlk.kind === "container") {
-            const target = linkedContainerForBlock(cfgOf(curBlk));
-            if (target && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
-            else if (target) props.onOpenNode(target);
-          } else if (curBlk.kind === "doc" && props.onOpenDocTile) {
-            props.onOpenDocTile(curBlk, true);
-          } else if (props.onOpenBlockNewTab) {
-            props.onOpenBlockNewTab(curBlk);
-          } else {
-            props.onExpandBlock(curBlk.id);
-          }
-        }
-      }
-      return;
-    }
-
-    const low = e.key.toLowerCase();
-
-    // Shift+T -> Jump directly to the Container's Markdown text part (works even if empty!)
-    if (e.shiftKey && !e.altKey && low === "t" && props.onSaveContainerBody) {
-      e.preventDefault();
-      e.stopPropagation();
-      focusSpaceIntro("start");
-      return;
-    }
-
-    // Shift+W -> Toggle Standard / Full width on Layout canvas
-    if (e.shiftKey && !e.altKey && low === "w" && !isFullPageDb()) {
-      e.preventDefault();
-      e.stopPropagation();
-      const nextFull = !isFullWidth();
-      const colDefault = props.defaultFullWidth === true;
-      props.onQuickPropChange(
-        props.container,
-        "full_width",
-        nextFull === colDefault ? "" : nextFull,
-      );
-      return;
-    }
-
-    // p -> Toggle properties section visibility when this layout node has properties
-    if (!e.shiftKey && !e.altKey && low === "p" && !isFullPageDb()) {
-      if (canvasRootEl?.querySelector(".layout-props-wrap")) {
-        e.preventDefault();
-        e.stopPropagation();
-        togglePropsCollapsed();
-        return;
-      }
-    }
-
-    // Shift+P -> Jump directly into Layout view properties
-    if (e.shiftKey && !e.altKey && low === "p" && !isFullPageDb()) {
-      if (focusProperties("first")) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-    }
-
-    // When a property row is focused, NodePropertiesPanel handles j/k/h/l/Enter/Esc
-    if (focusedPropSlot() >= 0) return;
-
-    const list = orderedVisibleBlocks();
-    if (list.length === 0) {
-      if (!e.altKey && !e.shiftKey && (e.key === "ArrowUp" || low === "k")) {
-        if (hasSpaceIntro()) {
-          e.preventDefault();
-          focusSpaceIntro("end");
-        } else if (focusProperties("last")) {
-          e.preventDefault();
-        }
-      } else if (!e.altKey && !e.shiftKey && (e.key === "ArrowDown" || low === "j")) {
-        if (focusProperties("first")) {
-          e.preventDefault();
-        } else if (hasSpaceIntro()) {
-          e.preventDefault();
-          focusSpaceIntro("start");
-        }
-      }
-      return;
-    }
-    const curId = focusedBlockId();
-    const curIdx = curId !== null ? list.findIndex((x) => x.id === curId) : -1;
-    const curBlk = curIdx >= 0 ? list[curIdx] : null;
-
-    if (e.altKey && curBlk && (e.key === "ArrowUp" || e.key === "ArrowDown" || low === "k" || low === "j")) {
-      e.preventDefault();
-      moveFocusedBlockVertical(curBlk, e.key === "ArrowUp" || low === "k" ? -1 : 1);
-      return;
-    }
-    if (e.altKey && curBlk && (e.key === "ArrowLeft" || e.key === "ArrowRight" || low === "h" || low === "l")) {
-      e.preventDefault();
-      moveFocusedBlockHorizontal(curBlk, e.key === "ArrowLeft" || low === "h" ? -1 : 1);
-      return;
-    }
-    if (e.altKey) return;
-
-    // G (jump to bottom block) and gg (jump to top block or intro text)
-    if (e.key === "G" && e.shiftKey) {
-      e.preventDefault();
-      lastGridGAt = 0;
-      const last = list[list.length - 1];
-      if (last) focusBlockById(last.id);
-      return;
-    }
-    if (e.key === "g" && !e.shiftKey) {
-      const now = Date.now();
-      if (now - lastGridGAt < 500) {
-        e.preventDefault();
-        lastGridGAt = 0;
-        if (hasSpaceIntro() && (curId === null || curId === list[0]?.id)) {
-          focusSpaceIntro("start");
-        } else if (list[0]) {
-          focusBlockById(list[0].id);
-        }
-      } else {
-        lastGridGAt = now;
-      }
-      return;
-    }
-    lastGridGAt = 0;
-
-    const grid = visibleGridRows();
-    let gRow = -1;
-    let gCol = -1;
-    let gStack = -1;
-    if (curId !== null) {
-      outer: for (let r = 0; r < grid.length; r += 1) {
-        for (let c = 0; c < grid[r].length; c += 1) {
-          const s = grid[r][c].findIndex((x) => x.id === curId);
-          if (s >= 0) {
-            gRow = r;
-            gCol = c;
-            gStack = s;
-            break outer;
-          }
-        }
-      }
-    }
-
-    if (e.key === "ArrowDown" || (low === "j" && !e.shiftKey)) {
-      e.preventDefault();
-      if (gRow < 0) {
-        if (list[0]) focusBlockById(list[0].id);
-        return;
-      }
-      const curColArr = grid[gRow][gCol];
-      if (gStack + 1 < curColArr.length) {
-        focusBlockById(curColArr[gStack + 1].id);
-      } else if (gRow + 1 < grid.length) {
-        const nextRow = grid[gRow + 1];
-        const targetCol = nextRow[Math.min(gCol, nextRow.length - 1)];
-        if (targetCol?.[0]) focusBlockById(targetCol[0].id);
-      }
-      return;
-    }
-    if (e.key === "ArrowUp" || (low === "k" && !e.shiftKey)) {
-      e.preventDefault();
-      if (gRow < 0) {
-        if (focusProperties("first")) return;
-        if (hasSpaceIntro()) {
-          focusSpaceIntro("start");
-        } else if (list[0]) {
-          focusBlockById(list[0].id);
-        }
-        return;
-      }
-      const curColArr = grid[gRow][gCol];
-      if (gStack > 0) {
-        focusBlockById(curColArr[gStack - 1].id);
-      } else if (gRow > 0) {
-        const prevRow = grid[gRow - 1];
-        const targetCol = prevRow[Math.min(gCol, prevRow.length - 1)];
-        if (targetCol && targetCol.length > 0) {
-          focusBlockById(targetCol[targetCol.length - 1].id);
-        }
-      } else if (hasSpaceIntro()) {
-        // Stepping up from the very top row flows seamlessly into the Container's Markdown text
-        focusSpaceIntro("end");
-      } else {
-        focusProperties("last");
-      }
-      return;
-    }
-    if (!curBlk) return;
-
-    if (e.key === "ArrowLeft" || (low === "h" && !e.shiftKey)) {
-      if (gRow >= 0 && gCol > 0) {
-        e.preventDefault();
-        const leftCol = grid[gRow][gCol - 1];
-        const target = leftCol[Math.min(gStack, leftCol.length - 1)];
-        if (target) focusBlockById(target.id);
-      } else if (
-        (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk)) &&
-        cfgOf(curBlk).collapsed !== "true"
-      ) {
-        e.preventDefault();
-        const cfg = parseFlatDcf(curBlk.config_dcf);
-        cfg.collapsed = "true";
-        props.onCommitBlock({ ...curBlk, config_dcf: encodeFlatDcf(cfg) });
-      } else if (curIdx > 0) {
-        e.preventDefault();
-        focusBlockById(list[curIdx - 1].id);
-      }
-      return;
-    }
-    if (e.key === "ArrowRight" || (low === "l" && !e.shiftKey)) {
-      if (gRow >= 0 && gCol + 1 < grid[gRow].length) {
-        e.preventDefault();
-        const rightCol = grid[gRow][gCol + 1];
-        const target = rightCol[Math.min(gStack, rightCol.length - 1)];
-        if (target) focusBlockById(target.id);
-      } else if (
-        (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk)) &&
-        cfgOf(curBlk).collapsed === "true"
-      ) {
-        e.preventDefault();
-        const cfg = parseFlatDcf(curBlk.config_dcf);
-        cfg.collapsed = "false";
-        props.onCommitBlock({ ...curBlk, config_dcf: encodeFlatDcf(cfg) });
-      } else if (curIdx < list.length - 1) {
-        e.preventDefault();
-        focusBlockById(list[curIdx + 1].id);
-      }
-      return;
-    }
-    // n / a / i -> inline quick-add in the focused collection; Shift+N -> its Create modal
-    if (!e.altKey && (low === "n" || low === "a" || low === "i")) {
-      const colRoot = document.querySelector(`[data-block-id="${curBlk.id}"] .base-wrap`);
-      if (colRoot instanceof HTMLElement) {
-        e.preventDefault();
-        e.stopPropagation();
-        colRoot.dispatchEvent(
-          new CustomEvent("trackr:collection-add", { detail: { mode: e.shiftKey ? "modal" : "quick" } }),
-        );
-        return;
-      }
-      if (triggerAddNewForCollectionBlock(curBlk)) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-    }
-    if (
-      !e.shiftKey &&
-      !e.altKey &&
-      (low === "z" || e.key === " ") &&
-      (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk))
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      toggleBlockCollapsed(curBlk);
-      return;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      activateFocusedBlock(curBlk, e.shiftKey);
-      return;
-    }
-    if (e.key === "Delete") {
-      e.preventDefault();
-      const fallbackNext = list[curIdx + 1]?.id ?? list[curIdx - 1]?.id ?? null;
-      props.onDeleteBlock(curBlk.id);
-      setFocusedBlockId(fallbackNext);
-    }
-  }
-
-  onSettled(() => {
-    window.addEventListener("pointerdown", closeMenuOnDocPointer);
-    window.addEventListener("keydown", closeMenuOnEsc);
-    return () => {
-      window.removeEventListener("pointerdown", closeMenuOnDocPointer);
-      window.removeEventListener("keydown", closeMenuOnEsc);
-    };
+  const layout = createLayoutActions({
+    props,
+    layoutRows,
+    cfgOf,
+    sectionIdSet,
+    blocksInSection,
+    focusBlockById,
   });
+  const {
+    commitMany,
+    applyBlockDrop,
+    applyRowGapDrop,
+    applyColTailDrop,
+    moveBlockToSection,
+    moveFocusedBlockVertical,
+    moveFocusedBlockHorizontal,
+    makeBlockFullWidth,
+    equalizeRowColumns,
+  } = layout;
 
   function openBlockMenuAt(block: ContainerBlock, left: number, top: number) {
     setBlockMenu({
@@ -1176,48 +411,6 @@ export function GridCanvas(props: GridCanvasProps) {
     openBlockMenuAt(block, ev.clientX, ev.clientY);
   }
 
-  function dbBlockForContainer(containerId: number): ContainerBlock | null {
-    return (
-      props.allBlocks.find(
-        (x) =>
-          x.container_id === containerId &&
-          (x.kind === "collection" || x.kind === "hoist" || x.kind === "containers"),
-      ) ?? null
-    );
-  }
-
-  function toggleCollectionPageMode(b: ContainerBlock, toPage: boolean) {
-    const cfg = parseFlatDcf(b.config_dcf);
-    cfg.display = toPage ? "page" : "";
-    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
-  }
-
-  function toggleContainerInlineMode(b: ContainerBlock, toInline: boolean) {
-    const cfg = parseFlatDcf(b.config_dcf);
-    cfg.inline = toInline ? "true" : "";
-    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
-  }
-
-  function moveBlockToSection(b: ContainerBlock, sectionId: number | null) {
-    if (b.kind === "section") return;
-    if (sectionId === null) {
-      const prevSecId = Number(cfgOf(b).section_id || 0);
-      const secPos = prevSecId > 0 ? findBlockCoords(layoutRows(), prevSecId) : null;
-      if (secPos) {
-        applyRowGapDrop(b.id, secPos.rowIdx + 1);
-        return;
-      }
-      const cfg = parseFlatDcf(b.config_dcf);
-      delete cfg.section_id;
-      props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
-      return;
-    }
-    const cfg = parseFlatDcf(b.config_dcf);
-    cfg.section_id = String(sectionId);
-    const nextY = blocksInSection(sectionId).reduce((m, x) => Math.max(m, x.y + 1), 0);
-    props.onCommitBlock({ ...b, y: nextY, config_dcf: encodeFlatDcf(cfg) });
-  }
-
   const [sectionDropId, setSectionDropId] = createSignal<number | null>(null);
   const [sectionTitleDrafts, setSectionTitleDrafts] = createSignal<Record<number, string>>({});
 
@@ -1226,145 +419,6 @@ export function GridCanvas(props: GridCanvasProps) {
     setDropHint(null);
     setRowGapHint(null);
     setColTailHint(null);
-  }
-
-  function commitMany(nextBlocks: ContainerBlock[], label: string) {
-    const prevById = new Map(props.blocks.map((b) => [b.id, b]));
-    const changed = nextBlocks.filter((b) => {
-      const prev = prevById.get(b.id);
-      return (
-        !prev ||
-        prev.x !== b.x ||
-        prev.y !== b.y ||
-        prev.w !== b.w ||
-        prev.h !== b.h ||
-        prev.config_dcf !== b.config_dcf
-      );
-    });
-    if (changed.length === 0) return;
-    if (props.onCommitBlocks) {
-      props.onCommitBlocks(changed, label);
-    } else {
-      for (const b of changed) props.onCommitBlock(b);
-    }
-  }
-
-  function removeBlockFromLayout(
-    current: LayoutRow[],
-    srcId: number,
-  ): { srcBlock: ContainerBlock | null; rebalance: Set<number> } {
-    const rebalance = new Set<number>();
-    for (let r = 0; r < current.length; r++) {
-      for (let c = 0; c < current[r].length; c++) {
-        const s = current[r][c].findIndex((b) => b.id === srcId);
-        if (s >= 0) {
-          const [srcBlock] = current[r][c].splice(s, 1);
-          if (current[r][c].length === 0) {
-            current[r].splice(c, 1);
-            rebalance.add(r);
-          }
-          return { srcBlock, rebalance };
-        }
-      }
-    }
-    // Also support dragging/moving a block straight OUT of a collapsible Section!
-    const nested = props.blocks.find((b) => b.id === srcId);
-    if (nested) {
-      const cfg = parseFlatDcf(nested.config_dcf);
-      if (cfg.section_id) {
-        delete cfg.section_id;
-        return {
-          srcBlock: { ...nested, config_dcf: encodeFlatDcf(cfg) },
-          rebalance,
-        };
-      }
-      return { srcBlock: { ...nested }, rebalance };
-    }
-    return { srcBlock: null, rebalance };
-  }
-
-  function applyBlockDrop(srcId: number, targetId: number, zone: DropZone) {
-    if (srcId === targetId) return;
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    const { srcBlock, rebalance } = removeBlockFromLayout(current, srcId);
-    if (!srcBlock) return;
-
-    let tgtRowIdx = -1;
-    let tgtColIdx = -1;
-    let tgtStackIdx = -1;
-    for (let r = 0; r < current.length; r++) {
-      for (let c = 0; c < current[r].length; c++) {
-        const s = current[r][c].findIndex((b) => b.id === targetId);
-        if (s >= 0) {
-          tgtRowIdx = r;
-          tgtColIdx = c;
-          tgtStackIdx = s;
-          break;
-        }
-      }
-      if (tgtRowIdx >= 0) break;
-    }
-    if (tgtRowIdx < 0) return;
-
-    if (zone === "left" || zone === "right") {
-      if (current[tgtRowIdx].length < 4) {
-        const insertCol = zone === "left" ? tgtColIdx : tgtColIdx + 1;
-        current[tgtRowIdx].splice(insertCol, 0, [srcBlock]);
-        rebalance.add(tgtRowIdx);
-      } else {
-        current.splice(tgtRowIdx + 1, 0, [[srcBlock]]);
-      }
-    } else if (current[tgtRowIdx].length > 1) {
-      // Target is inside a multi-column row: stack directly inside that column!
-      const insertStack = zone === "above" ? tgtStackIdx : tgtStackIdx + 1;
-      current[tgtRowIdx][tgtColIdx].splice(insertStack, 0, {
-        ...srcBlock,
-        w: current[tgtRowIdx][tgtColIdx][0]?.w ?? srcBlock.w,
-      });
-    } else {
-      // Single-column row: insert as a new full-width row above/below
-      const insertAt = zone === "above" ? tgtRowIdx : tgtRowIdx + 1;
-      current.splice(insertAt, 0, [[srcBlock]]);
-      const shifted = new Set<number>([insertAt]);
-      for (const i of rebalance) shifted.add(i >= insertAt ? i + 1 : i);
-      rebalance.clear();
-      for (const i of shifted) rebalance.add(i);
-    }
-
-    const normalized = normalizeLayout(current, rebalance);
-    const label = zone === "left" || zone === "right" ? "Arrange columns" : "Move block";
-    commitMany(normalized, label);
-  }
-
-  function applyRowGapDrop(srcId: number, insertRowIdx: number) {
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    const { srcBlock, rebalance } = removeBlockFromLayout(current, srcId);
-    if (!srcBlock) return;
-    const clamped = Math.max(0, Math.min(current.length, insertRowIdx));
-    current.splice(clamped, 0, [[srcBlock]]);
-    const shifted = new Set<number>([clamped]);
-    for (const i of rebalance) shifted.add(i >= clamped ? i + 1 : i);
-    const normalized = normalizeLayout(current, shifted);
-    commitMany(normalized, "Move block to row");
-  }
-
-  function applyColTailDrop(srcId: number, tgtRowIdx: number, tgtColIdx: number) {
-    const current: LayoutRow[] = layoutRows().map((row) => row.map((col) => [...col]));
-    const targetAnchor = current[tgtRowIdx]?.[tgtColIdx]?.[0];
-    if (!targetAnchor) return;
-    const { srcBlock, rebalance } = removeBlockFromLayout(current, srcId);
-    if (!srcBlock) return;
-    // Locate the target column by its anchor block in case an earlier column collapsed
-    for (let r = 0; r < current.length; r++) {
-      for (let c = 0; c < current[r].length; c++) {
-        if (current[r][c].some((b) => b.id === targetAnchor.id)) {
-          current[r][c].push({ ...srcBlock, w: current[r][c][0]?.w ?? srcBlock.w });
-          const normalized = normalizeLayout(current, rebalance);
-          commitMany(normalized, "Move block into column");
-          return;
-        }
-      }
-    }
   }
 
   function startColResize(
@@ -1437,25 +491,6 @@ export function GridCanvas(props: GridCanvasProps) {
 
   function docModeForBlock(b: ContainerBlock): ObsidianMode {
     return docModes()[b.id] ?? "live";
-  }
-
-  function linkedContainerForBlock(cfg: Record<string, string>): TrackrNode | null {
-    const cid = Number(cfg.container_id || 0);
-    if (cid > 0) {
-      const n = nodesByIdMap().get(cid);
-      return n && n.kind === "container" ? n : null;
-    }
-    return null;
-  }
-
-  function updateBlockViews(b: ContainerBlock, nextViews: SavedBaseView[], nextActiveId: string) {
-    const fresh = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
-    cfg.views_json = JSON.stringify(nextViews);
-    cfg.active_view = active.id;
-    cfg.view = active.type;
-    props.onCommitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) });
   }
 
   function renderGutterGrip(blockId: number) {
@@ -2006,88 +1041,8 @@ export function GridCanvas(props: GridCanvasProps) {
     return sec ? cfgOf(sec).title || "Section" : "";
   };
 
-  const slashInsertItems = (): {
-    id: string;
-    icon: string;
-    label: string;
-    desc: string;
-    run: () => void;
-  }[] => {
-    const secId = slashTargetSectionId() ?? undefined;
-    const base: {
-      id: string;
-      icon: string;
-      label: string;
-      desc: string;
-      run: () => void;
-    }[] = [
-      {
-        id: "collection",
-        icon: "⊞",
-        label: "Collection",
-        desc: "Inline or own section — blank, template, or shared model",
-        run: () => {
-          ensureSectionExpanded(secId);
-          props.onAddBlockKind("collection", secId);
-        },
-      },
-      {
-        id: "document",
-        icon: "¶",
-        label: "Document",
-        desc: "Create & open a new document",
-        run: () => {
-          ensureSectionExpanded(secId);
-          if (props.onQuickNewDoc) props.onQuickNewDoc(secId);
-          else props.onAddBlockKind("doc", secId);
-        },
-      },
-      {
-        id: "container",
-        icon: "▣",
-        label: "Container",
-        desc: "Nested container inside this one",
-        run: () => {
-          ensureSectionExpanded(secId);
-          props.onAddBlockKind("container", secId);
-        },
-      },
-      {
-        id: "button",
-        icon: "▷",
-        label: "Button",
-        desc: "1-click action, output, or automation button",
-        run: () => {
-          ensureSectionExpanded(secId);
-          props.onAddBlockKind("button", secId);
-        },
-      },
-      ...(props.onQuickNewCanvas
-        ? [
-            {
-              id: "canvas",
-              icon: "◇",
-              label: "Canvas Diagram",
-              desc: "Spatial whiteboard with cards & connectors",
-              run: () => {
-                ensureSectionExpanded(secId);
-                props.onQuickNewCanvas?.(secId);
-              },
-            },
-          ]
-        : []),
-    ];
-    if (!secId) {
-      base.splice(1, 0, {
-        id: "section",
-        icon: "▾",
-        label: "Section",
-        desc: "Collapsible section to group blocks",
-        run: () => props.onQuickInsertBlock?.("section"),
-      });
-    }
-    return base;
-  };
+  const slashInsertItems = (): SlashInsertItem[] =>
+    buildSlashInsertItems(props, slashTargetSectionId() ?? undefined, ensureSectionExpanded);
 
   function renderAddBar() {
     return (
@@ -2206,6 +1161,45 @@ export function GridCanvas(props: GridCanvasProps) {
       ? (nodesByIdMap().get(props.container.parent_id) ?? null)
       : null,
   );
+
+  const { handleCanvasKeyDown } = createCanvasKeyboard({
+    props,
+    canvasRoot: () => canvasRootEl,
+    slashInsertOpen,
+    setSlashInsertOpen,
+    blockMenu,
+    setBlockMenu,
+    spaceIntroOpen,
+    setSpaceIntroOpen,
+    spaceBodyDraft,
+    setSpaceBodyDraft,
+    spaceIntroProse,
+    hasSpaceIntro,
+    focusSpaceIntro,
+    focusProperties,
+    togglePropsCollapsed,
+    focusedPropSlot,
+    focusedBlockId,
+    setFocusedBlockId,
+    focusBlockById,
+    expandedBlock,
+    isFullPageDb,
+    isFullWidth,
+    orderedVisibleBlocks,
+    visibleGridRows,
+    cfgOf,
+    collections,
+    layout,
+  });
+
+  onSettled(() => {
+    window.addEventListener("pointerdown", closeMenuOnDocPointer);
+    window.addEventListener("keydown", handleCanvasKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", closeMenuOnDocPointer);
+      window.removeEventListener("keydown", handleCanvasKeyDown);
+    };
+  });
 
   function renderContainerHeader() {
     return (

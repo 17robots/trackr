@@ -35,6 +35,14 @@ import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRe
 import { boardGrouping, collectColumns, matchesFilters, parseHttpUrl } from "../src/collectionEngine";
 import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
 import {
+  changedBlocks,
+  findBlockCoords,
+  planBlockDrop,
+  planColTailDrop,
+  planRowGapDrop,
+} from "../src/canvas/layoutOps";
+import { collectionCreateOpts, collectionItemTemplates } from "../src/canvas/collectionBlocks";
+import {
   normalizeObsidianWikilinks,
   parseNotionDateValue,
   planNotionImport,
@@ -1549,5 +1557,124 @@ describe("Local date helpers (dates)", () => {
     expect(isoDate(parseIsoDay("2026-02-03 -> 2026-02-04")!)).toBe("2026-02-03");
     expect(parseIsoDay(undefined)).toBeNull();
     expect(parseIsoDay("soon")).toBeNull();
+  });
+});
+
+describe("Layout canvas helpers (canvas/layoutOps, canvas/collectionBlocks)", () => {
+  // Row 0: [1] full width. Row 1: [2, 3 stacked] | [4].
+  const layoutBlocks = () => [
+    makeBlock({ id: 1, kind: "doc", x: 0, y: 0, w: 12, h: 0 }),
+    makeBlock({ id: 2, kind: "doc", x: 0, y: 1, w: 6, h: 0 }),
+    makeBlock({ id: 3, kind: "doc", x: 0, y: 1, w: 6, h: 1 }),
+    makeBlock({ id: 4, kind: "doc", x: 1, y: 1, w: 6, h: 0 }),
+  ];
+  const pos = (out: ContainerBlock[] | null, id: number) => {
+    const b = out?.find((x) => x.id === id);
+    return b ? [b.x, b.y, b.w, b.h] : null;
+  };
+
+  test("findBlockCoords locates row, column and stack index", () => {
+    const rows = groupIntoLayout(layoutBlocks());
+    expect(findBlockCoords(rows, 3)).toEqual({ rowIdx: 1, colIdx: 0, stackIdx: 1 });
+    expect(findBlockCoords(rows, 4)).toEqual({ rowIdx: 1, colIdx: 1, stackIdx: 0 });
+    expect(findBlockCoords(rows, 99)).toBeNull();
+  });
+
+  test("planBlockDrop splits a row on a side drop and stacks on an above/below drop", () => {
+    const blocks = layoutBlocks();
+    const rows = groupIntoLayout(blocks);
+    const side = planBlockDrop(rows, blocks, 4, 1, "right");
+    expect(pos(side, 1)).toEqual([0, 0, 6, 0]);
+    expect(pos(side, 4)).toEqual([1, 0, 6, 0]);
+    expect(pos(side, 2)).toEqual([0, 1, 12, 0]);
+    const stacked = planBlockDrop(rows, blocks, 1, 4, "above");
+    expect(pos(stacked, 1)).toEqual([1, 0, 6, 0]);
+    expect(pos(stacked, 4)).toEqual([1, 0, 6, 1]);
+    expect(planBlockDrop(rows, blocks, 2, 2, "left")).toBeNull();
+    // The input rows are not mutated.
+    expect(rows[1][0].map((b) => b.id)).toEqual([2, 3]);
+  });
+
+  test("planRowGapDrop and planColTailDrop move a block to a new row or a column tail", () => {
+    const blocks = layoutBlocks();
+    const rows = groupIntoLayout(blocks);
+    const gap = planRowGapDrop(rows, blocks, 3, 0);
+    expect(pos(gap, 3)).toEqual([0, 0, 12, 0]);
+    expect(pos(gap, 1)).toEqual([0, 1, 12, 0]);
+    const tail = planColTailDrop(rows, blocks, 1, 1, 1);
+    expect(pos(tail, 1)).toEqual([1, 0, 6, 1]);
+    expect(planColTailDrop(rows, blocks, 1, 5, 0)).toBeNull();
+  });
+
+  test("removing a sectioned block via a row-gap drop clears its section_id", () => {
+    const blocks = [
+      ...layoutBlocks(),
+      makeBlock({ id: 9, kind: "doc", config_dcf: encodeFlatDcf({ section_id: "7" }) }),
+    ];
+    const rows = groupIntoLayout(layoutBlocks());
+    const out = planRowGapDrop(rows, blocks, 9, 1);
+    const moved = out?.find((b) => b.id === 9);
+    expect(moved?.y).toBe(1);
+    expect(parseFlatDcf(moved!.config_dcf).section_id).toBeUndefined();
+  });
+
+  test("changedBlocks keeps only moved, resized, reconfigured or new blocks", () => {
+    const prev = layoutBlocks();
+    const next = [
+      prev[0],
+      { ...prev[1], w: 4 },
+      { ...prev[2], config_dcf: "collapsed: true" },
+      makeBlock({ id: 5, kind: "doc" }),
+    ];
+    expect(changedBlocks(prev, next).map((b) => b.id)).toEqual([2, 3, 5]);
+  });
+
+  test("collectionItemTemplates lists bound template nodes before config templates", () => {
+    const col = makeBlock({ id: 40, kind: "collection" });
+    const cfg = {
+      item_templates_json: JSON.stringify([{ id: "t1", name: "Bug", icon: "!" }, { id: "t2", name: " " }]),
+    };
+    const nodes = [
+      makeNode({ id: 11, title: "Weekly", props: { _collection_template: "40", icon: " ★ " } }),
+      makeNode({ id: 12, title: "Other", props: { _collection_template: "41" } }),
+      makeNode({ id: 13, title: "Plain", props: { _collection_template: "40" } }),
+    ];
+    const tpls = collectionItemTemplates(col, cfg, nodes);
+    expect(tpls.map((t) => [t.id, t.name, t.icon])).toEqual([
+      ["node_11", "Weekly", "★"],
+      ["node_13", "Plain", "¶"],
+      ["t1", "Bug", "!"],
+    ]);
+  });
+
+  test("collectionCreateOpts builds item and container Create form options", () => {
+    const col = makeBlock({ id: 40, kind: "collection", container_id: 3 });
+    const cfg = {
+      title: "Tasks",
+      model: "Task",
+      collection_tag: "tasks",
+      extra_fields: "due, owner",
+      default_template_id: "t1",
+    };
+    const opts = collectionCreateOpts(col, cfg, [], { status: "Todo" }, { useDefaultTemplate: false });
+    expect(opts.kind).toBe("item");
+    expect(opts.parentId).toBe(3);
+    expect(opts.parentLabel).toBe("Tasks");
+    expect(opts.model).toBe("Task");
+    expect(opts.extraFields).toEqual(["due", "owner"]);
+    expect(opts.initialProps).toEqual({ status: "Todo", _collection: "tasks" });
+    expect(opts.itemTemplates).toEqual([]);
+    expect(opts.defaultTemplateId).toBe("t1");
+    expect(opts.startBlank).toBe(true);
+    expect(opts.collectionBlockId).toBe(40);
+
+    const contOpts = collectionCreateOpts(makeBlock({ id: 41, kind: "containers" }), cfg, []);
+    expect(contOpts.kind).toBe("container");
+    expect(contOpts.model).toBeUndefined();
+    expect(contOpts.initialProps).toBeUndefined();
+    expect(contOpts.itemTemplates).toBeUndefined();
+    expect(contOpts.defaultTemplateId).toBeUndefined();
+    expect(contOpts.startBlank).toBe(false);
+    expect(contOpts.collectionBlockId).toBeUndefined();
   });
 });
