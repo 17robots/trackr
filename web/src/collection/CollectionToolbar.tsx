@@ -1,0 +1,796 @@
+import { For, Show } from "solid-js";
+import {
+  exportNodesToCsv,
+  parseCsvForCollection,
+  parseMarkdownWithFrontmatter,
+  triggerTextDownload,
+} from "../vaultTransfer";
+import { iconForViewType } from "../collectionEngine";
+import { FilterPopover } from "./FilterPopover";
+import { PropertiesPopover } from "./PropertiesPopover";
+import { SortPopover } from "./SortPopover";
+import { TemplatesPopover } from "./TemplatesPopover";
+import { ViewsPopover } from "./ViewsPopover";
+import { sortFieldLabel } from "./collectionHelpers";
+import type { CollectionCtx } from "./context";
+
+// The collection header: view switcher, search, filter, sort, properties,
+// grouping, page width, item count and load limit, and New / templates.
+export function CollectionToolbar(p: { ctx: CollectionCtx }) {
+  const {
+    props,
+    refs,
+    openMenu,
+    setOpenMenu,
+    setCollapsedGroups,
+    setExtraShown,
+    customLimitDraft,
+    setCustomLimitDraft,
+    filterTab,
+    setFilterTab,
+    sortFocusKey,
+    setSortFocusKey,
+    searchOpen,
+    setSearchOpen,
+    searchQuery,
+    setSearchQuery,
+    tplMenuOpen,
+    setTplMenuOpen,
+    setFocusedNodeId,
+    setFocusedColIdx,
+    isSharedModelField,
+    poolNodes,
+    fieldByCol,
+    defaultEndDateField,
+    viewsList,
+    activeView,
+    allColumns,
+    defaultDateField,
+    defaultChartGroupBy,
+    numericColumns,
+    visibleColumns,
+    filterableFields,
+    activeSorts,
+    hasCustomSort,
+    activeFilterScriptText,
+    hasActiveFilter,
+    resolveScriptField,
+    visibleNodes,
+    activePageLimit,
+    supportsPageLimit,
+    displayedNodes,
+    remainingCount,
+    board,
+    openColEditPopover,
+    openAddPropPopover,
+    refocusCollection,
+    moveColumnOrder,
+    patchViewById,
+    patchActiveView,
+    moveViewOrder,
+    focusSortKey,
+    toggleSortRuleDir,
+    addNestedSort,
+    setPrimarySort,
+    moveSortRule,
+    removeSortRule,
+    resetSorts,
+    toggleColumn,
+    toggleMenu,
+    triggerToolbarAddNew,
+  } = p.ctx;
+
+  function handleExportCsv() {
+    const csv = exportNodesToCsv(visibleNodes(), visibleColumns());
+    const safeName = (activeView().name || props.addLabel || "collection")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    triggerTextDownload(`${safeName || "collection"}.csv`, csv, "text/csv;charset=utf-8");
+    setOpenMenu(null);
+  }
+
+  function handleImportCsvClick() {
+    if (!props.onQuickCreate) return;
+    setOpenMenu(null);
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".csv,text/csv";
+    inp.onchange = async () => {
+      const file = inp.files?.[0];
+      if (!file || !props.onQuickCreate) return;
+      const text = await file.text();
+      const parsed = parseCsvForCollection(text);
+      for (const row of parsed.rows.slice(0, 500)) {
+        await props.onQuickCreate(row.title, row.props);
+      }
+    };
+    inp.click();
+  }
+
+  function handleImportMarkdownClick() {
+    if (!props.onQuickCreate) return;
+    setOpenMenu(null);
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".md,.markdown,text/markdown";
+    inp.multiple = true;
+    inp.onchange = async () => {
+      const files = Array.from(inp.files ?? []);
+      if (files.length === 0 || !props.onQuickCreate) return;
+      for (const file of files.slice(0, 100)) {
+        const text = await file.text();
+        const parsed = parseMarkdownWithFrontmatter(text, file.name);
+        for (const note of parsed.slice(0, 200)) {
+          await props.onQuickCreate(note.title, note.props);
+        }
+      }
+    };
+    inp.click();
+  }
+
+  return (
+    <div
+      class={props.headerDraggable ? "base-header draggable" : "base-header"}
+      onPointerDown={(e) => props.onHeaderPointerDown?.(e)}
+    >
+      <div class="base-header-left">
+        <Show when={props.headerLeft}>{props.headerLeft}</Show>
+
+        {/* Obsidian Bases View Switcher & Full View Manager Popover */}
+        <div class="popover-anchor" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            class={openMenu() === "views" ? "base-view-trigger active" : "base-view-trigger"}
+            onClick={() => toggleMenu("views")}
+            title="Switch, edit, delete, or add views"
+          >
+            <span class="base-view-icon">{iconForViewType(activeView().type)}</span>
+            <span>{activeView().name}</span>
+            <span class="base-caret">▾</span>
+          </button>
+
+          <Show when={openMenu() === "views"}>
+            <ViewsPopover
+              viewsList={viewsList()}
+              activeView={activeView()}
+              allColumns={allColumns()}
+              numericColumns={numericColumns()}
+              defaultBoardGroupKey={board().groupKey}
+              defaultDateField={defaultDateField()}
+              defaultEndDateField={defaultEndDateField()}
+              defaultChartGroupBy={defaultChartGroupBy()}
+              canImport={Boolean(props.onQuickCreate)}
+              onChangeViews={props.onChangeViews}
+              onPatchViewById={patchViewById}
+              onMoveViewOrder={moveViewOrder}
+              onClose={() => setOpenMenu(null)}
+              onExportCsv={handleExportCsv}
+              onImportCsv={handleImportCsvClick}
+              onImportMarkdown={handleImportMarkdownClick}
+            />
+          </Show>
+        </div>
+      </div>
+
+      {/* Right Controls: Quiet Inline Search / Filter / Sort / Properties + Count + Add/Templates + Block Actions */}
+      <div
+        class={
+          openMenu() !== null ||
+          tplMenuOpen() ||
+          searchOpen() ||
+          searchQuery().trim().length > 0 ||
+          hasActiveFilter() ||
+          hasCustomSort()
+            ? "base-header-right"
+            : "base-header-right base-tools-quiet"
+        }
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {/* Inline Quick Search */}
+        <Show
+          when={searchOpen() || searchQuery().trim().length > 0}
+          fallback={
+            <button
+              type="button"
+              class="ghost-tool base-search-trigger"
+              title="Filter items in this collection (/ or F)"
+              onClick={() => setSearchOpen(true)}
+            >
+              ⌕
+            </button>
+          }
+        >
+          <div class="base-inline-search">
+            <span class="muted" style="font-size: 12px">⌕</span>
+            <input
+              ref={(el) => {
+                refs.searchInput = el;
+                queueMicrotask(() => el.focus());
+              }}
+              value={searchQuery()}
+              onInput={(e) => setSearchQuery(e.currentTarget.value)}
+              onBlur={() => {
+                if (!searchQuery().trim()) setSearchOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const matches = visibleNodes();
+                  const first = matches[0] ?? null;
+                  if (searchQuery().trim().length > 0 && first) {
+                    e.currentTarget.blur();
+                    if ((e.ctrlKey || e.metaKey) && e.shiftKey && props.onOpenNodeNewTab) {
+                      props.onOpenNodeNewTab(first);
+                    } else {
+                      props.onOpenNode(first);
+                    }
+                    return;
+                  }
+                  setSearchOpen(false);
+                  if (first) {
+                    setFocusedNodeId(first.id);
+                    setFocusedColIdx(0);
+                  }
+                  e.currentTarget.blur();
+                  refocusCollection();
+                  return;
+                }
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const first = visibleNodes()[0] ?? null;
+                  if (!searchQuery().trim()) {
+                    setSearchOpen(false);
+                  }
+                  if (first) {
+                    setFocusedNodeId(first.id);
+                    setFocusedColIdx(0);
+                  }
+                  e.currentTarget.blur();
+                  refocusCollection();
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                  e.currentTarget.blur();
+                  refocusCollection();
+                }
+              }}
+              placeholder="Filter… (↵ open · ↓ browse)"
+            />
+            <Show when={searchQuery().length > 0}>
+              <button
+                type="button"
+                class="filter-x"
+                title="Clear search"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+              >
+                ×
+              </button>
+            </Show>
+          </div>
+        </Show>
+
+        {/* Filter Popover (Visual Rules + Scriptable Filter Expressions) */}
+        <div class="popover-anchor">
+          <button
+            type="button"
+            class={
+              openMenu() === "filter" || hasActiveFilter()
+                ? "ghost-tool active"
+                : "ghost-tool"
+            }
+            title="Filter rules & scriptable filter expressions (Shift+F)"
+            onClick={() => toggleMenu("filter")}
+          >
+            Filter
+            <Show when={hasActiveFilter()}>
+              <span class="tool-badge">
+                {activeView().filters.filter((f) => !f.disabled).length > 0 &&
+                activeFilterScriptText().length > 0
+                  ? `${activeView().filters.filter((f) => !f.disabled).length}+ƒ`
+                  : activeFilterScriptText().length > 0
+                    ? "ƒ"
+                    : activeView().filters.filter((f) => !f.disabled).length}
+              </span>
+            </Show>
+          </button>
+
+          <Show when={openMenu() === "filter"}>
+            <FilterPopover
+              activeView={activeView()}
+              filterTab={filterTab()}
+              filterableFields={filterableFields()}
+              allColumns={allColumns()}
+              nodes={props.nodes}
+              poolNodes={poolNodes()}
+              resolveScriptField={resolveScriptField}
+              onSetFilterTab={setFilterTab}
+              onPatchActiveView={patchActiveView}
+              onClose={() => {
+                setOpenMenu(null);
+                refocusCollection();
+              }}
+            />
+          </Show>
+        </div>
+
+        {/* Multi-Level Nested Sort Popover (Persistent Keyboard Focus!) */}
+        <div class="popover-anchor">
+          <button
+            type="button"
+            class={
+              openMenu() === "sort" || hasCustomSort()
+                ? "ghost-tool active"
+                : "ghost-tool"
+            }
+            title="Sort & multi-level nested sort (S or Ctrl+S)"
+            onClick={() => toggleMenu("sort")}
+          >
+            Sort
+            <Show when={hasCustomSort()}>
+              <span class="tool-badge">
+                {activeSorts().length > 1
+                  ? `${activeSorts().length}`
+                  : activeSorts()[0]?.dir === "desc"
+                    ? "↓"
+                    : "↑"}
+              </span>
+            </Show>
+          </button>
+
+          <Show when={openMenu() === "sort"}>
+            <SortPopover
+              allColumns={allColumns()}
+              activeSorts={activeSorts()}
+              hasCustomSort={hasCustomSort()}
+              sortFocusKey={sortFocusKey()}
+              sortFieldLabel={sortFieldLabel}
+              onSetSortFocusKey={setSortFocusKey}
+              onFocusSortKey={focusSortKey}
+              onClose={() => {
+                setOpenMenu(null);
+                refocusCollection();
+              }}
+              onResetSorts={resetSorts}
+              onToggleSortRuleDir={toggleSortRuleDir}
+              onMoveSortRule={moveSortRule}
+              onRemoveSortRule={removeSortRule}
+              onSetPrimarySort={setPrimarySort}
+              onAddNestedSort={addNestedSort}
+            />
+          </Show>
+        </div>
+
+        {/* Properties Popover */}
+        <Show when={allColumns().length > 0 || props.onSaveFieldSpec || props.onAddProperty}>
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={
+                openMenu() === "properties" || (activeView().hiddenCols?.length ?? 0) > 0
+                  ? "ghost-tool active"
+                  : "ghost-tool"
+              }
+              onClick={() => toggleMenu("properties")}
+            >
+              Properties
+            </button>
+
+            <Show when={openMenu() === "properties"}>
+              <PropertiesPopover
+                allColumns={allColumns()}
+                hiddenCols={activeView().hiddenCols ?? []}
+                sharedModelName={props.sharedModelName}
+                canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
+                canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
+                canDeleteProperty={Boolean(props.onDeleteProperty)}
+                fieldByCol={fieldByCol}
+                isSharedModelField={isSharedModelField}
+                onShowAll={() => patchActiveView({ hiddenCols: [] })}
+                onToggleColumn={toggleColumn}
+                onMoveColumnOrder={moveColumnOrder}
+                onEditCol={(col, anchor) => openColEditPopover(col, anchor, true)}
+                onDeleteProperty={props.onDeleteProperty}
+                onOpenAddProp={(anchor) => openAddPropPopover(anchor)}
+                onEditSharedModel={
+                  props.sharedModelName && props.onAddProperty
+                    ? () => {
+                        setOpenMenu(null);
+                        props.onAddProperty?.();
+                      }
+                    : undefined
+                }
+              />
+            </Show>
+          </div>
+        </Show>
+
+        {/* Row Grouping (Table & List views) */}
+        <Show
+          when={
+            (activeView().type === "table" || activeView().type === "list") &&
+            allColumns().length > 0
+          }
+        >
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={
+                activeView().groupBy || openMenu() === "group"
+                  ? "ghost-tool active"
+                  : "ghost-tool"
+              }
+              title="Group rows by property"
+              onClick={() => toggleMenu("group")}
+            >
+              <span>Group</span>
+              <Show when={activeView().groupBy}>
+                <span class="tool-badge">{activeView().groupBy}</span>
+              </Show>
+            </button>
+            <Show when={openMenu() === "group"}>
+              <div
+                class="base-popover"
+                style="right: 0; top: calc(100% + 4px); min-width: 210px"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="popover-label">Group rows by</div>
+                <div class="popover-list">
+                  <button
+                    type="button"
+                    class={!activeView().groupBy ? "popover-item active" : "popover-item"}
+                    onClick={() => {
+                      patchActiveView({ groupBy: undefined });
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span class="popover-item-label">None</span>
+                    <Show when={!activeView().groupBy}>
+                      <span class="popover-check">✓</span>
+                    </Show>
+                  </button>
+                  <For each={allColumns()}>
+                    {(col) => (
+                      <button
+                        type="button"
+                        class={
+                          activeView().groupBy === col ? "popover-item active" : "popover-item"
+                        }
+                        onClick={() => {
+                          patchActiveView({ groupBy: col });
+                          setCollapsedGroups({});
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span class="popover-item-label">{col}</span>
+                        <Show when={activeView().groupBy === col}>
+                          <span class="popover-check">✓</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={props.onToggleItemWidth}>
+          <button
+            type="button"
+            class={props.itemWidth === "full" ? "ghost-tool active" : "ghost-tool"}
+            title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
+            onClick={() => props.onToggleItemWidth?.()}
+          >
+            {props.itemWidth === "full" ? "↔ Full" : "↔ Std"}
+          </button>
+        </Show>
+
+        <Show
+          when={supportsPageLimit()}
+          fallback={
+            <span class="base-count">
+              {visibleNodes().length}
+              {hasActiveFilter() || searchQuery().trim().length > 0
+                ? `/${props.nodes.length}`
+                : ""}
+            </span>
+          }
+        >
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={
+                activePageLimit() > 0 || openMenu() === "limit"
+                  ? "base-count base-count-btn active"
+                  : "base-count base-count-btn"
+              }
+              title={
+                remainingCount() > 0
+                  ? `Showing ${displayedNodes().length} of ${visibleNodes().length} — click to change load limit`
+                  : `${visibleNodes().length} items — click to set load limit`
+              }
+              onClick={() => {
+                setCustomLimitDraft(activePageLimit() > 0 ? String(activePageLimit()) : "");
+                toggleMenu("limit");
+              }}
+            >
+              {remainingCount() > 0
+                ? `${displayedNodes().length}/${visibleNodes().length}`
+                : `${visibleNodes().length}${
+                    hasActiveFilter() || searchQuery().trim().length > 0
+                      ? `/${props.nodes.length}`
+                      : ""
+                  }`}
+            </button>
+            <Show when={openMenu() === "limit"}>
+              <div
+                class="base-popover"
+                style="right: 0; top: calc(100% + 4px); min-width: 215px"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="popover-label">Items to display</div>
+                <div class="popover-list">
+                  <For each={[5, 10, 25, 50, 100, 0] as const}>
+                    {(lim) => (
+                      <button
+                        type="button"
+                        class={
+                          activePageLimit() === lim ? "popover-item active" : "popover-item"
+                        }
+                        onClick={() => {
+                          patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
+                          setExtraShown(0);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span class="popover-item-label">
+                          {lim === 0 ? "All items" : `${lim} items`}
+                        </span>
+                        <Show when={activePageLimit() === lim}>
+                          <span class="popover-check">✓</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <div class="popover-divider" />
+                <form
+                  class="row"
+                  style="gap: 6px; padding: 4px 2px 2px"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const n = Math.floor(Number(customLimitDraft().trim()));
+                    if (Number.isFinite(n) && n > 0) {
+                      patchActiveView({ pageLimit: n });
+                      setExtraShown(0);
+                    } else {
+                      patchActiveView({ pageLimit: undefined });
+                      setExtraShown(0);
+                    }
+                    setOpenMenu(null);
+                  }}
+                >
+                  <input
+                    type="number"
+                    min="1"
+                    class="input compact"
+                    style="flex: 1; min-width: 0"
+                    placeholder="Custom #…"
+                    value={customLimitDraft()}
+                    onInput={(e) => setCustomLimitDraft(e.currentTarget.value)}
+                  />
+                  <button type="submit" class="btn compact">
+                    Set
+                  </button>
+                </form>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={props.onAddNew}>
+          {(() => {
+            const activeDefaultTpl = () =>
+              props.defaultTemplateId
+                ? (props.itemTemplates ?? []).find((t) => t.id === props.defaultTemplateId) ?? null
+                : null;
+            return (
+          <div class="base-add-split popover-anchor">
+            <button
+              type="button"
+              class="base-add-btn"
+              title={
+                activeDefaultTpl()
+                  ? `New ${props.addLabel || "entry"} (Shift+N · default template: "${activeDefaultTpl()!.name}")`
+                  : `New ${props.addLabel || "entry"} (Shift+N)`
+              }
+              onClick={() => triggerToolbarAddNew()}
+            >
+              New
+            </button>
+            <Show when={props.onCreateFromTemplate || props.onNewTemplate || props.onSaveTemplates}>
+              <button
+                type="button"
+                class="base-add-caret tpl-menu-trigger"
+                title="Templates (use, set default, edit, or create new template)"
+                onClick={() => {
+                  setOpenMenu(null);
+                  setTplMenuOpen(!tplMenuOpen());
+                }}
+              >
+                ▾
+              </button>
+              <Show when={tplMenuOpen()}>
+                <TemplatesPopover
+                  templates={props.itemTemplates ?? []}
+                  defaultTemplateId={props.defaultTemplateId}
+                  addLabel={props.addLabel}
+                  onClose={() => setTplMenuOpen(false)}
+                  onCreateFromTemplate={props.onCreateFromTemplate}
+                  onSetDefaultTemplate={props.onSetDefaultTemplate}
+                  onEditTemplate={props.onEditTemplate}
+                  onDeleteTemplate={props.onDeleteTemplate}
+                  onSaveTemplates={props.onSaveTemplates}
+                  onAddBlankNew={props.onAddBlankNew}
+                  onNewTemplate={props.onNewTemplate}
+                />
+              </Show>
+            </Show>
+          </div>
+            );
+          })()}
+        </Show>
+
+        <Show when={props.headerRight}>{props.headerRight}</Show>
+      </div>
+    </div>
+  );
+}
+
+// The strip under the header listing active filters, the filter script and a multi-level sort.
+export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
+  const {
+    setOpenMenu,
+    setFilterTab,
+    activeView,
+    activeSorts,
+    activeFilterScriptText,
+    patchActiveView,
+    removeFilter,
+    focusSortKey,
+    resetSorts,
+    toggleFilterEnabled,
+    toggleFilterPinned,
+  } = p.ctx;
+
+  return (
+    <Show when={activeView().filters.length > 0 || activeFilterScriptText().length > 0 || activeSorts().length > 1}>
+      <div class="base-filters">
+        <For each={activeView().filters}>
+          {(f) => (
+            <span
+              class={[
+                "filter-pill",
+                f.pinned ? "pinned" : "",
+                f.disabled ? "disabled" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              title={
+                f.disabled
+                  ? "Click to enable this filter"
+                  : "Click to pause/toggle this filter"
+              }
+              onClick={() => toggleFilterEnabled(f.id)}
+            >
+              <button
+                type="button"
+                class={f.pinned ? "filter-pin active" : "filter-pin"}
+                title={f.pinned ? "Unpin quick filter" : "Pin as quick filter"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFilterPinned(f.id);
+                }}
+              >
+                {f.pinned ? "★" : "☆"}
+              </button>
+              <span class="muted">{f.field}</span>
+              <span class="muted">{f.op.replace("_", " ")}</span>
+              <strong>{f.value}</strong>
+              <button
+                type="button"
+                class="filter-x"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeFilter(f.id);
+                }}
+                title="Remove filter"
+              >
+                ×
+              </button>
+            </span>
+          )}
+        </For>
+        <Show when={activeFilterScriptText().length > 0}>
+          <span
+            class="filter-pill filter-script-pill"
+            title="Click to edit filter script"
+            onClick={() => {
+              setFilterTab("script");
+              setOpenMenu("filter");
+            }}
+          >
+            <span class="computed-glyph">ƒ</span>
+            <code class="filter-script-pill-code">{activeFilterScriptText()}</code>
+            <button
+              type="button"
+              class="filter-x"
+              title="Clear filter script"
+              onClick={(e) => {
+                e.stopPropagation();
+                patchActiveView({ filterScript: undefined });
+              }}
+            >
+              ×
+            </button>
+          </span>
+        </Show>
+        <Show when={activeSorts().length > 1}>
+          <span
+            class="filter-pill sort-chain-pill"
+            title="Click to edit multi-level sort order (S)"
+            onClick={() => {
+              setOpenMenu("sort");
+              const firstField = activeSorts()[0]?.field ?? "title";
+              focusSortKey(`rule:${firstField}`);
+            }}
+          >
+            <span class="muted">Sort:</span>
+            <For each={activeSorts()}>
+              {(r, i) => (
+                <span>
+                  {i() > 0 ? " → " : ""}
+                  <strong>{sortFieldLabel(r.field)}</strong> {r.dir === "desc" ? "↓" : "↑"}
+                </span>
+              )}
+            </For>
+            <button
+              type="button"
+              class="filter-x"
+              title="Reset sort order"
+              onClick={(e) => {
+                e.stopPropagation();
+                resetSorts();
+              }}
+            >
+              ×
+            </button>
+          </span>
+        </Show>
+        <Show when={activeView().filters.some((f) => !f.pinned)}>
+          <button
+            type="button"
+            class="popover-ghost"
+            onClick={() =>
+              patchActiveView({
+                filters: activeView().filters.filter((f) => f.pinned),
+              })
+            }
+          >
+            Clear
+          </button>
+        </Show>
+      </div>
+    </Show>
+  );
+}
