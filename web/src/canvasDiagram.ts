@@ -1,4 +1,5 @@
 import type { TrackrNode } from "./api";
+import { downloadFile } from "./exporting";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 type CanvasEnd = "none" | "arrow";
@@ -501,13 +502,5 @@ export function canvasFileDisplayTitle(filePath: string): string {
 export function downloadCanvasFile(title: string, doc: CanvasDocument): void {
   const json = serializeCanvasDocument(doc);
   const safe = (title || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
-  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${safe}.canvas`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadFile(`${safe}.canvas`, json, "application/json;charset=utf-8");
 }

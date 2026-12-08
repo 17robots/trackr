@@ -2422,6 +2422,57 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("30. Collection Export menu downloads the visible items as JSON and Markdown", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Export Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "exp_tasks"\nview = "table"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 6,
+      });
+      await post(`${wsPath}/nodes`, { title: "Write spec", kind: "item", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Done" }, body_md: "First draft." });
+      await post(`${wsPath}/nodes`, { title: "Review, then ship", kind: "item", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Todo" } });
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const files = [];
+        const realCreate = URL.createObjectURL;
+        URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
+        const realClick = HTMLAnchorElement.prototype.click;
+        const names = [];
+        HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+        try {
+          const exportAs = async (label) => {
+            for (let i = 0; i < 40 && !document.querySelector('.base-view-trigger'); i++) await sleep(100);
+            document.querySelector('.base-view-trigger')?.click();
+            await sleep(150);
+            const btn = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === label);
+            if (!btn) return false;
+            btn.click();
+            await sleep(150);
+            return true;
+          };
+          if (!(await exportAs('↓ JSON'))) return { step: 'json-button' };
+          if (!(await exportAs('↓ .md'))) return { step: 'md-button' };
+          const texts = await Promise.all(files.map(f => f.text()));
+          return { step: 'done', names, texts };
+        } finally {
+          URL.createObjectURL = realCreate;
+          HTMLAnchorElement.prototype.click = realClick;
+        }
+      })()`);
+      assert(res.step === "done" && res.texts.length === 2, `Export flow failed: ${JSON.stringify(res)}`);
+      const json = JSON.parse(res.texts[0]);
+      const titles = json.items.map((i: any) => i.title).sort();
+      assert(json.count === 2 && titles.join("|") === "Review, then ship|Write spec", `JSON should hold the visible items: ${res.texts[0]}`);
+      assert(!JSON.stringify(json).includes("_collection"), `JSON should not leak internal keys: ${res.texts[0]}`);
+      assert(res.names[0].endsWith(".json") && res.names[1].endsWith(".md"), `Filenames: ${JSON.stringify(res.names)}`);
+      assert(res.texts[1].includes("## Write spec") && res.texts[1].includes("First draft."), `Markdown export: ${res.texts[1]}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

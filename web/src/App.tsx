@@ -126,7 +126,7 @@ import { DailyDueStrip } from "./DailyDueStrip";
 import { EmptyTabView } from "./EmptyTabView";
 import { NodePageView, type NodePageViewProps, type OpenDisplayMode } from "./NodePageView";
 import { reconcileBlocksById, reconcileNodesById, shallowArrayEqual } from "./reactive";
-import { downloadMarkdownVaultZip } from "./vaultTransfer";
+import { exportWorkspaceZip } from "./exporting";
 import { Sidebar } from "./Sidebar";
 import { SplitPaneShell } from "./SplitPaneShell";
 import { TabBar, type SaveStatus } from "./TabBar";
@@ -4935,7 +4935,7 @@ export function App() {
           onDeleteWorkspace={(ws) => void handleDeleteWorkspace(ws)}
           onExportBlueprint={() => void openBlueprint()}
           onExportMarkdownVault={() => {
-            const count = downloadMarkdownVaultZip(
+            const count = exportWorkspaceZip(
               nonTemplateNodes(),
               workspace()?.name ?? "Trackr Vault",
             );
@@ -5039,7 +5039,6 @@ export function App() {
         <BlueprintModal
           blueprintText={blueprintModal() ?? ""}
           workspaceSlug={workspace()?.slug || "trackr-vault"}
-          nodes={nodes()}
           onClose={() => setBlueprintModal(null)}
           onNotify={showToast}
           onImportMarkdownNotes={async (notesToImport) => {

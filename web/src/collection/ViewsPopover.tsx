@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import type { CollectionExportFormat } from "../exporting";
 import type { BaseViewStyle, ChartMetric, SavedBaseView } from "../api";
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 
@@ -16,7 +17,7 @@ export interface ViewsPopoverProps {
   onPatchViewById: (id: string, patch: Partial<SavedBaseView>) => void;
   onMoveViewOrder: (id: string, dir: -1 | 1) => void;
   onClose: () => void;
-  onExportCsv: () => void;
+  onExport: (format: CollectionExportFormat) => void;
   onImportCsv: () => void;
   onImportMarkdown: () => void;
 }
@@ -525,15 +526,20 @@ export function ViewsPopover(props: ViewsPopoverProps) {
 
       <div class="popover-sep" />
       <div class="popover-actions-row">
-        <button
-          type="button"
-          class="popover-ghost"
-          title="Export visible rows to CSV"
-          onClick={() => props.onExportCsv()}
-        >
-          ↓ Export CSV
+        <span class="muted" style="font-size: 12px">Export</span>
+        <button type="button" class="popover-ghost" title="Visible items and columns as CSV" onClick={() => props.onExport("csv")}>
+          ↓ CSV
         </button>
-        <Show when={props.canImport}>
+        <button type="button" class="popover-ghost" title="Visible items as one Markdown file" onClick={() => props.onExport("md")}>
+          ↓ .md
+        </button>
+        <button type="button" class="popover-ghost" title="Visible items as JSON" onClick={() => props.onExport("json")}>
+          ↓ JSON
+        </button>
+      </div>
+      <Show when={props.canImport}>
+        <div class="popover-actions-row">
+          <span class="muted" style="font-size: 12px">Import</span>
           <button
             type="button"
             class="popover-ghost"
@@ -550,8 +556,8 @@ export function ViewsPopover(props: ViewsPopoverProps) {
           >
             ↑ .md
           </button>
-        </Show>
-      </div>
+        </div>
+      </Show>
     </div>
   );
 }

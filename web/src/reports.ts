@@ -1,11 +1,8 @@
 import {
   encodeFlatDcf,
-  isInternalPropKey,
-  isTemplateNode,
   parseFlatDcf,
   type ContainerBlock,
   type PropValue,
-  type TrackrNode,
 } from "./api";
 import type { OutputDocSpec } from "./outputStudio";
 
@@ -195,77 +192,6 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
     entries.push({ title, body_md, props });
   }
   return entries;
-}
-
-/* --- Live Export Helpers (JSON / CSV / Markdown) --- */
-
-export function buildContainerExport(
-  container: TrackrNode,
-  allNodes: TrackrNode[],
-  format: "json" | "csv" | "markdown",
-): string {
-  const items = allNodes.filter(
-    (n) => n.parent_id === container.id && n.kind !== "container" && !isTemplateNode(n),
-  );
-  if (format === "json") {
-    return JSON.stringify(
-      {
-        container: container.title,
-        exported_at: new Date().toISOString(),
-        count: items.length,
-        items: items.map((n) => ({
-          id: n.id,
-          title: n.title,
-          models: n.models,
-          props: n.props,
-          body_md: n.body_md,
-          updated_at: n.updated_at,
-        })),
-      },
-      null,
-      2,
-    );
-  }
-
-  if (format === "markdown") {
-    const parts = [`# ${container.title}\n`];
-    for (const n of items) {
-      parts.push(`## ${n.title}`);
-      const propLines = Object.entries(n.props)
-        .filter(([k, v]) => !k.startsWith("_") && v !== "")
-        .map(([k, v]) => `- **${k}:** ${String(v)}`);
-      if (propLines.length > 0) parts.push(propLines.join("\n"));
-      if (n.body_md.trim()) parts.push(n.body_md.trim());
-      parts.push("");
-    }
-    return parts.join("\n");
-  }
-
-  // CSV
-  const propKeys = new Set<string>();
-  for (const n of items) {
-    for (const k of Object.keys(n.props)) {
-      if (!isInternalPropKey(k)) propKeys.add(k);
-    }
-  }
-  const cols = ["title", ...Array.from(propKeys), "body_md"];
-  const esc = (v: string) =>
-    v.includes(",") || v.includes('"') || v.includes("\n")
-      ? `"${v.replace(/"/g, '""')}"`
-      : v;
-  const rows = [cols.map(esc).join(",")];
-  for (const n of items) {
-    rows.push(
-      cols
-        .map((c) => {
-          if (c === "title") return esc(n.title);
-          if (c === "body_md") return esc(n.body_md);
-          return esc(String(n.props[c] ?? ""));
-        })
-        .join(","),
-    );
-  }
-  return rows.join("\n");
 }
 
 export interface RenderedOutputDoc {

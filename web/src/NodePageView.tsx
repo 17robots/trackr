@@ -55,7 +55,7 @@ import {
 } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { parseHttpUrl } from "./collectionEngine";
-import { downloadNodeHtml, downloadNodeMarkdown, printNodeAsPdf } from "./pageExport";
+import { exportPage } from "./exporting";
 import { savePageSnapshot } from "./pageHistory";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
@@ -2378,11 +2378,10 @@ export function NodePageView(props: NodePageViewProps) {
                         setMoreMenuOpen(false);
                         flushTitle();
                         if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        downloadNodeMarkdown({
-                          ...props.node,
-                          title: titleDraft() ?? props.node.title,
-                          body_md: displayBody(),
-                        });
+                        exportPage(
+                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
+                          "md",
+                        );
                       }}
                     >
                       <span class="base-view-icon">⤓</span>
@@ -2395,11 +2394,10 @@ export function NodePageView(props: NodePageViewProps) {
                         setMoreMenuOpen(false);
                         flushTitle();
                         if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        downloadNodeHtml({
-                          ...props.node,
-                          title: titleDraft() ?? props.node.title,
-                          body_md: displayBody(),
-                        });
+                        exportPage(
+                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
+                          "html",
+                        );
                       }}
                     >
                       <span class="base-view-icon">◇</span>
@@ -2412,11 +2410,10 @@ export function NodePageView(props: NodePageViewProps) {
                         setMoreMenuOpen(false);
                         flushTitle();
                         if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        printNodeAsPdf({
-                          ...props.node,
-                          title: titleDraft() ?? props.node.title,
-                          body_md: displayBody(),
-                        });
+                        exportPage(
+                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
+                          "pdf",
+                        );
                       }}
                     >
                       <span class="base-view-icon">⊞</span>

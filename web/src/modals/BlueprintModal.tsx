@@ -1,15 +1,9 @@
-import { isTemplateNode, type TrackrNode } from "../api";
-import {
-  nodeToMarkdownWithFrontmatter,
-  parseMarkdownWithFrontmatter,
-  triggerTextDownload,
-  type ParsedMarkdownNote,
-} from "../vaultTransfer";
+import { downloadFile } from "../exporting";
+import { parseMarkdownWithFrontmatter, type ParsedMarkdownNote } from "../vaultTransfer";
 
 export interface BlueprintModalProps {
   blueprintText: string;
   workspaceSlug: string;
-  nodes: TrackrNode[];
   onClose: () => void;
   onImportMarkdownNotes: (notes: ParsedMarkdownNote[]) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -53,29 +47,8 @@ export function BlueprintModal(props: BlueprintModalProps) {
             <button
               type="button"
               class="btn compact"
-              title="Download all notes & items as portable Markdown with YAML frontmatter"
               onClick={() => {
-                const exportable = props.nodes.filter((n) => !isTemplateNode(n));
-                const bundle = exportable
-                  .map(
-                    (n) => `<!-- trackr-node-id: ${n.id} -->\n${nodeToMarkdownWithFrontmatter(n)}`,
-                  )
-                  .join("\n\n");
-                triggerTextDownload(
-                  `${props.workspaceSlug || "trackr-vault"}-export.md`,
-                  bundle,
-                  "text/markdown;charset=utf-8",
-                );
-                props.onNotify(`Exported ${exportable.length} items as Markdown`);
-              }}
-            >
-              ↓ Export Markdown
-            </button>
-            <button
-              type="button"
-              class="btn compact"
-              onClick={() => {
-                triggerTextDownload(`${props.workspaceSlug || "workspace"}.dcf`, props.blueprintText);
+                downloadFile(`${props.workspaceSlug || "workspace"}.dcf`, props.blueprintText);
               }}
             >
               ↓ Download .dcf

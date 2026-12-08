@@ -1,10 +1,6 @@
 import { For, Show } from "solid-js";
-import {
-  exportNodesToCsv,
-  parseCsvForCollection,
-  parseMarkdownWithFrontmatter,
-  triggerTextDownload,
-} from "../vaultTransfer";
+import { exportCollection, type CollectionExportFormat } from "../exporting";
+import { parseCsvForCollection, parseMarkdownWithFrontmatter } from "../vaultTransfer";
 import { iconForViewType } from "../collectionEngine";
 import { FilterPopover } from "./FilterPopover";
 import { PropertiesPopover } from "./PropertiesPopover";
@@ -80,13 +76,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     triggerToolbarAddNew,
   } = p.ctx;
 
-  function handleExportCsv() {
-    const csv = exportNodesToCsv(visibleNodes(), visibleColumns());
-    const safeName = (activeView().name || props.addLabel || "collection")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "");
-    triggerTextDownload(`${safeName || "collection"}.csv`, csv, "text/csv;charset=utf-8");
+  function handleExport(format: CollectionExportFormat) {
+    exportCollection(activeView().name || props.addLabel || "collection", visibleNodes(), visibleColumns(), format);
     setOpenMenu(null);
   }
 
@@ -165,7 +156,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               onPatchViewById={patchViewById}
               onMoveViewOrder={moveViewOrder}
               onClose={() => setOpenMenu(null)}
-              onExportCsv={handleExportCsv}
+              onExport={handleExport}
               onImportCsv={handleImportCsvClick}
               onImportMarkdown={handleImportMarkdownClick}
             />

@@ -1,13 +1,6 @@
 /* ---------------- Print-Safe Math / Equation Typesetter ---------------- */
+import { escapeHtml } from "./escapeHtml";
 
-export function escHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 const MATH_SYMBOLS: Record<string, string> = {
   "\\sum": "∑",
@@ -92,7 +85,7 @@ export function renderMathHtml(src: string): string {
       let j = i + 5;
       while (j < src.length && src[j] === " ") j++;
       const grp = readBraceGroup(src, j);
-      out += `<span style="font-style:normal;font-family:inherit">${escHtml(grp.content)}</span>`;
+      out += `<span style="font-style:normal;font-family:inherit">${escapeHtml(grp.content)}</span>`;
       i = grp.nextIdx;
       continue;
     }
@@ -126,7 +119,7 @@ export function renderMathHtml(src: string): string {
       i = grp.nextIdx;
       continue;
     }
-    out += escHtml(src[i]);
+    out += escapeHtml(src[i]);
     i++;
   }
   return out;

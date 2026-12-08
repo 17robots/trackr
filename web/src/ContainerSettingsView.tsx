@@ -9,7 +9,6 @@ import {
 } from "./api";
 import { ReportsPanel } from "./ReportsPanel";
 import {
-  buildContainerExport,
   parseBulkImportText,
   type ContainerOutputDef,
   type ImportedEntry,
@@ -99,34 +98,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
   // --- Models tab state ---
   const [confirmDeleteModelId, setConfirmDeleteModelId] = createSignal<number | null>(null);
 
-  const [exportFormat, setExportFormat] = createSignal<"json" | "csv" | "markdown">("json");
-  const [exportCopied, setExportCopied] = createSignal(false);
-
   const resolvedAllBlocks = () => props.allBlocks ?? props.canvasBlocks;
-
-  const exportPreview = () =>
-    buildContainerExport(props.container, props.allNodes, exportFormat());
-
-  function downloadExport() {
-    const ext = exportFormat() === "markdown" ? "md" : exportFormat();
-    const blob = new Blob([exportPreview()], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${props.container.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "container"}.${ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function copyExport() {
-    try {
-      await navigator.clipboard.writeText(exportPreview());
-      setExportCopied(true);
-      setTimeout(() => setExportCopied(false), 1800);
-    } catch {
-      // ignore clipboard denial
-    }
-  }
 
   async function runBulkImport() {
     setBulkStatus("");
@@ -560,46 +532,10 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
             openStudioFor={props.openStudioFor}
             onStudioOpened={props.onStudioOpened}
           />
-          <div class="csettings-stack" style="margin-top: 22px">
-            {/* Quick Raw Container Export */}
-            <div class="model-card">
-              <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
-                <strong>Quick Raw Export</strong>
-                <div class="row" style="gap: 6px">
-                  <div class="doc-mode-pills">
-                    <button
-                      type="button"
-                      class={exportFormat() === "json" ? "ghost-pill active" : "ghost-pill"}
-                      onClick={() => setExportFormat("json")}
-                    >
-                      JSON
-                    </button>
-                    <button
-                      type="button"
-                      class={exportFormat() === "csv" ? "ghost-pill active" : "ghost-pill"}
-                      onClick={() => setExportFormat("csv")}
-                    >
-                      CSV
-                    </button>
-                    <button
-                      type="button"
-                      class={exportFormat() === "markdown" ? "ghost-pill active" : "ghost-pill"}
-                      onClick={() => setExportFormat("markdown")}
-                    >
-                      Markdown
-                    </button>
-                  </div>
-                  <button type="button" class="btn compact" onClick={() => void copyExport()}>
-                    {exportCopied() ? "✓ Copied" : "Copy"}
-                  </button>
-                  <button type="button" class="btn compact primary" onClick={downloadExport}>
-                    ↓ Download
-                  </button>
-                </div>
-              </div>
-              <pre class="csettings-code">{exportPreview().slice(0, 1800)}</pre>
-            </div>
-          </div>
+          <p class="muted" style="margin-top: 18px; font-size: 13px">
+            Need the raw data instead? Export a collection as CSV, Markdown, or JSON from its view menu,
+            a page from its ⋯ menu, or the whole workspace from App Settings.
+          </p>
         </Show>
 
       </div>

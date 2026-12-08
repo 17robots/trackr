@@ -11,7 +11,9 @@ import {
 } from "./api";
 import { compileFilterScript } from "./formulas";
 import type { ContainerOutputDef, ContainerOutputKind, RenderedOutputDoc } from "./reports";
-import { escHtml, renderMathHtml } from "./mathRender";
+import { escapeHtml } from "./escapeHtml";
+import { csvCell, markdownToHtml } from "./exporting";
+import { renderMathHtml } from "./mathRender";
 import { isoDayPrefix, monthStartIso, todayIso } from "./dates";
 
 export type OutputParamType = "text" | "date" | "number" | "select";
@@ -927,55 +929,6 @@ export function distinctValuesForSourceField(
   return Array.from(vals).sort((a, b) => a.localeCompare(b));
 }
 
-/* ---------------- Inline Markdown Renderer (for Text Blocks) ---------------- */
-
-function renderMarkdownBlockHtml(md: string): string {
-  const lines = md.replace(/\r\n/g, "\n").split("\n");
-  const out: string[] = [];
-  let inUl = false;
-  const closeUl = () => {
-    if (inUl) {
-      out.push("</ul>");
-      inUl = false;
-    }
-  };
-  const inline = (raw: string) => {
-    let s = escHtml(raw);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t: string, a?: string) => a || t);
-    return s;
-  };
-  for (const line of lines) {
-    const t = line.trim();
-    if (!t) {
-      closeUl();
-      continue;
-    }
-    const h = t.match(/^(#{1,3})\s+(.+)$/);
-    if (h) {
-      closeUl();
-      const lvl = Math.min(h[1].length + 1, 4);
-      out.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`);
-      continue;
-    }
-    const li = t.match(/^[-*]\s+(.+)$/);
-    if (li) {
-      if (!inUl) {
-        out.push("<ul>");
-        inUl = true;
-      }
-      out.push(`<li>${inline(li[1])}</li>`);
-      continue;
-    }
-    closeUl();
-    out.push(`<p>${inline(t)}</p>`);
-  }
-  closeUl();
-  return out.join("\n");
-}
-
 /* ---------------- Studio Document Renderer (PDF / HTML / MD / CSV / JSON) ---------------- */
 
 function slugifyName(name: string, fallback: string): string {
@@ -1210,15 +1163,11 @@ export function renderStudioDocument(
     const firstTable = spec.blocks.find(
       (b): b is Extract<OutputDocBlock, { kind: "table" }> => b.kind === "table",
     );
-    const esc = (v: string) =>
-      v.includes(",") || v.includes('"') || v.includes("\n")
-        ? `"${v.replace(/"/g, '""')}"`
-        : v;
     if (firstTable) {
       const td = evalTableBlockData(firstTable, ctx);
-      const lines = [td.headers.map(esc).join(",")];
-      for (const r of td.rows) lines.push(r.cells.map(esc).join(","));
-      if (td.hasSummary) lines.push(td.summaries.map(esc).join(","));
+      const lines = [td.headers.map(csvCell).join(",")];
+      for (const r of td.rows) lines.push(r.cells.map(csvCell).join(","));
+      if (td.hasSummary) lines.push(td.summaries.map(csvCell).join(","));
       return {
         content: lines.join("\n"),
         mime: "text/csv;charset=utf-8",
@@ -1233,10 +1182,10 @@ export function renderStudioDocument(
       const cols: string[] = [];
       for (const r of rows) for (const f of r.fields) if (!cols.includes(f.label)) cols.push(f.label);
       const head = ["title", ...cols, ...(firstItems.showBody ? ["body"] : [])];
-      const lines = [head.map(esc).join(",")];
+      const lines = [head.map(csvCell).join(",")];
       for (const r of rows) {
         const byLabel = Object.fromEntries(r.fields.map((f) => [f.label, f.value]));
-        lines.push([r.title, ...cols.map((c) => byLabel[c] ?? ""), ...(firstItems.showBody ? [r.body] : [])].map(esc).join(","));
+        lines.push([r.title, ...cols.map((c) => byLabel[c] ?? ""), ...(firstItems.showBody ? [r.body] : [])].map(csvCell).join(","));
       }
       return { content: lines.join("\n"), mime: "text/csv;charset=utf-8", ext: "csv", filename: `${baseSlug}.csv`, itemCount: rows.length };
     }
@@ -1330,14 +1279,14 @@ export function renderStudioDocument(
   const blocksHtml: string[] = [];
   for (const blk of spec.blocks) {
     if (blk.kind === "header") {
-      const title = escHtml(interpolateTemplateExprs(blk.title, env));
-      const subtitle = blk.subtitle ? escHtml(interpolateTemplateExprs(blk.subtitle, env)) : "";
-      const rightTitle = blk.rightTitle ? escHtml(interpolateTemplateExprs(blk.rightTitle, env)) : "";
+      const title = escapeHtml(interpolateTemplateExprs(blk.title, env));
+      const subtitle = blk.subtitle ? escapeHtml(interpolateTemplateExprs(blk.subtitle, env)) : "";
+      const rightTitle = blk.rightTitle ? escapeHtml(interpolateTemplateExprs(blk.rightTitle, env)) : "";
       const rightLines = (blk.rightLines ?? "")
         .split("\n")
         .map((l) => l.trim())
         .filter(Boolean)
-        .map((l) => `<div>${escHtml(interpolateTemplateExprs(l, env))}</div>`)
+        .map((l) => `<div>${escapeHtml(interpolateTemplateExprs(l, env))}</div>`)
         .join("");
       blocksHtml.push(`
         <header class="doc-header align-${blk.align}${blk.showAccentBar ? " has-accent-bar" : ""}">
@@ -1359,10 +1308,10 @@ export function renderStudioDocument(
           .filter((p) => p.label.trim() || p.value.trim())
           .map(
             (p) =>
-              `<div class="meta-row"><span class="meta-label">${escHtml(p.label)}</span><span class="meta-val">${escHtml(interpolateTemplateExprs(p.value, env))}</span></div>`,
+              `<div class="meta-row"><span class="meta-label">${escapeHtml(p.label)}</span><span class="meta-val">${escapeHtml(interpolateTemplateExprs(p.value, env))}</span></div>`,
           )
           .join("");
-        return `<div class="meta-col">${heading ? `<div class="meta-heading">${escHtml(heading)}</div>` : ""}${rows}</div>`;
+        return `<div class="meta-col">${heading ? `<div class="meta-heading">${escapeHtml(heading)}</div>` : ""}${rows}</div>`;
       };
       blocksHtml.push(`
         <section class="doc-meta-grid">
@@ -1372,23 +1321,23 @@ export function renderStudioDocument(
       `);
     } else if (blk.kind === "text") {
       const heading = blk.heading
-        ? `<h2 class="section-heading">${escHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
+        ? `<h2 class="section-heading">${escapeHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
         : "";
-      const body = renderMarkdownBlockHtml(interpolateTemplateExprs(blk.markdown, env));
+      const body = markdownToHtml(interpolateTemplateExprs(blk.markdown, env), 1);
       blocksHtml.push(`<section class="doc-text-block">${heading}<div class="prose">${body}</div></section>`);
     } else if (blk.kind === "table") {
       const td = evalTableBlockData(blk, ctx);
       const heading = blk.heading
-        ? `<h2 class="section-heading">${escHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
+        ? `<h2 class="section-heading">${escapeHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
         : "";
       if (td.rows.length === 0) {
         blocksHtml.push(
-          `<section class="doc-table-block">${heading}<div class="empty-table">${escHtml(blk.emptyText || "No matching items for the selected filters.")}</div></section>`,
+          `<section class="doc-table-block">${heading}<div class="empty-table">${escapeHtml(blk.emptyText || "No matching items for the selected filters.")}</div></section>`,
         );
       } else {
         const ths = blk.columns
           .map(
-            (c, i) => `<th style="text-align:${c.align}">${escHtml(td.headers[i])}</th>`,
+            (c, i) => `<th style="text-align:${c.align}">${escapeHtml(td.headers[i])}</th>`,
           )
           .join("");
         const trs = td.rows
@@ -1397,7 +1346,7 @@ export function renderStudioDocument(
               `<tr>${r.cells
                 .map(
                   (cell, ci) =>
-                    `<td style="text-align:${blk.columns[ci].align}">${escHtml(cell || "—")}</td>`,
+                    `<td style="text-align:${blk.columns[ci].align}">${escapeHtml(cell || "—")}</td>`,
                 )
                 .join("")}</tr>`,
           )
@@ -1406,7 +1355,7 @@ export function renderStudioDocument(
           ? `<tfoot><tr>${td.summaries
               .map(
                 (s, ci) =>
-                  `<td style="text-align:${blk.columns[ci].align}">${escHtml(s)}</td>`,
+                  `<td style="text-align:${blk.columns[ci].align}">${escapeHtml(s)}</td>`,
               )
               .join("")}</tr></tfoot>`
           : "";
@@ -1431,15 +1380,15 @@ export function renderStudioDocument(
       }
     } else if (blk.kind === "calculations") {
       const heading = blk.heading
-        ? `<h2 class="section-heading">${escHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
+        ? `<h2 class="section-heading">${escapeHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
         : "";
       if (blk.layout === "kpis") {
         const cards = blk.rows
           .map((r) => {
             const res = ctx.calcResults[r.id];
             return `<div class="kpi-card${r.emphasize ? " emph" : ""}">
-              <div class="kpi-label">${escHtml(r.label)}</div>
-              <div class="kpi-val${res?.error ? " err" : ""}">${escHtml(res?.formatted ?? "0")}</div>
+              <div class="kpi-label">${escapeHtml(r.label)}</div>
+              <div class="kpi-val${res?.error ? " err" : ""}">${escapeHtml(res?.formatted ?? "0")}</div>
             </div>`;
           })
           .join("");
@@ -1449,8 +1398,8 @@ export function renderStudioDocument(
           .map((r) => {
             const res = ctx.calcResults[r.id];
             return `<div class="totals-row${r.emphasize ? " emph" : ""}">
-              <span class="totals-label">${escHtml(r.label)}</span>
-              <span class="totals-val${res?.error ? " err" : ""}">${escHtml(res?.formatted ?? "0")}</span>
+              <span class="totals-label">${escapeHtml(r.label)}</span>
+              <span class="totals-val${res?.error ? " err" : ""}">${escapeHtml(res?.formatted ?? "0")}</span>
             </div>`;
           })
           .join("");
@@ -1463,11 +1412,11 @@ export function renderStudioDocument(
         const formatted = r.ok
           ? formatOutputValue(r.value, blk.format ?? "number", env.currencySymbol)
           : `ERR: ${r.error}`;
-        evalSpan = `<span class="eq-equals">=</span><span class="eq-result${r.ok ? "" : " err"}">${escHtml(formatted)}</span>`;
+        evalSpan = `<span class="eq-equals">=</span><span class="eq-result${r.ok ? "" : " err"}">${escapeHtml(formatted)}</span>`;
       }
       blocksHtml.push(`
         <section class="doc-eq-block">
-          ${blk.label ? `<div class="eq-label">${escHtml(interpolateTemplateExprs(blk.label, env))}</div>` : ""}
+          ${blk.label ? `<div class="eq-label">${escapeHtml(interpolateTemplateExprs(blk.label, env))}</div>` : ""}
           <div class="eq-display">
             <span class="eq-math">${renderMathHtml(blk.math)}</span>
             ${evalSpan}
@@ -1478,19 +1427,19 @@ export function renderStudioDocument(
       blocksHtml.push(`<div class="doc-divider style-${blk.style}"></div>`);
     } else if (blk.kind === "items") {
       const heading = blk.heading
-        ? `<h2 class="section-heading">${escHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
+        ? `<h2 class="section-heading">${escapeHtml(interpolateTemplateExprs(blk.heading, env))}</h2>`
         : "";
       const rows = evalItemsBlockData(blk, ctx);
       const body =
         rows.length === 0
-          ? `<div class="empty-table">${escHtml(blk.emptyText || "No matching items.")}</div>`
+          ? `<div class="empty-table">${escapeHtml(blk.emptyText || "No matching items.")}</div>`
           : rows
               .map((r) => {
                 const fields = r.fields.length
-                  ? `<div class="item-fields">${r.fields.map((f) => `<span><b>${escHtml(f.label)}</b> ${escHtml(f.value)}</span>`).join("")}</div>`
+                  ? `<div class="item-fields">${r.fields.map((f) => `<span><b>${escapeHtml(f.label)}</b> ${escapeHtml(f.value)}</span>`).join("")}</div>`
                   : "";
-                const bodyHtml = r.body ? `<div class="prose">${renderMarkdownBlockHtml(r.body)}</div>` : "";
-                return `<article class="item-entry"><h3>${escHtml(r.title)}</h3>${fields}${bodyHtml}</article>`;
+                const bodyHtml = r.body ? `<div class="prose">${markdownToHtml(r.body, 2)}</div>` : "";
+                return `<article class="item-entry"><h3>${escapeHtml(r.title)}</h3>${fields}${bodyHtml}</article>`;
               })
               .join("\n");
       blocksHtml.push(`<section class="doc-items-block layout-${blk.layout}">${heading}<div class="item-list">${body}</div></section>`);
@@ -1498,10 +1447,10 @@ export function renderStudioDocument(
   }
 
   const runningHeader = st.headerText?.trim()
-    ? `<div class="running-header">${escHtml(interpolateTemplateExprs(st.headerText.trim(), env))}</div>`
+    ? `<div class="running-header">${escapeHtml(interpolateTemplateExprs(st.headerText.trim(), env))}</div>`
     : "";
   const runningFooter = st.footerText?.trim()
-    ? `<footer class="running-footer"><span>${escHtml(interpolateTemplateExprs(st.footerText.trim(), env))}</span></footer>`
+    ? `<footer class="running-footer"><span>${escapeHtml(interpolateTemplateExprs(st.footerText.trim(), env))}</span></footer>`
     : "";
   // Printed pages get "Page N of M" in the bottom margin (CSS page-margin boxes).
   const pageNumbersCss = st.showPageNumbers
@@ -1512,7 +1461,7 @@ export function renderStudioDocument(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>${escHtml(out.name || container.title)}</title>
+<title>${escapeHtml(out.name || container.title)}</title>
 <style>
   @page { size: ${pageSizeCss}; margin: ${marginCss}; ${pageNumbersCss} }
   * { box-sizing: border-box; }
@@ -1744,6 +1693,15 @@ export function renderStudioDocument(
   .item-fields b { font-weight: 600; color: var(--ink-soft); }
   .prose p { margin: 0 0 8px; color: var(--ink-soft); }
   .prose ul { margin: 4px 0 8px 18px; padding: 0; color: var(--ink-soft); }
+  .prose .bullet, .prose .ordered, .prose .task { margin: 2px 0; color: var(--ink-soft); }
+  .prose .task.done { color: var(--muted); text-decoration: line-through; }
+  .prose blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--muted); }
+  .prose .callout { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--tint); }
+  .prose .callout-title { font-weight: 600; margin-bottom: 2px; color: var(--ink); }
+  .prose pre { padding: 8px 10px; background: var(--tint); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; }
+  .prose pre .code-lang { font-size: 0.75em; color: var(--muted); margin-bottom: 4px; }
+  .prose table { border-collapse: collapse; margin: 6px 0; }
+  .prose th, .prose td { border: 1px solid var(--line); padding: 3px 8px; }
   .prose code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.9em;

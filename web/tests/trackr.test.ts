@@ -34,12 +34,19 @@ import {
   planLegacyMigration,
 } from "../src/automations/model";
 import {
-  exportNodesToCsv,
   inferCsvPropValue,
-  nodeToMarkdownWithFrontmatter,
   parseCsvForCollection,
   parseMarkdownWithFrontmatter,
 } from "../src/vaultTransfer";
+import {
+  buildWorkspaceZip,
+  collectionToCsv,
+  collectionToJson,
+  collectionToMarkdown,
+  markdownToHtml,
+  nodeToMarkdown,
+  pageToHtml,
+} from "../src/exporting";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "../src/calendarRecurrence";
 import {
   boardGrouping,
@@ -271,12 +278,12 @@ describe("CSV & Markdown vault transfer", () => {
     expect(inferCsvPropValue("no")).toBe(false);
   });
 
-  test("exportNodesToCsv -> parseCsvForCollection round-trips cleanly", () => {
+  test("collectionToCsv -> parseCsvForCollection round-trips cleanly", () => {
     const nodes = [
       makeNode({ id: 1, title: "Sprint 1, Part A", props: { Status: "Done", Points: 8 } }),
       makeNode({ id: 2, title: "Sprint 2", props: { Status: "Todo", Points: 5 } }),
     ];
-    const csv = exportNodesToCsv(nodes, ["Status", "Points", "_internal"]);
+    const csv = collectionToCsv(nodes, ["Status", "Points", "_internal"]);
     expect(csv).not.toContain("_internal");
     const back = parseCsvForCollection(csv);
     expect(back.rows.length).toBe(2);
@@ -284,8 +291,8 @@ describe("CSV & Markdown vault transfer", () => {
     expect(back.rows[0].props.Points).toBe(8);
   });
 
-  test("nodeToMarkdownWithFrontmatter emits clean YAML frontmatter without internal keys", () => {
-    const md = nodeToMarkdownWithFrontmatter(
+  test("nodeToMarkdown emits clean YAML frontmatter without internal keys", () => {
+    const md = nodeToMarkdown(
       makeNode({
         id: 7,
         title: "Design Doc",
@@ -871,8 +878,7 @@ describe("Extended Markdown & Obsidian helpers (markdownHelpers)", () => {
 });
 
 describe("Page Export, Page History Diff & Global Full-Text Search", () => {
-  test("buildNodeMarkdownExport and buildNodeHtmlExport strip embed markers and render rich HTML", async () => {
-    const { buildNodeHtmlExport, buildNodeMarkdownExport } = await import("../src/pageExport");
+  test("page export: nodeToMarkdown and pageToHtml strip embed markers and render rich HTML", () => {
     const node = makeNode({
       id: 42,
       kind: "doc",
@@ -881,12 +887,12 @@ describe("Page Export, Page History Diff & Global Full-Text Search", () => {
       body_md: "# History\n\n> [!note] Lore\n> $E = mc^2$\n\n:::trackr-embed 9:::\n\nClosing notes.",
     });
 
-    const md = buildNodeMarkdownExport(node);
+    const md = nodeToMarkdown(node);
     expect(md).toContain('type: "world"');
     expect(md).toContain("Closing notes.");
     expect(md).not.toContain(":::trackr-embed");
 
-    const html = buildNodeHtmlExport(node);
+    const html = pageToHtml(node);
     expect(html).toContain("<title>Erganhelm</title>");
     expect(html).toContain("callout-note");
     expect(html).toContain("<sup>2</sup>");
@@ -1244,8 +1250,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     });
   });
 
-  test("buildMarkdownVaultZip packages hierarchy into a valid PKZIP archive without embed markers", async () => {
-    const { buildMarkdownVaultZip } = await import("../src/vaultTransfer");
+  test("buildWorkspaceZip packages hierarchy into a valid PKZIP archive without embed markers", () => {
     const hub = makeNode({ id: 1, title: "Erganhelm", kind: "container", parent_id: null, body_md: "World intro" });
     const doc = makeNode({
       id: 2,
@@ -1256,7 +1261,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       props: { status: "canon" },
     });
     const trashed = makeNode({ id: 3, title: "Deleted", kind: "doc", parent_id: 1, props: { _trashed: true } });
-    const res = buildMarkdownVaultZip([hub, doc, trashed], "My Vault");
+    const res = buildWorkspaceZip([hub, doc, trashed], "My Vault");
     expect(res.fileCount).toBe(2);
     expect(res.filename.endsWith(".zip")).toBe(true);
     // PKZIP local file header magic bytes "PK\x03\x04"
@@ -2170,3 +2175,35 @@ describe("Reports (outputStudio, outputRunner)", () => {
     expect(html.itemCount).toBe(3);
   });
 });
+
+describe("Export", () => {
+  const items = [
+    makeNode({ id: 1, title: "Fix login", props: { status: "Done", owner: "Ana", _rank: 3 }, body_md: "Steps\n\n:::trackr-embed 4:::" }),
+    makeNode({ id: 2, title: "Ship, v2", props: { status: "Todo" } }),
+  ];
+
+  test("collection CSV keeps the visible columns, quotes commas, and drops internal keys", () => {
+    expect(collectionToCsv(items, ["status", "_rank", "container"])).toBe('Title,status\nFix login,Done\n"Ship, v2",Todo');
+  });
+
+  test("collection Markdown and JSON list each item without embed markers or internal keys", () => {
+    const md = collectionToMarkdown("Tasks", items, ["status", "owner"]);
+    expect(md).toContain("# Tasks");
+    expect(md).toContain("## Fix login");
+    expect(md).toContain("- **owner:** Ana");
+    expect(md).not.toContain(":::trackr-embed");
+    const json = JSON.parse(collectionToJson("Tasks", items));
+    expect(json.count).toBe(2);
+    expect(json.items[0].props).toEqual({ status: "Done", owner: "Ana" });
+    expect(json.items[0].body_md).toBe("Steps");
+  });
+
+  test("markdownToHtml is the one renderer: callouts, tasks, escaping, heading offset", () => {
+    const html = markdownToHtml("# Title\n\n- [x] done <b>\n\n> [!warning] Careful\n> body", 1);
+    expect(html).toContain("<h2");
+    expect(html).toContain("task done");
+    expect(html).toContain("&lt;b&gt;");
+    expect(html).toContain("callout-warning");
+  });
+});
+
