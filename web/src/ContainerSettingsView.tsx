@@ -71,7 +71,7 @@ export interface ContainerSettingsViewProps {
   ) => Promise<void>;
   onDeleteOutput: (out: ContainerOutputDef) => Promise<void>;
   /** Open this report in the Studio once the Reports section shows. */
-  openStudioFor?: number | null;
+  openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
 }
 

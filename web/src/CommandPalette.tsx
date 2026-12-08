@@ -124,6 +124,7 @@ export function CommandPaletteModal(props: {
   onGoToModels: () => void;
   /** Opens the active container's Automations page. */
   onOpenAutomations: () => void;
+  onNewReport: () => void;
   onRunAutomation: (a: Automation) => void;
   onOpenIntakeForm: (a: Automation) => void;
   onInstantNewDoc: (title?: string) => void;
@@ -718,6 +719,14 @@ export function CommandPaletteModal(props: {
         shortcut: "A",
         keywords: "workflow trigger webhook",
         run: props.onNewAutomation,
+      },
+      {
+        id: "cmd:new-report",
+        group: "Create",
+        icon: "Σ",
+        label: "New Report",
+        keywords: "report output document studio invoice pdf csv markdown export",
+        run: props.onNewReport,
       },
     );
 

@@ -3523,6 +3523,52 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("74. [R] + New report and the palette's New Report open a blank report in the Studio", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "R74 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const closeStudio = async () => {
+          document.querySelector('.studio-modal .modal-head .icon-btn, .studio-modal button[title="Close"]')?.click();
+          for (let i = 0; i < 20 && document.querySelector('.studio-modal'); i++) await sleep(50);
+          return !document.querySelector('.studio-modal');
+        };
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        const tabs = await waitFor('.csettings-tabs');
+        if (!tabs) return { step: 'settings' };
+        Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Reports'))?.click();
+        const starters = await waitFor('.reports-starters');
+        if (!starters) return { step: 'reports' };
+        const pills = Array.from(starters.querySelectorAll('.preset-pill')).map(b => b.textContent.trim());
+        Array.from(starters.querySelectorAll('button')).find(b => b.textContent.includes('New report'))?.click();
+        const studio = await waitFor('.studio-modal');
+        const buttonName = studio?.querySelector('.studio-name-input')?.value ?? null;
+        const closedFirst = await closeStudio();
+
+        // From anywhere in the container: Ctrl+P → New Report.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+        await sleep(150);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        const input = await waitFor('.cmd-input');
+        if (!input) return { step: 'palette' };
+        input.value = 'New Report';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(120);
+        const top = document.querySelector('.cmd-item.active .cmd-item-label, .cmd-item .cmd-item-label')?.textContent?.trim() ?? null;
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        const studio2 = await waitFor('.studio-modal');
+        const paletteName = studio2?.querySelector('.studio-name-input')?.value ?? null;
+        await closeStudio();
+        return { step: 'done', pills, buttonName, closedFirst, top, paletteName };
+      })()`);
+      assert(res.step === "done", `New report flow failed: ${JSON.stringify(res)}`);
+      assert(JSON.stringify(res.pills) === JSON.stringify(["▣ Invoice", "⊞ Work log", "Σ Summary"]), `Templates stay next to the button: ${JSON.stringify(res.pills)}`);
+      assert(res.buttonName === "R74 Hub report" && res.closedFirst, `+ New report should open a blank report: ${JSON.stringify(res)}`);
+      assert(res.top === "New Report" && res.paletteName === "R74 Hub report", `The palette should open a blank report too: ${JSON.stringify(res)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

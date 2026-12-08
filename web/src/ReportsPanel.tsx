@@ -9,7 +9,6 @@ const STARTERS: { id: OutputBlueprintId; icon: string; label: string; hint: stri
   { id: "invoice", icon: "▣", label: "Invoice", hint: "Line items with totals and tax" },
   { id: "timesheet", icon: "⊞", label: "Work log", hint: "Entries between two dates" },
   { id: "report", icon: "Σ", label: "Summary", hint: "Key numbers and a table" },
-  { id: "blank", icon: "¶", label: "Blank", hint: "Start from nothing" },
 ];
 
 /** Reports: saved documents built from this container's items, run on demand. */
@@ -22,8 +21,8 @@ export function ReportsPanel(props: {
   onSave: (def: Omit<ContainerOutputDef, "id" | "containerId">, existingId?: number) => Promise<void>;
   onDelete: (out: ContainerOutputDef) => Promise<void>;
   onNotify?: (msg: string) => void;
-  /** A report id to open in the Studio (e.g. from a run window elsewhere); cleared via onStudioOpened. */
-  openStudioFor?: number | null;
+  /** A report id to open in the Studio (e.g. from a run window elsewhere), or "new" for a blank one; cleared via onStudioOpened. */
+  openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
 }) {
   const [studio, setStudio] = createSignal<{ initial: ContainerOutputDef | null; blueprint?: OutputBlueprintId } | null>(null);
@@ -34,8 +33,12 @@ export function ReportsPanel(props: {
     () => props.openStudioFor ?? null,
     (id) => {
       if (id === null) return;
-      const report = props.reports.find((r) => r.id === id);
-      if (report) setStudio({ initial: report });
+      if (id === "new") {
+        setStudio({ initial: null, blueprint: "blank" });
+      } else {
+        const report = props.reports.find((r) => r.id === id);
+        if (report) setStudio({ initial: report });
+      }
       props.onStudioOpened?.();
     },
   );
@@ -76,7 +79,10 @@ export function ReportsPanel(props: {
       </div>
 
       <div class="reports-starters">
-        <span class="muted">New report:</span>
+        <button type="button" class="btn compact primary" onClick={() => setStudio({ initial: null, blueprint: "blank" })}>
+          + New report
+        </button>
+        <span class="muted">or start from</span>
         <For each={STARTERS}>
           {(s) => (
             <button type="button" class="preset-pill" title={s.hint} onClick={() => setStudio({ initial: null, blueprint: s.id })}>
@@ -86,7 +92,7 @@ export function ReportsPanel(props: {
         </For>
       </div>
 
-      <Show when={props.reports.length > 0} fallback={<div class="empty-state muted">No reports yet. Pick a starter above.</div>}>
+      <Show when={props.reports.length > 0} fallback={<div class="empty-state muted">No reports yet. Make one with + New report, or start from a template above.</div>}>
         <div class="reports-list">
           <For each={props.reports}>
             {(out) => (

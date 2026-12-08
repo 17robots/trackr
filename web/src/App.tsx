@@ -1189,7 +1189,7 @@ export function App() {
   const runAutoPrompt = autoActions.runPrompt;
   const setRunAutoPrompt = autoActions.setRunPrompt;
   /** A report to open in the Studio once Container Settings → Reports shows. */
-  const [studioRequest, setStudioRequest] = createSignal<number | null>(null);
+  const [studioRequest, setStudioRequest] = createSignal<number | "new" | null>(null);
   const [runOutputModal, setRunOutputModal] = createSignal<{
     output: ContainerOutputDef;
     container: TrackrNode;
@@ -4759,6 +4759,16 @@ export function App() {
             setModelModal({ open: true, initial: null, initialName });
           }}
           onNewAutomation={() => openAutomationEditor(null)}
+          onNewReport={() => {
+            // A blank report in the Studio of this container's Reports section.
+            if (!activeContainer()) {
+              showToast("Open a container first: reports belong to one");
+              return;
+            }
+            setStudioRequest("new");
+            setSettingsSection("outputs");
+            setContainerTab("settings");
+          }}
           onAddBlockKind={(k) => {
             setContainerTab("layout");
             openAddBlock(k);
