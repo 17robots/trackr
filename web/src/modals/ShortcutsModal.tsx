@@ -42,6 +42,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["Alt", "←", "→"], desc: "Move across columns / add split column (or Alt+h/l)" },
       { keys: ["Alt", "⇧", "L"], desc: "Switch between Page view and Container / Layout view" },
       { keys: ["/"], desc: "Quick Insert (inserts into focused Section if one is selected)" },
+      { keys: ["⇧", "O"], desc: "Add Container block (⇧C Collection · ⇧D Doc · ⇧B Button · ⇧H Hoist)" },
       { keys: ["Del"], desc: "Remove focused block (undoable)" },
       { keys: ["⌫"], desc: "Move up to parent Container / exit view" },
     ],

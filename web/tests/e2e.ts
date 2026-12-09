@@ -3960,7 +3960,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("83. [G] G and gg on a layout item page jump to the bottom and top instead of opening Add Container", async () => {
+    await test("83. [G] G and gg on a layout item page jump to the bottom and top; Shift+O adds a container", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "G83 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "G83 Rows", hub.id, 0);
       const item = (await post(`${wsPath}/nodes`, {
@@ -3986,6 +3986,16 @@ async function run() {
         JSON.stringify([bottom, top, back]) === JSON.stringify(["intro:2", "prop:0", "intro:2"]),
         `G / gg on a layout item page went wrong: ${JSON.stringify([bottom, top, back])}`,
       );
+      // Shift+O is the add-container key now.
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('[data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "O", code: "KeyO", windowsVirtualKeyCode: 79, text: "O", modifiers: 8 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "O", code: "KeyO", windowsVirtualKeyCode: 79, modifiers: 8 });
+      await Bun.sleep(200);
+      const modal = String(await cdp.eval(`document.querySelector('.modal')?.textContent?.trim().slice(0, 40) ?? ''`));
+      assert(modal.includes("Add Container"), `Shift+O should open Add Container: ${JSON.stringify(modal)}`);
+      await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await Bun.sleep(200);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

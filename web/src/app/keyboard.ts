@@ -868,6 +868,12 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         openAddBlock("button");
         return;
       }
+      if (low === "o") {
+        e.preventDefault();
+        setContainerTab("layout");
+        openAddBlock("container");
+        return;
+      }
       if (low === "h") {
         e.preventDefault();
         setContainerTab("layout");
