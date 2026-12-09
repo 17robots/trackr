@@ -590,8 +590,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (document.querySelector(".node-page-shell .item-row-focused[data-item-slot]")) {
         // The page clears its highlighted title or property row first (NodePageView).
         return;
-      } else if (document.querySelector(".container-hero-title.kbd-title-focused")) {
-        // A layout page clears its highlighted title first (canvasKeyboard).
+      } else if (document.querySelector(".container-hero-title.kbd-title-focused, .layout-props-wrap .item-row-focused")) {
+        // A layout page clears its highlighted title (canvasKeyboard) or property row
+        // (NodePropertiesPanel) first.
         return;
       } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {

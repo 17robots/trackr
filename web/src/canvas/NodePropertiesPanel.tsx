@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -79,6 +79,14 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
 
   const isCollapsed = () =>
     props.collapsed !== undefined ? props.collapsed : localCollapsed();
+  // On the footer row, l moves the highlight from "+ Add property" to the Hide / Show button.
+  const [footerOnToggle, setFooterOnToggle] = createSignal(false);
+  createEffect(
+    () => props.focusedSlot ?? -1,
+    (slot) => {
+      if (slot < 0) setFooterOnToggle(false);
+    },
+  );
 
   const setCollapsed = (next: boolean) => {
     if (props.onToggleCollapsed) {
@@ -139,6 +147,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       if (e.key === "ArrowDown" || (!e.shiftKey && low === "j")) {
         e.preventDefault();
         e.stopPropagation();
+        setFooterOnToggle(false);
         if (slot < maxSlot) {
           props.onFocusSlot?.(slot + 1);
           queueMicrotask(() => {
@@ -155,6 +164,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       if (e.key === "ArrowUp" || (!e.shiftKey && low === "k")) {
         e.preventDefault();
         e.stopPropagation();
+        setFooterOnToggle(false);
         if (slot === 0 && props.onExitUp) {
           props.onFocusSlot?.(-1);
           props.onExitUp();
@@ -171,6 +181,12 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       }
       if (e.key === "ArrowLeft" || low === "h" || e.key === "ArrowRight" || low === "l") {
         const dir = e.key === "ArrowLeft" || low === "h" ? -1 : 1;
+        if (slot === maxSlot && totalPropCount() > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          setFooterOnToggle(dir > 0);
+          return;
+        }
         if (cycleFocusedProperty(slot, dir)) {
           e.preventDefault();
           e.stopPropagation();
@@ -180,6 +196,13 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         e.stopPropagation();
+        if (slot === maxSlot && footerOnToggle()) {
+          // Hide or show the properties and stay on the button.
+          const collapse = !isCollapsed();
+          setCollapsed(collapse);
+          props.onFocusSlot?.(collapse ? 0 : totalPropCount());
+          return;
+        }
         activateFocusedSlot(slot);
         return;
       }
@@ -746,7 +769,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
               type="button"
               data-layout-prop-slot={isCollapsed() ? 0 : totalPropCount()}
               class={
-                props.focusedSlot === (isCollapsed() ? 0 : totalPropCount())
+                props.focusedSlot === (isCollapsed() ? 0 : totalPropCount()) && !footerOnToggle()
                   ? "page-add-prop-quiet item-row-focused"
                   : "page-add-prop-quiet"
               }
@@ -762,7 +785,11 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
             <Show when={totalPropCount() > 0}>
               <button
                 type="button"
-                class="page-add-prop-quiet"
+                class={
+                  props.focusedSlot === (isCollapsed() ? 0 : totalPropCount()) && footerOnToggle()
+                    ? "page-add-prop-quiet page-props-toggle item-row-focused"
+                    : "page-add-prop-quiet page-props-toggle"
+                }
                 title="Show / hide properties (P)"
                 onClick={() => setCollapsed(!isCollapsed())}
               >

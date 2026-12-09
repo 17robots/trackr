@@ -4129,6 +4129,36 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("87. [P] l on the + Add property row reaches Hide / Show; Enter toggles and Escape clears it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "P87 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "P87 Doc", kind: "doc", body_md: "Text", props: { _surface: "doc", status: "open" } })) as { id: number };
+      const look = `(() => {
+        const btn = document.querySelector('.page-props-toggle');
+        const hl = [...document.querySelectorAll('.item-row-focused, .kbd-title-focused')].map(e => e.classList.contains('page-props-toggle') ? 'toggle' : e.classList.contains('page-add-prop-quiet') ? 'add' : e.classList.contains('kbd-title-focused') || e.getAttribute('data-item-slot') === '0' ? 'title' : 'row').join('|') || 'none';
+        return (btn?.textContent?.trim().startsWith('Show') ? 'hidden' : 'shown') + ':' + hl;
+      })()`;
+      const press = async (k: string) => {
+        const code = k === "Enter" ? "Enter" : k === "Escape" ? "Escape" : "Key" + k.toUpperCase();
+        const vk = k === "Enter" ? 13 : k === "Escape" ? 27 : k.toUpperCase().charCodeAt(0);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...(k.length === 1 ? { text: k } : k === "Enter" ? { text: "\r" } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(200);
+        return String(await cdp.eval(look));
+      };
+      for (const [id, name, startKeys] of [[hub.id, "hub", ["j", "j"]], [doc.id, "doc", ["j", "j", "j"]]] as const) {
+        await openPage(id);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-props-toggle'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        for (const k of startKeys) await press(k);
+        const trail = [await press("l"), await press("Enter"), await press("k"), await press("j"), await press("l"), await press("Escape")];
+        const expected = ["shown:toggle", "hidden:toggle", "hidden:title", "hidden:add", "hidden:toggle", "hidden:none"];
+        assert(JSON.stringify(trail) === JSON.stringify(expected), `Hide / Show keys on the ${name} page went wrong: ${JSON.stringify(trail)}`);
+        const title = String(await cdp.eval(`document.title.split(' —')[0]`));
+        assert(title.startsWith("P87"), `Escape should clear the highlight, not close the ${name} page: ${title}`);
+        await press("p");
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

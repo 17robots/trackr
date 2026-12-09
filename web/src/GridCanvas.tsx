@@ -216,7 +216,8 @@ export function GridCanvas(props: GridCanvasProps) {
   function togglePropsCollapsed() {
     const next = !propsCollapsed();
     setPropsCollapsed(next);
-    if (next) setFocusedPropSlot(-1);
+    // Hiding keeps a property highlight on the footer row (slot 0 once hidden).
+    if (next && focusedPropSlot() >= 0) setFocusedPropSlot(0);
     try {
       localStorage.setItem("trackr_props_collapsed_v1", next ? "1" : "0");
     } catch {
@@ -227,14 +228,8 @@ export function GridCanvas(props: GridCanvasProps) {
     const wrap = canvasRootEl?.querySelector(".layout-props-wrap");
     if (!(wrap instanceof HTMLElement)) return false;
     setFocusedBlockId(null);
-    if (propsCollapsed()) {
-      setPropsCollapsed(false);
-      try {
-        localStorage.setItem("trackr_props_collapsed_v1", "0");
-      } catch {
-        // ignore storage errors
-      }
-    }
+    // Hidden properties stay hidden: their count is 0, so both edges land on the footer
+    // row, where l reaches the Show button.
     queueMicrotask(() => {
       const freshWrap = canvasRootEl?.querySelector(".layout-props-wrap");
       const count = Number(freshWrap?.getAttribute("data-layout-prop-count") ?? "0");

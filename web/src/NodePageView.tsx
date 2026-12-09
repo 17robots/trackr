@@ -506,6 +506,14 @@ export function NodePageView(props: NodePageViewProps) {
     savePropsCollapsed(next);
   }
   const [focusedSlot, setFocusedSlot] = createSignal<number>(-1);
+  // On the "+ Add property" row, l moves the highlight to the Hide / Show button.
+  const [footerOnToggle, setFooterOnToggle] = createSignal(false);
+  createEffect(
+    () => focusedSlot(),
+    (slot) => {
+      if (slot < 0) setFooterOnToggle(false);
+    },
+  );
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [attUploading, setAttUploading] = createSignal(false);
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
@@ -914,6 +922,7 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      setFooterOnToggle(false);
       if (readingTextFocused()) {
         pageScroller()?.scrollBy({ top: READING_STEP_PX });
         return;
@@ -925,6 +934,7 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      setFooterOnToggle(false);
       if (readingTextFocused()) {
         const scroller = pageScroller();
         if (scroller && scroller.scrollTop > 0) {
@@ -939,6 +949,13 @@ export function NodePageView(props: NodePageViewProps) {
     // ← / → (or h / l): cycle focused Select/Checkbox property (use [ / ] or Alt+←/→ to step sibling items)
     if (e.key === "ArrowLeft" || low === "h" || e.key === "ArrowRight" || low === "l") {
       const dir = e.key === "ArrowLeft" || low === "h" ? -1 : 1;
+      if (focusedSlot() === addPropSlotIdx() && modelFields().length + customKeys().length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setFooterOnToggle(dir > 0);
+        return;
+      }
       if (cycleFocusedProperty(dir)) {
         e.preventDefault();
         e.stopPropagation();
@@ -951,7 +968,13 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (focusedSlot() >= 0) {
+      if (focusedSlot() >= 0 && focusedSlot() === addPropSlotIdx() && footerOnToggle()) {
+        // Hide or show the properties and stay on the button. The footer row follows the
+        // properties, so its slot is computed here rather than read back after the toggle.
+        const collapse = !propsCollapsed();
+        setPropsCollapsed(collapse);
+        setFocusedSlot(collapse ? 1 : modelFields().length + customKeys().length + 1);
+      } else if (focusedSlot() >= 0) {
         activateSlot(focusedSlot());
       } else {
         // Default Enter focuses Notes editor
@@ -2872,7 +2895,7 @@ export function NodePageView(props: NodePageViewProps) {
                   type="button"
                   data-item-slot={addPropSlotIdx()}
                   class={
-                    focusedSlot() === addPropSlotIdx()
+                    focusedSlot() === addPropSlotIdx() && !footerOnToggle()
                       ? "page-add-prop-quiet item-row-focused"
                       : "page-add-prop-quiet"
                   }
@@ -2888,7 +2911,14 @@ export function NodePageView(props: NodePageViewProps) {
                 <Show when={modelFields().length + customKeys().length > 0}>
                   <button
                     type="button"
-                    class="page-add-prop-quiet"
+                    // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
+                    data-item-slot={addPropSlotIdx()}
+                    class={
+                      focusedSlot() === addPropSlotIdx() && footerOnToggle()
+                        ? "page-add-prop-quiet page-props-toggle item-row-focused"
+                        : "page-add-prop-quiet page-props-toggle"
+                    }
+                    title="Show / hide properties (P)"
                     onClick={() => setPropsCollapsed(!propsCollapsed())}
                   >
                     {propsCollapsed()
