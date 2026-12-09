@@ -37,7 +37,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["P"], desc: "Show / hide properties (or → from “+ Add property” to the Hide button, then ↵)" },
       { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else page text end) · gg back to the top" },
       { keys: ["⇧", "T"], desc: "Jump directly to the Container's Markdown text part" },
-      { keys: ["←", "→"], desc: "Move across columns or collapse/expand Section" },
+      { keys: ["←", "→"], desc: "Move across columns (← at the start of a row collapses a block · ↵ or Z expands it)" },
       { keys: ["↵"], desc: "Enter Collection / Open Doc / Toggle Section" },
       { keys: ["⇧", "↵"], desc: "Open focused Collection full-page" },
       { keys: ["⌘", "⇧", "↵"], desc: "Open focused Collection / block in new tab" },

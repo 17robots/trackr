@@ -4192,6 +4192,39 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("89. [L] l and → at the end of a row move on but never expand a collapsed block; z still does", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "L89 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const ids: number[] = [];
+      for (const [title, x] of [["L89 Left", 0], ["L89 Right", 6]] as const) {
+        const b = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+          kind: "collection",
+          config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: title.toLowerCase().replace(" ", "_"), view: "table", collapsed: "true" }),
+          x, y: 0, w: 6, h: 6,
+        })) as { id: number };
+        ids.push(b.id);
+      }
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('[data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const press = async (key: string) => {
+        const arrow = key.startsWith("Arrow");
+        const code = arrow ? key : "Key" + key.toUpperCase();
+        const vk = key === "ArrowRight" ? 39 : key.toUpperCase().charCodeAt(0);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, ...(arrow ? {} : { text: key }) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(250);
+        return String(await cdp.eval(`(() => {
+          const f = document.querySelector('[data-block-id].kbd-focused');
+          const name = f ? (f.textContent || '').match(/L89 \\w+/)?.[0] : 'none';
+          const open = ${JSON.stringify(ids)}.map((id) => document.querySelector('[data-block-id="' + id + '"] .base-wrap') ? 'open' : 'shut');
+          return name + ' ' + open.join('/');
+        })()`));
+      };
+      const trail = [await press("j"), await press("l"), await press("l"), await press("ArrowRight"), await press("z")];
+      const expected = ["L89 Left shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/open"];
+      assert(JSON.stringify(trail) === JSON.stringify(expected), `l / → at the end of a row should not expand: ${JSON.stringify(trail)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

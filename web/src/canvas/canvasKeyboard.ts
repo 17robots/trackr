@@ -466,15 +466,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         const rightCol = grid[gRow][gCol + 1];
         const target = rightCol[Math.min(gStack, rightCol.length - 1)];
         if (target) focusBlockById(target.id);
-      } else if (
-        (curBlk.kind === "section" || isCollapsibleCollectionBlock(curBlk)) &&
-        cfgOf(curBlk).collapsed === "true"
-      ) {
-        e.preventDefault();
-        const cfg = parseFlatDcf(curBlk.config_dcf);
-        cfg.collapsed = "false";
-        props.onCommitBlock({ ...curBlk, config_dcf: encodeFlatDcf(cfg) });
       } else if (curIdx < list.length - 1) {
+        // At the end of a row → / l moves on; it never expands a collapsed block
+        // (Enter does), so walking right can't open one by accident.
         e.preventDefault();
         focusBlockById(list[curIdx + 1].id);
       }
