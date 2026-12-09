@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { CollectionItemTemplate } from "../api";
+import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
 export interface TemplatesPopoverProps {
   templates: CollectionItemTemplate[];
@@ -12,8 +13,11 @@ export interface TemplatesPopoverProps {
   onDeleteTemplate?: (tpl: CollectionItemTemplate) => void;
   onSaveTemplates?: (templates: CollectionItemTemplate[]) => void;
   onAddBlankNew?: () => void;
+  onAddWithView?: (view: PageView) => void;
   onNewTemplate?: () => void;
 }
+
+const NEW_VIEWS: PageView[] = ["text", "layout", "canvas", "collection"];
 
 export function TemplatesPopover(props: TemplatesPopoverProps) {
   const activeDefaultTpl = () =>
@@ -23,6 +27,29 @@ export function TemplatesPopover(props: TemplatesPopoverProps) {
 
   return (
     <div class="base-popover tpl-menu-popover" style="right: 0; min-width: 276px">
+      <Show when={props.onAddWithView}>
+        <div class="popover-label">New row as</div>
+        <div class="popover-list new-view-list">
+          <For each={NEW_VIEWS}>
+            {(view) => (
+              <button
+                type="button"
+                class="popover-item new-view-item"
+                data-view={view}
+                title={`New ${VIEW_LABELS[view].toLowerCase()} in this collection`}
+                onClick={() => {
+                  props.onClose();
+                  props.onAddWithView?.(view);
+                }}
+              >
+                <span class="base-view-icon">{viewIcon(view)}</span>
+                <span class="popover-item-label">{VIEW_LABELS[view]}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <div class="popover-divider" />
+      </Show>
       <div class="popover-label">Templates</div>
       <div class="popover-list">
         <Show

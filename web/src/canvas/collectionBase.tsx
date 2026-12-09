@@ -21,6 +21,7 @@ import { parseCsvList } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
 import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
+import { type PageView } from "../pageView";
 
 // Renders a collection block's body on the Layout canvas: the CollectionViews
 // with its header, actions and create/paste/template wiring, or the collapsed
@@ -117,7 +118,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     };
     const openCreateModalForCollection = (
       extraInitialProps?: Record<string, PropValue>,
-      opts?: { useDefaultTemplate?: boolean },
+      opts?: { useDefaultTemplate?: boolean; view?: PageView },
     ) => openCreateFormForCollection(liveBlock(), extraInitialProps, opts);
 
     const canCollapse = () => !expanded && !isFullPageDb();
@@ -334,6 +335,11 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onAddBlankNew={
           liveBlock().kind === "collection" || isLegacyContainers()
             ? () => openCreateModalForCollection(undefined, { useDefaultTemplate: false })
+            : undefined
+        }
+        onAddWithView={
+          liveBlock().kind === "collection" && !isContainerCollection()
+            ? (view) => openCreateModalForCollection(undefined, { useDefaultTemplate: false, view })
             : undefined
         }
         onQuickCreate={

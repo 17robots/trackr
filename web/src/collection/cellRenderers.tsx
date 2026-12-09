@@ -20,7 +20,7 @@ import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../
 import { evaluateComputedField, type ComputedResult } from "../formulas";
 import { hasWikilinks, WikilinkText } from "../WikilinkText";
 import type { CollectionActions } from "./context";
-import { pageViewOf, viewIcon } from "../pageView";
+import { pageViewOf, viewIcon, viewCellText } from "../pageView";
 
 // Renderers for an item's title and property values, shared by every view:
 // table cells, list/card/board chips, compact badges and inline editors.
@@ -329,6 +329,13 @@ export function createCellRenderers(deps: CollectionActions) {
 
   // Inline-editable property chip for Cards, Board, and List views!
   function renderCompactPropBadge(node: TrackrNode, col: string): SolidElement {
+    if (col === "view") {
+      return (
+        <span class="compact-prop-badge" title="view">
+          {viewIcon(pageViewOf(node))} {viewCellText(node, poolNodes())}
+        </span>
+      );
+    }
     if (col === "container") {
       const parent =
         node.parent_id !== null
@@ -417,6 +424,13 @@ export function createCellRenderers(deps: CollectionActions) {
   }
 
   function renderEditablePropChip(node: TrackrNode, col: string, showEmpty = false) {
+    if (col === "view") {
+      return (
+        <span class="editable-prop-chip readonly" title="view">
+          {viewIcon(pageViewOf(node))} {viewCellText(node, poolNodes())}
+        </span>
+      );
+    }
     if (col === "container") {
       const parent = node.parent_id !== null
         ? poolNodes().find((x) => x.id === node.parent_id) ?? null
@@ -673,6 +687,24 @@ export function createCellRenderers(deps: CollectionActions) {
 
   function renderTableCell(node: TrackrNode, col: string, colIdx: number) {
     const isCellFocused = () => isCellFocusedKey(`${node.id}:${colIdx}`);
+    if (col === "view") {
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <span class="view-cell">
+            <span class="container-glyph" style="margin-right: 4px">{viewIcon(pageViewOf(node))}</span>
+            <span>{viewCellText(node, poolNodes())}</span>
+          </span>
+        </td>
+      );
+    }
     if (col === "container") {
       const parent = node.parent_id !== null
         ? poolNodesById().get(node.parent_id) ?? null

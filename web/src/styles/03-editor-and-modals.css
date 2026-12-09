@@ -3507,6 +3507,24 @@ tr:hover .inline-rename-btn,
 
 
 /* Create modal: template picker */
+.create-modal-view {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.create-modal-view .create-modal-tpl-label {
+  margin-right: 4px;
+}
+
+.view-cell {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted, inherit);
+  font-size: 12.5px;
+}
+
 .create-modal-tpl {
   display: flex;
   flex-direction: column;

@@ -3521,6 +3521,7 @@ export function App() {
             defaultTemplateId: opts.defaultTemplateId,
             startBlank: opts.startBlank,
             collectionBlockId: opts.collectionBlockId,
+            initialView: opts.initialView,
           });
         }
       }) satisfies GridCanvasProps["onCreateChild"],
@@ -4540,6 +4541,7 @@ export function App() {
             itemTemplates={cm().itemTemplates}
             defaultTemplateId={cm().defaultTemplateId}
             startBlank={cm().startBlank}
+            initialView={cm().initialView}
             templateBlockCounts={tplBlockCounts()}
             onSetDefaultTemplate={
               cm().collectionBlockId

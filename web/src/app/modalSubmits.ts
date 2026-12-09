@@ -23,6 +23,20 @@ import type { ContainerModalState, CreateModalState, ModelModalState } from "./m
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage, explicitView, templateView } from "../pageView";
+import { emptyCanvasJson } from "../canvasDiagram";
+
+/** A new collection page's own table: local rows (its child pages), one Table view. */
+function fullPageCollectionConfig(title: string): Record<string, string> {
+  const views = [{ id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" }];
+  return {
+    title,
+    scope: "local",
+    view: "table",
+    active_view: "default",
+    open_in: "center",
+    views_json: JSON.stringify(views),
+  };
+}
 
 type ContainerSubmit = Parameters<typeof CreateContainerModal>[0]["onSubmit"];
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
@@ -318,15 +332,28 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           : [];
 
       const tplView = liveTplNode ? explicitView(liveTplNode) : tpl ? templateView(tpl.props, tpl.view) : null;
+      const view = data.view ?? tplView;
       let created = await client().createNode(ws.id, {
         title: data.title,
         kind: data.kind,
         parent_id: cm().parentId,
-        body_md: data.body_md,
-        ...(tplView ? { view_mode: tplView } : {}),
+        body_md: view === "canvas" && !data.body_md.trim() ? emptyCanvasJson() : data.body_md,
+        ...(view ? { view_mode: view } : {}),
         models: finalModels,
         props: finalProps,
       });
+      // A row made as a collection holds its own table of child pages.
+      if (view === "collection" && !liveTplNode) {
+        const colBlock = await client().upsertBlock(ws.id, created.id, {
+          kind: "collection",
+          config_dcf: encodeFlatDcf(fullPageCollectionConfig(data.title)),
+          x: 0,
+          y: 0,
+          w: 12,
+          h: 8,
+        });
+        setAllBlocks((prev) => [...prev, colBlock]);
+      }
 
       let extraNodes: TrackrNode[] = [];
       if (liveTplNode) {

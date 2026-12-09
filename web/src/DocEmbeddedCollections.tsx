@@ -26,7 +26,7 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { WikilinkText } from "./WikilinkText";
-import { isCollectionPage, pageIcon } from "./pageView";
+import { isCollectionPage, pageIcon, type PageView } from "./pageView";
 
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
@@ -96,6 +96,7 @@ export interface DocEmbeddedBlockProps {
     defaultTemplateId?: string;
     startBlank?: boolean;
     collectionBlockId?: number;
+    initialView?: PageView;
   }) => void;
 }
 
@@ -208,6 +209,7 @@ export interface DocEmbeddedCollectionsProps {
     defaultTemplateId?: string;
     startBlank?: boolean;
     collectionBlockId?: number;
+    initialView?: PageView;
   }) => void;
 }
 
@@ -1994,6 +1996,31 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             defaultTemplateId: defaultTplId(),
                             startBlank: true,
                             collectionBlockId: block().id,
+                          });
+                        }
+                      : undefined
+                  }
+                  onAddWithView={
+                    props.onOpenCreateModal
+                      ? (view) => {
+                          const nextProps: Record<string, PropValue> = {};
+                          const tag = collectionTag();
+                          if (tag && cfg().scope !== "global") {
+                            nextProps._collection = tag;
+                          }
+                          props.onOpenCreateModal!({
+                            parentId: props.hostNode.id,
+                            parentLabel: title(),
+                            defaultKind: "item",
+                            collectionModel: primaryModel() || undefined,
+                            collectionFields: customFields(),
+                            extraFields: parseCsvStrings(cfg().extra_fields),
+                            initialProps: nextProps,
+                            itemTemplates: collectionTemplates(),
+                            defaultTemplateId: defaultTplId(),
+                            startBlank: true,
+                            collectionBlockId: block().id,
+                            initialView: view,
                           });
                         }
                       : undefined

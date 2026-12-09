@@ -35,7 +35,7 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
-import { isCollectionPage, isStandaloneHub } from "./pageView";
+import { isCollectionPage, isStandaloneHub, type PageView } from "./pageView";
 
 export interface GridCanvasProps {
   container: TrackrNode;
@@ -94,6 +94,7 @@ export interface GridCanvasProps {
     defaultTemplateId?: string;
     startBlank?: boolean;
     collectionBlockId?: number;
+    initialView?: PageView;
   }) => void;
   onQuickCreate: (opts: {
     title: string;

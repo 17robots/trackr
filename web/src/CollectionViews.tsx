@@ -43,6 +43,7 @@ import { createTriageKeyHandler } from "./collection/triageKeys";
 import { clearNodeDrag } from "./dragTransfer";
 import { evaluateComputedField } from "./formulas";
 import type { OpenDisplayMode } from "./NodePageView";
+import { type PageView } from "./pageView";
 
 const CalendarView = lazy(() => import("./CalendarView"), { export: "CalendarView" });
 const ChartView = lazy(() => import("./ChartView"), { export: "ChartView" });
@@ -96,6 +97,8 @@ export interface CollectionProps {
   defaultTemplateId?: string;
   onSetDefaultTemplate?: (tplId: string | null) => void;
   onAddBlankNew?: () => void;
+  /** New ▾: add a row that is a page, layout, canvas or collection. */
+  onAddWithView?: (view: PageView) => void;
   onCreateFromTemplate?: (tpl: CollectionItemTemplate) => void;
   onNewTemplate?: () => void;
   onEditTemplate?: (tpl: CollectionItemTemplate) => void;

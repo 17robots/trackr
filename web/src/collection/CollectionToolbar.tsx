@@ -625,7 +625,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             >
               New
             </button>
-            <Show when={props.onCreateFromTemplate || props.onNewTemplate || props.onSaveTemplates}>
+            <Show when={props.onCreateFromTemplate || props.onNewTemplate || props.onSaveTemplates || props.onAddWithView}>
               <button
                 type="button"
                 class="base-add-caret tpl-menu-trigger"
@@ -649,6 +649,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   onDeleteTemplate={props.onDeleteTemplate}
                   onSaveTemplates={props.onSaveTemplates}
                   onAddBlankNew={props.onAddBlankNew}
+                  onAddWithView={props.onAddWithView}
                   onNewTemplate={props.onNewTemplate}
                 />
               </Show>

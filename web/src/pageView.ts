@@ -116,6 +116,30 @@ export function matchesItemKind(n: RoleSource, itemKind: string | undefined): bo
   return itemKind === "container" ? isHub(n) : !isStandaloneHub(n);
 }
 
+/**
+ * How many pages a collection page holds (its direct children, without
+ * templates or trashed pages). Only these count: grandchildren belong to the
+ * row pages themselves.
+ */
+export function pageRowCount(n: { id: number }, all: readonly TrackrNode[]): number {
+  let count = 0;
+  for (const x of all) {
+    if (x.parent_id !== n.id) continue;
+    const p = x.props;
+    if (p._trashed || p._collection_template || p._page_template) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/** The label a view shows in a collection's view column, with its row count. */
+export function viewCellText(n: TrackrNode, all: readonly TrackrNode[]): string {
+  const v = pageViewOf(n);
+  if (v !== "collection") return VIEW_LABELS[v];
+  const count = pageRowCount(n, all);
+  return `${VIEW_LABELS[v]} · ${count}`;
+}
+
 export const VIEW_LABELS: Record<PageView, string> = {
   text: "Page",
   layout: "Layout",

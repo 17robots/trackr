@@ -4318,6 +4318,57 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("94. [Pages] New ▾ adds a row as any kind of page, and the table shows each row's view", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "P94 Hub", kind: "container" })) as { id: number };
+      await tableBlock(hub.id, "P94 Lists", hub.id, 1);
+      await openPage(hub.id);
+      const addAs = async (view: string, title: string) => {
+        await cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 40 && !document.querySelector('.tpl-menu-trigger'); i++) await sleep(100);
+          document.querySelector('.tpl-menu-trigger').click();
+          await sleep(200);
+          document.querySelector('.new-view-item[data-view="${view}"]').click();
+          for (let i = 0; i < 40 && !document.querySelector('.modal .field input.input'); i++) await sleep(100);
+          await sleep(150);
+        })()`);
+        const picked = await cdp.eval(`document.querySelector('.create-modal-view .active')?.dataset.view ?? ''`);
+        assert(picked === view, `New ▾ ${view} preselects that view in the form, got ${picked}`);
+        await cdp.eval(`(() => {
+          const input = document.querySelector('.modal .field input.input');
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          set.call(input, ${JSON.stringify(title)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await Bun.sleep(150);
+        await cdp.eval(`document.querySelector('.modal button[type=submit]').click()`);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelector('.modal'); i++) await new Promise(r => setTimeout(r, 100)); })()`);
+        const left = await cdp.eval(`document.querySelector('.modal') ? (document.querySelector('.modal .error-banner')?.textContent ?? 'modal still open: ' + document.querySelector('.modal .field input.input')?.value) : ''`);
+        assert(!left, `creating ${title} closes the form: ${left}`);
+      };
+      await addAs("collection", "P94 Wishlist");
+      await addAs("layout", "P94 Board");
+      const nodes = ((await api("GET", `${wsPath}/nodes`)) as { nodes: any[] }).nodes;
+      const wish = nodes.find((n) => n.title === "P94 Wishlist");
+      const board = nodes.find((n) => n.title === "P94 Board");
+      assert(wish?.view_mode === "collection" && wish.props._collection === "p94_lists", `the collection row: ${JSON.stringify(wish)}`);
+      assert(board?.view_mode === "layout" && board.props._collection === "p94_lists", `the layout row: ${JSON.stringify(board)}`);
+      const blocks = (await api("GET", `${wsPath}/containers/${wish.id}/blocks`)) as { blocks: any[] };
+      assert(blocks.blocks.some((b) => b.kind === "collection"), "a collection row holds its own table");
+      await post(`${wsPath}/nodes`, { title: "P94 Socks", kind: "item", parent_id: wish.id });
+
+      await openPage(hub.id);
+      const cells = await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.view-cell'); i++) await new Promise(r => setTimeout(r, 100));
+        return Array.from(document.querySelectorAll('.view-cell')).map((el) => el.textContent.trim());
+      })()`) as string[];
+      assert(cells.some((c) => c.includes("Collection · 1")), `the view column counts a collection row's pages: ${JSON.stringify(cells)}`);
+      assert(cells.some((c) => c.includes("Layout")) && cells.some((c) => c.includes("Page")), `the view column names each view: ${JSON.stringify(cells)}`);
+      const rows = await cdp.eval(`Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim())`) as string[];
+      assert(!rows.includes("P94 Socks"), `a collection row's own pages stay out of the parent table: ${JSON.stringify(rows)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
       const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
       removeVault(db);

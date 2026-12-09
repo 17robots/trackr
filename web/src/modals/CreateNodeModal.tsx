@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
 import { todayIso } from "../dates";
-import { templateView } from "../pageView";
+import { templateView, type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
 const HIDDEN_MODAL_PROP_KEYS = new Set([
   "icon",
@@ -21,6 +21,8 @@ const HIDDEN_MODAL_PROP_KEYS = new Set([
   "page_view",
   "source_format",
 ]);
+
+const PICKABLE_VIEWS: PageView[] = ["text", "layout", "canvas", "collection"];
 
 function isVisibleModalPropKey(k: string): boolean {
   return Boolean(k) && !k.startsWith("_") && !HIDDEN_MODAL_PROP_KEYS.has(k);
@@ -35,6 +37,8 @@ export function CreateNodeModal(props: {
   itemTemplates?: CollectionItemTemplate[];
   defaultTemplateId?: string;
   startBlank?: boolean;
+  /** The view to start with; none means the template's or collection's own. */
+  initialView?: PageView;
   templateBlockCounts?: Record<number, number>;
   onSetDefaultTemplate?: (tplId: string | null) => void;
   parentLabel: string;
@@ -50,6 +54,8 @@ export function CreateNodeModal(props: {
       props: Record<string, PropValue>;
       body_md: string;
       template?: CollectionItemTemplate | null;
+      /** The view the user picked here; null keeps the template's or collection's. */
+      view?: PageView | null;
     },
     opts?: { keepOpen?: boolean },
   ) => Promise<void>;
@@ -58,6 +64,7 @@ export function CreateNodeModal(props: {
   let titleEl: HTMLInputElement | undefined;
   const [title, setTitle] = createSignal("");
   const [kind] = createSignal<"doc" | "item">(props.defaultKind);
+  const [view, setView] = createSignal<PageView | null>(props.initialView ?? null);
   const [createdCount, setCreatedCount] = createSignal(0);
 
   const today = todayIso();
@@ -271,6 +278,7 @@ export function CreateNodeModal(props: {
         props: out,
         body_md: body(),
         template: selectedTpl,
+        view: view(),
       },
       { keepOpen },
     );
@@ -324,6 +332,25 @@ export function CreateNodeModal(props: {
           <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
         </div>
         <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
+
+        <div class="create-modal-view" role="radiogroup" aria-label="View">
+          <span class="create-modal-tpl-label">View</span>
+          <For each={PICKABLE_VIEWS}>
+            {(v) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={view() === v ? "true" : "false"}
+                class={view() === v ? "btn compact active" : "btn compact"}
+                data-view={v}
+                title={view() === v ? "Use the template's or collection's view" : `Make it a ${VIEW_LABELS[v].toLowerCase()}`}
+                onClick={() => void setView(view() === v ? null : v)}
+              >
+                {viewIcon(v)} {VIEW_LABELS[v]}
+              </button>
+            )}
+          </For>
+        </div>
 
         <Show when={(props.itemTemplates?.length ?? 0) > 0}>
           <div class="create-modal-tpl">

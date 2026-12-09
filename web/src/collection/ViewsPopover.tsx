@@ -235,7 +235,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <Show when={!props.allColumns.includes("container")}>
                       <option value="container">container (source)</option>
                     </Show>
-                    <option value="kind">kind (item / doc / container)</option>
+                    <option value="view">view (page / layout / canvas / collection)</option>
                   </select>
                 </div>
               </Show>
@@ -329,7 +329,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <Show when={!props.allColumns.includes("container")}>
                       <option value="container">container (source)</option>
                     </Show>
-                    <option value="kind">kind</option>
+                    <option value="view">view</option>
                   </select>
                 </div>
                 <div class="row" style="gap: 6px">

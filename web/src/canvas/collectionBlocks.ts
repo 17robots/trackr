@@ -16,7 +16,7 @@ import {
 } from "../api";
 import { parseCsvList } from "../gridLayout";
 import type { GridCanvasProps } from "../GridCanvas";
-import { isCollectionPage, isHub } from "../pageView";
+import { isCollectionPage, isHub, type PageView } from "../pageView";
 
 // Collection-block helpers for the Layout canvas: item templates, the Create
 // form options, paste targets, collapse and display toggles. Extracted from
@@ -50,7 +50,7 @@ export function collectionCreateOpts(
   c: Record<string, string>,
   allNodes: TrackrNode[],
   extraInitialProps?: Record<string, PropValue>,
-  opts?: { useDefaultTemplate?: boolean },
+  opts?: { useDefaultTemplate?: boolean; view?: PageView },
 ): CreateChildOpts {
   const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
   const colTag = (c.collection_tag || "").trim();
@@ -71,6 +71,7 @@ export function collectionCreateOpts(
     defaultTemplateId: !isContCol ? defId || undefined : undefined,
     startBlank: opts?.useDefaultTemplate === false,
     collectionBlockId: isContCol ? undefined : colBlk.id,
+    initialView: opts?.view,
   };
 }
 
@@ -142,7 +143,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   function openCreateFormForCollection(
     colBlk: ContainerBlock,
     extraInitialProps?: Record<string, PropValue>,
-    opts?: { useDefaultTemplate?: boolean },
+    opts?: { useDefaultTemplate?: boolean; view?: PageView },
   ) {
     props.onCreateChild(
       collectionCreateOpts(colBlk, cfgOf(colBlk), props.allNodes, extraInitialProps, opts),

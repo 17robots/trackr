@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { evaluateComputedField } from "./formulas";
 import { addDays, isoDate, isoDayPrefix, todayIso } from "./dates";
+import { pageViewOf, VIEW_LABELS } from "./pageView";
 
 export const CORE_PROPERTY_TYPES: {
   type: CollectionFieldType;
@@ -106,6 +107,11 @@ export function collectColumns(
     seen.add("container");
     cols.push("container");
   }
+  // Rows can be any kind of page; once they differ, a view column says which.
+  if (nodes.some((n) => pageViewOf(n) !== "text") && !nodes.some((n) => n.props.view !== undefined)) {
+    seen.add("view");
+    cols.push("view");
+  }
   if (modelForm) {
     for (const f of modelForm.fields) {
       if (!isInternalPropKey(f.name) && !seen.has(f.name)) {
@@ -151,7 +157,7 @@ export function fieldValueOf(
   formsByModel?: Record<string, ModelForm>,
 ): string {
   if (field === "title") return node.title;
-  if (field === "kind") return node.kind;
+  if (field === "kind" || field === "view") return VIEW_LABELS[pageViewOf(node)];
   if (field === "updated_at") return node.updated_at;
   if (field === "container") return containerNameOf(node, allNodes);
   const f = form?.fields.find((x) => x.name === field);
@@ -272,8 +278,8 @@ export function boardGrouping(
 
   for (const n of nodes) {
     let bucket: string;
-    if (groupKey === "kind") {
-      bucket = n.kind;
+    if (groupKey === "kind" || groupKey === "view") {
+      bucket = VIEW_LABELS[pageViewOf(n)];
     } else if (groupKey === "container") {
       bucket = containerNameOf(n, allNodes);
     } else {
@@ -288,7 +294,7 @@ export function boardGrouping(
   return {
     groupKey,
     choices,
-    isEditableProp: groupKey !== "kind" && groupKey !== "container",
+    isEditableProp: groupKey !== "kind" && groupKey !== "view" && groupKey !== "container",
     columns: Array.from(buckets.entries()),
   };
 }

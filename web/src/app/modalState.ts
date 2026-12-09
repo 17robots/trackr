@@ -10,6 +10,7 @@ import type {
   TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
+import { type PageView } from "../pageView";
 
 export type AddBlockKind = "collection" | "doc" | "container" | "button" | "hoist";
 
@@ -31,6 +32,8 @@ export interface CreateModalState {
   defaultTemplateId?: string;
   startBlank?: boolean;
   collectionBlockId?: number;
+  /** The view the new page starts with (from New ▾). */
+  initialView?: PageView;
 }
 
 export interface ModelModalState {

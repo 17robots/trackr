@@ -1458,7 +1458,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       }),
     ];
     const cols = collectColumns(sampleNodes, undefined, ["_surface", "page_view", "priority"]);
-    expect(cols).toEqual(["priority", "type", "category"]);
+    expect(cols).toEqual(["view", "priority", "type", "category"]);
   });
 
   test("nodeInheritance resolves collection default surface (Page | Layout) & width with per-item overrides", async () => {
