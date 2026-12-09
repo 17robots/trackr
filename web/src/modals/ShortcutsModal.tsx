@@ -25,12 +25,13 @@ const SHORTCUT_GROUPS: {
       { keys: ["⌘", ","], desc: "Settings for selected item / collection / container" },
       { keys: ["⌘", "⇧", ","], desc: "Trackr Settings (theme, size, servers)" },
       { keys: ["⌘", "."], desc: "Toggle Dark / Light theme" },
+      { keys: ["Esc"], desc: "Step out one level: collection → its block or card → text → close page or peek" },
     ],
   },
   {
     title: "Container Canvas",
     items: [
-      { keys: ["↑", "↓"], desc: "Move focus vertically across rows & sections (or j / k · ↑/k at top enters container text)" },
+      { keys: ["↑", "↓"], desc: "Move through properties, page text & blocks (or j / k · with nothing focused, starts at the top)" },
       { keys: ["⇧", "T"], desc: "Jump directly to the Container's Markdown text part" },
       { keys: ["←", "→"], desc: "Move across columns or collapse/expand Section" },
       { keys: ["↵"], desc: "Enter Collection / Open Doc / Toggle Section" },
@@ -47,7 +48,7 @@ const SHORTCUT_GROUPS: {
   {
     title: "Collections (Table · Cards · Board · List · Cal · Timeline · Tracker · Chart)",
     items: [
-      { keys: ["↑", "↓"], desc: "Move rows / Card rows / Calendar weeks / Timeline items" },
+      { keys: ["↑", "↓"], desc: "Move rows / Card rows / Calendar weeks / Timeline items (past the first or last row, moves on to the block or text around it)" },
       { keys: ["←", "→"], desc: "Move Table properties / List chips / Cards / Board cols / Cal & Tracker days" },
       { keys: ["Tab"], desc: "Cycle properties inside focused Card / Board / Table / List" },
       { keys: ["↵"], desc: "Edit focused cell / property inline (or toggle Checkbox / Tracker)" },
@@ -68,12 +69,13 @@ const SHORTCUT_GROUPS: {
       { keys: ["Alt", "V"], desc: "New View (type a name · ↑↓ type · ↵ add · Esc cancel)" },
       { keys: ["X"], desc: "Select / check focused row" },
       { keys: ["Del"], desc: "Delete focused item" },
+      { keys: ["Esc"], desc: "Leave the Collection, back to its block or card (a selected Calendar event steps back to its day first)" },
     ],
   },
   {
     title: "Items, Documents, Peek Cards & Settings",
     items: [
-      { keys: ["↑", "↓"], desc: "Move through Title, Properties & Notes" },
+      { keys: ["↑", "↓"], desc: "Move through Title, Properties & Notes (in Reading view, j / k scroll the text)" },
       { keys: ["←", "→"], desc: "Cycle focused Select / Checkbox property" },
       { keys: ["[", "]"], desc: "Previous / next item in Collection (or Alt+←/→)" },
       { keys: ["↵"], desc: "Edit focused Title / Property or focus Notes" },
@@ -86,7 +88,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width on open page or card" },
       { keys: ["1", "2", "3"], desc: "Switch Card / Side / Full Page view (temporary)" },
       { keys: ["⌘", "⇧", "↵"], desc: "Open item in a new tab" },
-      { keys: ["⌫"], desc: "Back to Collection / Container (or Esc)" },
+      { keys: ["⌫"], desc: "Back to Collection / Container (Esc too, once nothing is highlighted)" },
       { keys: ["Del"], desc: "Clear/delete focused Property, Notes, or Item (Shift+Del deletes item)" },
       { keys: ["?"], desc: "Show Keyboard Shortcuts" },
     ],
