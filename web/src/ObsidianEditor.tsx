@@ -50,7 +50,8 @@ import {
 import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
-import { ensureVimExCommands, setActiveVimWriteHandler } from "./editor/vim";
+import { ensureVimExCommands } from "./editor/vim";
+import { setActiveVimWriteHandler } from "./editor/vimWrite";
 
 export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 

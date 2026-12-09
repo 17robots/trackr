@@ -38,7 +38,7 @@ import type { PaletteMode } from "./CommandPalette";
 import { parseWikilinkRef, rewriteWikilinksInMarkdown, swapUploadPlaceholder, wikilinkUnsafeTitleChars } from "./markdownHelpers";
 import type { ContainerSettingsTab, ContainerSettingsViewProps } from "./ContainerSettingsView";
 import { GridCanvas, type GridCanvasProps } from "./GridCanvas";
-import { createAppKeyHandler } from "./app/keyboard";
+import { createAppKeyHandler, exLine } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
 import { createDocBlockActions } from "./app/docBlocks";
 import { createQuickCaptureActions } from "./app/quickCapture";
@@ -4970,6 +4970,13 @@ export function App() {
             }}
           />
         )}
+      </Show>
+
+      <Show when={exLine() !== null}>
+        <div class="vim-ex-line" role="status">
+          :{exLine()}
+          <span class="vim-ex-caret" />
+        </div>
       </Show>
 
       <Show when={toastMsg()}>

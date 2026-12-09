@@ -4159,6 +4159,39 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("88. [:w] :w inside a page's collection saves instead of closing the tab", async () => {
+      const doc = (await post(`${wsPath}/nodes`, { title: "W88 Doc", kind: "doc", body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      const blk = await tableBlock(doc.id, "W88 Rows", doc.id, 2);
+      await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: `Top\n\n:::trackr-embed ${blk}:::\n\nBottom` });
+      await openPage(doc.id);
+      const inCollection = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap tbody tr'); i++) await sleep(100);
+        const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+        if (!(wrap instanceof HTMLElement)) return false;
+        wrap.focus();
+        await sleep(150);
+        return Boolean(document.activeElement?.closest('.base-wrap'));
+      })()`);
+      assert(inCollection === true, "W88 collection did not take focus");
+      const tabsBefore = Number(await cdp.eval(`document.querySelectorAll('.ws-tab').length`));
+      const type = async (key: string) => {
+        const code = key === ":" ? "Semicolon" : key === "Enter" ? "Enter" : "Key" + key.toUpperCase();
+        const vk = key === ":" ? 186 : key === "Enter" ? 13 : key.toUpperCase().charCodeAt(0);
+        const mods = key === ":" ? { modifiers: 8 } : {};
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, ...mods, text: key === "Enter" ? "\r" : key });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk, ...mods });
+        await Bun.sleep(150);
+        return String(await cdp.eval(`document.querySelector('.vim-ex-line')?.textContent?.trim() ?? '-'`));
+      };
+      const shown = [await type(":"), await type("w"), await type("Enter")];
+      assert(JSON.stringify(shown) === JSON.stringify([":", ":w", "-"]), `The command line should show :w then close: ${JSON.stringify(shown)}`);
+      const after = await cdp.eval(`({ title: document.title.split(' —')[0], tabs: document.querySelectorAll('.ws-tab').length, toast: document.querySelector('.toast-pill')?.textContent?.trim() ?? '', inCollection: Boolean(document.activeElement?.closest('.base-wrap')) })`) as { title: string; tabs: number; toast: string; inCollection: boolean };
+      assert(after.title === "W88 Doc" && after.tabs === tabsBefore, `:w should keep the page and tab open: ${JSON.stringify(after)}`);
+      assert(after.toast.startsWith("Saved") && after.inCollection, `:w should save and leave focus in the collection: ${JSON.stringify(after)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

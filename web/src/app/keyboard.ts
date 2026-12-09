@@ -3,12 +3,13 @@
 // Single keys are routed through resolveShortcutScope (see shortcuts.ts);
 // modifier shortcuts and Escape (close the topmost overlay) apply everywhere.
 
-import type { Accessor, Setter } from "solid-js";
+import { createSignal, type Accessor, type Setter } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { ContainerOutputDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
+import { runVimWrite } from "../editor/vimWrite";
 import type { ContainerSettingsTab } from "../ContainerSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
 import type {
@@ -127,6 +128,11 @@ export interface AppKeyDeps {
 /** Shift+key block adds that still work on a layout page opened over its hub. */
 const PAGE_BLOCK_KEYS = new Set(["c", "d", "b", "o", "h"]);
 
+// The `:` command line shown when Vim mode is on and focus is outside the text editor
+// (a collection, a highlighted row, or nothing). null when closed.
+const [exLine, setExLine] = createSignal<string | null>(null);
+export { exLine };
+
 export function createAppKeyHandler(deps: AppKeyDeps) {
   const {
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
@@ -173,9 +179,51 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
   const setExpandedBlockId = (next: number | null) => patchFocused({ expandedBlockId: next });
   const setOpenNodeId = (next: number | null) => patchFocused({ openNodeId: next });
 
+  function runExCommand(cmd: string) {
+    if (cmd === "") return;
+    if (cmd === "w" || cmd === "write") {
+      runVimWrite();
+      showToast("Saved");
+      return;
+    }
+    showToast(`Not an editor command: ${cmd}`);
+  }
+
   return function onKeyDown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
     const low = (e.key || "").toLowerCase();
+
+    // `:` outside the text editor opens a one-line Vim command, so `:w` saves while a
+    // collection or nothing on the page has focus. Without it, `w` closed the tab. Inside
+    // the editor CodeMirror runs its own `:` prompt.
+    const ex = exLine();
+    if (ex !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        setExLine(null);
+      } else if (e.key === "Enter") {
+        setExLine(null);
+        runExCommand(ex.trim());
+      } else if (e.key === "Backspace") {
+        setExLine(ex.length > 0 ? ex.slice(0, -1) : null);
+      } else if (e.key.length === 1 && !mod && !e.altKey) {
+        setExLine(ex + e.key);
+      }
+      return;
+    }
+    if (e.key === ":" && vimMode() && !mod && !e.altKey && !hasOpenModal() && !isTypingTarget(e.target)) {
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      const inEditorText = Boolean(t?.closest(".cm-editor") && !t.closest(".cm-embed-slot"));
+      if (!inEditorText) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setExLine("");
+        return;
+      }
+    }
 
     // Always-available modifier shortcuts (capture phase so CodeMirror / inputs can't swallow them!)
     // Ctrl/⌘+O -> Quick Open (overrides browser Open File; keeps Ctrl/⌘+K free for editor Insert Link)

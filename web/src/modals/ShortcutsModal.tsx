@@ -26,6 +26,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["⌘", "⇧", ","], desc: "Trackr Settings (theme, size, servers)" },
       { keys: ["⌘", "."], desc: "Toggle Dark / Light theme" },
       { keys: ["Esc"], desc: "Step out one level: collection → its block or card → text → close page or peek" },
+      { keys: [":", "W"], desc: "Save (Vim mode) · also works with a collection or nothing focused" },
     ],
   },
   {
