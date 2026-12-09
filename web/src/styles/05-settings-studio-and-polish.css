@@ -1022,13 +1022,13 @@ tr.row-drag-over,
   border-color: var(--danger);
 }
 
-.output-kind-grid {
+.report-kind-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.output-preview-frame {
+.report-preview-frame {
   width: 100%;
   height: min(66vh, 640px);
   border: 1px solid var(--border);

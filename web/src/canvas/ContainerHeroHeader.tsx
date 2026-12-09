@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { isTemplateNode, type PropValue, type TrackrNode } from "../api";
+import { isTemplateNode, type ContainerBlock, type PropValue, type TrackrNode } from "../api";
+import { PageExportMenu, pageReports, pageRows } from "../PageExportMenu";
 import { CURATED_ICONS } from "../NodePageView";
 
 export interface ContainerHeroHeaderProps {
@@ -18,6 +19,10 @@ export interface ContainerHeroHeaderProps {
   onTogglePin?: () => void;
   onSwitchToPage?: () => void;
   onSaveAsTemplate?: () => void;
+  /** For the Export menu: the page's rows and the reports kept on it. */
+  allNodes?: TrackrNode[];
+  allBlocks?: ContainerBlock[];
+  onRunReportById?: (reportId: number) => void;
   /** Keyboard highlight on the title (k past the top of the page). */
   titleFocused?: boolean;
   /** Bumped to start editing the title (Enter on the highlight, or Shift+R). */
@@ -29,6 +34,11 @@ export interface ContainerHeroHeaderProps {
 export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
   const [iconPickerOpen, setIconPickerOpen] = createSignal(false);
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  // The ⋯ menu shows the Export menu in its place while this is on.
+  const [exportOpen, setExportOpen] = createSignal(false);
+  createEffect(moreMenuOpen, (open) => {
+    if (!open) setExportOpen(false);
+  });
   const [headerTitleDraft, setHeaderTitleDraft] = createSignal<string | null>(null);
   const [headerDescDraft, setHeaderDescDraft] = createSignal<string | null>(null);
   let titleInputEl: HTMLInputElement | undefined;
@@ -235,7 +245,17 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
                 style="right: 0; top: calc(100% + 4px); min-width: 220px"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div class="popover-label">Container</div>
+                <Show when={exportOpen()}>
+                  <PageExportMenu
+                    page={() => props.container}
+                    rows={pageRows(props.container, props.allNodes ?? [])}
+                    reports={pageReports(props.container, props.allBlocks ?? [])}
+                    onRunReport={props.onRunReportById}
+                    onClose={() => setMoreMenuOpen(false)}
+                  />
+                </Show>
+                <Show when={!exportOpen()}>
+                <div class="popover-label">Page</div>
                 <div class="popover-list">
                   <Show when={props.onOpenContainerSettings}>
                     <button
@@ -292,6 +312,10 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
                       <span class="popover-item-label">Save as template</span>
                     </button>
                   </Show>
+                  <button type="button" class="popover-item page-export-open" onClick={() => setExportOpen(true)}>
+                    <span class="base-view-icon">⤓</span>
+                    <span class="popover-item-label">Export…</span>
+                  </button>
                 </div>
                 <Show when={!props.isFullPageDb}>
                   <div class="popover-sep" />
@@ -335,6 +359,7 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
                       </button>
                     </Show>
                   </div>
+                </Show>
                 </Show>
               </div>
             </Show>

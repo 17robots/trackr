@@ -5,6 +5,7 @@ import { hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import type { LayoutActions } from "./layoutActions";
 import { isCollectionPage } from "../pageView";
+import { reportIdOfButton } from "../reports";
 
 // Window-level keyboard handling for the Layout canvas: Escape to dismiss,
 // block focus navigation (arrows, hjkl, gg/G), Alt+arrow moves, Enter to open,
@@ -101,8 +102,8 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       const action = cfg.action || "create";
       if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
         props.onRunAutomation(Number(cfg.automation_id));
-      } else if (action === "output" && Number(cfg.output_id || 0) > 0) {
-        props.onRunOutputById?.(Number(cfg.output_id));
+      } else if (reportIdOfButton(cfg) > 0) {
+        props.onRunReportById?.(reportIdOfButton(cfg));
       } else if (action === "daily") {
         props.onOpenDailyNote?.();
       } else if (action === "open" && Number(cfg.target_node_id || 0) > 0) {

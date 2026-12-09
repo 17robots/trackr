@@ -1000,7 +1000,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
               const glyph = () =>
                 action() === "automation"
                   ? "▷"
-                  : action() === "output"
+                  : action() === "report" || action() === "output"
                     ? "↓"
                     : action() === "daily"
                       ? "◷"

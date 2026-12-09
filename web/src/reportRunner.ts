@@ -1,22 +1,22 @@
 import type { ContainerBlock, ModelForm, TrackrNode } from "./api";
 import { downloadFile, printHtml } from "./exporting";
-import { renderStudioDocument, specForOutput, type OutputRuntimeParams } from "./outputStudio";
-import type { ContainerOutputDef, RenderedOutputDoc } from "./reports";
+import { renderStudioDocument, specForReport, type ReportRuntimeParams } from "./reportStudio";
+import type { ContainerReportDef, RenderedReportDoc } from "./reports";
 
 /* --- Running a report: render it, then print (PDF) or download the file --- */
 
 /** Renders a report with the Studio; older v1 reports render through their converted spec. */
-export function renderOutputDocument(
-  out: ContainerOutputDef,
+export function renderReportDocument(
+  out: ContainerReportDef,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks?: ContainerBlock[],
-  runtimeParams?: OutputRuntimeParams,
+  runtimeParams?: ReportRuntimeParams,
   formsByModel?: Record<string, ModelForm>,
-): RenderedOutputDoc {
+): RenderedReportDoc {
   return renderStudioDocument(
     out,
-    specForOutput(out, container, allNodes),
+    specForReport(out, container, allNodes),
     container,
     allNodes,
     allBlocks ?? [],
@@ -25,16 +25,16 @@ export function renderOutputDocument(
   );
 }
 
-export function executeDocumentOutput(
-  out: ContainerOutputDef,
+export function executeDocumentReport(
+  out: ContainerReportDef,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks?: ContainerBlock[],
-  runtimeParams?: OutputRuntimeParams,
+  runtimeParams?: ReportRuntimeParams,
   /** Model forms, so formula and rollup fields have values. */
   formsByModel?: Record<string, ModelForm>,
 ): { ok: boolean; detail: string } {
-  const rendered = renderOutputDocument(out, container, allNodes, allBlocks, runtimeParams, formsByModel);
+  const rendered = renderReportDocument(out, container, allNodes, allBlocks, runtimeParams, formsByModel);
 
   const entries = `${rendered.itemCount} ${rendered.itemCount === 1 ? "entry" : "entries"}`;
   if (out.kind === "pdf") {

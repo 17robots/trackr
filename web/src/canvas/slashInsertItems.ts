@@ -51,7 +51,7 @@ export function slashInsertItems(
       id: "button",
       icon: "▷",
       label: "Button",
-      desc: "1-click action, output, or automation button",
+      desc: "1-click action, report, or automation button",
       run: () => {
         ensureSectionExpanded(secId);
         props.onAddBlockKind("button", secId);

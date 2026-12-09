@@ -1,5 +1,5 @@
 // The generate_report automation step: renders one of the workspace's saved
-// reports (container blocks of kind "output") and stores the file as an
+// reports (container blocks of kind "report") and stores the file as an
 // attachment.
 //
 //   { "kind": "generate_report", "reportId": 12,
@@ -7,7 +7,7 @@
 //     "saveTo": "item" | "page" | "download", "pageId": 34,
 //     "filename": "{{today}}-hours" }            // optional; "" = the report's own
 //
-// Reports and their formula language live in the web app (outputStudio.ts),
+// Reports and their formula language live in the web app (reportStudio.ts),
 // so the server runs that TypeScript through bun: it writes everything the
 // renderer needs (nodes, blocks, models and their forms, params) to a private
 // temp file, runs `bun web/scripts/render-report.ts <file>` from the server's
@@ -371,12 +371,12 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
     target_title = strings.clone(r.arena, page.title)
   }
   input: []const u8 = ""
-  if blk.id > 0 && bytes.equal(blk.kind, "output") && target_ok {
+  if blk.id > 0 && is_report_block(blk) && target_ok {
     report_name = strings.clone(r.arena, report_block_name(scratch, blk))
     input = report_input_json(scratch, r.eng, r.req.workspace_id, report_id, param_values, filename) catch ""
   }
   sync.unlock(r.lock)
-  if blk.id <= 0 || !bytes.equal(blk.kind, "output") {
+  if blk.id <= 0 || !is_report_block(blk) {
     log_step(r, "generate_report", false, "The report no longer exists")
     return
   }
@@ -429,10 +429,17 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   log_file_step(r, "generate_report", msg, file)
 }
 
-// A report block's name: its output_json name, else its title.
+// Whether blk is a report. Reports were called outputs before migration 4,
+// and a synced device or older client may still send that kind.
+pub fn is_report_block(blk: ContainerBlock) bool {
+  return bytes.equal(blk.kind, "report") || bytes.equal(blk.kind, "output")
+}
+
+// A report block's name: its report_json name, else its title.
 fn report_block_name(arena: *mem.Arena, blk: ContainerBlock) str {
   cfg := dcf.parse_value(arena, blk.config_dcf) catch { return "report" }
-  raw := dcf.text(dcf.get(cfg, "output_json"))
+  raw := dcf.text(dcf.get(cfg, "report_json"))
+  if raw.len == 0 { raw = dcf.text(dcf.get(cfg, "output_json")) }
   doc := json.parse(arena, raw) catch &json.Nil
   name := bytes.trim(json.get<str>(doc, "name") catch "")
   if name.len > 0 { return name }

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ContainerBlock, FormField, Model, TrackrNode } from "../src/api";
 import { reportStepIssues, reportParamRows, type AutomationStep } from "../src/automations/model";
-import type { OutputDocSpec } from "../src/outputStudio";
-import { encodeOutputConfig, type ContainerOutputKind } from "../src/reports";
+import type { ReportDocSpec } from "../src/reportStudio";
+import { encodeReportConfig, type ContainerReportKind } from "../src/reports";
 import { findChrome } from "../scripts/render-report";
 import { renderReportInput, reportFilename, type ReportRenderInput } from "../src/reportRender";
 
@@ -39,7 +39,7 @@ const formField = (name: string, doc: string): FormField => ({
   choices: [],
 });
 
-export const hoursSpec: OutputDocSpec = {
+export const hoursSpec: ReportDocSpec = {
   version: 2,
   params: [{ id: "p1", key: "start", label: "Start", type: "date", defaultValue: "2026-01-01" }],
   sources: [{ id: "s1", name: "work", collectionTag: "work", dateField: "day", startDateParam: "start" }],
@@ -58,13 +58,13 @@ export const hoursSpec: OutputDocSpec = {
   ],
 };
 
-function input(kind: ContainerOutputKind, over: Partial<ReportRenderInput> = {}): ReportRenderInput {
+function input(kind: ContainerReportKind, over: Partial<ReportRenderInput> = {}): ReportRenderInput {
   const report: ContainerBlock = {
     id: 50,
     workspace_id: 1,
     container_id: 1,
     kind: "output",
-    config_dcf: encodeOutputConfig({ name: "Hours", kind, docSpec: hoursSpec }),
+    config_dcf: encodeReportConfig({ name: "Hours", kind, docSpec: hoursSpec }),
     x: 0,
     y: 0,
     w: 1,

@@ -1,13 +1,13 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type ModelForm, type TrackrNode } from "./api";
 import {
-  OUTPUT_KIND_META,
-  type ContainerOutputDef,
-  type ContainerOutputKind,
+  REPORT_KIND_META,
+  type ContainerReportDef,
+  type ContainerReportKind,
 } from "./reports";
-import { executeDocumentOutput, renderOutputDocument } from "./outputRunner";
+import { executeDocumentReport, renderReportDocument } from "./reportRunner";
 import {
-  buildOutputBlueprint,
+  buildReportBlueprint,
   discoverSourceFields,
   distinctValuesForSourceField,
   evaluateStudioSpec,
@@ -15,22 +15,22 @@ import {
   makeStudioId,
   REPORT_FORMATS,
   resolveDefaultRuntimeParams,
-  specForOutput,
-  type OutputBlueprintId,
-  type OutputCalcRow,
-  type OutputDataSource,
-  type OutputDocBlock,
-  type OutputDocSpec,
-  type OutputDocTheme,
-  type OutputFontFamily,
-  type OutputMargins,
-  type OutputParamDef,
-  type OutputParamType,
-  type OutputRuntimeParams,
-  type OutputTableAgg,
-  type OutputTableColumn,
-  type OutputValueFormat,
-} from "./outputStudio";
+  specForReport,
+  type ReportBlueprintId,
+  type ReportCalcRow,
+  type ReportDataSource,
+  type ReportDocBlock,
+  type ReportDocSpec,
+  type ReportDocTheme,
+  type ReportFontFamily,
+  type ReportMargins,
+  type ReportParamDef,
+  type ReportParamType,
+  type ReportRuntimeParams,
+  type ReportTableAgg,
+  type ReportTableColumn,
+  type ReportValueFormat,
+} from "./reportStudio";
 
 const ACCENT_SWATCHES = [
   "#1d4ed8",
@@ -42,7 +42,7 @@ const ACCENT_SWATCHES = [
 ];
 
 
-const BLOCK_KIND_LABELS: Record<OutputDocBlock["kind"], { icon: string; label: string }> = {
+const BLOCK_KIND_LABELS: Record<ReportDocBlock["kind"], { icon: string; label: string }> = {
   header: { icon: "▣", label: "Header" },
   meta: { icon: "◫", label: "Meta Grid" },
   table: { icon: "⊞", label: "Data Table" },
@@ -53,8 +53,8 @@ const BLOCK_KIND_LABELS: Record<OutputDocBlock["kind"], { icon: string; label: s
   items: { icon: "☰", label: "Item List" },
 };
 
-function cloneSpec(spec: OutputDocSpec): OutputDocSpec {
-  return JSON.parse(JSON.stringify(spec)) as OutputDocSpec;
+function cloneSpec(spec: ReportDocSpec): ReportDocSpec {
+  return JSON.parse(JSON.stringify(spec)) as ReportDocSpec;
 }
 
 function attachPreviewIframeKeyBridge(iframe: HTMLIFrameElement) {
@@ -111,8 +111,8 @@ function isEditableElement(el: Element | null): el is HTMLElement {
 }
 
 function ParameterControlsBar(props: {
-  spec: OutputDocSpec;
-  values: OutputRuntimeParams;
+  spec: ReportDocSpec;
+  values: ReportRuntimeParams;
   container: TrackrNode;
   allNodes: TrackrNode[];
   allBlocks: ContainerBlock[];
@@ -190,24 +190,24 @@ function ParameterControlsBar(props: {
  * 1. Report Studio (side-by-side editor and live preview)
  * ============================================================================ */
 
-export function OutputStudioModal(props: {
-  initial?: ContainerOutputDef | null;
-  initialBlueprint?: OutputBlueprintId;
+export function ReportStudioModal(props: {
+  initial?: ContainerReportDef | null;
+  initialBlueprint?: ReportBlueprintId;
   container: TrackrNode;
   allBlocks: ContainerBlock[];
   allNodes: TrackrNode[];
   formsByModel: Record<string, ModelForm>;
   onClose: () => void;
   onSave: (
-    def: Omit<ContainerOutputDef, "id" | "containerId">,
+    def: Omit<ContainerReportDef, "id" | "containerId">,
     existingId?: number,
   ) => Promise<void>;
   onNotify?: (msg: string) => void;
 }) {
   // Older v1 reports open as their converted spec, so saving keeps their settings.
   const starter = props.initial
-    ? { name: props.initial.name, spec: cloneSpec(specForOutput(props.initial, props.container, props.allNodes)) }
-    : buildOutputBlueprint(
+    ? { name: props.initial.name, spec: cloneSpec(specForReport(props.initial, props.container, props.allNodes)) }
+    : buildReportBlueprint(
         props.initialBlueprint ?? "invoice",
         props.container,
         props.allBlocks,
@@ -216,14 +216,14 @@ export function OutputStudioModal(props: {
       );
 
   const initialName = props.initial?.name || starter.name;
-  const initialKind: ContainerOutputKind =
+  const initialKind: ContainerReportKind =
     props.initial && REPORT_FORMATS.includes(props.initial.kind) ? props.initial.kind : "pdf";
   // What was last saved (or opened); closing with anything else asks first.
   const savedSnapshot = JSON.stringify({ name: initialName, kind: initialKind, spec: starter.spec });
   const [name, setName] = createSignal(initialName);
-  const [kind, setKind] = createSignal<ContainerOutputKind>(initialKind);
-  const [spec, setSpec] = createSignal<OutputDocSpec>(starter.spec);
-  const [runtimeParams, setRuntimeParams] = createSignal<OutputRuntimeParams>(
+  const [kind, setKind] = createSignal<ContainerReportKind>(initialKind);
+  const [spec, setSpec] = createSignal<ReportDocSpec>(starter.spec);
+  const [runtimeParams, setRuntimeParams] = createSignal<ReportRuntimeParams>(
     resolveDefaultRuntimeParams(starter.spec),
   );
   const [tab, setTab] = createSignal<"blocks" | "data" | "params" | "style">("blocks");
@@ -280,7 +280,7 @@ export function OutputStudioModal(props: {
       .sort((a, b) => (a.isLocal === b.isLocal ? a.title.localeCompare(b.title) : a.isLocal ? -1 : 1)),
   );
 
-  const draftOutputDef = createMemo((): ContainerOutputDef => ({
+  const draftReportDef = createMemo((): ContainerReportDef => ({
     id: props.initial?.id ?? 0,
     containerId: props.container.id,
     name: name().trim() || "Untitled report",
@@ -301,8 +301,8 @@ export function OutputStudioModal(props: {
   );
 
   const rendered = createMemo(() =>
-    renderOutputDocument(
-      draftOutputDef(),
+    renderReportDocument(
+      draftReportDef(),
       props.container,
       props.allNodes,
       props.allBlocks,
@@ -311,12 +311,12 @@ export function OutputStudioModal(props: {
     ),
   );
 
-  function updateSpec(mut: (prev: OutputDocSpec) => OutputDocSpec) {
+  function updateSpec(mut: (prev: ReportDocSpec) => ReportDocSpec) {
     setSpec((prev) => mut(prev));
   }
 
-  function applyBlueprint(bp: OutputBlueprintId) {
-    const built = buildOutputBlueprint(
+  function applyBlueprint(bp: ReportBlueprintId) {
+    const built = buildReportBlueprint(
       bp,
       props.container,
       props.allBlocks,
@@ -331,7 +331,7 @@ export function OutputStudioModal(props: {
     );
   }
 
-  function patchBlock(blockId: string, updater: (b: OutputDocBlock) => OutputDocBlock) {
+  function patchBlock(blockId: string, updater: (b: ReportDocBlock) => ReportDocBlock) {
     updateSpec((prev) => ({
       ...prev,
       blocks: prev.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
@@ -357,15 +357,15 @@ export function OutputStudioModal(props: {
     }));
   }
 
-  function addBlock(blockKind: OutputDocBlock["kind"]) {
+  function addBlock(blockKind: ReportDocBlock["kind"]) {
     const id = makeStudioId("b");
     const defaultSrcId = spec().sources[0]?.id ?? "";
-    let created: OutputDocBlock;
+    let created: ReportDocBlock;
     if (blockKind === "header") {
       created = {
         id,
         kind: "header",
-        title: "{{output}}",
+        title: "{{report}}",
         subtitle: "{{today}}",
         align: "split",
         showAccentBar: true,
@@ -375,7 +375,7 @@ export function OutputStudioModal(props: {
         id,
         kind: "meta",
         leftHeading: "Details",
-        leftPairs: [{ label: "Container", value: "{{container}}" }],
+        leftPairs: [{ label: "Page", value: "{{page}}" }],
         rightHeading: "Summary",
         rightPairs: [{ label: "Date", value: "{{today}}" }],
       };
@@ -403,7 +403,7 @@ export function OutputStudioModal(props: {
           ...flds
             .filter((f) => f !== "title" && f !== "updated_at")
             .slice(0, 2)
-            .map((f): OutputTableColumn => ({
+            .map((f): ReportTableColumn => ({
               id: makeStudioId("col"),
               label: f,
               mode: "field",
@@ -458,7 +458,7 @@ export function OutputStudioModal(props: {
 
   function addDataSource() {
     const firstCol = availableCollections()[0];
-    const src: OutputDataSource = {
+    const src: ReportDataSource = {
       id: makeStudioId("src"),
       name: firstUnusedName("table", spec().sources.map((s) => s.name)),
       collectionBlockId: firstCol?.block.id,
@@ -468,7 +468,7 @@ export function OutputStudioModal(props: {
     updateSpec((prev) => ({ ...prev, sources: [...prev.sources, src] }));
   }
 
-  function patchSource(srcId: string, patch: Partial<OutputDataSource>) {
+  function patchSource(srcId: string, patch: Partial<ReportDataSource>) {
     updateSpec((prev) => ({
       ...prev,
       sources: prev.sources.map((s) => (s.id === srcId ? { ...s, ...patch } : s)),
@@ -485,7 +485,7 @@ export function OutputStudioModal(props: {
 
   function addParam() {
     const key = firstUnusedName("param_", spec().params.map((p) => p.key));
-    const p: OutputParamDef = {
+    const p: ReportParamDef = {
       id: makeStudioId("p"),
       key,
       label: `Parameter ${key.slice("param_".length)}`,
@@ -496,7 +496,7 @@ export function OutputStudioModal(props: {
     setRuntimeParams((prev) => ({ ...prev, [key]: "" }));
   }
 
-  function patchParam(paramId: string, patch: Partial<OutputParamDef>) {
+  function patchParam(paramId: string, patch: Partial<ReportParamDef>) {
     const oldParam = spec().params.find((p) => p.id === paramId);
     updateSpec((prev) => ({
       ...prev,
@@ -546,8 +546,8 @@ export function OutputStudioModal(props: {
   }
 
   function handleRunNow() {
-    const res = executeDocumentOutput(
-      draftOutputDef(),
+    const res = executeDocumentReport(
+      draftReportDef(),
       props.container,
       props.allNodes,
       props.allBlocks,
@@ -591,7 +591,7 @@ export function OutputStudioModal(props: {
         <div class="studio-topbar">
           <div class="row" style="gap: 8px; flex: 1; min-width: 0">
             <span class="pill accent">
-              {OUTPUT_KIND_META[kind()].icon} {OUTPUT_KIND_META[kind()].shortLabel}
+              {REPORT_KIND_META[kind()].icon} {REPORT_KIND_META[kind()].shortLabel}
             </span>
             <input
               class="input compact studio-name-input"
@@ -607,7 +607,7 @@ export function OutputStudioModal(props: {
                     class={kind() === k ? "active" : ""}
                     onClick={() => setKind(k)}
                   >
-                    {OUTPUT_KIND_META[k].shortLabel}
+                    {REPORT_KIND_META[k].shortLabel}
                   </button>
                 )}
               </For>
@@ -631,7 +631,7 @@ export function OutputStudioModal(props: {
               </button>
             </div>
             <button type="button" class="btn compact" onClick={handleRunNow}>
-              {kind() === "pdf" ? "↓ Print / PDF" : `↓ ${OUTPUT_KIND_META[kind()].shortLabel}`}
+              {kind() === "pdf" ? "↓ Print / PDF" : `↓ ${REPORT_KIND_META[kind()].shortLabel}`}
             </button>
             <button
               type="button"
@@ -689,7 +689,7 @@ export function OutputStudioModal(props: {
                   <span class="muted" style="font-size: 11px; width: 100%">+ Add block:</span>
                   <For
                     each={
-                      ["header", "meta", "table", "items", "calculations", "equation", "text", "divider"] as OutputDocBlock["kind"][]
+                      ["header", "meta", "table", "items", "calculations", "equation", "text", "divider"] as ReportDocBlock["kind"][]
                     }
                   >
                     {(bk) => (
@@ -764,7 +764,7 @@ export function OutputStudioModal(props: {
                               {/* HEADER EDITOR */}
                               <Show when={blk().kind === "header"}>
                                 {(() => {
-                                  const hb = () => blk() as Extract<OutputDocBlock, { kind: "header" }>;
+                                  const hb = () => blk() as Extract<ReportDocBlock, { kind: "header" }>;
                                   return (
                                     <>
                                       <div class="studio-grid-2">
@@ -775,7 +775,7 @@ export function OutputStudioModal(props: {
                                             value={hb().title}
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                                 title: e.currentTarget.value,
                                               }))
                                             }
@@ -788,7 +788,7 @@ export function OutputStudioModal(props: {
                                             value={hb().subtitle ?? ""}
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                                 subtitle: e.currentTarget.value,
                                               }))
                                             }
@@ -803,7 +803,7 @@ export function OutputStudioModal(props: {
                                             value={hb().rightTitle ?? ""}
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                                 rightTitle: e.currentTarget.value,
                                               }))
                                             }
@@ -816,7 +816,7 @@ export function OutputStudioModal(props: {
                                             value={hb().align}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                                 align: e.currentTarget.value as "split" | "left" | "center",
                                               }))
                                             }
@@ -835,7 +835,7 @@ export function OutputStudioModal(props: {
                                           value={hb().rightLines ?? ""}
                                           onInput={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                               rightLines: e.currentTarget.value,
                                             }))
                                           }
@@ -847,7 +847,7 @@ export function OutputStudioModal(props: {
                                           checked={Boolean(hb().showAccentBar)}
                                           onChange={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "header" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "header" }>),
                                               showAccentBar: e.currentTarget.checked,
                                             }))
                                           }
@@ -862,7 +862,7 @@ export function OutputStudioModal(props: {
                               {/* META GRID EDITOR */}
                               <Show when={blk().kind === "meta"}>
                                 {(() => {
-                                  const mb = () => blk() as Extract<OutputDocBlock, { kind: "meta" }>;
+                                  const mb = () => blk() as Extract<ReportDocBlock, { kind: "meta" }>;
                                   const renderPairCol = (side: "left" | "right") => {
                                     const heading = () =>
                                       side === "left" ? mb().leftHeading ?? "" : mb().rightHeading ?? "";
@@ -873,7 +873,7 @@ export function OutputStudioModal(props: {
                                       nextHeading?: string,
                                     ) =>
                                       patchBlock(blk().id, (b) => {
-                                        const cur = b as Extract<OutputDocBlock, { kind: "meta" }>;
+                                        const cur = b as Extract<ReportDocBlock, { kind: "meta" }>;
                                         return side === "left"
                                           ? {
                                               ...cur,
@@ -956,7 +956,7 @@ export function OutputStudioModal(props: {
                               {/* DYNAMIC TABLE EDITOR */}
                               <Show when={blk().kind === "table"}>
                                 {(() => {
-                                  const tb = () => blk() as Extract<OutputDocBlock, { kind: "table" }>;
+                                  const tb = () => blk() as Extract<ReportDocBlock, { kind: "table" }>;
                                   const boundSrc = () =>
                                     spec().sources.find((s) => s.id === tb().sourceId) ?? spec().sources[0];
                                   const srcFields = () =>
@@ -969,9 +969,9 @@ export function OutputStudioModal(props: {
                                           props.formsByModel,
                                         )
                                       : ["title"];
-                                  const patchCol = (colId: string, patch: Partial<OutputTableColumn>) =>
+                                  const patchCol = (colId: string, patch: Partial<ReportTableColumn>) =>
                                     patchBlock(blk().id, (b) => {
-                                      const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
+                                      const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
                                       return {
                                         ...cur,
                                         columns: cur.columns.map((c) =>
@@ -990,7 +990,7 @@ export function OutputStudioModal(props: {
                                             placeholder="Optional heading"
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "table" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "table" }>),
                                                 heading: e.currentTarget.value,
                                               }))
                                             }
@@ -1003,7 +1003,7 @@ export function OutputStudioModal(props: {
                                             value={tb().sourceId}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "table" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "table" }>),
                                                 sourceId: e.currentTarget.value,
                                               }))
                                             }
@@ -1026,7 +1026,7 @@ export function OutputStudioModal(props: {
                                             checked={Boolean(tb().striped)}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "table" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "table" }>),
                                                 striped: e.currentTarget.checked,
                                               }))
                                             }
@@ -1039,7 +1039,7 @@ export function OutputStudioModal(props: {
                                             checked={Boolean(tb().bordered)}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "table" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "table" }>),
                                                 bordered: e.currentTarget.checked,
                                               }))
                                             }
@@ -1052,7 +1052,7 @@ export function OutputStudioModal(props: {
                                             checked={Boolean(tb().compact)}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "table" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "table" }>),
                                                 compact: e.currentTarget.checked,
                                               }))
                                             }
@@ -1071,7 +1071,7 @@ export function OutputStudioModal(props: {
                                               style="font-size: 11px"
                                               onClick={() =>
                                                 patchBlock(blk().id, (b) => {
-                                                  const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
+                                                  const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
                                                   return {
                                                     ...cur,
                                                     columns: [
@@ -1098,7 +1098,7 @@ export function OutputStudioModal(props: {
                                               style="font-size: 11px"
                                               onClick={() =>
                                                 patchBlock(blk().id, (b) => {
-                                                  const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
+                                                  const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
                                                   return {
                                                     ...cur,
                                                     columns: [
@@ -1178,7 +1178,7 @@ export function OutputStudioModal(props: {
                                                   class="icon-btn danger-hover"
                                                   onClick={() =>
                                                     patchBlock(blk().id, (b) => {
-                                                      const cur = b as Extract<OutputDocBlock, { kind: "table" }>;
+                                                      const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
                                                       return {
                                                         ...cur,
                                                         columns: cur.columns.filter((x) => x.id !== col().id),
@@ -1197,7 +1197,7 @@ export function OutputStudioModal(props: {
                                                   value={col().format}
                                                   onChange={(e) =>
                                                     patchCol(col().id, {
-                                                      format: e.currentTarget.value as OutputValueFormat,
+                                                      format: e.currentTarget.value as ReportValueFormat,
                                                     })
                                                   }
                                                 >
@@ -1229,7 +1229,7 @@ export function OutputStudioModal(props: {
                                                   value={col().summary}
                                                   onChange={(e) =>
                                                     patchCol(col().id, {
-                                                      summary: e.currentTarget.value as OutputTableAgg,
+                                                      summary: e.currentTarget.value as ReportTableAgg,
                                                     })
                                                   }
                                                 >
@@ -1254,10 +1254,10 @@ export function OutputStudioModal(props: {
                               <Show when={blk().kind === "calculations"}>
                                 {(() => {
                                   const cb = () =>
-                                    blk() as Extract<OutputDocBlock, { kind: "calculations" }>;
-                                  const patchRow = (rowId: string, patch: Partial<OutputCalcRow>) =>
+                                    blk() as Extract<ReportDocBlock, { kind: "calculations" }>;
+                                  const patchRow = (rowId: string, patch: Partial<ReportCalcRow>) =>
                                     patchBlock(blk().id, (b) => {
-                                      const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
+                                      const cur = b as Extract<ReportDocBlock, { kind: "calculations" }>;
                                       return {
                                         ...cur,
                                         rows: cur.rows.map((r) =>
@@ -1276,7 +1276,7 @@ export function OutputStudioModal(props: {
                                             placeholder="Optional heading"
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "calculations" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "calculations" }>),
                                                 heading: e.currentTarget.value,
                                               }))
                                             }
@@ -1289,7 +1289,7 @@ export function OutputStudioModal(props: {
                                             value={cb().layout}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "calculations" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "calculations" }>),
                                                 layout: e.currentTarget.value as "totals" | "kpis",
                                               }))
                                             }
@@ -1335,7 +1335,7 @@ export function OutputStudioModal(props: {
                                                   class="icon-btn danger-hover"
                                                   onClick={() =>
                                                     patchBlock(blk().id, (b) => {
-                                                      const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
+                                                      const cur = b as Extract<ReportDocBlock, { kind: "calculations" }>;
                                                       return {
                                                         ...cur,
                                                         rows: cur.rows.filter((x) => x.id !== row().id),
@@ -1360,7 +1360,7 @@ export function OutputStudioModal(props: {
                                                   value={row().format}
                                                   onChange={(e) =>
                                                     patchRow(row().id, {
-                                                      format: e.currentTarget.value as OutputValueFormat,
+                                                      format: e.currentTarget.value as ReportValueFormat,
                                                     })
                                                   }
                                                 >
@@ -1391,7 +1391,7 @@ export function OutputStudioModal(props: {
                                         style="font-size: 11.5px; align-self: flex-start"
                                         onClick={() =>
                                           patchBlock(blk().id, (b) => {
-                                            const cur = b as Extract<OutputDocBlock, { kind: "calculations" }>;
+                                            const cur = b as Extract<ReportDocBlock, { kind: "calculations" }>;
                                             return {
                                               ...cur,
                                               rows: [
@@ -1421,10 +1421,10 @@ export function OutputStudioModal(props: {
                               {/* EQUATION EDITOR */}
                               <Show when={blk().kind === "equation"}>
                                 {(() => {
-                                  const eb = () => blk() as Extract<OutputDocBlock, { kind: "equation" }>;
+                                  const eb = () => blk() as Extract<ReportDocBlock, { kind: "equation" }>;
                                   const insertSym = (sym: string) =>
                                     patchBlock(blk().id, (b) => {
-                                      const cur = b as Extract<OutputDocBlock, { kind: "equation" }>;
+                                      const cur = b as Extract<ReportDocBlock, { kind: "equation" }>;
                                       return { ...cur, math: cur.math + sym };
                                     });
                                   return (
@@ -1437,7 +1437,7 @@ export function OutputStudioModal(props: {
                                           placeholder="e.g. Total Billing Formula"
                                           onInput={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
                                               label: e.currentTarget.value,
                                             }))
                                           }
@@ -1450,7 +1450,7 @@ export function OutputStudioModal(props: {
                                           value={eb().math}
                                           onInput={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
                                               math: e.currentTarget.value,
                                             }))
                                           }
@@ -1478,7 +1478,7 @@ export function OutputStudioModal(props: {
                                             placeholder="e.g. subtotal + tax"
                                             onInput={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
+                                                ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
                                                 evalExpr: e.currentTarget.value,
                                               }))
                                             }
@@ -1491,8 +1491,8 @@ export function OutputStudioModal(props: {
                                             value={eb().format ?? "number"}
                                             onChange={(e) =>
                                               patchBlock(blk().id, (b) => ({
-                                                ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
-                                                format: e.currentTarget.value as OutputValueFormat,
+                                                ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
+                                                format: e.currentTarget.value as ReportValueFormat,
                                               }))
                                             }
                                           >
@@ -1509,7 +1509,7 @@ export function OutputStudioModal(props: {
                                           checked={eb().showEvaluated !== false}
                                           onChange={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "equation" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
                                               showEvaluated: e.currentTarget.checked,
                                             }))
                                           }
@@ -1524,7 +1524,7 @@ export function OutputStudioModal(props: {
                               {/* TEXT / NOTES EDITOR */}
                               <Show when={blk().kind === "text"}>
                                 {(() => {
-                                  const tb = () => blk() as Extract<OutputDocBlock, { kind: "text" }>;
+                                  const tb = () => blk() as Extract<ReportDocBlock, { kind: "text" }>;
                                   return (
                                     <>
                                       <label class="field compact">
@@ -1534,7 +1534,7 @@ export function OutputStudioModal(props: {
                                           value={tb().heading ?? ""}
                                           onInput={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "text" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "text" }>),
                                               heading: e.currentTarget.value,
                                             }))
                                           }
@@ -1548,7 +1548,7 @@ export function OutputStudioModal(props: {
                                           value={tb().markdown}
                                           onInput={(e) =>
                                             patchBlock(blk().id, (b) => ({
-                                              ...(b as Extract<OutputDocBlock, { kind: "text" }>),
+                                              ...(b as Extract<ReportDocBlock, { kind: "text" }>),
                                               markdown: e.currentTarget.value,
                                             }))
                                           }
@@ -1562,7 +1562,7 @@ export function OutputStudioModal(props: {
                               {/* ITEM LIST EDITOR */}
                               <Show when={blk().kind === "items"}>
                                 {(() => {
-                                  type ItemsBlock = Extract<OutputDocBlock, { kind: "items" }>;
+                                  type ItemsBlock = Extract<ReportDocBlock, { kind: "items" }>;
                                   const ib = () => blk() as ItemsBlock;
                                   const patchItems = (patch: Partial<ItemsBlock>) =>
                                     patchBlock(blk().id, (b) => ({ ...(b as ItemsBlock), ...patch }));
@@ -1615,14 +1615,14 @@ export function OutputStudioModal(props: {
                               {/* DIVIDER EDITOR */}
                               <Show when={blk().kind === "divider"}>
                                 {(() => {
-                                  const db = () => blk() as Extract<OutputDocBlock, { kind: "divider" }>;
+                                  const db = () => blk() as Extract<ReportDocBlock, { kind: "divider" }>;
                                   return (
                                     <select
                                       class="input compact"
                                       value={db().style}
                                       onChange={(e) =>
                                         patchBlock(blk().id, (b) => ({
-                                          ...(b as Extract<OutputDocBlock, { kind: "divider" }>),
+                                          ...(b as Extract<ReportDocBlock, { kind: "divider" }>),
                                           style: e.currentTarget.value as "line" | "dashed" | "space",
                                         }))
                                       }
@@ -1864,7 +1864,7 @@ export function OutputStudioModal(props: {
               <Show when={tab() === "params"}>
                 <div class="studio-block-list">
                   <div class="muted" style="font-size: 12px">
-                    Parameters appear at the top of Preview &amp; when running the output (e.g., pick a Customer and billing period to dynamically generate an invoice).
+                    Parameters appear at the top of Preview &amp; when running the report (e.g., pick a Customer and billing period to dynamically generate an invoice).
                   </div>
                   <For each={spec().params} keyed={(x) => x.id}>
                     {(p) => {
@@ -1911,7 +1911,7 @@ export function OutputStudioModal(props: {
                               style="width: 96px"
                               value={p().type}
                               onChange={(e) =>
-                                patchParam(p().id, { type: e.currentTarget.value as OutputParamType })
+                                patchParam(p().id, { type: e.currentTarget.value as ReportParamType })
                               }
                             >
                               <option value="text">Text</option>
@@ -1972,7 +1972,7 @@ export function OutputStudioModal(props: {
                   <div class="field compact">
                     <span>Document Theme</span>
                     <div class="row" style="gap: 4px; flex-wrap: wrap">
-                      <For each={["invoice", "clean", "executive", "minimal", "mono"] as OutputDocTheme[]}>
+                      <For each={["invoice", "clean", "executive", "minimal", "mono"] as ReportDocTheme[]}>
                         {(th) => (
                           <button
                             type="button"
@@ -2030,7 +2030,7 @@ export function OutputStudioModal(props: {
                         onChange={(e) =>
                           updateSpec((prev) => ({
                             ...prev,
-                            style: { ...prev.style, margins: e.currentTarget.value as OutputMargins },
+                            style: { ...prev.style, margins: e.currentTarget.value as ReportMargins },
                           }))
                         }
                       >
@@ -2050,7 +2050,7 @@ export function OutputStudioModal(props: {
                         onChange={(e) =>
                           updateSpec((prev) => ({
                             ...prev,
-                            style: { ...prev.style, fontFamily: e.currentTarget.value as OutputFontFamily },
+                            style: { ...prev.style, fontFamily: e.currentTarget.value as ReportFontFamily },
                           }))
                         }
                       >
@@ -2126,7 +2126,7 @@ export function OutputStudioModal(props: {
                     <input
                       class="input compact"
                       value={spec().style.headerText ?? ""}
-                      placeholder="e.g. Confidential · {{container}}"
+                      placeholder="e.g. Confidential · {{page}}"
                       onInput={(e) =>
                         updateSpec((prev) => ({
                           ...prev,
@@ -2141,7 +2141,7 @@ export function OutputStudioModal(props: {
                     <input
                       class="input compact"
                       value={spec().style.footerText ?? ""}
-                      placeholder="Generated from {{container}} · {{today}}"
+                      placeholder="Generated from {{page}} · {{today}}"
                       onInput={(e) =>
                         updateSpec((prev) => ({
                           ...prev,
@@ -2185,7 +2185,7 @@ export function OutputStudioModal(props: {
               >
                 <iframe
                   class="studio-iframe"
-                  title="Live Output Preview"
+                  title="Live Report Preview"
                   sandbox="allow-same-origin"
                   srcdoc={rendered().content}
                   onLoad={(e) => attachPreviewIframeKeyBridge(e.currentTarget)}
@@ -2203,8 +2203,8 @@ export function OutputStudioModal(props: {
  * 2. Quick Run / Preview Parameterized Output Modal
  * ============================================================================ */
 
-export function RunOutputModal(props: {
-  output: ContainerOutputDef;
+export function RunReportModal(props: {
+  output: ContainerReportDef;
   container: TrackrNode;
   allNodes: TrackrNode[];
   allBlocks: ContainerBlock[];
@@ -2214,13 +2214,13 @@ export function RunOutputModal(props: {
   onEditInStudio?: () => void;
   onNotify?: (msg: string) => void;
 }) {
-  const [params, setParams] = createSignal<OutputRuntimeParams>(
+  const [params, setParams] = createSignal<ReportRuntimeParams>(
     props.output.docSpec ? resolveDefaultRuntimeParams(props.output.docSpec) : {},
   );
   const [copied, setCopied] = createSignal(false);
 
   const rendered = createMemo(() =>
-    renderOutputDocument(
+    renderReportDocument(
       props.output,
       props.container,
       props.allNodes,
@@ -2238,8 +2238,8 @@ export function RunOutputModal(props: {
         <div class="modal-head">
           <div class="row" style="gap: 8px">
             <span class="pill accent">
-              {OUTPUT_KIND_META[props.output.kind].icon}{" "}
-              {OUTPUT_KIND_META[props.output.kind].shortLabel}
+              {REPORT_KIND_META[props.output.kind].icon}{" "}
+              {REPORT_KIND_META[props.output.kind].shortLabel}
             </span>
             <h3>{props.output.name}</h3>
             <span class="muted" style="font-size: 12px">
@@ -2278,7 +2278,7 @@ export function RunOutputModal(props: {
               type="button"
               class="btn compact primary"
               onClick={() => {
-                const res = executeDocumentOutput(
+                const res = executeDocumentReport(
                   props.output,
                   props.container,
                   props.allNodes,
@@ -2317,7 +2317,7 @@ export function RunOutputModal(props: {
           fallback={<pre class="csettings-code" style="max-height: 68vh">{rendered().content}</pre>}
         >
           <iframe
-            class="output-preview-frame"
+            class="report-preview-frame"
             style="height: 68vh"
             title={`Preview ${props.output.name}`}
             sandbox="allow-same-origin"

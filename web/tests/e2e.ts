@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { encodeFlatDcf, parseFlatDcf } from "../src/api";
-import { encodeOutputConfig } from "../src/reports";
+import { encodeReportConfig } from "../src/reports";
 import { CdpClient, findChromeBinary, waitForHttp } from "./cdp";
 
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
@@ -2421,7 +2421,9 @@ async function run() {
       assert(res.blocks.includes("Item List") && !res.blocks.includes("Data Table"), `Studio should show the v1 layout, not a starter: ${JSON.stringify(res.blocks)}`);
       assert(res.preview.includes("### Kickoff notes") && res.preview.includes("Agreed on scope."), `Preview should render the items: ${JSON.stringify(res.preview)}`);
       const saved = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks.find((b: any) => b.id === blk.id);
-      const stored = JSON.parse(parseFlatDcf(saved.config_dcf).output_json);
+      // Saving turns a report kept under its older names into kind report with report_json.
+      assert(saved.kind === "report", `the saved block is a report: ${saved.kind}`);
+      const stored = JSON.parse(parseFlatDcf(saved.config_dcf).report_json);
       const items = stored.docSpec?.blocks?.find((b: any) => b.kind === "items");
       assert(items && items.fields === "owner" && items.showBody === true, `Saved spec should keep the v1 settings: ${JSON.stringify(stored)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -3354,8 +3356,8 @@ async function run() {
       await post(`${wsPath}/nodes`, { title: "R71 January task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-01-02" } });
       await post(`${wsPath}/nodes`, { title: "R71 March task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-03-02" } });
       const report = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
-        kind: "output",
-        config_dcf: encodeOutputConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
+        kind: "report",
+        config_dcf: encodeReportConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
         x: 0,
         y: 0,
         w: 1,
@@ -4406,6 +4408,55 @@ async function run() {
         return { hash: location.hash, rows: Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim()) };
       })()`) as { hash: string; rows: string[] };
       assert(opened.hash === `#node/${page.id}` && opened.rows.includes("P95 Days 1"), `the link opens the page with its rows: ${JSON.stringify(opened)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("96. [Export] A page's Export… menu writes the page, its rows and runs the reports kept on it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "X96 Hub", kind: "container" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "X96 First", parent_id: hub.id, props: { status: "Done" } });
+      await post(`${wsPath}/nodes`, { title: "X96 Second", parent_id: hub.id, props: { status: "Todo" } });
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "report",
+        config_dcf: encodeReportConfig({ name: "X96 Digest", kind: "markdown", docSpec: r71Spec as any }),
+        x: 0, y: 0, w: 1, h: 1,
+      });
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const files = [];
+        const realCreate = URL.createObjectURL;
+        URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
+        const realClick = HTMLAnchorElement.prototype.click;
+        const names = [];
+        HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+        const openExport = async () => {
+          for (let i = 0; i < 40 && !document.querySelector('.container-more-anchor button'); i++) await sleep(100);
+          document.querySelector('.container-more-anchor button').click();
+          await sleep(150);
+          document.querySelector('.page-export-open').click();
+          await sleep(150);
+          return Array.from(document.querySelectorAll('.page-export-menu .popover-item-label')).map((el) => el.textContent.trim());
+        };
+        try {
+          const items = await openExport();
+          document.querySelector('.page-export-menu .export-csv').click();
+          await sleep(200);
+          const csv = files.length ? await files[0].text() : '';
+          await openExport();
+          document.querySelector('.page-export-menu .export-report').click();
+          for (let i = 0; i < 40 && !document.querySelector('.modal h3'); i++) await sleep(100);
+          return { items, names, csv, modal: document.querySelector('.modal h3')?.textContent ?? '' };
+        } finally {
+          URL.createObjectURL = realCreate;
+          HTMLAnchorElement.prototype.click = realClick;
+        }
+      })()`) as { items: string[]; names: string[]; csv: string; modal: string };
+      for (const label of ["Markdown (.md)", "HTML (.html)", "Print / Save as PDF", "CSV (.csv)", "JSON (.json)", "X96 Digest"]) {
+        assert(res.items.includes(label), `the Export menu offers ${label}: ${JSON.stringify(res.items)}`);
+      }
+      assert(res.names[0]?.endsWith(".csv") && res.csv.includes("X96 First") && res.csv.includes("status"), `CSV holds the page's rows: ${JSON.stringify(res)}`);
+      assert(res.modal === "X96 Digest", `a report in the menu opens its run dialog: ${res.modal}`);
+      await cdp.eval(`document.querySelector('.modal-backdrop')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

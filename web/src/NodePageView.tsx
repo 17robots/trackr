@@ -55,12 +55,12 @@ import {
 } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { parseHttpUrl } from "./collectionEngine";
-import { exportPage } from "./exporting";
 import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
 import { isCollectionPage, isHub, isRow, isStandaloneHub, pageIcon, VIEW_LABELS, pageViewOf } from "./pageView";
+import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -168,6 +168,8 @@ export interface NodePageViewProps {
   onDeleteAttachment?: (attachmentId: number) => Promise<boolean>;
   docBlocks?: ContainerBlock[];
   allBlocks?: ContainerBlock[];
+  /** Runs a report kept on this page (Export menu). */
+  onRunReportById?: (reportId: number) => void;
   expandedDocBlockId?: number | null;
   onExpandDocBlock?: (block: ContainerBlock | null) => void;
   onAddDocCollection?: (
@@ -261,6 +263,11 @@ export function NodePageView(props: NodePageViewProps) {
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
   const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  // The ⋯ menu shows the Export menu in its place while this is on.
+  const [exportOpen, setExportOpen] = createSignal(false);
+  createEffect(moreMenuOpen, (open) => {
+    if (!open) setExportOpen(false);
+  });
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [vimBarInfo, setVimBarInfo] = createSignal<{ mode: string; line: number; col: number }>({
     mode: "NORMAL",
@@ -2295,6 +2302,35 @@ export function NodePageView(props: NodePageViewProps) {
                 style="right: 0; top: calc(100% + 4px); min-width: 235px; max-height: 76vh; overflow-y: auto"
                 onClick={(e) => e.stopPropagation()}
               >
+                <Show when={exportOpen()}>
+                  <PageExportMenu
+                    page={() => ({ ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() })}
+                    rows={pageRows(props.node, props.allNodes)}
+                    reports={pageReports(props.node, props.allBlocks ?? [])}
+                    onRunReport={props.onRunReportById}
+                    onClose={() => {
+                      setExportOpen(false);
+                      setMoreMenuOpen(false);
+                    }}
+                    extra={
+                      <Show when={isCanvasPageNode(props.node)}>
+                        <button
+                          type="button"
+                          class="popover-item"
+                          onClick={() => {
+                            setExportOpen(false);
+                            setMoreMenuOpen(false);
+                            downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(displayBody()));
+                          }}
+                        >
+                          <span class="base-view-icon">❖</span>
+                          <span class="popover-item-label">Canvas (.canvas)</span>
+                        </button>
+                      </Show>
+                    }
+                  />
+                </Show>
+                <Show when={!exportOpen()}>
                 <Show when={!isEditingTemplate()}>
                   <div class="popover-label">Page & Hub</div>
                   <div class="popover-list">
@@ -2471,70 +2507,17 @@ export function NodePageView(props: NodePageViewProps) {
                   <div class="popover-sep" />
                   <div class="popover-label">Export & Template</div>
                   <div class="popover-list">
-                    <Show when={isCanvasPageNode(props.node)}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          flushTitle();
-                          downloadCanvasFile(
-                            titleDraft() ?? props.node.title,
-                            parseCanvasDocument(displayBody()),
-                          );
-                        }}
-                      >
-                        <span class="base-view-icon">❖</span>
-                        <span class="popover-item-label">Export Canvas (.canvas)</span>
-                      </button>
-                    </Show>
                     <button
                       type="button"
-                      class="popover-item"
+                      class="popover-item page-export-open"
                       onClick={() => {
-                        setMoreMenuOpen(false);
                         flushTitle();
                         if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        exportPage(
-                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
-                          "md",
-                        );
+                        setExportOpen(true);
                       }}
                     >
                       <span class="base-view-icon">⤓</span>
-                      <span class="popover-item-label">Export Markdown (.md)</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        flushTitle();
-                        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        exportPage(
-                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
-                          "html",
-                        );
-                      }}
-                    >
-                      <span class="base-view-icon">◇</span>
-                      <span class="popover-item-label">Export HTML (.html)</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        flushTitle();
-                        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        exportPage(
-                          { ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() },
-                          "pdf",
-                        );
-                      }}
-                    >
-                      <span class="base-view-icon">⊞</span>
-                      <span class="popover-item-label">Print / Save as PDF</span>
+                      <span class="popover-item-label">Export…</span>
                     </button>
                     <Show when={props.onSaveAsTemplate}>
                       <button
@@ -2569,6 +2552,7 @@ export function NodePageView(props: NodePageViewProps) {
                     </span>
                   </button>
                 </div>
+                </Show>
               </div>
             </Show>
           </div>

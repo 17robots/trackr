@@ -110,7 +110,7 @@ export interface GridCanvasProps {
   onDeleteNode?: (node: TrackrNode) => void;
   onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
   onRunAutomation: (automationId: number) => void;
-  onRunOutputById?: (outputId: number) => void;
+  onRunReportById?: (reportId: number) => void;
   onEditModel?: (modelName: string, autoAddField?: boolean) => void;
   onAddExtraField?: (block: ContainerBlock, fieldName: string) => void;
   onUpsertCollectionField?: (
@@ -741,6 +741,9 @@ export function GridCanvas(props: GridCanvasProps) {
         onTogglePin={props.onTogglePin}
         onSwitchToPage={props.onSwitchToPage}
         onSaveAsTemplate={props.onSaveAsTemplate}
+        allNodes={props.allNodes}
+        allBlocks={props.allBlocks}
+        onRunReportById={props.onRunReportById}
         titleFocused={titleFocused()}
         editTitleTick={editTitleTick()}
         onTitleEditDone={() => setTitleFocused(true)}

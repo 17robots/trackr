@@ -15,7 +15,7 @@ use orm "../deps/dyn_orm/orm"
 
 struct ReportBlockCfg {
   title: str,
-  output_json: str,
+  report_json: str,
 }
 
 const fake_output: str = "{\"ok\":true,\"filename\":\"hours.md\",\"mime\":\"text/markdown;charset=utf-8\",\"ext\":\"md\",\"content\":\"# Hours\\n\\n| Task |\\n\",\"itemCount\":2}"
@@ -53,11 +53,11 @@ fn fresh_dir(arena: *mem.Arena, name: str) str {
 }
 
 fn add_report(arena: *mem.Arena, eng: *Engine, ws: i64, container: i64, output_json: str) ContainerBlock {
-  cfg := dcf.encode(arena, ReportBlockCfg{ title: "Hours", output_json: output_json }) catch ""
+  cfg := dcf.encode(arena, ReportBlockCfg{ title: "Hours", report_json: output_json }) catch ""
   return upsert_block(arena, eng, UpsertBlock{
     workspace_id: ws,
     container_id: container,
-    kind: "output",
+    kind: "report",
     config_dcf: cfg,
   }, "test") catch {
     testing.expect(false, "upsert report block failed")

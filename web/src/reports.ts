@@ -4,31 +4,31 @@ import {
   type ContainerBlock,
   type PropValue,
 } from "./api";
-import type { OutputDocSpec } from "./outputStudio";
+import type { ReportDocSpec } from "./reportStudio";
 
 /* ============================================================================
- * Reports: a container's saved documents (block kind "output"), rendered by
- * the Report Studio (outputStudio.ts). Also the paste importer and the quick
+ * Reports: a page's saved documents (block kind "report"), rendered by
+ * the Report Studio (reportStudio.ts). Also the paste importer and the quick
  * container export.
  * ============================================================================ */
 
 /** The format a report is produced in; "pdf" prints the HTML page. */
-export type ContainerOutputKind = "pdf" | "html" | "markdown" | "csv" | "json";
+export type ContainerReportKind = "pdf" | "html" | "markdown" | "csv" | "json";
 
-export type OutputLayout = "table" | "cards" | "document";
-export type OutputPageSize = "letter" | "a4";
+export type ReportLayout = "table" | "cards" | "document";
+export type ReportPageSize = "letter" | "a4";
 
-export interface ContainerOutputDef {
-  id: number; // ContainerBlock.id (kind = "output")
+export interface ContainerReportDef {
+  id: number; // ContainerBlock.id (kind = "report")
   containerId: number;
   name: string;
-  kind: ContainerOutputKind;
+  kind: ContainerReportKind;
   /** The Studio document. Reports saved before the Studio have none; see docSpecFromLegacy. */
-  docSpec?: OutputDocSpec;
+  docSpec?: ReportDocSpec;
   // Settings of older (v1) reports, read only to convert them.
   sourceCollectionTag?: string;
-  layout?: OutputLayout;
-  pageSize?: OutputPageSize;
+  layout?: ReportLayout;
+  pageSize?: ReportPageSize;
   includeBody?: boolean;
   includeProps?: string;
   headerText?: string;
@@ -37,7 +37,7 @@ export interface ContainerOutputDef {
   filterEquals?: string;
 }
 
-export const OUTPUT_KIND_META: Record<ContainerOutputKind, { label: string; shortLabel: string; icon: string }> = {
+export const REPORT_KIND_META: Record<ContainerReportKind, { label: string; shortLabel: string; icon: string }> = {
   pdf: { label: "PDF (print)", shortLabel: "PDF", icon: "¶" },
   html: { label: "HTML page", shortLabel: "HTML", icon: "▤" },
   markdown: { label: "Markdown", shortLabel: "Markdown", icon: "≡" },
@@ -47,15 +47,35 @@ export const OUTPUT_KIND_META: Record<ContainerOutputKind, { label: string; shor
 
 /* --- Parsers & Encoders --- */
 
-const REPORT_KINDS: ContainerOutputKind[] = ["pdf", "html", "markdown", "csv", "json"];
+const REPORT_KINDS: ContainerReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
+
+/**
+ * Whether a block is a report. Reports were "output" blocks (with output_json)
+ * before migration 4; a synced device or older client may still send those.
+ */
+export function isReportBlock(block: ContainerBlock): boolean {
+  return block.kind === "report" || block.kind === "output";
+}
+
+/** A report block's stored JSON, under its current or older key. */
+export function reportJsonOf(cfg: Record<string, string>): string {
+  return cfg.report_json || cfg.output_json || "";
+}
+
+/** The report a button runs, or 0. Buttons said action = output and output_id before migration 4. */
+export function reportIdOfButton(cfg: Record<string, string>): number {
+  if (cfg.action !== "report" && cfg.action !== "output") return 0;
+  return Number(cfg.report_id || cfg.output_id || 0);
+}
 
 /** A report block, or null for anything else (including old webhook outputs, which became automations). */
-export function parseOutputBlock(block: ContainerBlock): ContainerOutputDef | null {
-  if (block.kind !== "output") return null;
+export function parseReportBlock(block: ContainerBlock): ContainerReportDef | null {
+  if (!isReportBlock(block)) return null;
   const cfg = parseFlatDcf(block.config_dcf);
-  if (!cfg.output_json) return null;
+  const raw = reportJsonOf(cfg);
+  if (!raw) return null;
   try {
-    const p = JSON.parse(cfg.output_json) as Partial<ContainerOutputDef>;
+    const p = JSON.parse(raw) as Partial<ContainerReportDef>;
     if (!p.kind || !REPORT_KINDS.includes(p.kind)) return null;
     return {
       id: block.id,
@@ -79,11 +99,11 @@ export function parseOutputBlock(block: ContainerBlock): ContainerOutputDef | nu
 }
 
 /** Saves the Studio document; the older v1 settings are dropped once a spec exists. */
-export function encodeOutputConfig(def: Omit<ContainerOutputDef, "id" | "containerId">): string {
+export function encodeReportConfig(def: Omit<ContainerReportDef, "id" | "containerId">): string {
   const stored = def.docSpec ? { name: def.name, kind: def.kind, docSpec: def.docSpec } : def;
   return encodeFlatDcf({
     title: def.name,
-    output_json: JSON.stringify(stored),
+    report_json: JSON.stringify(stored),
   });
 }
 
@@ -194,7 +214,7 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
   return entries;
 }
 
-export interface RenderedOutputDoc {
+export interface RenderedReportDoc {
   content: string;
   mime: string;
   ext: string;

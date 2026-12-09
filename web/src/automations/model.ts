@@ -4,7 +4,7 @@
 // webhook Outputs and Integrations) into version-2 automations.
 
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock } from "../api";
-import type { OutputParamDef } from "../outputStudio";
+import type { ReportParamDef } from "../reportStudio";
 
 export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
@@ -265,7 +265,7 @@ export function webhookPreset(preset: "slack" | "discord" | "generic"): Partial<
 export interface ReportChoice {
   id: number;
   name: string;
-  params: OutputParamDef[];
+  params: ReportParamDef[];
 }
 
 /** One row of the report step's param table: the report's params, then values for params it no longer has. */
@@ -278,7 +278,7 @@ export interface ReportParamRow {
   removed: boolean;
 }
 
-export function reportParamRows(params: OutputParamDef[], values: Record<string, string> = {}): ReportParamRow[] {
+export function reportParamRows(params: ReportParamDef[], values: Record<string, string> = {}): ReportParamRow[] {
   const rows: ReportParamRow[] = params.map((p) => ({
     key: p.key,
     label: p.label || p.key,
@@ -748,8 +748,8 @@ export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: s
     } else if (b.kind === "input") {
       const p = parseJsonKey<LegacyInput>(b, "input_json");
       if (p) replace(b, () => migrateInputBlock(b, p));
-    } else if (b.kind === "output") {
-      const p = parseJsonKey<LegacyOutput>(b, "output_json");
+    } else if (b.kind === "output" || b.kind === "report") {
+      const p = parseJsonKey<LegacyOutput>(b, "report_json") ?? parseJsonKey<LegacyOutput>(b, "output_json");
       if (isWebhookOutput(p)) replace(b, (secret) => migrateWebhookOutput(b, p, secret));
     } else if (b.kind === "integration") {
       const p = parseJsonKey<LegacyIntegration>(b, "integration_json");

@@ -27,14 +27,14 @@ import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import {
   docSpecFromLegacy,
-  evalOutputExpr,
+  evalReportExpr,
   evaluateStudioSpec,
   firstUnusedName,
   renderStudioDocument,
-  type OutputDocSpec,
-} from "../src/outputStudio";
-import { renderOutputDocument } from "../src/outputRunner";
-import { encodeOutputConfig, parseOutputBlock, type ContainerOutputDef } from "../src/reports";
+  type ReportDocSpec,
+} from "../src/reportStudio";
+import { renderReportDocument } from "../src/reportRunner";
+import { encodeReportConfig, parseReportBlock, type ContainerReportDef } from "../src/reports";
 import {
   blankAutomation,
   describeTrigger,
@@ -265,8 +265,8 @@ describe("Output Studio math & expression engine", () => {
     expect(html).toContain("math-frac");
   });
 
-  test("evalOutputExpr computes chained totals", () => {
-    const res = evalOutputExpr("round(subtotal * (1 + tax_rate), 2)", {
+  test("evalReportExpr computes chained totals", () => {
+    const res = evalReportExpr("round(subtotal * (1 + tax_rate), 2)", {
       vars: { subtotal: 250, tax_rate: 0.08 },
       sourcesByName: {},
       currencySymbol: "$",
@@ -2138,7 +2138,7 @@ describe("Automations model (automations/model)", () => {
   });
 });
 
-describe("Reports (outputStudio, outputRunner)", () => {
+describe("Reports (reportStudio, reportRunner)", () => {
   const hub = { id: 1, workspace_id: 1, parent_id: null, kind: "container", title: "Hub", body_md: "", view_mode: "grid", updated_at: "", models: [], props: {} } as unknown as TrackrNode;
   const item = (id: number, title: string, props: Record<string, string>, body = "") =>
     ({ id, workspace_id: 1, parent_id: 1, kind: "item", title, body_md: body, view_mode: "doc", updated_at: "", models: [], props }) as unknown as TrackrNode;
@@ -2148,13 +2148,13 @@ describe("Reports (outputStudio, outputRunner)", () => {
     item(3, "Beta", { _collection: "tasks", status: "" }),
     item(4, "Gamma", { _collection: "notes", status: "done" }),
   ];
-  const legacy = (over: Partial<ContainerOutputDef>): ContainerOutputDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
+  const legacy = (over: Partial<ContainerReportDef>): ContainerReportDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
 
   test("v1 document layout converts to an item list with bodies, keeping its filters", () => {
     const out = legacy({ layout: "document", sourceCollectionTag: "tasks", filterField: "status", includeProps: "owner" });
     const spec = docSpecFromLegacy(out, hub, nodes);
     expect(spec.sources[0]).toMatchObject({ collectionTag: "tasks", filterScript: 'filled(prop("status"))' });
-    const md = renderOutputDocument(out, hub, nodes, []).content;
+    const md = renderReportDocument(out, hub, nodes, []).content;
     expect(md).toContain("### Alpha");
     expect(md).toContain("- **owner:** Ana");
     expect(md).toContain("First body");
@@ -2165,7 +2165,7 @@ describe("Reports (outputStudio, outputRunner)", () => {
 
   test("v1 table layout keeps every property as a column and notes below", () => {
     const out = legacy({ kind: "csv", layout: "table", sourceCollectionTag: "tasks", filterField: "status", filterEquals: "DONE" });
-    const csv = renderOutputDocument(out, hub, nodes, []).content.split("\n");
+    const csv = renderReportDocument(out, hub, nodes, []).content.split("\n");
     expect(csv[0]).toBe("Name,status,owner");
     expect(csv[1]).toBe("Alpha,done,Ana");
     expect(csv.length).toBe(2);
@@ -2173,12 +2173,15 @@ describe("Reports (outputStudio, outputRunner)", () => {
 
   test("saving a converted report stores only the Studio spec", () => {
     const spec = docSpecFromLegacy(legacy({ layout: "cards" }), hub, nodes);
-    const block = { id: 9, container_id: 1, kind: "output", config_dcf: encodeOutputConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as ContainerBlock;
-    const parsed = parseOutputBlock(block);
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as ContainerBlock;
+    const parsed = parseReportBlock(block);
     expect(parsed?.docSpec?.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
-    expect(JSON.parse(parseFlatDcf(block.config_dcf).output_json).layout).toBeUndefined();
+    expect(JSON.parse(parseFlatDcf(block.config_dcf).report_json).layout).toBeUndefined();
     const webhook = { ...block, config_dcf: encodeFlatDcf({ output_json: JSON.stringify({ name: "Ping", kind: "slack" }) }) };
-    expect(parseOutputBlock(webhook)).toBeNull();
+    expect(parseReportBlock(webhook)).toBeNull();
+    // Reports saved before migration 4 still read.
+    const older = { ...block, kind: "output", config_dcf: encodeFlatDcf({ title: "Old", output_json: JSON.stringify({ name: "Old", kind: "html", docSpec: spec }) }) };
+    expect(parseReportBlock(older)?.name).toBe("Old");
   });
 
   test("HTML reports number printed pages, are named .html, and count shared items once", () => {
@@ -2410,20 +2413,20 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
 
   test("saved report expressions give the same results as before", () => {
     for (const [expr, want] of oldReportResults) {
-      const res = evalOutputExpr(expr, env);
+      const res = evalReportExpr(expr, env);
       expect({ expr, res }).toEqual({ expr, res: { ok: true, value: want } });
     }
   });
 
   test("+ joins text, and a missing or unnamed source is an error instead of the first source", () => {
-    expect(evalOutputExpr('"Total: " + 5', env)).toEqual({ ok: true, value: "Total: 5" });
-    expect(evalOutputExpr('"Total: " + count("work")', env)).toEqual({ ok: true, value: "Total: 3" });
+    expect(evalReportExpr('"Total: " + 5', env)).toEqual({ ok: true, value: "Total: 5" });
+    expect(evalReportExpr('"Total: " + count("work")', env)).toEqual({ ok: true, value: "Total: 3" });
     const bad = [`count("Status == 'Done'")`, 'sum("nope", "Hours")', 'first("nope", "title")', 'avg("Hours")'];
-    for (const expr of bad) expect(evalOutputExpr(expr, env).ok).toBe(false);
-    expect(evalOutputExpr('sum("nope", "Hours")', env)).toEqual({ ok: false, error: 'Unknown source "nope"' });
+    for (const expr of bad) expect(evalReportExpr(expr, env).ok).toBe(false);
+    expect(evalReportExpr('sum("nope", "Hours")', env)).toEqual({ ok: false, error: 'Unknown source "nope"' });
     // With a single source, an aggregate may leave the name out.
-    expect(evalOutputExpr('sum("Hours")', { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 10.5 });
-    expect(evalOutputExpr("count()", { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 3 });
+    expect(evalReportExpr('sum("Hours")', { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 10.5 });
+    expect(evalReportExpr("count()", { ...env, sourcesByName: { work } })).toEqual({ ok: true, value: 3 });
   });
 
   test("formula fields keep their results; + adds numeric text and keeps other text", () => {
@@ -2463,7 +2466,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
     expect(evaluateExpr('sum("work", "Rate") / count("work")', sourceEnv)).toEqual({ ok: true, value: 310 / 3 });
   });
 
-  const spec = (over: Partial<OutputDocSpec>): OutputDocSpec => ({
+  const spec = (over: Partial<ReportDocSpec>): ReportDocSpec => ({
     version: 2,
     params: [],
     sources: [
@@ -2474,7 +2477,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
     blocks: [],
     ...over,
   });
-  const out = (kind: ContainerOutputDef["kind"]): ContainerOutputDef => ({ id: 1, containerId: 1, name: "R", kind });
+  const out = (kind: ContainerReportDef["kind"]): ContainerReportDef => ({ id: 1, containerId: 1, name: "R", kind });
 
   test("a table whose source was deleted, or whose filter is broken, shows an error and no rows", () => {
     const table = (sourceId: string) => ({

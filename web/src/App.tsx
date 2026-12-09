@@ -88,7 +88,7 @@ const RunAutomationModal = lazy(() => import("./AutomationsView"), {
 const ContainerSettingsView = lazy(() => import("./ContainerSettingsView"), {
   export: "ContainerSettingsView",
 });
-const RunOutputModal = lazy(() => import("./OutputBuilderModal"), { export: "RunOutputModal" });
+const RunReportModal = lazy(() => import("./ReportBuilderModal"), { export: "RunReportModal" });
 const ImportVaultModal = lazy(() => import("./modals/ImportVaultModal"), {
   export: "ImportVaultModal",
 });
@@ -99,10 +99,11 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import type { AutomationsPageProps, ReportOption } from "./AutomationsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import {
-  encodeOutputConfig,
-  OUTPUT_KIND_META,
-  parseOutputBlock,
-  type ContainerOutputDef,
+  encodeReportConfig,
+  REPORT_KIND_META,
+  isReportBlock,
+  parseReportBlock,
+  type ContainerReportDef,
   type ImportedEntry,
 } from "./reports";
 import { ConfirmModal } from "./modals/ConfirmModal";
@@ -1163,7 +1164,7 @@ export function App() {
     for (const b of allBlocks()) {
       if (
         b.container_id === nodeId &&
-        (b.kind === "output" || b.kind === "automation")
+        (isReportBlock(b) || b.kind === "automation")
       ) {
         count += 1;
       }
@@ -1171,13 +1172,13 @@ export function App() {
     return count;
   }
 
-  const containerOutputs = createMemo((): ContainerOutputDef[] => {
+  const containerReports = createMemo((): ContainerReportDef[] => {
     const cid = settingsHostNode()?.id ?? null;
     if (cid === null) return [];
     return allBlocks()
       .filter((b) => b.container_id === cid)
-      .map(parseOutputBlock)
-      .filter((x): x is ContainerOutputDef => x !== null);
+      .map(parseReportBlock)
+      .filter((x): x is ContainerReportDef => x !== null);
   });
 
   const [settingsSection, setSettingsSection] = createSignal<ContainerSettingsTab>("general");
@@ -1187,13 +1188,13 @@ export function App() {
   const automationReports = createMemo((): ReportOption[] => {
     const here = autoModal()?.initial?.containerId ?? autoModal()?.containerId ?? activeContainerId();
     return allBlocks()
-      .map(parseOutputBlock)
-      .filter((r): r is ContainerOutputDef => r !== null)
+      .map(parseReportBlock)
+      .filter((r): r is ContainerReportDef => r !== null)
       .map((r) => ({
         id: r.id,
         name: r.name,
         kind: r.kind,
-        kindLabel: OUTPUT_KIND_META[r.kind].shortLabel,
+        kindLabel: REPORT_KIND_META[r.kind].shortLabel,
         params: r.docSpec?.params ?? [],
         containerId: r.containerId,
         containerTitle: nodesById().get(r.containerId)?.title ?? "?",
@@ -1204,8 +1205,8 @@ export function App() {
   const setRunAutoPrompt = autoActions.setRunPrompt;
   /** A report to open in the Studio once Container Settings → Reports shows. */
   const [studioRequest, setStudioRequest] = createSignal<number | "new" | null>(null);
-  const [runOutputModal, setRunOutputModal] = createSignal<{
-    output: ContainerOutputDef;
+  const [runReportModal, setRunReportModal] = createSignal<{
+    output: ContainerReportDef;
     container: TrackrNode;
   } | null>(null);
   const [editLayout, setEditLayout] = createSignal(true);
@@ -1911,7 +1912,7 @@ export function App() {
         modelModal() ||
         autoModal() ||
         runAutoPrompt() ||
-        runOutputModal() !== null ||
+        runReportModal() !== null ||
         blueprintModal() !== null ||
         Boolean(document.querySelector(".modal-backdrop")),
     );
@@ -2133,7 +2134,7 @@ export function App() {
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    handleRunOutputById, openDailyNote, openNode, activeContainer,
+    handleRunReportById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   });
 
@@ -3150,8 +3151,8 @@ export function App() {
     showToast(`Imported ${createdList.length} ${createdList.length === 1 ? "entry" : "entries"}`);
   }
 
-  async function saveContainerOutput(
-    def: Omit<ContainerOutputDef, "id" | "containerId">,
+  async function saveContainerReport(
+    def: Omit<ContainerReportDef, "id" | "containerId">,
     existingId?: number,
   ) {
     const ws = workspace();
@@ -3159,8 +3160,8 @@ export function App() {
     if (!ws || !cur) return;
     const saved = await client().upsertBlock(ws.id, cur.id, {
       id: existingId,
-      kind: "output",
-      config_dcf: encodeOutputConfig(def),
+      kind: "report",
+      config_dcf: encodeReportConfig(def),
       x: 0,
       y: 0,
       w: 0,
@@ -3171,32 +3172,32 @@ export function App() {
     } else {
       setAllBlocks((prev) => [...prev, saved]);
     }
-    showToast(`Saved output "${def.name}"`);
+    showToast(`Saved report "${def.name}"`);
   }
 
-  async function deleteContainerOutput(out: ContainerOutputDef) {
+  async function deleteContainerReport(out: ContainerReportDef) {
     const ws = workspace();
     if (!ws) return;
     await client().deleteBlock(ws.id, out.containerId, out.id);
     setAllBlocks((prev) => prev.filter((b) => b.id !== out.id));
-    showToast(`Deleted output "${out.name}"`);
+    showToast(`Deleted report "${out.name}"`);
   }
 
-  async function handleRunOutputById(outputId: number) {
-    const blk = allBlocks().find((b) => b.id === outputId && b.kind === "output");
-    const out = blk ? parseOutputBlock(blk) : null;
+  async function handleRunReportById(reportId: number) {
+    const blk = allBlocks().find((b) => b.id === reportId && isReportBlock(b));
+    const out = blk ? parseReportBlock(blk) : null;
     if (!out) {
       showToast("That report no longer exists");
       return;
     }
     const container = nodesById().get(out.containerId) ?? activeContainer();
     if (!container) return;
-    const [{ executeDocumentOutput }, { specForOutput }] = await Promise.all([import("./outputRunner"), import("./outputStudio")]);
-    if (specForOutput(out, container, nodes()).params.length > 0) {
-      setRunOutputModal({ output: out, container });
+    const [{ executeDocumentReport }, { specForReport }] = await Promise.all([import("./reportRunner"), import("./reportStudio")]);
+    if (specForReport(out, container, nodes()).params.length > 0) {
+      setRunReportModal({ output: out, container });
       return;
     }
-    showToast(executeDocumentOutput(out, container, nodes(), allBlocks(), undefined, formsForScope(container.id)).detail);
+    showToast(executeDocumentReport(out, container, nodes(), allBlocks(), undefined, formsForScope(container.id)).detail);
   }
 
 
@@ -3294,7 +3295,7 @@ export function App() {
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
     setSlashMenuTrigger, slashMenuTrigger, openDailyNote, isLayoutSurface,
     toggleCurrentNodeSurface, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
-    setAutoModal, runAutoPrompt, setRunAutoPrompt, runOutputModal, setRunOutputModal,
+    setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setEditLayout, editLayout, setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
@@ -3314,6 +3315,7 @@ export function App() {
     return {
       get node() { return node(); },
       get allNodes() { return nodes(); },
+      onRunReportById: (id: number) => void handleRunReportById(id),
       get availableModels() { return modelsForScope(node().id); },
       get formsByModel() { return formsForScope(node().id); },
       get collectionFields() { return collectionFieldsForNode(node()); },
@@ -3436,9 +3438,9 @@ export function App() {
       },
       onDeleteModel: handleDeleteModel,
       onBulkImport: handleBulkImport,
-      get outputs() { return containerOutputs(); },
-      onSaveOutput: saveContainerOutput,
-      onDeleteOutput: deleteContainerOutput,
+      get reports() { return containerReports(); },
+      onSaveReport: saveContainerReport,
+      onDeleteReport: deleteContainerReport,
       get openStudioFor() { return studioRequest(); },
       onStudioOpened: () => setStudioRequest(null),
       automationProps: automationPageProps(() => container().id),
@@ -3544,7 +3546,7 @@ export function App() {
       onQuickRename: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
       onQuickPropChange: handleQuickPropChange,
       onRunAutomation: triggerAutomationById,
-      onRunOutputById: (id: number) => void handleRunOutputById(id),
+      onRunReportById: (id: number) => void handleRunReportById(id),
       onOpenDailyNote: () => void openDailyNote(),
       onEditModel: ((mName, autoAdd) => openModelEditorByName(mName, autoAdd, host().id)) satisfies GridCanvasProps["onEditModel"],
       onAddExtraField: addExtraFieldToBlock,
@@ -4066,7 +4068,7 @@ export function App() {
                   </Loading>
                 </Show>
 
-                {/* TAB 4: CONTAINER SETTINGS HUB (General, Models, Import, Outputs) */}
+                {/* TAB 4: CONTAINER SETTINGS HUB (General, Models, Import, Reports) */}
                 <Show when={containerTab() === "settings"}>
                   <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading settings...</span></div>}>
                   <ContainerSettingsView
@@ -4585,7 +4587,7 @@ export function App() {
             allContainers={allContainers()}
             allCollections={workspaceCollections()}
             automations={automations()}
-            outputs={containerOutputs()}
+            reports={containerReports()}
             onClose={() => {
               setAddBlockTargetSectionId(null);
               setAddBlockKind(null);
@@ -4607,7 +4609,7 @@ export function App() {
             allContainers={allContainers()}
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
-            outputs={containerOutputs()}
+            reports={containerReports()}
             onClose={() => setEditBlockModal(null)}
             onSave={async (updated) => {
               setEditBlockModal(null);
@@ -4822,7 +4824,7 @@ export function App() {
               return;
             }
             setStudioRequest("new");
-            setSettingsSection("outputs");
+            setSettingsSection("reports");
             setContainerTab("settings");
           }}
           onAddBlockKind={(k) => {
@@ -5182,20 +5184,20 @@ export function App() {
         />
       </Show>
 
-      <Show when={runOutputModal()}>
+      <Show when={runReportModal()}>
         {(rm) => (
           <Loading fallback={null}>
-            <RunOutputModal
+            <RunReportModal
               output={rm().output}
               container={rm().container}
               allNodes={nodes()}
               allBlocks={allBlocks()}
               formsByModel={formsForScope(rm().container.id)}
-              onClose={() => setRunOutputModal(null)}
+              onClose={() => setRunReportModal(null)}
               onEditInStudio={() => {
                 setStudioRequest(rm().output.id);
                 openContainer(rm().container);
-                setSettingsSection("outputs");
+                setSettingsSection("reports");
                 setContainerTab("settings");
               }}
               onNotify={showToast}

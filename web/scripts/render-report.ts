@@ -79,7 +79,7 @@ function printToPdf(chrome: string, html: string): { pdf: Buffer | null; problem
         "--no-default-browser-check",
         "--disable-extensions",
         `--user-data-dir=${join(dir, "profile")}`,
-        // The report draws its own header, footer and page numbers (@page in outputStudio.ts).
+        // The report draws its own header, footer and page numbers (@page in reportStudio.ts).
         "--no-pdf-header-footer",
         "--print-to-pdf-no-header",
         `--print-to-pdf=${out}`,

@@ -31,7 +31,7 @@ import {
   type TriggerKind,
 } from "./automations/model";
 import { writeClipboardText } from "./clipboardText";
-import type { ContainerOutputKind } from "./reports";
+import type { ContainerReportKind } from "./reports";
 
 /* --- Shared bits --- */
 
@@ -42,8 +42,8 @@ export interface PickOption {
 
 /** A saved report a generate_report step can render. */
 export interface ReportOption extends ReportChoice {
-  kind: ContainerOutputKind;
-  /** The format, e.g. "Markdown" (OUTPUT_KIND_META). */
+  kind: ContainerReportKind;
+  /** The format, e.g. "Markdown" (REPORT_KIND_META). */
   kindLabel: string;
   containerId: number;
   containerTitle: string;

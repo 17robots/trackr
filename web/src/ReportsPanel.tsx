@@ -1,11 +1,11 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { ContainerBlock, ModelForm, TrackrNode } from "./api";
-import { OutputStudioModal, RunOutputModal } from "./OutputBuilderModal";
-import { executeDocumentOutput } from "./outputRunner";
-import { specForOutput, type OutputBlueprintId } from "./outputStudio";
-import { OUTPUT_KIND_META, type ContainerOutputDef } from "./reports";
+import { ReportStudioModal, RunReportModal } from "./ReportBuilderModal";
+import { executeDocumentReport } from "./reportRunner";
+import { specForReport, type ReportBlueprintId } from "./reportStudio";
+import { REPORT_KIND_META, type ContainerReportDef } from "./reports";
 
-const STARTERS: { id: OutputBlueprintId; icon: string; label: string; hint: string }[] = [
+const STARTERS: { id: ReportBlueprintId; icon: string; label: string; hint: string }[] = [
   { id: "invoice", icon: "▣", label: "Invoice", hint: "Line items with totals and tax" },
   { id: "timesheet", icon: "⊞", label: "Work log", hint: "Entries between two dates" },
   { id: "report", icon: "Σ", label: "Summary", hint: "Key numbers and a table" },
@@ -14,19 +14,19 @@ const STARTERS: { id: OutputBlueprintId; icon: string; label: string; hint: stri
 /** Reports: saved documents built from this container's items, run on demand. */
 export function ReportsPanel(props: {
   container: TrackrNode;
-  reports: ContainerOutputDef[];
+  reports: ContainerReportDef[];
   allNodes: TrackrNode[];
   allBlocks: ContainerBlock[];
   formsByModel: Record<string, ModelForm>;
-  onSave: (def: Omit<ContainerOutputDef, "id" | "containerId">, existingId?: number) => Promise<void>;
-  onDelete: (out: ContainerOutputDef) => Promise<void>;
+  onSave: (def: Omit<ContainerReportDef, "id" | "containerId">, existingId?: number) => Promise<void>;
+  onDelete: (out: ContainerReportDef) => Promise<void>;
   onNotify?: (msg: string) => void;
   /** A report id to open in the Studio (e.g. from a run window elsewhere), or "new" for a blank one; cleared via onStudioOpened. */
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
 }) {
-  const [studio, setStudio] = createSignal<{ initial: ContainerOutputDef | null; blueprint?: OutputBlueprintId } | null>(null);
-  const [running, setRunning] = createSignal<ContainerOutputDef | null>(null);
+  const [studio, setStudio] = createSignal<{ initial: ContainerReportDef | null; blueprint?: ReportBlueprintId } | null>(null);
+  const [running, setRunning] = createSignal<ContainerReportDef | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<number | null>(null);
 
   createEffect(
@@ -53,21 +53,21 @@ export function ReportsPanel(props: {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  function describe(out: ContainerOutputDef): string {
-    const spec = specForOutput(out, props.container, props.allNodes);
-    const parts = [OUTPUT_KIND_META[out.kind].label];
+  function describe(out: ContainerReportDef): string {
+    const spec = specForReport(out, props.container, props.allNodes);
+    const parts = [REPORT_KIND_META[out.kind].label];
     const sources = spec.sources.map((s) => s.name).filter(Boolean);
     if (sources.length) parts.push(`from ${sources.join(", ")}`);
     if (spec.params.length) parts.push(`asks for ${spec.params.map((p) => p.label || p.key).join(", ")}`);
     return parts.join(" · ");
   }
 
-  function run(out: ContainerOutputDef) {
-    if (specForOutput(out, props.container, props.allNodes).params.length > 0) {
+  function run(out: ContainerReportDef) {
+    if (specForReport(out, props.container, props.allNodes).params.length > 0) {
       setRunning(out);
       return;
     }
-    const res = executeDocumentOutput(out, props.container, props.allNodes, props.allBlocks, undefined, props.formsByModel);
+    const res = executeDocumentReport(out, props.container, props.allNodes, props.allBlocks, undefined, props.formsByModel);
     props.onNotify?.(res.detail);
   }
 
@@ -97,14 +97,14 @@ export function ReportsPanel(props: {
           <For each={props.reports}>
             {(out) => (
               <div class="reports-row">
-                <span class="reports-icon">{OUTPUT_KIND_META[out.kind].icon}</span>
+                <span class="reports-icon">{REPORT_KIND_META[out.kind].icon}</span>
                 <div class="reports-text">
                   <strong>{out.name}</strong>
                   <span class="muted">{describe(out)}</span>
                 </div>
                 <div class="row" style="gap: 6px">
                   <button type="button" class="btn compact primary" onClick={() => run(out)}>
-                    {out.kind === "pdf" ? "Print / PDF" : `↓ ${OUTPUT_KIND_META[out.kind].shortLabel}`}
+                    {out.kind === "pdf" ? "Print / PDF" : `↓ ${REPORT_KIND_META[out.kind].shortLabel}`}
                   </button>
                   <button type="button" class="btn compact" onClick={() => setRunning(out)}>
                     Preview
@@ -141,7 +141,7 @@ export function ReportsPanel(props: {
 
       <Show when={studio()}>
         {(st) => (
-          <OutputStudioModal
+          <ReportStudioModal
             initial={st().initial}
             initialBlueprint={st().blueprint}
             container={props.container}
@@ -157,7 +157,7 @@ export function ReportsPanel(props: {
 
       <Show when={running()}>
         {(out) => (
-          <RunOutputModal
+          <RunReportModal
             output={out()}
             container={props.container}
             allNodes={props.allNodes}

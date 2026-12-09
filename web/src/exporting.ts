@@ -92,7 +92,7 @@ export function toCsv(rows: string[][]): string {
   return rows.map((r) => r.map(csvCell).join(",")).join("\n");
 }
 
-function isExportedProp(key: string): boolean {
+export function isExportedProp(key: string): boolean {
   return !key.startsWith("_") && key !== "container";
 }
 

@@ -233,7 +233,7 @@ export function createEditorAutocomplete(
               "Button",
               "Action / Automation",
               "▷",
-              "button action trigger automation output run",
+              "button action trigger automation report run",
               () => props.onEmbedButton?.(),
             ),
           ]

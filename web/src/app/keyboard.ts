@@ -7,7 +7,7 @@ import { createSignal, type Accessor, type Setter } from "solid-js";
 import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
-import type { ContainerOutputDef } from "../reports";
+import type { ContainerReportDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
 import { runVimWrite } from "../editor/vimWrite";
 import type { ContainerSettingsTab } from "../ContainerSettingsView";
@@ -79,8 +79,8 @@ export interface AppKeyDeps {
   setAutoModal: Setter<AutoModalState | null>;
   runAutoPrompt: Accessor<Automation | null>;
   setRunAutoPrompt: Setter<Automation | null>;
-  runOutputModal: Accessor<{ output: ContainerOutputDef; container: TrackrNode; } | null>;
-  setRunOutputModal: Setter<{ output: ContainerOutputDef; container: TrackrNode; } | null>;
+  runReportModal: Accessor<{ output: ContainerReportDef; container: TrackrNode; } | null>;
+  setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
   setEditLayout: Setter<boolean>;
   editLayout: Accessor<boolean>;
   setPaletteMode: Setter<PaletteMode | null>;
@@ -146,7 +146,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
     setSlashMenuTrigger, slashMenuTrigger, openDailyNote, isLayoutSurface,
     toggleCurrentNodeSurface, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
-    setAutoModal, runAutoPrompt, setRunAutoPrompt, runOutputModal, setRunOutputModal,
+    setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setEditLayout, editLayout, setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
@@ -573,7 +573,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (modelModal()) setModelModal(null);
       else if (autoModal()) setAutoModal(null);
       else if (runAutoPrompt()) setRunAutoPrompt(null);
-      else if (runOutputModal()) setRunOutputModal(null);
+      else if (runReportModal()) setRunReportModal(null);
       else if (blueprintModal() !== null) setBlueprintModal(null);
       else if (vaultOpen()) setVaultOpen(false);
       else if (document.querySelector(".modal-backdrop")) return;

@@ -7,6 +7,7 @@ import type { ObsidianMode } from "../ObsidianEditor";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { ObsidianEditor } from "./lazyObsidianEditor";
 import { isCollectionPage, pageIcon } from "../pageView";
+import { reportIdOfButton } from "../reports";
 
 // Per-kind rendering of Layout canvas blocks (section, button, container,
 // collection, doc) and the expanded single-block view, with the per-block doc
@@ -327,7 +328,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
   ) {
     const action = () => cfg().action || "create";
     const isAuto = () => action() === "automation" && Number(cfg().automation_id || 0) > 0;
-    const isOutput = () => action() === "output" && Number(cfg().output_id || 0) > 0;
+    const isReport = () => reportIdOfButton(cfg()) > 0;
     const isDaily = () => action() === "daily";
     const isOpen = () => action() === "open" && Number(cfg().target_node_id || 0) > 0;
     const flashed = () => btnFlashId() === blockId;
@@ -349,8 +350,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
               props.onRunAutomation(Number(cfg().automation_id));
               return;
             }
-            if (isOutput()) {
-              props.onRunOutputById?.(Number(cfg().output_id));
+            if (isReport()) {
+              props.onRunReportById?.(Number(cfg().output_id));
               return;
             }
             if (isDaily()) {
@@ -376,7 +377,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           <Show when={!flashed() && isAuto() && !(cfg().label || "").includes("▷")}>
             <span>▷</span>
           </Show>
-          <Show when={!flashed() && isOutput() && !(cfg().label || "").includes("↓")}>
+          <Show when={!flashed() && isReport() && !(cfg().label || "").includes("↓")}>
             <span>↓</span>
           </Show>
           <Show when={!flashed() && isDaily() && !(cfg().label || "").includes("◷")}>

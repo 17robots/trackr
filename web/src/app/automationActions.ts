@@ -13,6 +13,7 @@ import {
   type Automation,
   type AutomationDraft,
 } from "../automations/model";
+import { reportIdOfButton } from "../reports";
 
 // Automations as the app sees them: the list (from blocks), run history and
 // secrets (from the server, which runs everything), and the actions behind
@@ -296,7 +297,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     for (const b of allBlocks()) {
       if (b.kind !== "button") continue;
       const cfg = parseFlatDcf(b.config_dcf);
-      const target = Number(cfg.action === "integration" ? cfg.integration_id : cfg.action === "output" ? cfg.output_id : 0);
+      const target = Number(cfg.action === "integration" ? cfg.integration_id : reportIdOfButton(cfg));
       if (target !== oldId) continue;
       const next: Record<string, string> = { ...cfg, action: "automation", automation_id: String(newId) };
       delete next.integration_id;

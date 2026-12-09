@@ -15,6 +15,7 @@ import {
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { ContainerModalState, CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
+import { reportIdOfButton } from "../reports";
 
 export interface DocBlockDeps {
   workspace: Accessor<Workspace | null>;
@@ -28,7 +29,7 @@ export interface DocBlockDeps {
   setGlobalError: Setter<string>;
   setEditBlockModal: Setter<ContainerBlock | null>;
   triggerAutomationById: (autoId: number) => void;
-  handleRunOutputById: (outputId: number) => Promise<void>;
+  handleRunReportById: (reportId: number) => Promise<void>;
   openDailyNote: () => Promise<void>;
   openNode: (n: TrackrNode) => void;
   activeContainer: Accessor<TrackrNode | null>;
@@ -41,7 +42,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   const {
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    handleRunOutputById, openDailyNote, openNode, activeContainer,
+    handleRunReportById, openDailyNote, openNode, activeContainer,
     setModalError, setContainerModal, setCreateModal,
   } = deps;
 
@@ -300,8 +301,8 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       triggerAutomationById(Number(cfg.automation_id));
       return;
     }
-    if (action === "output" && Number(cfg.output_id || 0) > 0) {
-      void handleRunOutputById(Number(cfg.output_id));
+    if (reportIdOfButton(cfg) > 0) {
+      void handleRunReportById(reportIdOfButton(cfg));
       return;
     }
     if (action === "daily") {

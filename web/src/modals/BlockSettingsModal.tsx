@@ -9,7 +9,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
-import { OUTPUT_KIND_META, type ContainerOutputDef } from "../reports";
+import { REPORT_KIND_META, reportIdOfButton, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
@@ -20,7 +20,7 @@ export function BlockSettingsModal(props: {
   allContainers: TrackrNode[];
   otherCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
   automations: Automation[];
-  outputs?: ContainerOutputDef[];
+  reports?: ContainerReportDef[];
   onClose: () => void;
   onSave: (updated: ContainerBlock) => Promise<void>;
 }) {
@@ -54,18 +54,18 @@ export function BlockSettingsModal(props: {
   const [includeSubtrees, setIncludeSubtrees] = createSignal(initial.include_subtrees === "true");
   const [sourceCollections, setSourceCollections] = createSignal<number[]>(initSrcCols);
   const [extraFields, setExtraFields] = createSignal(initial.extra_fields || "");
-  const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "output">(
+  const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "report">(
     initial.action === "automation"
       ? "automation"
-      : initial.action === "output"
-        ? "output"
+      : reportIdOfButton(initial) > 0 || initial.action === "report" || initial.action === "output"
+        ? "report"
         : "create",
   );
   const [buttonAutoId, setButtonAutoId] = createSignal(
     initial.automation_id || (props.automations[0] ? String(props.automations[0].id) : ""),
   );
-  const [buttonOutputId, setButtonOutputId] = createSignal(
-    initial.output_id || (props.outputs?.[0] ? String(props.outputs[0].id) : ""),
+  const [buttonReportId, setButtonReportId] = createSignal(
+    initial.report_id || initial.output_id || (props.reports?.[0] ? String(props.reports[0].id) : ""),
   );
   const [buttonKind, setButtonKind] = createSignal(initial.kind || "item");
   const [docNodeId, setDocNodeId] = createSignal(initial.node_id || "");
@@ -94,16 +94,19 @@ export function BlockSettingsModal(props: {
       cfg.action = buttonAction();
       if (buttonAction() === "automation") {
         cfg.automation_id = buttonAutoId();
+        cfg.report_id = "";
         cfg.output_id = "";
         cfg.model = "";
         cfg.kind = "";
-      } else if (buttonAction() === "output") {
-        cfg.output_id = buttonOutputId();
+      } else if (buttonAction() === "report") {
+        cfg.report_id = buttonReportId();
+        cfg.output_id = "";
         cfg.automation_id = "";
         cfg.model = "";
         cfg.kind = "";
       } else {
         cfg.automation_id = "";
+        cfg.report_id = "";
         cfg.output_id = "";
         cfg.model = selectedModels()[0] ?? "";
         cfg.kind = buttonKind();
@@ -415,20 +418,20 @@ export function BlockSettingsModal(props: {
               class="input"
               value={buttonAction()}
               onChange={(e) =>
-                setButtonAction(e.currentTarget.value as "create" | "automation" | "output")
+                setButtonAction(e.currentTarget.value as "create" | "automation" | "report")
               }
             >
               <option value="create">Create Entry / Container</option>
-              <option value="output">↓ Run a report</option>
+              <option value="report">↓ Run a report</option>
               <option value="automation">▷ Fire Automation Workflow</option>
             </select>
           </div>
 
-          <Show when={buttonAction() === "output"}>
+          <Show when={buttonAction() === "report"}>
             <div class="field">
               <label><span>Report</span></label>
               <Show
-                when={(props.outputs ?? []).length > 0}
+                when={(props.reports ?? []).length > 0}
                 fallback={
                   <div class="muted">
                     No reports yet. Create one in <strong>Settings → Reports</strong>.
@@ -437,13 +440,13 @@ export function BlockSettingsModal(props: {
               >
                 <select
                   class="input"
-                  value={buttonOutputId()}
-                  onChange={(e) => setButtonOutputId(e.currentTarget.value)}
+                  value={buttonReportId()}
+                  onChange={(e) => setButtonReportId(e.currentTarget.value)}
                 >
-                  <For each={props.outputs ?? []}>
+                  <For each={props.reports ?? []}>
                     {(o) => (
                       <option value={String(o.id)}>
-                        {OUTPUT_KIND_META[o.kind].icon} {o.name} ({OUTPUT_KIND_META[o.kind].shortLabel})
+                        {REPORT_KIND_META[o.kind].icon} {o.name} ({REPORT_KIND_META[o.kind].shortLabel})
                       </option>
                     )}
                   </For>

@@ -1013,6 +1013,7 @@ export function isCanvasBlock(b: ContainerBlock): boolean {
     b.kind !== "template" &&
     b.kind !== "integration" &&
     b.kind !== "input" &&
+    b.kind !== "report" &&
     b.kind !== "output"
   );
 }

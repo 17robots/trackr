@@ -13,8 +13,8 @@ import {
   type ModelForm,
   type TrackrNode,
 } from "./api";
-import { renderOutputDocument } from "./outputRunner";
-import { parseOutputBlock, type RenderedOutputDoc } from "./reports";
+import { renderReportDocument } from "./reportRunner";
+import { parseReportBlock, type RenderedReportDoc } from "./reports";
 
 export interface ReportRenderInput {
   reportId: number;
@@ -49,7 +49,7 @@ export type ReportRenderOutput =
  * The filename for a rendered report: `wanted` when given, with the report's
  * extension added unless it already ends with one; else the report's own.
  */
-export function reportFilename(wanted: string | undefined, rendered: Pick<RenderedOutputDoc, "filename" | "ext">): string {
+export function reportFilename(wanted: string | undefined, rendered: Pick<RenderedReportDoc, "filename" | "ext">): string {
   const name = (wanted ?? "").trim().replace(/[\\/]+/g, "-");
   if (!name) return rendered.filename;
   return name.toLowerCase().endsWith(`.${rendered.ext}`) ? name : `${name}.${rendered.ext}`;
@@ -79,7 +79,7 @@ function formsForScope(input: ReportRenderInput, scopeId: number, byId: Map<numb
 export function renderReportInput(input: ReportRenderInput): ReportRenderOutput {
   const block = input.blocks.find((b) => b.id === input.reportId);
   if (!block) return { ok: false, error: "the report no longer exists" };
-  const report = parseOutputBlock(block);
+  const report = parseReportBlock(block);
   if (!report) return { ok: false, error: "that block is not a report" };
   const nodes = liveNodes(input.nodes, input.blocks);
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -89,7 +89,7 @@ export function renderReportInput(input: ReportRenderInput): ReportRenderOutput 
   for (const [k, v] of Object.entries(input.params ?? {})) {
     if (typeof v === "string" && v.trim() !== "") params[k] = v;
   }
-  const rendered = renderOutputDocument(report, container, nodes, input.blocks, params, formsForScope(input, container.id, byId));
+  const rendered = renderReportDocument(report, container, nodes, input.blocks, params, formsForScope(input, container.id, byId));
   return {
     ok: true,
     kind: report.kind,

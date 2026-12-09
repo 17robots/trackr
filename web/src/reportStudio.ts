@@ -21,20 +21,20 @@ import {
   type ExprSources,
   type FormulaVal,
 } from "./formulas";
-import type { ContainerOutputDef, ContainerOutputKind, RenderedOutputDoc } from "./reports";
+import type { ContainerReportDef, ContainerReportKind, RenderedReportDoc } from "./reports";
 import { escapeHtml } from "./escapeHtml";
 import { csvCell, markdownToHtml } from "./exporting";
 import { renderMathHtml } from "./mathRender";
 import { isoDayPrefix, monthStartIso, todayIso } from "./dates";
 import { isStandaloneHub } from "./pageView";
 
-export type OutputParamType = "text" | "date" | "number" | "select";
+export type ReportParamType = "text" | "date" | "number" | "select";
 
-export interface OutputParamDef {
+export interface ReportParamDef {
   id: string;
   key: string;
   label: string;
-  type: OutputParamType;
+  type: ReportParamType;
   defaultValue?: string;
   /** Optional: populate select options dynamically from a field on a data source */
   sourceId?: string;
@@ -43,7 +43,7 @@ export interface OutputParamDef {
   choices?: string;
 }
 
-export interface OutputDataSource {
+export interface ReportDataSource {
   id: string;
   name: string; // e.g. "work", "items"
   collectionBlockId?: number;
@@ -59,17 +59,17 @@ export interface OutputDataSource {
   sortDir?: "asc" | "desc";
 }
 
-export type OutputDocTheme = "invoice" | "clean" | "executive" | "minimal" | "mono";
-export type OutputFontFamily = "sans" | "serif" | "mono";
-export type OutputMargins = "compact" | "normal" | "wide";
-export type OutputValueFormat = "text" | "number" | "currency" | "percent" | "date";
+export type ReportDocTheme = "invoice" | "clean" | "executive" | "minimal" | "mono";
+export type ReportFontFamily = "sans" | "serif" | "mono";
+export type ReportMargins = "compact" | "normal" | "wide";
+export type ReportValueFormat = "text" | "number" | "currency" | "percent" | "date";
 
-interface OutputDocStyle {
+interface ReportDocStyle {
   pageSize: "letter" | "a4" | "legal";
   orientation: "portrait" | "landscape";
-  margins: OutputMargins;
-  theme: OutputDocTheme;
-  fontFamily: OutputFontFamily;
+  margins: ReportMargins;
+  theme: ReportDocTheme;
+  fontFamily: ReportFontFamily;
   fontSize: number; // pt (9..13)
   accentColor: string;
   currencySymbol: string;
@@ -78,34 +78,34 @@ interface OutputDocStyle {
   footerText?: string;
 }
 
-export type OutputTableAgg = "none" | "sum" | "avg" | "count" | "min" | "max";
+export type ReportTableAgg = "none" | "sum" | "avg" | "count" | "min" | "max";
 
-export interface OutputTableColumn {
+export interface ReportTableColumn {
   id: string;
   label: string;
   mode: "field" | "formula";
   field?: string;
   formula?: string;
-  format: OutputValueFormat;
+  format: ReportValueFormat;
   align: "left" | "center" | "right";
-  summary: OutputTableAgg;
+  summary: ReportTableAgg;
 }
 
-export interface OutputCalcRow {
+export interface ReportCalcRow {
   id: string;
   key: string; // variable name exposed to subsequent calculations & {{key}}
   label: string;
   expr: string;
-  format: OutputValueFormat;
+  format: ReportValueFormat;
   emphasize?: boolean;
 }
 
-interface OutputMetaPair {
+interface ReportMetaPair {
   label: string;
   value: string;
 }
 
-export type OutputDocBlock =
+export type ReportDocBlock =
   | {
       id: string;
       kind: "header";
@@ -120,9 +120,9 @@ export type OutputDocBlock =
       id: string;
       kind: "meta";
       leftHeading?: string;
-      leftPairs: OutputMetaPair[];
+      leftPairs: ReportMetaPair[];
       rightHeading?: string;
-      rightPairs: OutputMetaPair[];
+      rightPairs: ReportMetaPair[];
     }
   | {
       id: string;
@@ -135,7 +135,7 @@ export type OutputDocBlock =
       kind: "table";
       heading?: string;
       sourceId: string;
-      columns: OutputTableColumn[];
+      columns: ReportTableColumn[];
       striped?: boolean;
       bordered?: boolean;
       compact?: boolean;
@@ -146,7 +146,7 @@ export type OutputDocBlock =
       kind: "calculations";
       heading?: string;
       layout: "totals" | "kpis";
-      rows: OutputCalcRow[];
+      rows: ReportCalcRow[];
     }
   | {
       id: string;
@@ -154,7 +154,7 @@ export type OutputDocBlock =
       label?: string;
       math: string;
       evalExpr?: string;
-      format?: OutputValueFormat;
+      format?: ReportValueFormat;
       showEvaluated?: boolean;
     }
   | {
@@ -175,21 +175,21 @@ export type OutputDocBlock =
       emptyText?: string;
     };
 
-export interface OutputDocSpec {
+export interface ReportDocSpec {
   version: 2;
-  params: OutputParamDef[];
-  sources: OutputDataSource[];
-  style: OutputDocStyle;
-  blocks: OutputDocBlock[];
+  params: ReportParamDef[];
+  sources: ReportDataSource[];
+  style: ReportDocStyle;
+  blocks: ReportDocBlock[];
 }
 
-export type OutputRuntimeParams = Record<string, string>;
+export type ReportRuntimeParams = Record<string, string>;
 
 export function makeStudioId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function defaultDocStyle(): OutputDocStyle {
+function defaultDocStyle(): ReportDocStyle {
   return {
     pageSize: "letter",
     orientation: "portrait",
@@ -201,7 +201,7 @@ function defaultDocStyle(): OutputDocStyle {
     currencySymbol: "$",
     showPageNumbers: true,
     headerText: "",
-    footerText: "Generated from {{container}} · {{today}}",
+    footerText: "Generated from {{page}} · {{today}}",
   };
 }
 
@@ -213,10 +213,10 @@ export function firstUnusedName(prefix: string, existing: string[]): string {
   }
 }
 
-export function resolveDefaultRuntimeParams(spec: OutputDocSpec): OutputRuntimeParams {
+export function resolveDefaultRuntimeParams(spec: ReportDocSpec): ReportRuntimeParams {
   const today = todayIso();
   const monthStart = monthStartIso();
-  const out: OutputRuntimeParams = {};
+  const out: ReportRuntimeParams = {};
   for (const p of spec.params) {
     let val = p.defaultValue ?? "";
     val = val
@@ -231,7 +231,7 @@ export function resolveDefaultRuntimeParams(spec: OutputDocSpec): OutputRuntimeP
 
 type ExprVal = FormulaVal;
 
-interface OutputEvalEnv {
+interface ReportEvalEnv {
   vars: Record<string, ExprVal>;
   sourcesByName: Record<string, TrackrNode[]>;
   currencySymbol: string;
@@ -240,12 +240,12 @@ interface OutputEvalEnv {
   formsByModel?: Record<string, ModelForm>;
 }
 
-function lookupNodeField(node: TrackrNode, name: string, env?: Pick<OutputEvalEnv, "allNodes" | "formsByModel">): ExprVal {
+function lookupNodeField(node: TrackrNode, name: string, env?: Pick<ReportEvalEnv, "allNodes" | "formsByModel">): ExprVal {
   return readNodeField(node, name, env);
 }
 
 /** The formulas.ts environment for report-level expressions, or for one row when given. */
-function studioExprEnv(env: OutputEvalEnv, row?: TrackrNode): ExprEnv {
+function studioExprEnv(env: ReportEvalEnv, row?: TrackrNode): ExprEnv {
   const byName = env.sourcesByName ?? {};
   const sources: ExprSources = {
     names: Object.keys(byName),
@@ -278,21 +278,21 @@ function studioExprEnv(env: OutputEvalEnv, row?: TrackrNode): ExprEnv {
   };
 }
 
-export function evalOutputExpr(
+export function evalReportExpr(
   expr: string,
-  env: OutputEvalEnv,
+  env: ReportEvalEnv,
   row?: TrackrNode,
 ): { ok: true; value: ExprVal } | { ok: false; error: string } {
   return evaluateExpr(expr, studioExprEnv(env, row));
 }
 
-function interpolateTemplateExprs(text: string, env: OutputEvalEnv): string {
+function interpolateTemplateExprs(text: string, env: ReportEvalEnv): string {
   return interpolateExpressions(text, studioExprEnv(env));
 }
 
-function formatOutputValue(
+function formatReportValue(
   raw: ExprVal,
-  format: OutputValueFormat,
+  format: ReportValueFormat,
   currencySymbol = "$",
 ): string {
   if (raw === null || raw === undefined || raw === "") {
@@ -327,30 +327,30 @@ function formatOutputValue(
 }
 
 /** A value for a CSV/JSON cell: numbers stay plain numbers for number-like formats. */
-function rawOutputValue(raw: ExprVal, format: OutputValueFormat, currencySymbol: string): string {
+function rawReportValue(raw: ExprVal, format: ReportValueFormat, currencySymbol: string): string {
   if (format === "number" || format === "currency" || format === "percent") {
     const n = toNumber(raw);
     if (Number.isFinite(n)) return String(n);
   }
-  return formatOutputValue(raw, format === "currency" ? "text" : format, currencySymbol);
+  return formatReportValue(raw, format === "currency" ? "text" : format, currencySymbol);
 }
 
 /* ---------------- Dynamic Data Source Resolution ---------------- */
 
 /** Interpolates {{param}} into a source's filter script and compiles it. */
-function compileSourceFilter(src: OutputDataSource, params: OutputRuntimeParams) {
+function compileSourceFilter(src: ReportDataSource, params: ReportRuntimeParams) {
   const interpolated = (src.filterScript ?? "").replace(/\{\{([^}]+)\}\}/g, (_, k: string) =>
     JSON.stringify(params[k.trim()] ?? ""),
   );
   return compileFilterScript(interpolated);
 }
 
-function resolveOutputSourceRows(
-  src: OutputDataSource,
+function resolveReportSourceRows(
+  src: ReportDataSource,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks: ContainerBlock[],
-  params: OutputRuntimeParams,
+  params: ReportRuntimeParams,
   formsByModel?: Record<string, ModelForm>,
 ): { rows: TrackrNode[]; error?: string } {
   let rows: TrackrNode[] = [];
@@ -449,7 +449,7 @@ function resolveOutputSourceRows(
 }
 
 export function discoverSourceFields(
-  src: OutputDataSource,
+  src: ReportDataSource,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks: ContainerBlock[],
@@ -484,7 +484,7 @@ export function discoverSourceFields(
     }
   }
 
-  const unfiltered = resolveOutputSourceRows(
+  const unfiltered = resolveReportSourceRows(
     { ...src, dateField: undefined, filterField: undefined, filterScript: undefined },
     container,
     allNodes,
@@ -499,14 +499,14 @@ export function discoverSourceFields(
 }
 
 export function distinctValuesForSourceField(
-  src: OutputDataSource | undefined,
+  src: ReportDataSource | undefined,
   field: string,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks: ContainerBlock[],
 ): string[] {
   if (!src || !field.trim()) return [];
-  const unfiltered = resolveOutputSourceRows(
+  const unfiltered = resolveReportSourceRows(
     { ...src, dateField: undefined, filterField: undefined, filterScript: undefined },
     container,
     allNodes,
@@ -532,7 +532,7 @@ function slugifyName(name: string, fallback: string): string {
 }
 
 interface EvaluatedStudioContext {
-  env: OutputEvalEnv;
+  env: ReportEvalEnv;
   sourcesById: Record<string, TrackrNode[]>;
   calcResults: Record<string, { value: ExprVal; formatted: string; error?: string }>;
   /** Why a source has no rows: a broken filter script or a deleted collection. */
@@ -541,7 +541,7 @@ interface EvaluatedStudioContext {
 }
 
 /** A param as an expression value: number params (and plain decimals like "12.5") become numbers. */
-function paramValue(def: OutputParamDef | undefined, v: string): ExprVal {
+function paramValue(def: ReportParamDef | undefined, v: string): ExprVal {
   const t = v.trim();
   if (t === "") return v;
   if (def?.type === "number") {
@@ -552,15 +552,15 @@ function paramValue(def: OutputParamDef | undefined, v: string): ExprVal {
 }
 
 export function evaluateStudioSpec(
-  spec: OutputDocSpec,
-  outputName: string,
+  spec: ReportDocSpec,
+  reportName: string,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks: ContainerBlock[],
-  runtimeParams?: OutputRuntimeParams,
+  runtimeParams?: ReportRuntimeParams,
   formsByModel?: Record<string, ModelForm>,
 ): EvaluatedStudioContext {
-  const mergedParams: OutputRuntimeParams = {
+  const mergedParams: ReportRuntimeParams = {
     ...resolveDefaultRuntimeParams(spec),
     ...(runtimeParams ?? {}),
   };
@@ -571,7 +571,7 @@ export function evaluateStudioSpec(
   const sourceErrors: Record<string, string> = {};
 
   for (const src of spec.sources) {
-    const { rows, error } = resolveOutputSourceRows(src, container, allNodes, allBlocks, mergedParams, formsByModel);
+    const { rows, error } = resolveReportSourceRows(src, container, allNodes, allBlocks, mergedParams, formsByModel);
     if (error) sourceErrors[src.id] = error;
     sourcesById[src.id] = rows;
     sourcesByName[src.name || src.id] = rows;
@@ -582,15 +582,18 @@ export function evaluateStudioSpec(
   const vars: Record<string, ExprVal> = {
     today: todayIso(),
     month_start: monthStartIso(),
+    page: container.title,
+    report: reportName,
+    // Older names of the two above, still used by saved reports.
     container: container.title,
-    output: outputName,
+    output: reportName,
     count: totalRows,
   };
   for (const [k, v] of Object.entries(mergedParams)) {
     vars[k] = paramValue(spec.params.find((p) => p.key === k), v);
   }
 
-  const env: OutputEvalEnv = {
+  const env: ReportEvalEnv = {
     vars,
     sourcesByName,
     currencySymbol: spec.style.currencySymbol || "$",
@@ -603,9 +606,9 @@ export function evaluateStudioSpec(
   for (const blk of spec.blocks) {
     if (blk.kind !== "calculations") continue;
     for (const row of blk.rows) {
-      const res = evalOutputExpr(row.expr, env);
+      const res = evalReportExpr(row.expr, env);
       if (res.ok) {
-        const formatted = formatOutputValue(res.value, row.format, env.currencySymbol);
+        const formatted = formatReportValue(res.value, row.format, env.currencySymbol);
         calcResults[row.id] = { value: res.value, formatted };
         if (row.key.trim()) {
           env.vars[row.key.trim()] = res.value;
@@ -632,7 +635,7 @@ function blockSourceRows(sourceId: string, ctx: EvaluatedStudioContext): { rows:
 }
 
 function evalTableBlockData(
-  blk: Extract<OutputDocBlock, { kind: "table" }>,
+  blk: Extract<ReportDocBlock, { kind: "table" }>,
   ctx: EvaluatedStudioContext,
 ): {
   headers: string[];
@@ -654,13 +657,13 @@ function evalTableBlockData(
     for (const col of blk.columns) {
       let val: ExprVal = null;
       if (col.mode === "formula") {
-        const res = evalOutputExpr(col.formula ?? "", ctx.env, n);
+        const res = evalReportExpr(col.formula ?? "", ctx.env, n);
         val = res.ok ? res.value : `ERR`;
       } else {
         val = lookupNodeField(n, col.field ?? "title", ctx.env);
       }
       rawVals.push(val);
-      cells.push(formatOutputValue(val, col.format, sym));
+      cells.push(formatReportValue(val, col.format, sym));
     }
     rows.push({ cells, rawVals });
   }
@@ -685,7 +688,7 @@ function evalTableBlockData(
     if (agg === null) return "";
     if (col.summary === "count") return `${agg}`;
     const fmt = col.format === "text" || col.format === "date" ? "number" : col.format;
-    return formatOutputValue(agg, fmt, sym);
+    return formatReportValue(agg, fmt, sym);
   });
   const rawSummaries = aggs.map((agg) => (agg === null ? "" : String(agg)));
 
@@ -699,7 +702,7 @@ interface ItemsBlockRow {
 }
 
 function evalItemsBlockData(
-  blk: Extract<OutputDocBlock, { kind: "items" }>,
+  blk: Extract<ReportDocBlock, { kind: "items" }>,
   ctx: EvaluatedStudioContext,
 ): { rows: ItemsBlockRow[]; error?: string } {
   const { rows: sourceRows, error } = blockSourceRows(blk.sourceId, ctx);
@@ -735,22 +738,22 @@ function stripEmbedLines(md: string): string {
 }
 
 export function renderStudioDocument(
-  out: ContainerOutputDef,
-  spec: OutputDocSpec,
+  out: ContainerReportDef,
+  spec: ReportDocSpec,
   container: TrackrNode,
   allNodes: TrackrNode[],
   allBlocks: ContainerBlock[],
-  runtimeParams?: OutputRuntimeParams,
+  runtimeParams?: ReportRuntimeParams,
   formsByModel?: Record<string, ModelForm>,
-): RenderedOutputDoc {
+): RenderedReportDoc {
   const ctx = evaluateStudioSpec(spec, out.name, container, allNodes, allBlocks, runtimeParams, formsByModel);
   const { env } = ctx;
-  const baseSlug = slugifyName(out.name, slugifyName(container.title, "output"));
+  const baseSlug = slugifyName(out.name, slugifyName(container.title, "report"));
 
   // JSON export of the dynamic studio output
   if (out.kind === "json") {
     const tables = spec.blocks
-      .filter((b): b is Extract<OutputDocBlock, { kind: "table" }> => b.kind === "table")
+      .filter((b): b is Extract<ReportDocBlock, { kind: "table" }> => b.kind === "table")
       .map((b) => {
         const td = evalTableBlockData(b, ctx);
         return {
@@ -766,7 +769,7 @@ export function renderStudioDocument(
         };
       });
     const itemLists = spec.blocks
-      .filter((b): b is Extract<OutputDocBlock, { kind: "items" }> => b.kind === "items")
+      .filter((b): b is Extract<ReportDocBlock, { kind: "items" }> => b.kind === "items")
       .map((b) => {
         const data = evalItemsBlockData(b, ctx);
         return {
@@ -781,7 +784,7 @@ export function renderStudioDocument(
       });
     const calculations = Object.fromEntries(
       spec.blocks
-        .filter((b): b is Extract<OutputDocBlock, { kind: "calculations" }> => b.kind === "calculations")
+        .filter((b): b is Extract<ReportDocBlock, { kind: "calculations" }> => b.kind === "calculations")
         .flatMap((b) =>
           b.rows.map((r) => [
             r.key || r.label,
@@ -792,8 +795,8 @@ export function renderStudioDocument(
     return {
       content: JSON.stringify(
         {
-          output: out.name,
-          container: container.title,
+          report: out.name,
+          page: container.title,
           generated_at: new Date().toISOString(),
           params: runtimeParams ?? resolveDefaultRuntimeParams(spec),
           tables,
@@ -813,7 +816,7 @@ export function renderStudioDocument(
   // CSV export (exports the primary table block with calculated columns!)
   if (out.kind === "csv") {
     const firstTable = spec.blocks.find(
-      (b): b is Extract<OutputDocBlock, { kind: "table" }> => b.kind === "table",
+      (b): b is Extract<ReportDocBlock, { kind: "table" }> => b.kind === "table",
     );
     if (firstTable) {
       const td = evalTableBlockData(firstTable, ctx);
@@ -821,7 +824,7 @@ export function renderStudioDocument(
       // Spreadsheets get plain numbers ("1234.5"), not display text ("$1,234.50").
       const lines = [td.headers.map(csvCell).join(",")];
       for (const r of td.rows) {
-        lines.push(r.rawVals.map((v, ci) => csvCell(rawOutputValue(v, firstTable.columns[ci].format, sym))).join(","));
+        lines.push(r.rawVals.map((v, ci) => csvCell(rawReportValue(v, firstTable.columns[ci].format, sym))).join(","));
       }
       if (td.hasSummary) lines.push(td.rawSummaries.map(csvCell).join(","));
       return {
@@ -832,7 +835,7 @@ export function renderStudioDocument(
         itemCount: td.rows.length,
       };
     }
-    const firstItems = spec.blocks.find((b): b is Extract<OutputDocBlock, { kind: "items" }> => b.kind === "items");
+    const firstItems = spec.blocks.find((b): b is Extract<ReportDocBlock, { kind: "items" }> => b.kind === "items");
     if (firstItems) {
       const { rows, error } = evalItemsBlockData(firstItems, ctx);
       if (error) {
@@ -897,9 +900,9 @@ export function renderStudioDocument(
         const evalTxt =
           blk.showEvaluated && blk.evalExpr
             ? (() => {
-                const r = evalOutputExpr(blk.evalExpr, env);
+                const r = evalReportExpr(blk.evalExpr, env);
                 return r.ok
-                  ? ` = ${formatOutputValue(r.value, blk.format ?? "number", env.currencySymbol)}`
+                  ? ` = ${formatReportValue(r.value, blk.format ?? "number", env.currencySymbol)}`
                   : "";
               })()
             : "";
@@ -966,7 +969,7 @@ export function renderStudioDocument(
         </header>
       `);
     } else if (blk.kind === "meta") {
-      const renderSide = (heading: string | undefined, pairs: OutputMetaPair[]) => {
+      const renderSide = (heading: string | undefined, pairs: ReportMetaPair[]) => {
         if (!heading && pairs.length === 0) return "";
         const rows = pairs
           .filter((p) => p.label.trim() || p.value.trim())
@@ -1073,9 +1076,9 @@ export function renderStudioDocument(
     } else if (blk.kind === "equation") {
       let evalSpan = "";
       if (blk.showEvaluated && blk.evalExpr?.trim()) {
-        const r = evalOutputExpr(blk.evalExpr, env);
+        const r = evalReportExpr(blk.evalExpr, env);
         const formatted = r.ok
-          ? formatOutputValue(r.value, blk.format ?? "number", env.currencySymbol)
+          ? formatReportValue(r.value, blk.format ?? "number", env.currencySymbol)
           : `ERR: ${r.error}`;
         evalSpan = `<span class="eq-equals">=</span><span class="eq-result${r.ok ? "" : " err"}">${escapeHtml(formatted)}</span>`;
       }
@@ -1416,9 +1419,9 @@ export function renderStudioDocument(
  * a "field is set / equals" filter). Reports always render and edit through
  * this, so opening an old output in the Studio keeps its settings.
  */
-export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode, allNodes: TrackrNode[]): OutputDocSpec {
+export function docSpecFromLegacy(out: ContainerReportDef, container: TrackrNode, allNodes: TrackrNode[]): ReportDocSpec {
   const tag = out.sourceCollectionTag?.trim() ?? "";
-  const src: OutputDataSource = { id: "src_items", name: "items", collectionTag: tag || undefined };
+  const src: ReportDataSource = { id: "src_items", name: "items", collectionTag: tag || undefined };
   const ff = out.filterField?.trim() ?? "";
   if (ff && out.filterEquals?.trim()) {
     src.filterField = ff;
@@ -1431,8 +1434,8 @@ export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode
     .map((x) => x.trim())
     .filter(Boolean);
   const includeBody = out.includeBody !== false;
-  const blocks: OutputDocBlock[] = [
-    { id: "b_header", kind: "header", title: "{{output}}", subtitle: "{{container}} · {{count}} entries · {{today}}", align: "left", showAccentBar: true },
+  const blocks: ReportDocBlock[] = [
+    { id: "b_header", kind: "header", title: "{{report}}", subtitle: "{{page}} · {{count}} entries · {{today}}", align: "left", showAccentBar: true },
   ];
   if (out.headerText?.trim()) blocks.push({ id: "b_intro", kind: "text", markdown: out.headerText.trim() });
   const layout = out.layout ?? "table";
@@ -1455,9 +1458,9 @@ export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode
       striped: true,
       columns: [
         { id: "col_title", label: "Name", mode: "field", field: "title", format: "text", align: "left", summary: "none" },
-        ...keys.map((k, i): OutputTableColumn => ({ id: `col_${i}`, label: k, mode: "field", field: k, format: "text", align: "left", summary: "none" })),
+        ...keys.map((k, i): ReportTableColumn => ({ id: `col_${i}`, label: k, mode: "field", field: k, format: "text", align: "left", summary: "none" })),
       ],
-      emptyText: "No entries matched this output definition.",
+      emptyText: "No entries matched this report.",
     });
     if (includeBody) blocks.push({ id: "b_notes", kind: "items", heading: "Notes", sourceId: src.id, fields: "", showBody: true, layout: "sections" });
   } else {
@@ -1468,26 +1471,26 @@ export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode
       fields: chosen.length > 0 ? chosen.join(", ") : "*",
       showBody: includeBody,
       layout: layout === "cards" ? "cards" : "sections",
-      emptyText: "No entries matched this output definition.",
+      emptyText: "No entries matched this report.",
     });
   }
   const style = defaultDocStyle();
   style.theme = "clean";
   style.pageSize = out.pageSize === "a4" ? "a4" : "letter";
-  style.footerText = out.footerText?.trim() || "Generated from {{container}} · {{today}}";
+  style.footerText = out.footerText?.trim() || "Generated from {{page}} · {{today}}";
   return { version: 2, params: [], sources: [src], style, blocks };
 }
 
 /** The spec a report renders and edits with: its own, or the converted v1 settings. */
-export function specForOutput(out: ContainerOutputDef, container: TrackrNode, allNodes: TrackrNode[]): OutputDocSpec {
+export function specForReport(out: ContainerReportDef, container: TrackrNode, allNodes: TrackrNode[]): ReportDocSpec {
   return out.docSpec?.version === 2 ? out.docSpec : docSpecFromLegacy(out, container, allNodes);
 }
 
-export const REPORT_FORMATS: ContainerOutputKind[] = ["pdf", "html", "markdown", "csv", "json"];
+export const REPORT_FORMATS: ContainerReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
 /* ---------------- 1-Click Starter Blueprints ---------------- */
 
-export type OutputBlueprintId = "invoice" | "report" | "timesheet" | "blank";
+export type ReportBlueprintId = "invoice" | "report" | "timesheet" | "blank";
 
 function pickMatchingField(fields: string[], patterns: RegExp[]): string | undefined {
   for (const pat of patterns) {
@@ -1497,19 +1500,19 @@ function pickMatchingField(fields: string[], patterns: RegExp[]): string | undef
   return undefined;
 }
 
-export function buildOutputBlueprint(
-  blueprint: OutputBlueprintId,
+export function buildReportBlueprint(
+  blueprint: ReportBlueprintId,
   container: TrackrNode,
   allBlocks: ContainerBlock[],
   allNodes: TrackrNode[],
   formsByModel?: Record<string, ModelForm>,
-): { name: string; spec: OutputDocSpec } {
+): { name: string; spec: ReportDocSpec } {
   const firstCol = allBlocks.find(
     (b) => b.container_id === container.id && b.kind === "collection",
   );
   const firstTag = firstCol ? (parseFlatDcf(firstCol.config_dcf).collection_tag || "").trim() : "";
   const srcId = makeStudioId("src");
-  const baseSrc: OutputDataSource = {
+  const baseSrc: ReportDataSource = {
     id: srcId,
     name: "work",
     collectionBlockId: firstCol?.id,
@@ -1524,7 +1527,7 @@ export function buildOutputBlueprint(
   const statusFld = pickMatchingField(fields, [/status/i, /stage/i, /state/i]);
 
   if (blueprint === "invoice") {
-    const src: OutputDataSource = {
+    const src: ReportDataSource = {
       ...baseSrc,
       dateField: dateFld,
       startDateParam: "start_date",
@@ -1543,7 +1546,7 @@ export function buildOutputBlueprint(
             ? `num(\`${hoursFld}\`) * 100`
             : "100";
 
-    const cols: OutputTableColumn[] = [];
+    const cols: ReportTableColumn[] = [];
     if (dateFld) {
       cols.push({
         id: makeStudioId("col"),
@@ -1721,7 +1724,7 @@ export function buildOutputBlueprint(
   }
 
   if (blueprint === "timesheet") {
-    const src: OutputDataSource = {
+    const src: ReportDataSource = {
       ...baseSrc,
       dateField: dateFld,
       startDateParam: "start_date",
@@ -1729,7 +1732,7 @@ export function buildOutputBlueprint(
       sortField: dateFld || "title",
       sortDir: "asc",
     };
-    const cols: OutputTableColumn[] = [
+    const cols: ReportTableColumn[] = [
       ...(dateFld
         ? [
             {
@@ -1793,7 +1796,7 @@ export function buildOutputBlueprint(
           {
             id: makeStudioId("b"),
             kind: "header",
-            title: "{{container}} · Work Log",
+            title: "{{page}} · Work Log",
             subtitle: "Period: {{start_date}} to {{end_date}}",
             align: "split",
             showAccentBar: true,
@@ -1840,7 +1843,7 @@ export function buildOutputBlueprint(
 
   if (blueprint === "report") {
     const metricFld = rateFld || hoursFld;
-    const cols: OutputTableColumn[] = [
+    const cols: ReportTableColumn[] = [
       {
         id: makeStudioId("col"),
         label: "Item",
@@ -1853,7 +1856,7 @@ export function buildOutputBlueprint(
       ...fields
         .filter((f) => f !== "title" && f !== "updated_at")
         .slice(0, 4)
-        .map((f): OutputTableColumn => ({
+        .map((f): ReportTableColumn => ({
           id: makeStudioId("col"),
           label: f,
           mode: "field",
@@ -1892,14 +1895,14 @@ export function buildOutputBlueprint(
                       key: "metric_sum",
                       label: `Sum (${metricFld})`,
                       expr: `sum("work", ${JSON.stringify(metricFld)})`,
-                      format: (metricFld === rateFld ? "currency" : "number") as OutputValueFormat,
+                      format: (metricFld === rateFld ? "currency" : "number") as ReportValueFormat,
                     },
                     {
                       id: makeStudioId("c"),
                       key: "metric_avg",
                       label: `Average (${metricFld})`,
                       expr: `avg("work", ${JSON.stringify(metricFld)})`,
-                      format: (metricFld === rateFld ? "currency" : "number") as OutputValueFormat,
+                      format: (metricFld === rateFld ? "currency" : "number") as ReportValueFormat,
                     },
                   ]
                 : []),
@@ -1943,8 +1946,8 @@ export function buildOutputBlueprint(
         {
           id: makeStudioId("b"),
           kind: "header",
-          title: "{{output}}",
-          subtitle: "{{container}} · {{today}}",
+          title: "{{report}}",
+          subtitle: "{{page}} · {{today}}",
           align: "split",
           showAccentBar: true,
         },
@@ -1965,7 +1968,7 @@ export function buildOutputBlueprint(
             ...fields
               .filter((f) => f !== "title" && f !== "updated_at")
               .slice(0, 3)
-              .map((f): OutputTableColumn => ({
+              .map((f): ReportTableColumn => ({
                 id: makeStudioId("col"),
                 label: f,
                 mode: "field",

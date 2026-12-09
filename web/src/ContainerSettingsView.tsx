@@ -11,7 +11,7 @@ import { ContainerAutomations, type AutomationsPageProps } from "./AutomationsVi
 import { ReportsPanel } from "./ReportsPanel";
 import {
   parseBulkImportText,
-  type ContainerOutputDef,
+  type ContainerReportDef,
   type ImportedEntry,
 } from "./reports";
 
@@ -20,7 +20,7 @@ export type ContainerSettingsTab =
   | "models"
   | "import"
   | "automations"
-  | "outputs";
+  | "reports";
 
 export interface ContainerSettingsViewProps {
   container: TrackrNode;
@@ -64,12 +64,12 @@ export interface ContainerSettingsViewProps {
   onOpenAutomations: () => void;
 
   // Outputs
-  outputs: ContainerOutputDef[];
-  onSaveOutput: (
-    def: Omit<ContainerOutputDef, "id" | "containerId">,
+  reports: ContainerReportDef[];
+  onSaveReport: (
+    def: Omit<ContainerReportDef, "id" | "containerId">,
     existingId?: number,
   ) => Promise<void>;
-  onDeleteOutput: (out: ContainerOutputDef) => Promise<void>;
+  onDeleteReport: (out: ContainerReportDef) => Promise<void>;
   /** Open this report in the Studio once the Reports section shows. */
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
@@ -135,7 +135,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
       label: "Automations",
       count: () => props.automationProps.automations.filter((a) => a.containerId === props.container.id).length,
     },
-    { id: "outputs", icon: "▤", label: "Reports", count: () => props.outputs.length },
+    { id: "reports", icon: "▤", label: "Reports", count: () => props.reports.length },
   ];
 
   function onSettingsKeyDown(e: KeyboardEvent) {
@@ -536,15 +536,15 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
         </Show>
 
         {/* ================= 5. REPORTS ================= */}
-        <Show when={props.section === "outputs"}>
+        <Show when={props.section === "reports"}>
           <ReportsPanel
             container={props.container}
-            reports={props.outputs}
+            reports={props.reports}
             allNodes={props.allNodes}
             allBlocks={resolvedAllBlocks()}
             formsByModel={props.formsByModel}
-            onSave={props.onSaveOutput}
-            onDelete={props.onDeleteOutput}
+            onSave={props.onSaveReport}
+            onDelete={props.onDeleteReport}
             onNotify={props.onNotify}
             openStudioFor={props.openStudioFor}
             onStudioOpened={props.onStudioOpened}
