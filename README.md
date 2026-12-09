@@ -8,6 +8,24 @@ A fast, local-first, container-driven workspace engine written in **Dyn** (`dyn-
 - **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` so any client (desktop, browser, mobile, CLI) can connect to a local or self-hosted vault.
 - **`cli/` + `main.dyn`** — Single native `trackr` binary talking directly to `core/` or launching `server/`.
 - **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.
+- **`desktop/`** — `trackr-desktop`, the app: a native window (GTK 3 + WebKitGTK 4.1 on Linux) showing the web UI. It runs a local server only for a vault on this computer.
+
+## Desktop app (Linux)
+
+Needs GTK 3 and WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
+
+```sh
+just desktop                    # build everything, open ~/Trackr/Personal.trackr
+just desktop vault=dev.trackr   # open another vault
+just install-desktop            # install to ~/.local (bin, share/trackr/web, app menu entry)
+just test-desktop               # headless smoke test (private gamescope display)
+```
+
+- `trackr-desktop [VAULT]` opens a vault on this computer. It starts `trackr serve` for that vault on this computer only, and stops it when the window closes. It also stops if the app crashes, because the server watches the app's process. Each vault always gets the same port, from 27000–27999, so the UI's saved settings survive restarts.
+- `trackr-desktop --url URL` opens a Trackr server's UI and runs nothing locally.
+- Set `TRACKR_DEVTOOLS=1` to enable the web inspector.
+
+`trackr serve` serves the UI from `web/dist` by default. `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
 
 ## Quick Start
 

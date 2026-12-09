@@ -36,6 +36,29 @@ release:
     mkdir -p build
     {{dyn}} build . --release --output build/trackr
 
+# Build the desktop app (Linux: GTK 3 + WebKitGTK 4.1) next to build/trackr
+build-desktop:
+    mkdir -p build
+    {{dyn}} build desktop --output build/trackr-desktop.new
+    mv -f build/trackr-desktop.new build/trackr-desktop
+
+# Open a vault in the desktop app (starts and stops its own local server)
+desktop vault="": build-all build-desktop
+    ./build/trackr-desktop {{vault}}
+
+# Headless smoke test of the desktop app (private gamescope display; skips without gamescope)
+test-desktop: build-all build-desktop
+    ./desktop/smoke.sh
+
+# Install the desktop app for this user (PREFIX/bin, PREFIX/share/trackr/web, app menu entry)
+install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
+    mkdir -p "{{prefix}}/bin" "{{prefix}}/share/trackr" "{{prefix}}/share/applications"
+    install -m 755 build/trackr build/trackr-desktop "{{prefix}}/bin/"
+    rm -rf "{{prefix}}/share/trackr/web.new" && cp -r web/dist "{{prefix}}/share/trackr/web.new"
+    rm -rf "{{prefix}}/share/trackr/web" && mv "{{prefix}}/share/trackr/web.new" "{{prefix}}/share/trackr/web"
+    install -m 644 desktop/trackr.desktop "{{prefix}}/share/applications/trackr.desktop"
+    @echo "Installed. Launch Trackr from your app menu, or run trackr-desktop [VAULT]."
+
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).
 serve db="dev.trackr" port="7331" host="127.0.0.1": build-all

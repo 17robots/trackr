@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trackr
+Comment=Notes, collections and trackers in a vault you own
+Exec=trackr-desktop %f
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;Utility;
+StartupWMClass=trackr

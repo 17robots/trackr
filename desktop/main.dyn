@@ -1,0 +1,269 @@
+// trackr-desktop: the Trackr app for Linux, a native window (GTK 3 and
+// WebKitGTK 4.1) showing Trackr's web UI.
+//
+//   trackr-desktop [VAULT]     open a vault on this computer. Starts a trackr
+//                              server for it on this computer only, and stops
+//                              it when the window closes. VAULT defaults to
+//                              ~/Trackr/Personal.trackr.
+//   trackr-desktop --url URL   open a server's UI. Nothing runs locally.
+//
+// The app is only a window: it runs a backend only for a vault on this
+// computer, and the server stays a separate program (trackr serve).
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/c"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/fs"
+use "std/net/socket"
+use "std/process"
+use "std/time"
+
+#link("gtk-3")
+#link("gobject-2.0")
+#link("glib-2.0")
+#link("webkit2gtk-4.1")
+
+extern fn set_program_name "g_set_prgname"(name: c.string)
+extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
+extern fn window_new "gtk_window_new"(kind: c.int) rawptr
+extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: c.string)
+extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
+extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
+extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
+extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
+extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
+extern fn object_ref "g_object_ref"(object: rawptr) rawptr
+extern fn object_unref "g_object_unref"(object: rawptr)
+extern fn web_view_new "webkit_web_view_new"() rawptr
+extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: c.string)
+extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
+extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
+extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
+
+// Local servers listen on a port picked from this range by the vault's path,
+// so the same vault gets the same address (and keeps the UI's saved settings,
+// which the browser engine stores per address) every time it opens.
+const PortBase: u16 = 27000
+const PortSpan: u16 = 1000
+const PortTries: u16 = 40
+
+// Environment passed on to the local server: enough for backups, PDF reports
+// and time zones, and nothing else.
+forwarded_names: [10]str = ["HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]
+
+// running is false when no local server was started (a --url window).
+struct LocalServer {
+  running: bool,
+  child: *process.Child,
+  url: str,
+}
+
+fn usage() i32 {
+  console.println("usage: trackr-desktop [VAULT]       open a vault on this computer")
+  console.println("       trackr-desktop --url URL     open a Trackr server")
+  return 2
+}
+
+fn main() i32 {
+  program := process.start()
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  args := program.args[1..]
+
+  url: str = ""
+  vault: str = ""
+  i: usize = 0
+  for i < args.len {
+    a := args[i]
+    if bytes.equal(a, "--help") || bytes.equal(a, "-h") { return usage() }
+    if bytes.equal(a, "--url") {
+      if i + 1 >= args.len { return usage() }
+      url = args[i + 1]
+      i += 2
+      continue
+    }
+    if a.len > 0 && a[0] == '-' { return usage() }
+    vault = a
+    i += 1
+  }
+
+  server: LocalServer
+  if url.len == 0 {
+    server = start_local_server(arena, vault) catch err {
+      console.eprintln("trackr-desktop: could not start the local server: {}", err)
+      return 1
+    }
+    url = server.url
+  }
+
+  code := run_window(arena, url, &server)
+  if server.running {
+    stop_local_server(&server)
+  }
+  return code
+}
+
+fn run_window(arena: *mem.Arena, url: str, server: *LocalServer) i32 {
+  set_program_name(c.string_from_bytes(arena, "trackr") catch nil)
+  if gtk_start(nil, nil) == 0 {
+    console.eprintln("trackr-desktop: no display to open a window on")
+    return 1
+  }
+  window := window_new(0)
+  window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
+  window_set_default_size(window, 1280, 820)
+  view := web_view_new()
+  settings := web_view_settings(view)
+  settings_clipboard(settings, 1)
+  if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
+    settings_developer_extras(settings, 1)
+  }
+  container_add(window, view)
+  web_view_load(view, c.string_from_bytes(arena, url) catch nil)
+  widget_show_all(window)
+  // Holding a reference keeps the window object valid after the user closes
+  // it, so the loop below can see it become hidden without a GTK callback.
+  _ = object_ref(window)
+  defer object_unref(window)
+
+  for widget_visible(window) != 0 {
+    _ = main_iteration(1)
+    if server.running {
+      status := process.wait(server.child, true) catch process.Exit{ finished: true }
+      if status.finished {
+        console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
+        return 1
+      }
+    }
+  }
+  return 0
+}
+
+fn start_local_server(arena: *mem.Arena, vault_arg: str) LocalServer!io.IoErr {
+  vault := try vault_path(arena, vault_arg)
+  dir := directory_of(vault)
+  if dir.len > 0 { try fs.make_directory_all(dir) }
+
+  exe_dir := directory_of(fs.read_link(arena, "/proc/self/exe") catch "")
+  trackr := strings.format(arena, "{}/trackr", exe_dir)
+  if exe_dir.len == 0 || !fs.exists(trackr) {
+    trackr = try process.find_executable(arena, "trackr")
+  }
+  ui := try ui_directory(arena, exe_dir)
+  port := try free_port(vault)
+
+  argv: [9][]const u8 = [
+    trackr, "serve", vault,
+    "--port", strings.format(arena, "{}", port),
+    "--ui", ui,
+    "--parent-pid", strings.format(arena, "{}", process.process_id()),
+  ]
+  env := forwarded_environment(arena)
+  console.println("trackr-desktop: opening {} (local server on port {})", vault, port)
+  child := try process.spawn(arena, trackr, argv[..], process.Options{ environment: env, group: true })
+  try wait_until_listening(child, port)
+  return LocalServer{ running: true, child: child, url: strings.format(arena, "http://127.0.0.1:{}/", port) }
+}
+
+fn stop_local_server(server: *LocalServer) {
+  process.terminate_tree(server.child) catch {}
+  _ = process.wait(server.child, false) catch process.Exit{}
+  process.close(server.child)
+}
+
+// VAULT as an absolute path; ~/Trackr/Personal.trackr when not given.
+fn vault_path(arena: *mem.Arena, given: str) str!io.IoErr {
+  if given.len == 0 {
+    home := try process.environment(arena, "HOME")
+    return strings.format(arena, "{}/Trackr/Personal.trackr", home)
+  }
+  if given[0] == '/' { return given }
+  cwd := try process.current_directory(arena)
+  return strings.format(arena, "{}/{}", cwd, given)
+}
+
+fn directory_of(path: str) str {
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' { return path[..i] }
+  }
+  return ""
+}
+
+// The built web UI: TRACKR_UI_DIR, an installed copy next to the binary
+// (../share/trackr/web), or the source tree's build (../web/dist).
+fn ui_directory(arena: *mem.Arena, exe_dir: str) str!io.IoErr {
+  env := process.environment_or(arena, "TRACKR_UI_DIR", "")
+  candidates: [3]str = [
+    env,
+    strings.format(arena, "{}/../share/trackr/web", exe_dir),
+    strings.format(arena, "{}/../web/dist", exe_dir),
+  ]
+  for dir in candidates {
+    if dir.len > 0 && fs.exists(strings.format(arena, "{}/index.html", dir)) { return dir }
+  }
+  console.eprintln("trackr-desktop: can't find the web UI; build it (just build-web) or set TRACKR_UI_DIR")
+  fail .NotFound
+}
+
+// The first port in this vault's run of the range that nothing listens on.
+fn free_port(vault: str) u16!io.IoErr {
+  // FNV-1a, kept to 32 bits.
+  hash: u64 = 2166136261
+  for b in vault {
+    hash = ((hash ^ #cast(u64, b)) * 16777619) & 0xFFFFFFFF
+  }
+  start := #cast(u16, hash % #cast(u64, PortSpan))
+  for t in 0..PortTries {
+    port := PortBase + (start + t) % PortSpan
+    if port_is_free(port) { return port }
+  }
+  fail .AlreadyExists
+}
+
+fn port_is_free(port: u16) bool {
+  fd := socket.open(socket.AddressFamilyIpv4, socket.SocketStream, 0) catch { return false }
+  defer socket.close(fd)
+  address := socket.ipv4(127, 0, 0, 1, port)
+  socket.bind_ipv4(fd, &address) catch { return false }
+  return true
+}
+
+// Waits up to 15 seconds for the server to accept connections; fails early
+// if it exits (a vault it can't open, say).
+fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
+  for _ in 0..300 {
+    status := try process.wait(child, true)
+    if status.finished {
+      console.eprintln("trackr-desktop: trackr serve exited (code {}, signal {})", status.code, status.signal)
+      fail .Unsupported
+    }
+    if accepts_connections(port) { return }
+    time.sleep(50 * time.Millisecond)
+  }
+  fail .WouldBlock
+}
+
+fn accepts_connections(port: u16) bool {
+  fd := socket.open(socket.AddressFamilyIpv4, socket.SocketStream, 0) catch { return false }
+  defer socket.close(fd)
+  address := socket.ipv4(127, 0, 0, 1, port)
+  socket.connect_ipv4(fd, &address) catch { return false }
+  return true
+}
+
+fn forwarded_environment(arena: *mem.Arena) [][]const u8 {
+  out := mem.push_array<[]const u8>(arena, forwarded_names.len)
+  n: usize = 0
+  for name in forwarded_names {
+    value := process.environment(arena, name) catch { continue }
+    out[n] = strings.format(arena, "{}={}", name, value)
+    n += 1
+  }
+  return out[..n]
+}

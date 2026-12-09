@@ -38,6 +38,13 @@ struct ServerApp {
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
 // lowercase without a trailing slash. Set once before serving.
 allowed_origins: []const str
+// Folder the web UI's files are served from. Empty with --no-ui: the server
+// then answers the API only and the UI comes from somewhere else (the desktop
+// app, another web host).
+pub ui_root: str = "web/dist"
+// The process to outlive no longer than (the desktop app that started this
+// server); 0 when there is none.
+pub parent_pid: isize = 0
 
 // The Origin of the request this worker is handling, when it is allowed;
 // send_json reflects it in Access-Control-Allow-Origin.
@@ -226,18 +233,18 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   _ = app
-  // Serve built frontend assets from web/dist for non-API GET requests (single-binary local serving!)
-  if bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
+  // Serve the built web UI for non-API GET requests, unless started with --no-ui.
+  if ui_root.len > 0 && bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
     p := req.path
     if !bytes.contains(p, "..") && !bytes.contains(p, "\\") && !bytes.contains(p, "\x00") {
-      fpath := strings.format(arena, "web/dist{}", p)
+      fpath := strings.format(arena, "{}{}", ui_root, p)
       is_asset := bytes.starts_with(p, "/assets/")
       if try try_serve_static_file(res, fpath, is_asset) {
         return
       }
-      // SPA fallback to web/dist/index.html for client-side routes without a file extension
+      // SPA fallback to index.html for client-side routes without a file extension
       if !bytes.contains(p, ".") {
-        if try try_serve_static_file(res, "web/dist/index.html", false) {
+        if try try_serve_static_file(res, strings.format(arena, "{}/index.html", ui_root), false) {
           return
         }
       }
@@ -287,8 +294,12 @@ fn request_actor(req: *const http.Request) str {
 }
 
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  if try try_serve_static_file(res, "web/dist/index.html", false) {
-    return
+  if ui_root.len > 0 {
+    arena := mem.arena_alloc(0)
+    defer mem.arena_release(arena)
+    if try try_serve_static_file(res, strings.format(arena, "{}/index.html", ui_root), false) {
+      return
+    }
   }
   try handle_meta(res, req, app)
 }
@@ -1232,6 +1243,24 @@ fn push_origins(arena: *mem.Arena, out: *array.Array<str>, list: str) {
 // cross-origin on top of TRACKR_ALLOW_ORIGINS, loopback and the server itself.
 // host is the address to listen on ("127.0.0.1", "0.0.0.0" or one
 // interface's); anything but loopback makes /api requests need a token.
+// Exits this server once parent_pid is gone, so a desktop app that crashed
+// doesn't leave its local server running. Checks /proc, so Linux only; on
+// other systems the app stops the server itself when it closes.
+fn parent_watch(app: *ServerApp) {
+  _ = app
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  path := strings.format(arena, "/proc/{}", parent_pid)
+  if !fs.exists("/proc/self") { return }
+  for {
+    if !fs.exists(path) {
+      console.println("trackr: the app that started this server has exited; stopping")
+      process.exit(0)
+    }
+    time.sleep(2 * time.Second)
+  }
+}
+
 pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
   spawner := posix.spawner()
@@ -1279,6 +1308,12 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
     try start_sync_worker(arena, &app)
   } else {
     try start_automation_worker(arena, &app)
+  }
+  if parent_pid > 0 {
+    _ = try posix.spawn<ServerApp>(arena, parent_watch, &app, thread.SpawnOptions{ stack_size: 256 * mem.KiB })
+  }
+  if ui_root.len == 0 {
+    console.println("trackr: serving the API only (--no-ui)")
   }
   console.println("trackr server listening on http://{}:{}", bind_host, port)
   if require_login {
