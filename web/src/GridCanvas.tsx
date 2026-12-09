@@ -35,7 +35,7 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
-import { isCollectionPage } from "./pageView";
+import { isCollectionPage, isStandaloneHub } from "./pageView";
 
 export interface GridCanvasProps {
   container: TrackrNode;
@@ -528,7 +528,7 @@ export function GridCanvas(props: GridCanvasProps) {
       props.allNodes.filter(
         (n) =>
           n.parent_id === props.container.id &&
-          n.kind !== "container" &&
+          !isStandaloneHub(n) &&
           !isTemplateNode(n),
       ),
     { equals: shallowArrayEqual },
@@ -555,7 +555,7 @@ export function GridCanvas(props: GridCanvasProps) {
         .filter(
           (n) =>
             n.parent_id === props.container.id &&
-            n.kind !== "container" &&
+            !isStandaloneHub(n) &&
             !isTemplateNode(n) &&
             !placedDocIds.has(n.id) &&
             !shownInLocalCollections.has(n.id),

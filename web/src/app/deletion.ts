@@ -17,7 +17,7 @@ import {
 import { makeTabId, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
-import { isCollectionPage } from "../pageView";
+import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -167,7 +167,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   }
 
   async function handleDeletePageNode(node: TrackrNode) {
-    if (node.kind === "container") {
+    if (isStandaloneHub(node)) {
       await deleteContainer(node);
       return;
     }
@@ -209,9 +209,9 @@ export function createDeletionActions(deps: DeletionDeps) {
       await untrashNodes(ws.id, ids, []);
       for (const id of ids) {
         const updated = rawNodes().find((n) => n.id === id);
-        if (!updated || updated.kind !== "doc" || updated.parent_id === null) continue;
+        if (!updated || isRow(updated) || isStandaloneHub(updated) || updated.parent_id === null) continue;
         const parentCont = nodes().find(
-          (n) => n.id === updated.parent_id && n.kind === "container",
+          (n) => n.id === updated.parent_id && isStandaloneHub(n),
         );
         const alreadyHasTile = allBlocks().some(
           (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === updated.id,
@@ -339,7 +339,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         if (nid > 0 && !otherRef) {
           trashIds.add(nid);
           if (blk.id === blockId) {
-            linkedDocNode = nodes().find((n) => n.id === nid && n.kind !== "container") ?? null;
+            linkedDocNode = nodes().find((n) => n.id === nid && !isStandaloneHub(n)) ?? null;
           }
         }
       }
@@ -390,7 +390,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         if (ownsItems && !tag && !otherColInHost) {
           for (const n of resolveCollectionNodes(blk, nodes(), prevBlocks)) {
             if (n.parent_id !== blk.container_id) continue;
-            if (n.kind !== "container" && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
+            if (!isStandaloneHub(n) && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
           }
         }
       }
@@ -555,7 +555,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     const keptTabs = tabs()
       .filter((t) => !ids.has(t.containerId))
       .map((t) => (t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t));
-    const next = nodes().find((n) => n.kind === "container" && !ids.has(n.id)) ?? null;
+    const next = nodes().find((n) => isStandaloneHub(n) && !ids.has(n.id)) ?? null;
     if (keptTabs.length > 0) {
       setTabs(keptTabs);
       if (!keptTabs.some((t) => t.id === prevActiveTab)) setActiveTabId(keptTabs[0].id);

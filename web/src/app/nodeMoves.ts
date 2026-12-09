@@ -18,7 +18,7 @@ import { stripEmbedMarker } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage } from "../pageView";
+import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -149,7 +149,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
       // If standalone doc in a grid container, place a clean doc tile on that canvas
-      if (finalNode.kind === "doc" && !isCollectionPage(targetContainer)) {
+      if (!isRow(finalNode) && !isStandaloneHub(finalNode) && !isCollectionPage(targetContainer)) {
         const targetBlks = allBlocks().filter(
           (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
         );
@@ -197,7 +197,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
       const shouldPlaceTileOnTarget =
         targetNode !== null &&
-        targetNode.kind === "container" &&
+        isStandaloneHub(targetNode) &&
         !isCollectionPage(targetNode);
 
       if (oldTiles.length > 0) {
@@ -350,7 +350,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       setTabs(
         (prev) => prev.map((t) => {
           if (t.expandedBlockId !== movedBlock.id) return t;
-          if (targetNode.kind === "container") {
+          if (isStandaloneHub(targetNode)) {
             return { ...t, containerId: targetNode.id, openNodeId: null };
           }
           return { ...t, expandedBlockId: null, openNodeId: targetNode.id };
@@ -378,7 +378,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     if (!srcNode || !targetNode) return;
 
     if (pos === "inside") {
-      if (srcNode.kind === "container") {
+      if (isStandaloneHub(srcNode)) {
         void handleReparentContainer(srcNode, targetId);
       } else {
         void handleMoveNode(srcNode, targetId);
@@ -387,11 +387,11 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
 
     // Dropping before/after a container at a different nesting level also reparents to match it
-    if (srcNode.kind === "container" && srcNode.parent_id !== targetNode.parent_id) {
+    if (isStandaloneHub(srcNode) && srcNode.parent_id !== targetNode.parent_id) {
       void handleReparentContainer(srcNode, targetNode.parent_id);
     }
 
-    const allContainers = nodes().filter((n) => n.kind === "container");
+    const allContainers = nodes().filter((n) => isStandaloneHub(n));
     const curIds = sortBySidebarOrder(allContainers).map((c) => c.id);
     const filtered = curIds.filter((id) => id !== srcId);
     const tIdx = filtered.indexOf(targetId);

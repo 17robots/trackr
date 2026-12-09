@@ -6,7 +6,7 @@ import type { GridCanvasProps } from "../GridCanvas";
 import type { ObsidianMode } from "../ObsidianEditor";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { ObsidianEditor } from "./lazyObsidianEditor";
-import { explicitView, isCollectionPage } from "../pageView";
+import { isCollectionPage, pageIcon } from "../pageView";
 
 // Per-kind rendering of Layout canvas blocks (section, button, container,
 // collection, doc) and the expanded single-block view, with the per-block doc
@@ -585,13 +585,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
       return nid > 0 ? (props.allNodes.find((n) => n.id === nid) ?? null) : null;
     };
     const docIcon = () => {
-      const raw = docNode()?.props?.icon;
-      if (typeof raw === "string" && raw.trim()) return raw.trim();
-      return explicitView(docNode()) === "canvas"
-        ? "❖"
-        : docNode()?.kind === "item"
-          ? "◇"
-          : "¶";
+      return pageIcon(docNode());
     };
     const isDocInline = () => cfg().display === "inline";
 

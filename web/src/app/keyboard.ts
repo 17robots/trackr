@@ -21,7 +21,7 @@ import type {
   MoveParentTarget,
   PeekState,
 } from "./modalState";
-import { isCollectionPage } from "../pageView";
+import { isCollectionPage, isStandaloneHub } from "../pageView";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -252,7 +252,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       const target =
         peekNode() ??
         (openNodeId() !== null ? (nodes().find((n) => n.id === openNodeId()) ?? null) : null);
-      if (target && target.kind !== "container") {
+      if (target && !isStandaloneHub(target)) {
         e.preventDefault();
         e.stopPropagation();
         setMoveNodeTarget(target);
@@ -733,7 +733,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
             e.preventDefault();
             e.stopPropagation();
             const nextFocus = items[curIdx + 1] ?? items[curIdx - 1];
-            if (target.kind === "container") {
+            if (isStandaloneHub(target)) {
               void deleteContainer(target);
             } else {
               void handleDeletePageNode(target);
@@ -785,7 +785,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
             curNode?.parent_id != null ? (nodesById().get(curNode.parent_id) ?? null) : null;
           e.preventDefault();
           e.stopPropagation();
-          if (parent && parent.kind !== "container") {
+          if (parent && !isStandaloneHub(parent)) {
             setOpenNodeId(parent.id);
           } else {
             setOpenNodeId(null);
@@ -863,7 +863,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // this page, and e toggles its layout editing.
     // Items and docs shown as a layout open as the active container, so test the node kind.
     const pageOverHub =
-      openNodeId() !== null || (activeSurfaceNode !== null && activeSurfaceNode.kind !== "container");
+      openNodeId() !== null || (activeSurfaceNode !== null && !isStandaloneHub(activeSurfaceNode));
     if (pageOverHub && !(e.shiftKey ? PAGE_BLOCK_KEYS.has(low) : low === "e")) return;
 
     // Tab switching: 1-4

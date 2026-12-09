@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { getNodeTitleSet, isTemplateNode, type TrackrNode } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
+import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 
 type WikilinkSegment =
   | { type: "text"; text: string }
@@ -145,7 +146,7 @@ export function WikilinkInput(props: {
     const q = trig.query.trim().toLowerCase();
     const visible = props.allNodes.filter(
       (n) =>
-        (n.kind === "container" || n.kind === "doc" || n.kind === "item") && !isTemplateNode(n),
+        !isTemplateNode(n),
     );
     const filtered = visible
       .filter((n) => !q || n.title.toLowerCase().includes(q))
@@ -153,8 +154,8 @@ export function WikilinkInput(props: {
         const aStarts = q && a.title.toLowerCase().startsWith(q) ? 0 : 1;
         const bStarts = q && b.title.toLowerCase().startsWith(q) ? 0 : 1;
         if (aStarts !== bStarts) return aStarts - bStarts;
-        if (a.kind === "doc" && b.kind !== "doc") return -1;
-        if (a.kind !== "doc" && b.kind === "doc") return 1;
+        if (!isRow(a) && isRow(b)) return -1;
+        if (isRow(a) && !isRow(b)) return 1;
         return a.title.localeCompare(b.title);
       })
       .slice(0, 10)
@@ -162,14 +163,8 @@ export function WikilinkInput(props: {
         (n): SuggestCandidate => ({
           title: n.title,
           icon:
-            typeof n.props?.icon === "string" && n.props.icon.trim()
-              ? n.props.icon.trim()
-              : n.kind === "container"
-                ? "▣"
-                : n.kind === "doc"
-                  ? "¶"
-                  : "✦",
-          meta: n.models[0] ?? n.kind,
+            pageIcon(n),
+          meta: n.models[0] ?? VIEW_LABELS[pageViewOf(n)],
         }),
       );
     const exact = trig.query.trim();

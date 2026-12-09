@@ -57,3 +57,68 @@ export function surfaceToView(s: unknown): PageView | null {
   if (s === "doc") return "text";
   return asView(s);
 }
+
+type RoleSource = { kind?: string; view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
+
+/** A row of a collection: the page carries the collection's tag. */
+export function isRow(n: RoleSource): boolean {
+  const tag = n?.props?._collection;
+  return typeof tag === "string" && tag.trim().length > 0;
+}
+
+/**
+ * A hub: a page that shows a layout or a collection. It is what used to be a
+ * container: it lists in the sidebar tree, hosts blocks, and pages can move
+ * into it. A collection row can be a hub too.
+ */
+export function isHub(n: RoleSource): boolean {
+  if (!n) return false;
+  const v = explicitView(n);
+  if (v) return v === "layout" || v === "collection";
+  return n.kind === "container";
+}
+
+/** A hub that is not a row of some collection (it never lists as a row). */
+export function isStandaloneHub(n: RoleSource): boolean {
+  return isHub(n) && !isRow(n);
+}
+
+/** The view a page shows with when nothing else decides it. */
+export function pageViewOf(n: RoleSource): PageView {
+  return explicitView(n) ?? (n?.kind === "container" ? "layout" : "text");
+}
+
+const VIEW_ICONS: Record<PageView, string> = {
+  text: "¶",
+  layout: "▣",
+  canvas: "❖",
+  collection: "⊞",
+};
+
+/** A page's icon: its own, else one for its view. */
+export function pageIcon(n: RoleSource, view?: PageView): string {
+  const own = n?.props?.icon;
+  if (typeof own === "string" && own.trim()) return own.trim();
+  return VIEW_ICONS[view ?? pageViewOf(n)];
+}
+
+/** The icon for a view on its own (menus, the View column). */
+export function viewIcon(view: PageView): string {
+  return VIEW_ICONS[view];
+}
+
+/**
+ * Whether a page fits a collection's old item_kind when the collection has no
+ * tag and picks rows from its host's children: "container" takes hubs, the
+ * rest take every other page.
+ */
+export function matchesItemKind(n: RoleSource, itemKind: string | undefined): boolean {
+  return itemKind === "container" ? isHub(n) : !isStandaloneHub(n);
+}
+
+export const VIEW_LABELS: Record<PageView, string> = {
+  text: "Page",
+  layout: "Layout",
+  canvas: "Canvas",
+  collection: "Collection",
+};

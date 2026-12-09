@@ -12,7 +12,7 @@ import { VaultSwitcherPopover } from "./modals/VaultSwitcherPopover";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
-import { explicitView, isCollectionPage } from "./pageView";
+import { isCollectionPage, pageIcon, isStandaloneHub } from "./pageView";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -477,12 +477,7 @@ export function Sidebar(props: SidebarProps) {
             <For each={pageNodes()}>
               {(pNode) => {
                 const isNodeActive = () => isActiveOpenNode(pNode.id);
-                const fallbackIc = () =>
-                  explicitView(pNode) === "canvas"
-                    ? "❖"
-                    : pNode.kind === "doc"
-                      ? "¶"
-                      : "◇";
+                const fallbackIc = () => pageIcon(pNode);
                 return (
                   <button
                     class={isNodeActive() ? "tree-item active" : "tree-item"}
@@ -534,7 +529,7 @@ export function Sidebar(props: SidebarProps) {
     return props.nodes
       .filter(
         (n) =>
-          n.kind !== "container" &&
+          !isStandaloneHub(n) &&
           !isTemplateNode(n) &&
           !n.props?._trashed &&
           n.title.toLowerCase().includes(q),
@@ -593,7 +588,7 @@ export function Sidebar(props: SidebarProps) {
             <For each={pinnedNodes()}>
               {(fav) => {
                 const isAct = () =>
-                  fav.kind === "container"
+                  isStandaloneHub(fav)
                     ? isActiveContainer(fav.id) && props.openNodeId === null
                     : isActiveOpenNode(fav.id);
                 return (
@@ -615,7 +610,7 @@ export function Sidebar(props: SidebarProps) {
                       <Show
                         when={props.nodeIconOf(fav, "")}
                         fallback={
-                          fav.kind === "container" ? (
+                          isStandaloneHub(fav) ? (
                             <IconFolder size={13} />
                           ) : (
                             <IconFile size={13} />
@@ -663,9 +658,9 @@ export function Sidebar(props: SidebarProps) {
                     role="button"
                     tabindex={0}
                     data-sidebar-node-id={rec.id}
-                    draggable={rec.kind !== "container" ? "true" : "false"}
+                    draggable={!isStandaloneHub(rec) ? "true" : "false"}
                     onDragStart={(e) => {
-                      if (rec.kind !== "container") {
+                      if (!isStandaloneHub(rec)) {
                         setSidebarDragId(rec.id);
                         e.dataTransfer?.setData("text/plain", String(rec.id));
                       }
@@ -683,7 +678,7 @@ export function Sidebar(props: SidebarProps) {
                       <Show
                         when={props.nodeIconOf(rec, "")}
                         fallback={
-                          rec.kind === "container" ? (
+                          isStandaloneHub(rec) ? (
                             <IconFolder size={13} />
                           ) : (
                             <IconFile size={13} />
@@ -770,7 +765,7 @@ export function Sidebar(props: SidebarProps) {
                 >
                   <span class="tree-icon">
                     <span style="font-size: 13px; opacity: 0.78">
-                      {props.nodeIconOf(hit, hit.kind === "doc" ? "¶" : "◇")}
+                      {props.nodeIconOf(hit, pageIcon(hit))}
                     </span>
                   </span>
                   <span class="tree-label">{hit.title}</span>

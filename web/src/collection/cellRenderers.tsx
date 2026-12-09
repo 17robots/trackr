@@ -20,6 +20,7 @@ import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../
 import { evaluateComputedField, type ComputedResult } from "../formulas";
 import { hasWikilinks, WikilinkText } from "../WikilinkText";
 import type { CollectionActions } from "./context";
+import { pageViewOf, viewIcon } from "../pageView";
 
 // Renderers for an item's title and property values, shared by every view:
 // table cells, list/card/board chips, compact badges and inline editors.
@@ -105,8 +106,8 @@ export function createCellRenderers(deps: CollectionActions) {
         }
       >
         <span class="editable-title-wrap">
-          <Show when={node.kind === "container"}>
-            <span class="container-glyph">▣</span>
+          <Show when={pageViewOf(node) !== "text"}>
+            <span class="container-glyph">{viewIcon(pageViewOf(node))}</span>
           </Show>
           <span class="editable-title-text">{node.title}</span>
           <Show when={tableMode}>

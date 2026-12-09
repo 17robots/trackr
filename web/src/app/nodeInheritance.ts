@@ -8,7 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
-import { explicitView, surfaceToView } from "../pageView";
+import { explicitView, surfaceToView, isStandaloneHub, matchesItemKind, isHub } from "../pageView";
 
 /**
  * Resolve all collection blocks that own `node` (explicit collection template,
@@ -31,7 +31,7 @@ export function owningCollectionsForNode(
   }
   // Standalone container documents (with a canvas doc tile or without a matching doc-collection)
   // should never inherit properties from unrelated item tables in the same container.
-  if (node.kind === "doc") {
+  if (!isStandaloneHub(node)) {
     const hasDocTile = allBlocks.some(
       (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
     );
@@ -41,13 +41,7 @@ export function owningCollectionsForNode(
     if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
     const cfg = parseFlatDcf(b.config_dcf);
     if ((cfg.collection_tag || "").trim()) return false;
-    const expectedKind =
-      cfg.item_kind === "doc"
-        ? "doc"
-        : cfg.item_kind === "container"
-          ? "container"
-          : "item";
-    if (node.kind !== expectedKind) return false;
+    if (!matchesItemKind(node, cfg.item_kind)) return false;
     const modelsFilter = (cfg.models || cfg.model || "")
       .split(",")
       .map((s) => s.trim())
@@ -104,9 +98,7 @@ export function collectionDefaultSurfaceForNode(
  * ignores the owning collection's default surface, so it needs no blocks.
  */
 export function isLayoutNode(n: TrackrNode): boolean {
-  const v = explicitView(n);
-  if (v) return v === "layout" || v === "collection";
-  return n.kind === "container";
+  return isHub(n);
 }
 
 export function isLayoutSurfaceForNode(
@@ -192,17 +184,11 @@ export function siblingsForNode(
   const cfg = parseFlatDcf(srcBlk.config_dcf);
   const colTag = (cfg.collection_tag || "").trim() || String(node.props._collection ?? "").trim();
   const modelFilter = (cfg.model || "").trim();
-  const expectedKind =
-    cfg.item_kind === "doc"
-      ? "doc"
-      : cfg.item_kind === "container"
-        ? "container"
-        : "item";
   return nodes.filter((n) => {
-    if (n.kind === "container" || isTemplateNode(n)) return false;
+    if (isStandaloneHub(n) || isTemplateNode(n)) return false;
     if (n.parent_id !== node.parent_id) return false;
     if (colTag) return String(n.props._collection ?? "").trim() === colTag;
-    if (n.kind !== expectedKind) return false;
+    if (!matchesItemKind(n, cfg.item_kind)) return false;
     if (modelFilter) return n.models.includes(modelFilter);
     return true;
   });

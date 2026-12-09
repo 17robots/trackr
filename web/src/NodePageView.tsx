@@ -60,7 +60,7 @@ import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
-import { isCollectionPage } from "./pageView";
+import { isCollectionPage, isHub, isRow, isStandaloneHub, pageIcon } from "./pageView";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -291,7 +291,7 @@ export function NodePageView(props: NodePageViewProps) {
     return props.allNodes
       .filter(
         (n) =>
-          n.kind === "container" &&
+          isHub(n) &&
           n.id !== props.node.id &&
           !isTrashedNode(n) &&
           !isTemplateNode(n) &&
@@ -305,7 +305,7 @@ export function NodePageView(props: NodePageViewProps) {
     return props.allNodes
       .filter(
         (n) =>
-          (n.kind === "item" || n.kind === "doc") &&
+          !isStandaloneHub(n) &&
           n.id !== props.node.id &&
           !isTrashedNode(n) &&
           !isTemplateNode(n) &&
@@ -314,8 +314,8 @@ export function NodePageView(props: NodePageViewProps) {
       .sort((a, b) => {
         // Diagrams & docs first when query is empty so key hubs/charts are quick to spot
         if (!q) {
-          const aPri = isCanvasPageNode(a) ? 0 : a.kind === "doc" ? 1 : 2;
-          const bPri = isCanvasPageNode(b) ? 0 : b.kind === "doc" ? 1 : 2;
+          const aPri = isCanvasPageNode(a) ? 0 : !isRow(a) ? 1 : 2;
+          const bPri = isCanvasPageNode(b) ? 0 : !isRow(b) ? 1 : 2;
           if (aPri !== bPri) return aPri - bPri;
         }
         return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
@@ -1993,7 +1993,7 @@ export function NodePageView(props: NodePageViewProps) {
                         <span class="popover-item-label">New sub-container</span>
                       </button>
                     </div>
-                    <Show when={props.allNodes.some((n) => n.kind === "container" && n.id !== props.node.id)}>
+                    <Show when={props.allNodes.some((n) => isHub(n) && n.id !== props.node.id)}>
                       <input
                         class="input compact"
                         style="margin: 4px 6px 6px; width: calc(100% - 12px)"
@@ -2063,13 +2063,7 @@ export function NodePageView(props: NodePageViewProps) {
                               onClick={() => void embedNodeAndScroll(item)}
                             >
                               <span class="base-view-icon">
-                                {typeof item.props.icon === "string" && item.props.icon.trim()
-                                  ? item.props.icon.trim()
-                                  : isCanvasPageNode(item)
-                                    ? "❖"
-                                    : item.kind === "doc"
-                                      ? "¶"
-                                      : "◇"}
+                                {pageIcon(item)}
                               </span>
                               <span class="popover-item-label">{item.title}</span>
                               <span class="popover-item-meta">

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
-import { isCollectionPage } from "../pageView";
+import { isHub, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 interface MoveParentOption {
   id: string;
@@ -72,7 +72,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
     const eligibleContainers = props.allNodes
       .filter(
         (n) =>
-          n.kind === "container" &&
+          isHub(n) &&
           !isTrashedNode(n) &&
           !isTemplateNode(n) &&
           !props.excludedIds.has(n.id),
@@ -87,8 +87,8 @@ export function MoveParentModal(props: MoveParentModalProps) {
         targetParentId: c.id,
         title: c.title,
         subtitle: crumb || "Workspace root",
-        icon: iconProp || (isCollectionPage(c) ? "⊞" : "▣"),
-        kindLabel: isCollectionPage(c) ? "Collection" : "Container",
+        icon: iconProp || pageIcon(c),
+        kindLabel: VIEW_LABELS[pageViewOf(c)],
         isCurrent: props.currentParentId === c.id,
       });
     }
@@ -97,7 +97,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
       const eligibleDocs = props.allNodes
         .filter(
           (n) =>
-            n.kind !== "container" &&
+            !isHub(n) &&
             !isTrashedNode(n) &&
             !isTemplateNode(n) &&
             !props.excludedIds.has(n.id),

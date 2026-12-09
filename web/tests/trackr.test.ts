@@ -1793,7 +1793,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
     expect(section.excerptLines).toContain("Flour");
     expect(section.excerptLines).not.toContain("Apples");
     expect(resolveTransclusionData("Box", "Box", nodes).excerptLines).toEqual([
-      "▣ Container · 1 item",
+      "▣ Layout · 1 item",
       "• [[Kid]]",
     ]);
     expect(resolveTransclusionData("Nope", "Alias", nodes)).toEqual({

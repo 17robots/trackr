@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { isHub } from "../pageView";
 
 export interface RowContextMenuProps {
   node: TrackrNode;
@@ -21,7 +22,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
   const [moveOpen, setMoveOpen] = createSignal(false);
 
   const spaces = () =>
-    props.poolNodes.filter((x) => x.kind === "container" && x.id !== props.node.parent_id);
+    props.poolNodes.filter((x) => isHub(x) && x.id !== props.node.parent_id);
 
   return (
     <div

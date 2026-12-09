@@ -57,7 +57,7 @@ import type {
   PeekState,
 } from "./app/modalState";
 import { writeClipboardText } from "./clipboardText";
-import { isCollectionPage, type PageView } from "./pageView";
+import { isCollectionPage, type PageView, isHub, isStandaloneHub } from "./pageView";
 
 const CommandPaletteModal = lazy(() => import("./CommandPalette"), {
   export: "CommandPaletteModal",
@@ -346,7 +346,7 @@ export function App() {
     { equals: shallowArrayEqual },
   );
   const allDocs = createMemo(
-    () => nodes().filter((n) => n.kind !== "container" && !isTemplateNode(n)),
+    () => nodes().filter((n) => !isStandaloneHub(n) && !isTemplateNode(n)),
     { equals: shallowArrayEqual },
   );
   const orphanedNodesList = createMemo(() =>
@@ -639,7 +639,7 @@ export function App() {
     (): TrackrNode[] => {
       const today = todayIso();
       return nodes().filter((n) => {
-        if (n.kind === "container") return false;
+        if (isStandaloneHub(n)) return false;
         if (n.props._collection_template || n.props._page_template) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
@@ -656,7 +656,7 @@ export function App() {
     if (!ws) return;
     const today = todayIso();
     const existingNote = nodes().find(
-      (n) => n.kind !== "container" && n.title.trim() === today,
+      (n) => !isStandaloneHub(n) && n.title.trim() === today,
     );
     if (existingNote) {
       openNode(existingNote);
@@ -666,7 +666,7 @@ export function App() {
     try {
       let dailyContainer = nodes().find(
         (n) =>
-          n.kind === "container" &&
+          isStandaloneHub(n) &&
           (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
       );
       if (!dailyContainer) {
@@ -984,7 +984,7 @@ export function App() {
   /** Pages and containers a report file can be attached to. */
   const automationPages = createMemo(() =>
     nodes()
-      .filter((n) => (n.kind === "doc" || n.kind === "container") && !isTemplateNode(n))
+      .filter((n) => !isTemplateNode(n) && !isTrashedNode(n))
       .map((n) => {
         const parent = n.parent_id !== null ? nodesById().get(n.parent_id) : undefined;
         return { value: String(n.id), label: parent ? `${n.title} · ${parent.title}` : n.title };
@@ -1066,11 +1066,11 @@ export function App() {
     if (isCanvasPageNode(node) || isCollectionPage(node)) return;
     setNodeSettingsId(null);
     setExpandedBlockId(null);
+    // A row that matches its collection's row view keeps the default; any
+    // other page states its view.
     const colSurface = collectionDefaultSurfaceForNode(node);
-    const defaultSurface: "doc" | "grid" =
-      colSurface ?? (node.kind === "container" ? "grid" : "doc");
-    const savedSurface = target === defaultSurface ? "" : target;
-    const staysSidebarContainer = node.kind === "container" || savedSurface === "grid";
+    const savedSurface = colSurface && target === colSurface ? "" : target;
+    const staysSidebarContainer = savedSurface === "grid";
 
     if (target === "grid") {
       if (staysSidebarContainer) {
@@ -1103,7 +1103,7 @@ export function App() {
           expandedBlockId: null,
         });
       }
-    } else if (node.kind !== "container" && focusedTab()?.containerId === node.id) {
+    } else if (focusedTab()?.containerId === node.id) {
       const fallbackParentId =
         nearestSidebarContainerParentId(node) ??
         rootContainers().find((c) => c.id !== node.id)?.id ??
@@ -1693,7 +1693,7 @@ export function App() {
       setAllBlocks(res.blocks);
     } catch {
       // Fallback for older server binary without /blocks endpoint: fetch per container in parallel
-      const containerIds = allNodes.filter((n) => n.kind === "container").map((n) => n.id);
+      const containerIds = allNodes.filter((n) => isStandaloneHub(n)).map((n) => n.id);
       const lists = await Promise.all(
         containerIds.map((cid) => c.listBlocks(wsId, cid).then((r) => r.blocks).catch(() => [])),
       );
@@ -1804,10 +1804,10 @@ export function App() {
 
         const rootContainer =
           (preferredContainerId !== undefined
-            ? nRes.nodes.find((n) => n.id === preferredContainerId && n.kind === "container")
+            ? nRes.nodes.find((n) => n.id === preferredContainerId && isStandaloneHub(n))
             : undefined) ??
-          nRes.nodes.find((n) => n.kind === "container" && n.parent_id === null) ??
-          nRes.nodes.find((n) => n.kind === "container") ??
+          nRes.nodes.find((n) => isStandaloneHub(n) && n.parent_id === null) ??
+          nRes.nodes.find((n) => isStandaloneHub(n)) ??
           nRes.nodes[0] ??
           null;
 
@@ -1906,7 +1906,7 @@ export function App() {
   }
 
   function stepContainer(delta: -1 | 1) {
-    const list = nodes().filter((n) => n.kind === "container");
+    const list = nodes().filter((n) => isStandaloneHub(n));
     if (list.length <= 1) return;
     const curId = focusedTab()?.containerId ?? activeContainerId();
     const idx = list.findIndex((c) => c.id === curId);
@@ -2444,7 +2444,7 @@ export function App() {
     block: ContainerBlock,
     mode: OpenDisplayMode,
   ) {
-    if (node.kind === "container" || isLayoutSurface(node, block.id) || mode === "full") {
+    if (isHub(node) || isLayoutSurface(node, block.id) || mode === "full") {
       setPeekState(null);
       openNode(node);
       return;
@@ -3024,7 +3024,7 @@ export function App() {
     const ws = workspace();
     const cur = source;
     const hostContainer =
-      rootContainers()[0] ?? cur ?? nodes().find((n) => n.kind === "container");
+      rootContainers()[0] ?? cur ?? nodes().find((n) => isStandaloneHub(n));
     if (!ws || !cur || !hostContainer) return;
     const cleanName = name.trim() || `${cur.title} Template`;
     const specs: TemplateBlockSpec[] = canvasBlocksForNode(cur.id).map((b) => {
@@ -3402,7 +3402,7 @@ export function App() {
       onMoveContainer: () => setMoveParentTarget({ kind: "container", node: container() }),
       onSaveLayoutTemplate: async (name: string) => {
         const target = container();
-        if (target.kind === "container") {
+        if (isStandaloneHub(target)) {
           await saveCurrentContainerAsTemplate(name, "", target);
         } else {
           await handleSavePageAsTemplate(target);
@@ -3870,7 +3870,7 @@ export function App() {
                       onSelectSibling={(next) => openNode(next)}
                       onChangeDisplayMode={(m) => {
                         const target = displayedNode();
-                        if (target.kind === "container") return;
+                        if (isStandaloneHub(target)) return;
                         if (m === "center" || m === "side") {
                           setOpenNodeId(null);
                           setPeekState({ nodeId: target.id, mode: m });
@@ -3882,11 +3882,11 @@ export function App() {
                           target.parent_id != null
                             ? (nodesById().get(target.parent_id) ?? null)
                             : null;
-                        if (target.kind === "container") {
+                        if (isStandaloneHub(target)) {
                           if (parent) openNode(parent);
                           return;
                         }
-                        if (parent && parent.kind !== "container") {
+                        if (parent && !isStandaloneHub(parent)) {
                           setOpenNodeId(parent.id);
                         } else {
                           setOpenNodeId(null);
@@ -4361,7 +4361,7 @@ export function App() {
                                 ? (nodesById().get(cur.parent_id) ?? null)
                                 : null;
                             const nextId =
-                              parent && parent.kind !== "container" ? parent.id : null;
+                              parent && !isStandaloneHub(parent) ? parent.id : null;
                             setTabs(
                               (prev) => prev.map((t) =>
                                 t.id === sTab().id ? { ...t, openNodeId: nextId } : t,
@@ -4369,7 +4369,7 @@ export function App() {
                             );
                           }}
                           onOpenNode={(n) => {
-                            if (n.kind === "container") {
+                            if (isStandaloneHub(n)) {
                               setTabs(
                                 (prev) => prev.map((t) =>
                                   t.id === sTab().id
@@ -4565,7 +4565,7 @@ export function App() {
             subContainers={(() => {
               const hostId = addBlockHostId();
               const host = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
-              return host ? nodes().filter((n) => n.kind === "container" && n.parent_id === host.id) : [];
+              return host ? nodes().filter((n) => isStandaloneHub(n) && n.parent_id === host.id) : [];
             })()}
             allContainers={allContainers()}
             allCollections={workspaceCollections()}
@@ -4587,7 +4587,7 @@ export function App() {
             models={models()}
             docs={allDocs()}
             containers={nodes().filter(
-              (n) => n.kind === "container" && n.id !== activeContainerId(),
+              (n) => isHub(n) && n.id !== activeContainerId(),
             )}
             allContainers={allContainers()}
             otherCollections={workspaceCollections(blk().id)}
@@ -4851,7 +4851,7 @@ export function App() {
             const target =
               peekNode() ??
               (openNodeId() !== null ? (nodes().find((n) => n.id === openNodeId()) ?? null) : null);
-            return target && target.kind !== "container"
+            return target && !isStandaloneHub(target)
               ? () => setMoveNodeTarget(target)
               : undefined;
           })()}

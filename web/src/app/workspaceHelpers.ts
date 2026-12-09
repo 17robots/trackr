@@ -5,7 +5,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
-import { explicitView, isCollectionPage } from "../pageView";
+import { isCollectionPage, isHub, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 // App's setNodes: a new active-node list, or an updater over the latest one.
 export type NodesUpdate = TrackrNode[] | ((prev: TrackrNode[]) => TrackrNode[]);
@@ -46,8 +46,7 @@ export function saveJsonIds(key: string, ids: number[]): void {
 
 
 export function isSidebarContainer(n: TrackrNode): boolean {
-  const v = explicitView(n);
-  return n.kind === "container" || v === "layout" || v === "collection";
+  return isHub(n);
 }
 
 export function nodeIconOf(n: TrackrNode | undefined, fallback: string): string {
@@ -107,7 +106,7 @@ export function computeTabDisplayInfo(
     const target = nodes.find((n) => n.id === t.openNodeId);
     if (target) {
       return {
-        icon: nodeIconOf(target, target.kind === "doc" ? "¶" : "✦"),
+        icon: nodeIconOf(target, pageIcon(target)),
         title: target.title,
       };
     }
@@ -186,7 +185,6 @@ export function buildTabPickerCandidates(opts: {
 
   const visibleNodes = opts.nodes.filter(
     (n) =>
-      (n.kind === "container" || n.kind === "doc" || n.kind === "item") &&
       !isTemplateNode(n),
   );
   const containers = visibleNodes
@@ -250,9 +248,9 @@ export function buildTabPickerCandidates(opts: {
     out.push({
       kind: "node",
       key: `node:${d.id}`,
-      icon: nodeIconOf(d, d.kind === "doc" ? "¶" : "✦"),
+      icon: nodeIconOf(d, pageIcon(d)),
       label: d.title,
-      meta: d.models[0] ?? (d.kind === "doc" ? "Doc" : "Item"),
+      meta: d.models[0] ?? VIEW_LABELS[pageViewOf(d)],
       node: d,
     });
     if (++added >= docLimit) break;

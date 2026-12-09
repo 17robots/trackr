@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import type { TrackrNode } from "./api";
-import { isCollectionPage } from "./pageView";
+import { isCollectionPage, pageIcon } from "./pageView";
 
 export interface EmptyTabViewProps {
   pinnedNodes?: TrackrNode[];
@@ -97,7 +97,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                     }}
                   >
                     <span class="empty-tab-link-icon">
-                      {props.nodeIconOf(n, n.kind === "container" ? "▣" : "¶")}
+                      {props.nodeIconOf(n, pageIcon(n))}
                     </span>
                     <span class="empty-tab-link-title">{n.title}</span>
                   </button>
@@ -125,7 +125,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                     }}
                   >
                     <span class="empty-tab-link-icon">
-                      {props.nodeIconOf(n, n.kind === "container" ? "▣" : "¶")}
+                      {props.nodeIconOf(n, pageIcon(n))}
                     </span>
                     <span class="empty-tab-link-title">{n.title}</span>
                   </button>

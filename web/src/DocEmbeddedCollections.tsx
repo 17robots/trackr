@@ -26,7 +26,7 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { WikilinkText } from "./WikilinkText";
-import { isCollectionPage } from "./pageView";
+import { isCollectionPage, pageIcon } from "./pageView";
 
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
@@ -1063,7 +1063,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 const raw = linkedNode()?.props.icon;
                 if (typeof raw === "string" && raw.trim()) return raw.trim();
                 if (isDiagram()) return "❖";
-                return linkedNode()?.kind === "doc" ? "¶" : "◇";
+                return pageIcon(linkedNode());
               };
               const displayMode = (): "compact" | "card" | "seamless" => {
                 const raw = cfg().display;

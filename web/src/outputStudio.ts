@@ -26,6 +26,7 @@ import { escapeHtml } from "./escapeHtml";
 import { csvCell, markdownToHtml } from "./exporting";
 import { renderMathHtml } from "./mathRender";
 import { isoDayPrefix, monthStartIso, todayIso } from "./dates";
+import { isStandaloneHub } from "./pageView";
 
 export type OutputParamType = "text" | "date" | "number" | "select";
 
@@ -374,7 +375,7 @@ function resolveOutputSourceRows(
     rows = allNodes.filter(
       (n) =>
         n.parent_id === container.id &&
-        n.kind !== "container" &&
+        !isStandaloneHub(n) &&
         !isTemplateNode(n) &&
         !isTrashedNode(n),
     );
@@ -1441,7 +1442,7 @@ export function docSpecFromLegacy(out: ContainerOutputDef, container: TrackrNode
     if (keys.length === 0) {
       const seen = new Set<string>();
       for (const n of allNodes) {
-        if (n.parent_id !== container.id || n.kind === "container") continue;
+        if (n.parent_id !== container.id || isStandaloneHub(n)) continue;
         if (tag && String(n.props._collection ?? "") !== tag) continue;
         for (const k of Object.keys(n.props)) if (!isInternalPropKey(k)) seen.add(k);
       }

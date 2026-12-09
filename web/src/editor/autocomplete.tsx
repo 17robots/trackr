@@ -4,6 +4,7 @@ import { isTemplateNode, type TrackrNode } from "../api";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import type { ObsidianEditorProps } from "./types";
+import { pageIcon } from "../pageView";
 
 /**
  * Caret-anchored popups that follow typing: the `[[wikilink]]` suggestions,
@@ -487,7 +488,7 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
                   }}
                 >
                   <span class="base-view-icon">
-                    {n.kind === "container" ? "▣" : n.kind === "doc" ? "¶" : "•"}
+                    {pageIcon(n)}
                   </span>
                   <span class="popover-item-label">{n.title}</span>
                   <span class="popover-item-meta">{n.models[0] ?? n.kind}</span>

@@ -14,6 +14,7 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeHtml } from "./escapeHtml";
 import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
 import { renderMathHtml } from "./mathRender";
+import { isHub } from "./pageView";
 
 /* ---------------- Files ---------------- */
 
@@ -625,11 +626,11 @@ export function buildWorkspaceZip(
     const baseName = sanitizeZipSegment(n.title);
     const dir = trail.length > 0 ? `${rootSlug}/${trail.join("/")}` : rootSlug;
     let candidate =
-      n.kind === "container" ? `${dir}/${baseName}/${baseName}.md` : `${dir}/${baseName}.md`;
+      isHub(n) ? `${dir}/${baseName}/${baseName}.md` : `${dir}/${baseName}.md`;
     let suffix = 2;
     while (usedPaths.has(candidate.toLowerCase())) {
       candidate =
-        n.kind === "container"
+        isHub(n)
           ? `${dir}/${baseName}/${baseName}-${suffix}.md`
           : `${dir}/${baseName}-${suffix}.md`;
       suffix++;

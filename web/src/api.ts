@@ -1,5 +1,6 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
+import { isHub, isStandaloneHub } from "./pageView";
 
 export interface Workspace {
   id: number;
@@ -1159,7 +1160,7 @@ export function resolveCollectionNodes(
   const byParent = getNodesByParentMap(allNodes);
 
   if (block.kind === "containers") {
-    const out = (byParent.get(block.container_id) ?? []).filter((n) => n.kind === "container");
+    const out = (byParent.get(block.container_id) ?? []).filter((n) => isHub(n));
     blockCache?.set(cacheKey, out);
     return out;
   }
@@ -1214,11 +1215,11 @@ export function resolveCollectionNodes(
     list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
 
     if (itemKind === "container") {
-      list = list.filter((n) => n.kind === "container");
+      list = list.filter((n) => isHub(n));
     } else if (itemKind === "doc" || itemKind === "item") {
-      list = list.filter((n) => n.kind !== "container" && (itemKind === "doc" || !pinnedDocIds.has(n.id)));
+      list = list.filter((n) => !isStandaloneHub(n) && (itemKind === "doc" || !pinnedDocIds.has(n.id)));
     } else if (models.length === 0) {
-      list = list.filter((n) => n.kind !== "container" && !pinnedDocIds.has(n.id));
+      list = list.filter((n) => !isStandaloneHub(n) && !pinnedDocIds.has(n.id));
     } else {
       list = list.filter((n) => !pinnedDocIds.has(n.id));
     }
@@ -1476,8 +1477,8 @@ export function relationCandidates(
   return allNodes.filter((n) => {
     if (excludeId !== undefined && n.id === excludeId) return false;
     if (target === "any") return true;
-    if (target === "container") return n.kind === "container";
-    if (target === "doc" || target === "item") return n.kind !== "container";
+    if (target === "container") return isHub(n);
+    if (target === "doc" || target === "item" || target === "page") return !isStandaloneHub(n);
     return n.models.includes(target);
   });
 }

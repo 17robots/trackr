@@ -31,6 +31,7 @@ import {
   type OptionDraft,
 } from "../PropertyEditorParts";
 import { WikilinkPropField } from "../WikilinkText";
+import { isRow } from "../pageView";
 
 const PROPS_COLLAPSED_STORAGE_KEY = "trackr_props_collapsed_v1";
 
@@ -245,7 +246,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
 
   // Standalone hubs/containers without collection ownership, models, or properties stay uncluttered.
   const shouldShow = () =>
-    props.node.kind === "item" ||
+    isRow(props.node) ||
     Boolean(props.onAddCollectionProperty) ||
     totalPropCount() > 0 ||
     addingProp();

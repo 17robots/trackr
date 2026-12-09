@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Model, TrackrNode } from "../api";
 import { searchWorkspaceMatches, type SearchMatchLine } from "../searchEngine";
+import { pageIcon } from "../pageView";
 
 export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
@@ -212,11 +213,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                       onClick={(e) => openMatch(hit.node, hit.matches[0], e.metaKey || e.ctrlKey)}
                     >
                       <span class="gsearch-node-icon">
-                        {hit.node.kind === "container"
-                          ? "▣"
-                          : hit.node.body_md.trim()
-                            ? "¶"
-                            : "•"}
+                        {pageIcon(hit.node)}
                       </span>
                       <span class="gsearch-node-title">{hit.node.title}</span>
                       <Show when={hit.breadcrumb}>
