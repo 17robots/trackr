@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
   notionColorForValue,
@@ -12,6 +12,11 @@ import { isTypingTarget } from "./shortcuts";
 import { addDays, isoDate, parseIsoDay } from "./dates";
 
 export interface TimelineViewProps {
+  /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
+  resetTick?: number;
+  /** j past the last row / k past the first leaves the collection, as in tables. */
+  onExitUp?: () => void;
+  onExitDown?: () => void;
   nodes: TrackrNode[];
   startDateField: string;
   endDateField: string;
@@ -64,6 +69,25 @@ export function TimelineView(props: TimelineViewProps) {
   const [anchorDate, setAnchorDate] = createSignal<Date>(addDays(todayMidnight, -3));
   const [showUnscheduled, setShowUnscheduled] = createSignal(false);
   const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
+
+  // Hand j/k past the ends to the page around the collection, as tables do.
+  function leaveCollection(dir: 1 | -1): boolean {
+    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
+    if (!exit) return false;
+    setFocusedNodeId(null);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    exit();
+    return true;
+  }
+
+  // Escape out of the collection drops this view's cursor, as tables drop their row.
+  createEffect(
+    () => props.resetTick ?? 0,
+    (tick, prev) => {
+      if (prev === undefined || tick === prev) return;
+      setFocusedNodeId(null);
+    },
+  );
   let tlRootEl: HTMLDivElement | undefined;
   let pendingChronoG = 0;
   const [dragPreview, setDragPreview] = createSignal<{
@@ -182,6 +206,7 @@ export function TimelineView(props: TimelineViewProps) {
       if (list.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
+      if (curIdx >= list.length - 1 && leaveCollection(1)) return;
       const next = list[curIdx < 0 ? 0 : Math.min(curIdx + 1, list.length - 1)];
       if (next) setFocusedNodeId(next.node.id);
       return;
@@ -190,6 +215,7 @@ export function TimelineView(props: TimelineViewProps) {
       if (list.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
+      if (curIdx <= 0 && leaveCollection(-1)) return;
       const prev = list[curIdx <= 0 ? 0 : curIdx - 1];
       if (prev) setFocusedNodeId(prev.node.id);
       return;

@@ -56,6 +56,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     expandMoreAndFocusNext,
     focusLoadMoreBar,
     refocusCollection,
+    setLeaveTick,
     focusItemId,
     measureCardsPerRow,
     activateFocusedCell,
@@ -383,12 +384,9 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         refocusCollection();
         return;
       }
-      if (
-        vType === "calendar" &&
-        refs.root?.querySelector(
-          ".calendar-view[data-cal-focus='event'], .calendar-view[data-cal-focus='day']",
-        )
-      ) {
+      // A selected calendar event steps back to its day first; a focused day leaves
+      // in one press, like a table row.
+      if (vType === "calendar" && refs.root?.querySelector(".calendar-view[data-cal-focus='event']")) {
         return;
       }
       const activeInRoot =
@@ -400,6 +398,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         e.stopPropagation();
         setFocusedNodeId(null);
         setFocusedColIdx(0);
+        setLeaveTick((t) => t + 1);
         if (refs.root?.closest(".cm-embed-slot")) {
           refs.root.dispatchEvent(new CustomEvent("trackr:collection-exit-escape", { bubbles: true }));
           return;
@@ -408,6 +407,8 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           document.activeElement.blur();
         }
         refs.root?.blur();
+        // Lets a hub select this collection's block again, one level up.
+        refs.root?.dispatchEvent(new CustomEvent("trackr:collection-exit-escape", { bubbles: true }));
         return;
       }
     }

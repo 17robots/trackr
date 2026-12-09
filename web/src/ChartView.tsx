@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { isTypingTarget } from "./shortcuts";
 import {
   notionColorForValue,
@@ -10,6 +10,11 @@ import {
 import { UNASSIGNED_GROUP } from "./collectionEngine";
 
 export interface ChartViewProps {
+  /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
+  resetTick?: number;
+  /** j past the last row / k past the first leaves the collection, as in tables. */
+  onExitUp?: () => void;
+  onExitDown?: () => void;
   nodes: TrackrNode[];
   chartKind: ChartKind;
   groupBy: string;
@@ -37,6 +42,25 @@ function formatMetricVal(val: number): string {
 
 export function ChartView(props: ChartViewProps) {
   const [selectedLabel, setSelectedLabel] = createSignal<string | null>(null);
+
+  // Hand j/k past the ends to the page around the collection, as tables do.
+  function leaveCollection(dir: 1 | -1): boolean {
+    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
+    if (!exit) return false;
+    setSelectedLabel(null);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    exit();
+    return true;
+  }
+
+  // Escape out of the collection drops this view's cursor, as tables drop their row.
+  createEffect(
+    () => props.resetTick ?? 0,
+    (tick, prev) => {
+      if (prev === undefined || tick === prev) return;
+      setSelectedLabel(null);
+    },
+  );
   let chartRootEl: HTMLDivElement | undefined;
 
   function handleChartKey(e: KeyboardEvent) {
@@ -70,14 +94,17 @@ export function ChartView(props: ChartViewProps) {
     if (e.key === "ArrowRight" || e.key === "ArrowDown" || low === "l" || low === "j") {
       e.preventDefault();
       e.stopPropagation();
-      const next = list[curIdx < 0 ? 0 : (curIdx + 1) % list.length];
+      // Stops at the last bar rather than wrapping to the first; j there leaves.
+      if (curIdx === list.length - 1 && (e.key === "ArrowDown" || low === "j") && leaveCollection(1)) return;
+      const next = list[curIdx < 0 ? 0 : Math.min(curIdx + 1, list.length - 1)];
       if (next) setSelectedLabel(next.label);
       return;
     }
     if (e.key === "ArrowLeft" || e.key === "ArrowUp" || low === "h" || low === "k") {
       e.preventDefault();
       e.stopPropagation();
-      const prev = list[curIdx <= 0 ? list.length - 1 : curIdx - 1];
+      if (curIdx <= 0 && (e.key === "ArrowUp" || low === "k") && leaveCollection(-1)) return;
+      const prev = list[curIdx <= 0 ? 0 : curIdx - 1];
       if (prev) setSelectedLabel(prev.label);
       return;
     }

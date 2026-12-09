@@ -547,6 +547,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         if (activeEl && activeEl.closest(".peek-panel .base-wrap")) {
           return;
         }
+        if (document.querySelector(".peek-panel .item-row-focused[data-item-slot]")) {
+          // The page in the peek clears its highlighted row first (NodePageView).
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setPeekState(null);
@@ -571,6 +575,16 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         expandedBlockId() === null
       ) {
         // Let inline Collection handle Escape (unfocus & exit back to Page/Container)
+        return;
+      } else if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest(".cm-embed-slot")
+      ) {
+        // A selected embedded collection card steps back into the text around it
+        // (embedSlots.ts); it must not close the whole page.
+        return;
+      } else if (document.querySelector(".node-page-shell .item-row-focused[data-item-slot]")) {
+        // The page clears its highlighted title or property row first (NodePageView).
         return;
       } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {

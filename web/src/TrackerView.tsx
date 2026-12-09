@@ -1,9 +1,14 @@
-import { createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, isoDate } from "./dates";
 
 export interface TrackerViewProps {
+  /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
+  resetTick?: number;
+  /** j past the last row / k past the first leaves the collection, as in tables. */
+  onExitUp?: () => void;
+  onExitDown?: () => void;
   nodes: TrackrNode[];
   visibleCols?: string[];
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
@@ -47,6 +52,25 @@ export function TrackerView(props: TrackerViewProps) {
   const [weekOffset, setWeekOffset] = createSignal(0);
   const [quickTitle, setQuickTitle] = createSignal("");
   const [focusedRowIdx, setFocusedRowIdx] = createSignal<number>(-1);
+
+  // Hand j/k past the ends to the page around the collection, as tables do.
+  function leaveCollection(dir: 1 | -1): boolean {
+    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
+    if (!exit) return false;
+    setFocusedRowIdx(-1);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    exit();
+    return true;
+  }
+
+  // Escape out of the collection drops this view's cursor, as tables drop their row.
+  createEffect(
+    () => props.resetTick ?? 0,
+    (tick, prev) => {
+      if (prev === undefined || tick === prev) return;
+      setFocusedRowIdx(-1);
+    },
+  );
   const [focusedColIdx, setFocusedColIdx] = createSignal<number>(7); // 0 = Item title, 1..7 = days (7 = today/rightmost)
   let trackerRootEl: HTMLDivElement | undefined;
 
@@ -79,12 +103,14 @@ export function TrackerView(props: TrackerViewProps) {
     if (e.key === "ArrowDown" || low === "j") {
       e.preventDefault();
       e.stopPropagation();
+      if (curRow >= props.nodes.length - 1 && leaveCollection(1)) return;
       setFocusedRowIdx(curRow < 0 ? 0 : Math.min(curRow + 1, props.nodes.length - 1));
       return;
     }
     if (e.key === "ArrowUp" || low === "k") {
       e.preventDefault();
       e.stopPropagation();
+      if (curRow <= 0 && leaveCollection(-1)) return;
       setFocusedRowIdx(curRow <= 0 ? 0 : curRow - 1);
       return;
     }

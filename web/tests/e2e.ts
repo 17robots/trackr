@@ -3832,6 +3832,134 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    // Where keyboard focus is, one level at a time, for the Escape and view-edge tests.
+    const LEVEL_DESC = `(() => {
+      const a = document.activeElement;
+      const title = document.title.split(' —')[0];
+      let where = 'none';
+      const lit = [...document.querySelectorAll('.base-wrap .row-focused, .base-wrap .selected')].filter(e => e.offsetParent !== null);
+      if (a?.classList?.contains('cm-embed-slot')) where = 'card';
+      else if (a?.closest?.('.base-wrap') && lit.length) where = 'row:' + (lit[0].textContent || '').match(/[A-Z]\\d+ \\w+ \\d|\\d{4}-\\d\\d-\\d\\d/)?.[0];
+      else if (a?.closest?.('.cm-editor')) where = 'text';
+      else if (document.querySelector('[data-block-id].kbd-focused')) where = 'block:' + (document.querySelector('[data-block-id].kbd-focused').textContent || '').match(/[A-Z]\\d+ \\w+/)?.[0];
+      else if (document.querySelector('.item-row-focused[data-item-slot]')) where = 'prop';
+      const peek = document.querySelector('.peek-panel') ? 'peek ' : '';
+      return peek + title + ' ' + where + (lit.length && !where.startsWith('row') && !peek ? ' +stale' : '');
+    })()`;
+    const pressLevels = async (keys: string[]) => {
+      const trail: string[] = [];
+      for (const k0 of keys) {
+        const ctrl = k0.startsWith("C-");
+        const key = ctrl ? k0.slice(2) : k0;
+        const code = key === "j" ? "KeyJ" : key === "k" ? "KeyK" : key;
+        const vk = key === "j" ? 74 : key === "k" ? 75 : key === "Enter" ? 13 : 27;
+        const text = ctrl ? {} : key === "Enter" ? { text: "\r" } : key.length === 1 ? { text: key } : {};
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, ...(ctrl ? { modifiers: 2 } : {}), ...text });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk, ...(ctrl ? { modifiers: 2 } : {}) });
+        await Bun.sleep(ctrl ? 600 : 180);
+        trail.push(String(await cdp.eval(LEVEL_DESC)));
+      }
+      return trail;
+    };
+    const tableBlock = async (host: number, title: string, parent: number, rows: number) => {
+      const slug = title.toLowerCase().replace(" ", "_");
+      const b = (await post(`${wsPath}/containers/${host}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: slug, view: "table" }),
+        x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      for (let n = 1; n <= rows; n++) await post(`${wsPath}/nodes`, { title: `${title} ${n}`, kind: "item", parent_id: parent, props: { _collection: slug, status: "open" } });
+      return b.id;
+    };
+
+    await test("81. [Esc] Escape steps out one level at a time on hubs, docs, item pages and peeks", async () => {
+      // Hub: row -> its block -> nothing.
+      const hub = (await post(`${wsPath}/nodes`, { title: "E81 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "E81 Rows", hub.id, 2);
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const hubTrail = await pressLevels(["j", "Enter", "j", "Escape", "Escape", "Escape"]);
+      assert(
+        JSON.stringify(hubTrail) === JSON.stringify([
+          "E81 Hub block:E81 Rows", "E81 Hub row:E81 Rows 1", "E81 Hub row:E81 Rows 2",
+          "E81 Hub block:E81 Rows", "E81 Hub none", "E81 Hub none",
+        ]),
+        `Hub Escape ladder: ${JSON.stringify(hubTrail)}`,
+      );
+
+      // Doc: row -> card -> text -> out of the editor -> the page closes.
+      const doc = (await post(`${wsPath}/nodes`, { title: "E81 Doc", kind: "doc", parent_id: hub.id, body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      const blk = await tableBlock(doc.id, "E81 Embed", doc.id, 2);
+      await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: `Top\n\n:::trackr-embed ${blk}:::\n\nBottom` });
+      await openPage(doc.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const docTrail = await pressLevels(["j", "j", "j", "j", "j", "Enter", "Escape", "Escape", "Escape", "Escape"]);
+      assert(
+        JSON.stringify(docTrail.slice(4, 9)) === JSON.stringify([
+          "E81 Doc card", "E81 Doc row:E81 Embed 1", "E81 Doc card", "E81 Doc text", "E81 Doc none",
+        ]) && !docTrail[9].startsWith("E81 Doc"),
+        `Doc Escape ladder: ${JSON.stringify(docTrail)}`,
+      );
+
+      // Item page: highlighted property clears before the page closes.
+      const item = (await api("GET", `${wsPath}/nodes`) as any);
+      const itemId = ((Array.isArray(item) ? item : item.nodes) as any[]).find((n) => n.title === "E81 Rows 1").id;
+      await openPage(itemId);
+      const itemTrail = await pressLevels(["j", "j", "Escape", "Escape"]);
+      assert(
+        JSON.stringify(itemTrail.slice(0, 3)) === JSON.stringify(["E81 Rows 1 prop", "E81 Rows 1 prop", "E81 Rows 1 none"]) &&
+          !itemTrail[3].startsWith("E81 Rows 1"),
+        `Item page Escape ladder: ${JSON.stringify(itemTrail)}`,
+      );
+
+      // Peek: highlighted property -> peek -> back to the row it came from.
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const peekTrail = await pressLevels(["j", "Enter", "C-Enter", "j", "Escape", "Escape"]);
+      assert(
+        peekTrail[2].startsWith("peek ") && peekTrail[3] === "peek E81 Hub prop" && peekTrail[4].startsWith("peek ") && !peekTrail[4].endsWith("prop") && peekTrail[5] === "E81 Hub row:E81 Rows 1",
+        `Peek Escape ladder: ${JSON.stringify(peekTrail)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("82. [Esc] Timeline, tracker and chart stop at their ends, hand j/k on, and drop their highlight on Escape", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "E82 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "E82 Above", hub.id, 1);
+      for (const type of ["timeline", "tracker", "chart"]) {
+        const tag = `e82_${type}`;
+        const views = [{ id: `${tag}_v`, name: type, type, filters: [], sortField: "title", sortDir: "asc", dateField: "date" }];
+        const b = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+          kind: "collection",
+          config_dcf: encodeFlatDcf({ title: `E82 ${type}`, scope: "local", collection_tag: tag, view: type, views_json: JSON.stringify(views), active_view: `${tag}_v` }),
+          x: 0, y: 10, w: 12, h: 8,
+        })) as { id: number };
+        void b;
+        for (const [n, date] of [[1, "2026-12-08"], [2, "2026-12-10"]] as const) {
+          await post(`${wsPath}/nodes`, { title: `E82 ${type} ${n}`, kind: "item", parent_id: hub.id, props: { _collection: tag, date, done: n === 1 } });
+        }
+      }
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('[data-block-id]').length < 4; i++) await new Promise(r => setTimeout(r, 100)); await new Promise(r => setTimeout(r, 400)); document.activeElement?.blur?.(); })()`);
+      const order = String(await cdp.eval(`[...document.querySelectorAll('[data-block-id]')].map(b => (b.textContent || '').match(/E82 \\w+/)?.[0]).join(',')`));
+      assert(order === "E82 Above,E82 timeline,E82 tracker,E82 chart", `Unexpected block order: ${order}`);
+      // Timeline: in, down to the end, on to the tracker block; Escape inside clears its row.
+      const trail = await pressLevels([
+        "j", "j", "Enter", "j", "j",
+        "Enter", "j", "Escape",
+        "j", "Enter", "j", "j", "Escape",
+        "k", "Enter", "k", "k",
+      ]);
+      const expected = [
+        "E82 Hub block:E82 Above", "E82 Hub block:E82 timeline", "E82 Hub row:E82 timeline 1", "E82 Hub row:E82 timeline 2", "E82 Hub block:E82 tracker",
+        "E82 Hub row:E82 tracker 1", "E82 Hub row:E82 tracker 2", "E82 Hub block:E82 tracker",
+        "E82 Hub block:E82 chart", "E82 Hub row:2026-12-08", "E82 Hub row:2026-12-10", "E82 Hub row:2026-12-10", "E82 Hub block:E82 chart",
+        "E82 Hub block:E82 tracker", "E82 Hub row:E82 tracker 1", "E82 Hub block:E82 timeline", "E82 Hub block:E82 Above",
+      ];
+      assert(JSON.stringify(trail) === JSON.stringify(expected), `View edges and Escape went wrong: ${JSON.stringify(trail)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

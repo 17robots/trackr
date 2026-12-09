@@ -89,6 +89,9 @@ export function createCollectionState(props: CollectionProps) {
 
   // Inline quick search on collection toolbar
   const [searchOpen, setSearchOpen] = createSignal(false);
+  // Bumped when keyboard focus leaves the collection with Escape. Calendar, timeline,
+  // tracker and chart keep their own cursor and clear it when this changes.
+  const [leaveTick, setLeaveTick] = createSignal(0);
   const [searchQuery, setSearchQuery] = createSignal("");
 
   // Multi-select rows for bulk actions
@@ -515,6 +518,8 @@ export function createCollectionState(props: CollectionProps) {
     setQuickAddCol,
     searchOpen,
     setSearchOpen,
+    leaveTick,
+    setLeaveTick,
     searchQuery,
     setSearchQuery,
     selectedIds,

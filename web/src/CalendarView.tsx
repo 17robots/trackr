@@ -19,6 +19,8 @@ import { createKeySelector } from "./reactive";
 import { pad2 } from "./dates";
 
 export interface CalendarViewProps {
+  /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
+  resetTick?: number;
   nodes: TrackrNode[];
   persistKey?: string;
   dateField: string;
@@ -154,6 +156,16 @@ export function CalendarView(props: CalendarViewProps) {
   );
   const [focusedEventId, setFocusedEventId] = createSignal<number | null>(
     initialMem?.focusedEventId ?? null,
+  );
+
+  // Escape out of the collection drops this view's cursor, as tables drop their row.
+  createEffect(
+    () => props.resetTick ?? 0,
+    (tick, prev) => {
+      if (prev === undefined || tick === prev) return;
+      setFocusedEventId(null);
+      setFocusedDate(null);
+    },
   );
   let calRootEl: HTMLDivElement | undefined;
 

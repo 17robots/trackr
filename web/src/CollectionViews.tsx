@@ -415,6 +415,7 @@ export function CollectionViews(props: CollectionProps) {
         <Show when={activeView().type === "calendar"}>
           <Loading fallback={<div class="muted" style="padding: 16px">Loading calendar...</div>}>
             <CalendarView
+              resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
               persistKey={`${activeView().id}:${activeView().dateField || defaultDateField()}`}
               dateField={activeView().dateField || defaultDateField()}
@@ -447,6 +448,9 @@ export function CollectionViews(props: CollectionProps) {
         <Show when={activeView().type === "timeline"}>
           <Loading fallback={<div class="muted" style="padding: 16px">Loading timeline...</div>}>
             <TimelineView
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
               startDateField={activeView().startDateField || defaultDateField()}
               endDateField={activeView().endDateField ?? defaultEndDateField()}
@@ -472,6 +476,9 @@ export function CollectionViews(props: CollectionProps) {
         <Show when={activeView().type === "tracker"}>
           <Loading fallback={<div class="muted" style="padding: 16px">Loading tracker...</div>}>
             <TrackerView
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
               visibleCols={visibleColumns().filter((c) => c !== "completed_dates")}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
@@ -492,6 +499,9 @@ export function CollectionViews(props: CollectionProps) {
               const grp = () => activeView().chartGroupBy || defaultChartGroupBy();
               return (
                 <ChartView
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              resetTick={ctx.leaveTick()}
                   nodes={visibleNodes()}
                   chartKind={activeView().chartKind ?? "bar"}
                   groupBy={grp()}

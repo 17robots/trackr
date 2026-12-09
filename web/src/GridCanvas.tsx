@@ -660,12 +660,23 @@ export function GridCanvas(props: GridCanvasProps) {
     layout,
   });
 
+  // Escape out of a collection on this canvas selects its block again, one level up,
+  // the way a doc returns to the embedded collection's card.
+  function onCollectionExitEscape(e: Event) {
+    const t = e.target instanceof HTMLElement ? e.target : null;
+    if (!t || !canvasRootEl?.contains(t) || t.closest(".cm-embed-slot")) return;
+    const blockId = Number(t.closest("[data-block-id]")?.getAttribute("data-block-id") ?? NaN);
+    if (Number.isFinite(blockId)) focusBlockById(blockId);
+  }
+
   onSettled(() => {
     window.addEventListener("pointerdown", closeMenuOnDocPointer);
     window.addEventListener("keydown", handleCanvasKeyDown);
+    window.addEventListener("trackr:collection-exit-escape", onCollectionExitEscape);
     return () => {
       window.removeEventListener("pointerdown", closeMenuOnDocPointer);
       window.removeEventListener("keydown", handleCanvasKeyDown);
+      window.removeEventListener("trackr:collection-exit-escape", onCollectionExitEscape);
     };
   });
 
