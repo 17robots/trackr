@@ -1,0 +1,534 @@
+// Accounts on a server hosting a folder of vaults (trackr serve --vaults).
+//
+// With no accounts the server is a local one: every vault is open, as long as
+// it listens only on this computer. Listening beyond it with no accounts
+// yet, it prints a one-time setup code, and the first visitor who has it
+// creates the admin account (or the admin runs trackr user add). From then
+// on a vault's API needs a signed-in member of that vault, or an admin; its
+// web page itself always loads, so it can show the sign-in form.
+//
+// Root routes:
+//   POST /api/v1/setup               {code, username, password}: the first admin
+//   POST /api/v1/auth/login          {username, password}: signs in (cookie and token)
+//   POST /api/v1/auth/logout
+//   GET  /api/v1/auth/me             the account and its vaults
+//   POST /api/v1/auth/password       {current, password}
+//   GET|POST|DELETE /api/v1/auth/keys    API keys for MCP (accounts allowed MCP)
+//   GET|POST /api/v1/users           admins: list, add {username, password, ...}
+//   PATCH|DELETE /api/v1/users/ID    admins: permissions, remove
+//   POST /api/v1/users/ID/password   admins: set a password
+//   GET|PUT /api/v1/vaults/NAME/members      owners and admins: list, add {username, role}
+//   DELETE /api/v1/vaults/NAME/members/ID
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use json "heap/encoding/json"
+use "heap/encoding/hex"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/sync"
+use "std/time"
+use random "std/crypto/random"
+use core "../core"
+
+const SessionCookie: str = "trackr_session"
+
+// Set by serve_vaults; nil on a single-vault server.
+accounts: *core.Accounts
+accounts_lock: sync.Mutex
+// Whether the server listens beyond this computer.
+exposed: bool
+setup_code_buf: [16]u8
+setup_code_len: usize
+
+fn accounts_active(arena: *mem.Arena) bool {
+  if accounts == nil { return false }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  return core.user_count(arena, accounts) > 0
+}
+
+// The signed-in account behind this request, or a User with id 0.
+fn request_user(arena: *mem.Arena, req: *const http.Request) core.User {
+  if accounts == nil { return core.User{} }
+  t := bearer_token(req)
+  if t.len == 0 { t = http.cookie(req, SessionCookie) catch "" }
+  if t.len == 0 { return core.User{} }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  return core.token_user(arena, accounts, t) catch core.User{}
+}
+
+fn make_setup_code(arena: *mem.Arena) str {
+  raw: [5]u8
+  random.fill(raw[..]) catch {}
+  code := hex.encode(arena, raw[..])
+  setup_code_len = code.len
+  for i in 0..code.len {
+    setup_code_buf[i] = code[i]
+  }
+  return code
+}
+
+// --- Vault access ---
+
+// Whether req may use vault name's API; answers 401 or 403 itself when not.
+// Called only for /v/NAME/api/... requests.
+fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) bool !io.IoErr {
+  if bytes.equal(req.method, "OPTIONS") { return true }
+  // Webhooks carry their own secret.
+  if is_hook_path(sub) { return true }
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  name := slot.name
+  // The vault's own access tokens (trackr token new) and synced devices.
+  if bearer_token(req).len > 0 && request_owner(arena, &slot.app, req).len > 0 { return true }
+  if !accounts_active(arena) {
+    if !exposed { return true }
+    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return false
+  }
+  user := request_user(arena, req)
+  if user.id == 0 {
+    try send_json(res, 401, "{\"error\":\"sign in to use this vault\",\"login\":\"account\"}")
+    return false
+  }
+  if user.is_admin != 0 { return true }
+  sync.lock(&accounts_lock)
+  role := core.vault_role(arena, accounts, name, user.id)
+  sync.unlock(&accounts_lock)
+  if role.len == 0 {
+    try send_json(res, 403, "{\"error\":\"you are not a member of this vault\"}")
+    return false
+  }
+  return true
+}
+
+// Whether user may see vault name in lists.
+fn can_see_vault(arena: *mem.Arena, user: core.User, name: str) bool {
+  if user.is_admin != 0 { return true }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  return core.vault_role(arena, accounts, name, user.id).len > 0
+}
+
+// --- Encoding ---
+
+fn write_user(w: *json.Writer, u: core.User) {
+  json.object_begin(w)
+  json.field(w, "id", u.id)
+  json.field(w, "username", u.username)
+  json.field(w, "is_admin", u.is_admin != 0)
+  json.field(w, "can_create_vaults", u.can_create_vaults != 0)
+  json.field(w, "mcp_allowed", u.mcp_allowed != 0)
+  json.field(w, "disabled", u.disabled != 0)
+  json.field(w, "created_at", u.created_at)
+  json.object_end(w)
+}
+
+fn encode_user(arena: *mem.Arena, u: core.User) []const u8 {
+  w := json.writer(mem.push_bytes(arena, 512 + 6 * (u.username.len + u.created_at.len)))
+  write_user(&w, u)
+  return json.finish(&w) catch EncodeFailed
+}
+
+// --- Handlers ---
+
+fn body_json(arena: *mem.Arena, req: *const http.Request) *const json.Value {
+  return json.parse(arena, req.body) catch &json.Nil
+}
+
+fn body_bool(v: *const json.Value, key: str) bool {
+  return json.get<bool>(v, key) catch false
+}
+
+fn send_session(res: *http.Response, arena: *mem.Arena, user: core.User, token: str) !io.IoErr {
+  w := json.writer(mem.push_bytes(arena, 1024 + 6 * (user.username.len + token.len)))
+  json.object_begin(&w)
+  json.field(&w, "token", token)
+  json.key(&w, "user")
+  write_user(&w, user)
+  json.object_end(&w)
+  try send_with_cookie(res, json.finish(&w) catch EncodeFailed, http.Cookie{
+    name: SessionCookie,
+    value: token,
+    path: "/",
+    max_age: 365 * 86400,
+    http_only: true,
+    same_site: .Strict,
+  })
+}
+
+fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  body := body_json(arena, req)
+  code := bytes.trim(json.get<str>(body, "code") catch "")
+  username := bytes.trim(json.get<str>(body, "username") catch "")
+  pw := json.get<str>(body, "password") catch ""
+  if accounts_active(arena) {
+    try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
+    return
+  }
+  // On this computer alone, no code is needed.
+  if exposed && (setup_code_len == 0 || !bytes.equal(code, setup_code_buf[..setup_code_len])) {
+    time.sleep(500 * time.Millisecond)
+    try send_json(res, 403, "{\"error\":\"that setup code is not right; it is printed where the server runs\"}")
+    return
+  }
+  if !core.valid_username(username) {
+    try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -\"}")
+    return
+  }
+  if !core.valid_password(pw) {
+    try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+    return
+  }
+  // The first admin owns the vaults that already exist. (Lock order: the
+  // vault table before the accounts.)
+  names: [MaxVaults]str
+  count: usize = 0
+  sync.lock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    names[i] = vault_host.slots[i].name
+    count += 1
+  }
+  sync.unlock(&vault_host.lock)
+  user: core.User
+  token: str
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    if core.user_count(arena, accounts) > 0 {
+      try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
+      return
+    }
+    user = core.create_user(arena, accounts, username, pw, true, true) catch {
+      try send_json(res, 500, "{\"error\":\"could not create the account\"}")
+      return
+    }
+    for i in 0..count {
+      core.set_member(arena, accounts, names[i], user.id, "owner") catch {}
+    }
+    token = core.start_session(arena, accounts, user.id) catch ""
+  }
+  setup_code_len = 0
+  console.println("trackr: {} is now this server's admin", user.username)
+  try send_session(res, arena, user, token)
+}
+
+fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  body := body_json(arena, req)
+  username := bytes.trim(json.get<str>(body, "username") catch "")
+  pw := json.get<str>(body, "password") catch ""
+  user: core.User
+  token: str = ""
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    user = core.check_password(arena, accounts, username, pw) catch core.User{}
+    if user.id != 0 { token = core.start_session(arena, accounts, user.id) catch "" }
+  }
+  if user.id == 0 || token.len == 0 {
+    // Slow every wrong guess down.
+    time.sleep(500 * time.Millisecond)
+    try send_json(res, 401, "{\"error\":\"wrong username or password\"}")
+    return
+  }
+  try send_session(res, arena, user, token)
+}
+
+fn handle_account_logout(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  t := bearer_token(req)
+  if t.len == 0 { t = http.cookie(req, SessionCookie) catch "" }
+  if t.len > 0 {
+    sync.lock(&accounts_lock)
+    core.end_session(arena, accounts, t)
+    sync.unlock(&accounts_lock)
+  }
+  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Strict })
+}
+
+fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
+  sync.lock(&vault_host.lock)
+  size: usize = 1024 + 6 * user.username.len
+  for i in 0..vault_host.count {
+    size += 128 + 12 * (vault_host.slots[i].name.len + vault_host.slots[i].title.len)
+  }
+  sync.unlock(&vault_host.lock)
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.key(&w, "user")
+  write_user(&w, user)
+  json.key(&w, "vaults")
+  json.array_begin(&w)
+  sync.lock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    sync.lock(&accounts_lock)
+    role := core.vault_role(arena, accounts, slot.name, user.id)
+    sync.unlock(&accounts_lock)
+    if role.len == 0 && user.is_admin == 0 { continue }
+    json.object_begin(&w)
+    json.field(&w, "name", slot.name)
+    json.field(&w, "title", slot.title)
+    json.field(&w, "role", role)
+    json.object_end(&w)
+  }
+  sync.unlock(&vault_host.lock)
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_change_password(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
+  body := body_json(arena, req)
+  current := json.get<str>(body, "current") catch ""
+  next := json.get<str>(body, "password") catch ""
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  ok := core.check_password(arena, accounts, user.username, current) catch core.User{}
+  if ok.id == 0 {
+    try send_json(res, 403, "{\"error\":\"the current password is wrong\"}")
+    return
+  }
+  core.set_password(arena, accounts, user.id, next) catch {
+    try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+    return
+  }
+  try send_json(res, 200, "{\"ok\":true,\"signed_out\":true}")
+}
+
+fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
+  if user.mcp_allowed == 0 {
+    try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  if bytes.equal(req.method, "POST") {
+    name := bytes.trim(json.get<str>(body_json(arena, req), "name") catch "")
+    key := core.create_api_key(arena, accounts, user.id, name) catch {
+      try send_json(res, 400, "{\"error\":\"give the key a name (up to 48 characters)\"}")
+      return
+    }
+    try send_json(res, 201, strings.format(arena, "{{\"name\":{},\"key\":\"{}\"}}", json.write_string(arena, name), key))
+    return
+  }
+  if bytes.equal(req.method, "DELETE") {
+    name := bytes.trim(json.get<str>(body_json(arena, req), "name") catch "")
+    core.revoke_api_key(arena, accounts, user.id, name) catch {}
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  keys := core.list_api_keys(arena, accounts, user.id) catch []
+  w := json.writer(mem.push_bytes(arena, 256 + keys.len * 512))
+  json.object_begin(&w)
+  json.key(&w, "keys")
+  json.array_begin(&w)
+  for k in keys {
+    json.object_begin(&w)
+    json.field(&w, "name", k.name)
+    json.field(&w, "created_at", k.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, rest: str) !io.IoErr {
+  if user.is_admin == 0 {
+    try send_json(res, 403, "{\"error\":\"only admins manage accounts\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  if rest.len == 0 {
+    if bytes.equal(req.method, "POST") {
+      body := body_json(arena, req)
+      created := core.create_user(
+        arena,
+        accounts,
+        bytes.trim(json.get<str>(body, "username") catch ""),
+        json.get<str>(body, "password") catch "",
+        body_bool(body, "is_admin"),
+        body_bool(body, "can_create_vaults"),
+      ) catch err {
+        if err == .AlreadyExists {
+          try send_json(res, 409, "{\"error\":\"that username is taken\"}")
+        } else {
+          try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -; passwords at least 8 characters\"}")
+        }
+        return
+      }
+      if body_bool(body, "mcp_allowed") {
+        core.set_user_flags(arena, accounts, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
+        created = core.user_by_id(arena, accounts, created.id) catch created
+      }
+      try send_json(res, 201, encode_user(arena, created))
+      return
+    }
+    users := core.list_users(arena, accounts) catch []
+    w := json.writer(mem.push_bytes(arena, 256 + users.len * 1024))
+    json.object_begin(&w)
+    json.key(&w, "users")
+    json.array_begin(&w)
+    for u in users {
+      write_user(&w, u)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+    return
+  }
+  // rest is "/ID" or "/ID/password".
+  seg := rest[1..]
+  end: usize = 0
+  for end < seg.len && seg[end] != '/' { end += 1 }
+  id := parse.value<i64>(seg[..end]) catch 0
+  target := core.user_by_id(arena, accounts, id) catch {
+    try send_json(res, 404, "{\"error\":\"no such account\"}")
+    return
+  }
+  tail := seg[end..]
+  if bytes.equal(tail, "/password") && bytes.equal(req.method, "POST") {
+    core.set_password(arena, accounts, target.id, json.get<str>(body_json(arena, req), "password") catch "") catch {
+      try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  if tail.len == 0 && bytes.equal(req.method, "PATCH") {
+    body := body_json(arena, req)
+    admin := json.get<bool>(body, "is_admin") catch target.is_admin != 0
+    create := json.get<bool>(body, "can_create_vaults") catch target.can_create_vaults != 0
+    mcp := json.get<bool>(body, "mcp_allowed") catch target.mcp_allowed != 0
+    disabled := json.get<bool>(body, "disabled") catch target.disabled != 0
+    core.set_user_flags(arena, accounts, target.id, admin, create, mcp, disabled) catch {
+      try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
+      return
+    }
+    try send_json(res, 200, encode_user(arena, core.user_by_id(arena, accounts, target.id) catch target))
+    return
+  }
+  if tail.len == 0 && bytes.equal(req.method, "DELETE") {
+    core.delete_user(arena, accounts, target.id) catch {
+      try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+}
+
+fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, vault: str, rest: str) !io.IoErr {
+  if find_vault(vault) == nil {
+    try send_json(res, 404, "{\"error\":\"no such vault\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  is_owner := bytes.equal(core.vault_role(arena, accounts, vault, user.id), "owner")
+  if user.is_admin == 0 && !is_owner {
+    try send_json(res, 403, "{\"error\":\"only the vault's owners and admins manage its members\"}")
+    return
+  }
+  if rest.len == 0 && bytes.equal(req.method, "PUT") {
+    body := body_json(arena, req)
+    who := core.user_by_name(arena, accounts, bytes.trim(json.get<str>(body, "username") catch "")) catch {
+      try send_json(res, 404, "{\"error\":\"no account with that username\"}")
+      return
+    }
+    role := json.get<str>(body, "role") catch "editor"
+    if bytes.equal(core.vault_role(arena, accounts, vault, who.id), "owner") && !bytes.equal(role, "owner") && core.owner_count(arena, accounts, vault) <= 1 {
+      try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
+      return
+    }
+    core.set_member(arena, accounts, vault, who.id, role) catch {
+      try send_json(res, 400, "{\"error\":\"role is owner or editor\"}")
+      return
+    }
+  } else if rest.len > 1 && bytes.equal(req.method, "DELETE") {
+    id := parse.value<i64>(rest[1..]) catch 0
+    if bytes.equal(core.vault_role(arena, accounts, vault, id), "owner") && core.owner_count(arena, accounts, vault) <= 1 {
+      try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
+      return
+    }
+    core.remove_member(arena, accounts, vault, id) catch {}
+  } else if !bytes.equal(req.method, "GET") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  members := core.list_members(arena, accounts, vault) catch []
+  w := json.writer(mem.push_bytes(arena, 256 + members.len * 512))
+  json.object_begin(&w)
+  json.key(&w, "members")
+  json.array_begin(&w)
+  for m in members {
+    json.object_begin(&w)
+    json.field(&w, "user_id", m.user_id)
+    json.field(&w, "username", m.username)
+    json.field(&w, "role", m.role)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+// Answers the root account routes; false when path is none of them.
+fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
+  path := req.path
+  if accounts == nil { return false }
+  if bytes.equal(path, "/api/v1/setup") && bytes.equal(req.method, "POST") {
+    try handle_setup(res, req, arena)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/login") && bytes.equal(req.method, "POST") {
+    try handle_account_login(res, req, arena)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/logout") && bytes.equal(req.method, "POST") {
+    try handle_account_logout(res, req, arena)
+    return true
+  }
+  signed_in := bytes.starts_with(path, "/api/v1/auth/") || bytes.starts_with(path, "/api/v1/users") ||
+    (bytes.starts_with(path, "/api/v1/vaults/") && bytes.contains(path, "/members"))
+  if !signed_in { return false }
+  user := request_user(arena, req)
+  if user.id == 0 {
+    try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/me") {
+    try handle_me(res, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/password") && bytes.equal(req.method, "POST") {
+    try handle_change_password(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/keys") {
+    try handle_keys(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/users") || bytes.starts_with(path, "/api/v1/users/") {
+    try handle_users(res, req, arena, user, path[13..])
+    return true
+  }
+  // /api/v1/vaults/NAME/members[/ID]
+  rest := path[15..]
+  end: usize = 0
+  for end < rest.len && rest[end] != '/' { end += 1 }
+  tail := rest[end..]
+  if bytes.starts_with(tail, "/members") {
+    try handle_members(res, req, arena, user, rest[..end], tail[8..])
+    return true
+  }
+  return false
+}

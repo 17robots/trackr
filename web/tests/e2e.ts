@@ -4392,6 +4392,74 @@ async function run() {
       assert(cdp.errors.filter((e) => !e.includes("401")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("93. [Accounts] A vault server with accounts asks members to sign in and keeps others out", async () => {
+      const dir = `/tmp/trackr-e2e-accounts-${process.pid}`;
+      rmSync(dir, { recursive: true, force: true });
+      const port = serverPort + 1004;
+      const url = `http://127.0.0.1:${port}`;
+      const addUser = (name: string, password: string, flags: string[]) => {
+        const r = spawnSync(BINARY_PATH, ["user", "add", dir, name, ...flags], { cwd: TRACKR_ROOT, encoding: "utf8", env: { ...process.env, TRACKR_PASSWORD: password } });
+        if (r.status !== 0) throw new Error(`trackr user add ${name} failed: ${r.stderr}`);
+      };
+      addUser("ann", "ann-password", ["--admin"]);
+      addUser("bob", "bob-password", []);
+      const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${url}/api/v1/meta`);
+        const signedOut = await fetch(`${url}/v/personal/api/v1/workspaces`);
+        assert(signedOut.status === 401, `a vault needs a signed-in member, got ${signedOut.status}`);
+        assert(((await signedOut.json()) as { login?: string }).login === "account", "the 401 asks for an account");
+        const meta = (await (await fetch(`${url}/api/v1/meta`)).json()) as { accounts: boolean; vaults: unknown[] };
+        assert(meta.accounts && meta.vaults.length === 0, `signed out, the server lists no vaults: ${JSON.stringify(meta)}`);
+
+        const login = async (username: string, password: string) =>
+          fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) });
+        assert((await login("bob", "wrong-password")).status === 401, "a wrong password is refused");
+        const bob = ((await (await login("bob", "bob-password")).json()) as { token: string }).token;
+        const asBob = { Authorization: `Bearer ${bob}` };
+        assert((await fetch(`${url}/v/personal/api/v1/workspaces`, { headers: asBob })).status === 403, "bob is not a member yet");
+        const ann = ((await (await login("ann", "ann-password")).json()) as { token: string }).token;
+        const asAnn = { Authorization: `Bearer ${ann}`, "Content-Type": "application/json" };
+        const grant = await fetch(`${url}/api/v1/vaults/personal/members`, { method: "PUT", headers: asAnn, body: JSON.stringify({ username: "bob", role: "editor" }) });
+        assert(grant.ok, `the admin adds bob to personal: ${grant.status}`);
+        assert((await fetch(`${url}/v/personal/api/v1/workspaces`, { headers: asBob })).ok, "bob opens personal once a member");
+        const bobMade = await fetch(`${url}/api/v1/vaults`, { method: "POST", headers: { ...asBob, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Bob Notes" }) });
+        assert(bobMade.status === 403, `bob may not create vaults, got ${bobMade.status}`);
+        const annMade = await fetch(`${url}/api/v1/vaults`, { method: "POST", headers: asAnn, body: JSON.stringify({ name: "Team" }) });
+        assert(annMade.status === 201, `the admin creates a vault, got ${annMade.status}`);
+        assert((await fetch(`${url}/v/team/api/v1/workspaces`, { headers: asBob })).status === 403, "bob cannot open the new vault");
+
+        const state = () =>
+          cdp.eval(`({ login: !!document.querySelector('.login-username'), vault: document.querySelector('.vault-name')?.textContent ?? '', error: document.querySelector('.login-error')?.textContent ?? '' })`) as Promise<{ login: boolean; vault: string; error: string }>;
+        await cdp.navigate(`${url}/v/personal/`);
+        await until("the sign-in form shows", state, (s) => s.login);
+        const signIn = async (username: string, password: string) => {
+          await cdp.eval(`(() => {
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            for (const [sel, value] of [['.login-username', ${JSON.stringify(username)}], ['.login-password', ${JSON.stringify(password)}]]) {
+              const input = document.querySelector(sel);
+              set.call(input, value);
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          })()`);
+          await Bun.sleep(100);
+          await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        };
+        await signIn("bob", "nope-nope-nope");
+        await until("a wrong password shows an error", state, (s) => s.error.includes("wrong username or password"));
+        await signIn("bob", "bob-password");
+        await until("bob's sign-in opens the vault", state, (s) => !s.login && s.vault === "Personal");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("the menu offers sign out", () => cdp.eval(`document.querySelector('.vault-sign-out')?.textContent ?? ''`) as Promise<string>, (t) => t.includes("bob"));
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("signing out shows the form again", state, (s) => s.login);
+      } finally {
+        host.kill("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

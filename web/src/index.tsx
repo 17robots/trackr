@@ -1,6 +1,6 @@
 import { render } from "@solidjs/web";
 import { App } from "./App";
-import { LoginScreen } from "./LoginScreen";
+import { type LoginKind, LoginScreen } from "./LoginScreen";
 import "./styles.css";
 import { pageVaultPrefix } from "./workspacePrefs";
 
@@ -116,13 +116,16 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
   );
 }
 
-/** Whether this server wants a login first (it listens beyond its own computer). */
-async function needsLogin(): Promise<boolean> {
+/** Which login this server wants first, or null when the app may open. */
+async function needsLogin(): Promise<LoginKind | null> {
   try {
     const res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
-    return res.status === 401;
+    if (res.status !== 401) return null;
+    const body = (await res.json().catch(() => ({}))) as { login?: unknown };
+    if (body.login === "account" || body.login === "setup") return body.login;
+    return "token";
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -130,6 +133,6 @@ const root = document.getElementById("root");
 if (root) {
   suppressPasswordManagers(root);
   void needsLogin().then((login) => {
-    render(() => (login ? <LoginScreen /> : <App />), root);
+    render(() => (login ? <LoginScreen kind={login} /> : <App />), root);
   });
 }

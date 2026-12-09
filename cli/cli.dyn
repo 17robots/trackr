@@ -29,6 +29,14 @@ fn print_help() i32 {
   console.println("                                               --allow-origin (also TRACKR_ALLOW_ORIGINS=a,b).")
   console.println("                                               --host 0.0.0.0 (or TRACKR_HOST) listens beyond this")
   console.println("                                               computer; the API then needs an access token")
+  console.println("  trackr user add DIR USERNAME [--admin] [--can-create] [--mcp]")
+  console.println("                                               Add an account to a --vaults server (password from")
+  console.println("                                               TRACKR_PASSWORD or the first line of stdin)")
+  console.println("  trackr user list DIR                         List a --vaults server's accounts")
+  console.println("  trackr user passwd DIR USERNAME              Set an account's password (signs it out)")
+  console.println("  trackr user remove DIR USERNAME              Remove an account")
+  console.println("  trackr user grant DIR USERNAME VAULT [--role owner|editor]")
+  console.println("                                               Let an account open a vault (revoke: --role none)")
   console.println("  trackr token new [DB] [--name NAME]          Make an access token (shown once)")
   console.println("  trackr token list [DB]                       List access tokens")
   console.println("  trackr token revoke [DB] --name NAME         Remove an access token")
@@ -814,6 +822,111 @@ fn cmd_token(arena: *mem.Arena, args: [][]const u8) i32 {
   return 2
 }
 
+fn read_password(arena: *mem.Arena) str {
+  pw := process.environment_or(arena, "TRACKR_PASSWORD", "")
+  if pw.len > 0 { return pw }
+  line := console.read_line(arena) catch ""
+  for line.len > 0 && (line[line.len - 1] == '\n' || line[line.len - 1] == '\r') { line = line[..line.len - 1] }
+  return line
+}
+
+fn yes_no(b: i64) str {
+  if b != 0 { return "yes" }
+  return "no"
+}
+
+fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
+  if args.len < 2 {
+    console.eprintln("usage: trackr user <add|list|passwd|remove|grant> DIR [USERNAME] ...")
+    return 2
+  }
+  sub := args[0]
+  dir := args[1]
+  fs.make_directory_all(dir) catch {}
+  acc := core.open_accounts(arena, strings.format(arena, "{}/.trackr-server.db", dir)) catch err {
+    console.eprintln("trackr: cannot open the accounts in {}: {}", dir, err)
+    return 1
+  }
+  defer core.close_accounts(acc)
+  if bytes.equal(sub, "list") {
+    users := core.list_users(arena, acc) catch []
+    if users.len == 0 { console.println("no accounts; the server is open on this computer only") }
+    for u in users {
+      vaults := core.member_vaults(arena, acc, u.id)
+      state: str = ""
+      if u.disabled != 0 { state = " (disabled)" }
+      console.println("{}  {}{}  admin {}, creates vaults {}, MCP {}, vaults: {}", u.id, u.username, state, yes_no(u.is_admin), yes_no(u.can_create_vaults), yes_no(u.mcp_allowed), strings.join(arena, vaults, ", "))
+    }
+    return 0
+  }
+  if args.len < 3 {
+    console.eprintln("usage: trackr user {} DIR USERNAME", sub)
+    return 2
+  }
+  username := args[2]
+  if bytes.equal(sub, "add") {
+    pw := read_password(arena)
+    u := core.create_user(arena, acc, username, pw, has_flag(args, "--admin"), has_flag(args, "--can-create")) catch err {
+      if err == .AlreadyExists {
+        console.eprintln("trackr: {} already has an account", username)
+      } else {
+        console.eprintln("trackr: usernames are 2-32 of a-z, 0-9, . _ and -; passwords need at least 8 characters")
+      }
+      return 1
+    }
+    if has_flag(args, "--mcp") {
+      core.set_user_flags(arena, acc, u.id, u.is_admin != 0, u.can_create_vaults != 0, true, false) catch {}
+    }
+    if u.is_admin != 0 {
+      console.println("added {} (admin)", u.username)
+    } else {
+      console.println("added {}; give it vaults with trackr user grant", u.username)
+    }
+    return 0
+  }
+  u := core.user_by_name(arena, acc, username) catch {
+    console.eprintln("trackr: no account called {}", username)
+    return 1
+  }
+  if bytes.equal(sub, "passwd") {
+    core.set_password(arena, acc, u.id, read_password(arena)) catch {
+      console.eprintln("trackr: passwords need at least 8 characters")
+      return 1
+    }
+    console.println("set the password of {}; its sessions are signed out", u.username)
+    return 0
+  }
+  if bytes.equal(sub, "remove") {
+    core.delete_user(arena, acc, u.id) catch {
+      console.eprintln("trackr: the server must keep at least one active admin")
+      return 1
+    }
+    console.println("removed {}", u.username)
+    return 0
+  }
+  if bytes.equal(sub, "grant") {
+    if args.len < 4 {
+      console.eprintln("usage: trackr user grant DIR USERNAME VAULT [--role owner|editor|none]")
+      return 2
+    }
+    vault := args[3]
+    role := flag_value(args, "--role", "editor")
+    if bytes.equal(role, "none") {
+      core.remove_member(arena, acc, vault, u.id) catch {}
+      console.println("{} can no longer open {}", u.username, vault)
+      return 0
+    }
+    core.set_member(arena, acc, vault, u.id, role) catch {
+      console.eprintln("trackr: role is owner, editor or none")
+      return 1
+    }
+    console.println("{} is now {} of {}", u.username, role, vault)
+    return 0
+  }
+  console.eprintln("unknown user subcommand: {} (expected add, list, passwd, remove or grant)", sub)
+  return 2
+}
+
 fn trim_slashes(url: str) str {
   u := bytes.trim(url)
   for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
@@ -957,6 +1070,7 @@ pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
   if bytes.equal(cmd, "blueprint") { return cmd_blueprint(arena, rest) }
   if bytes.equal(cmd, "sync") { return cmd_sync(arena, rest) }
   if bytes.equal(cmd, "token") { return cmd_token(arena, rest) }
+  if bytes.equal(cmd, "user") { return cmd_user(arena, rest) }
   if bytes.equal(cmd, "version") || bytes.equal(cmd, "--version") || bytes.equal(cmd, "-V") {
     console.println("trackr {}", srv.Version)
     return 0

@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { TrackrClient, type VaultConnection, type Workspace } from "../api";
-import { normalizeVaultUrl } from "../workspacePrefs";
+import { normalizeVaultUrl, pageVaultPrefix } from "../workspacePrefs";
 
 export interface VaultSwitcherPopoverProps {
   vaults: VaultConnection[];
@@ -18,8 +18,27 @@ interface RemoteServerState {
   workspaces: Workspace[];
 }
 
+/** The account signed in to the server this page came from, if it has accounts. */
+async function fetchAccount(): Promise<string> {
+  if (!pageVaultPrefix()) return "";
+  try {
+    const res = await fetch("/api/v1/meta", { cache: "no-store" });
+    const meta = (await res.json()) as { accounts?: boolean; user?: { username?: string } | null };
+    return meta.accounts && meta.user?.username ? meta.user.username : "";
+  } catch {
+    return "";
+  }
+}
+
+async function signOut() {
+  await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
+  window.location.reload();
+}
+
 export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const [remoteByUrl, setRemoteByUrl] = createSignal<Record<string, RemoteServerState>>({});
+  const [account, setAccount] = createSignal("");
+  void fetchAccount().then(setAccount);
 
   // Fetch workspace lists for any non-active saved servers when the popover opens
   onSettled(() => {
@@ -164,6 +183,12 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
           <span class="muted">≡</span>
           <span class="tree-label">Vault Settings</span>
         </button>
+        <Show when={account()}>
+          <button type="button" class="tree-item vault-sign-out" onClick={() => void signOut()}>
+            <span class="muted">⎋</span>
+            <span class="tree-label">Sign out {account()}</span>
+          </button>
+        </Show>
       </div>
     </div>
   );

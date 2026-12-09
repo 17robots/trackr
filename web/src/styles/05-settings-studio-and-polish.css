@@ -5891,7 +5891,10 @@ tr.row-drag-over,
   line-height: 1.45;
 }
 
-.login-token {
+.login-token,
+.login-code,
+.login-username,
+.login-password {
   font: inherit;
   padding: 8px 10px;
   border-radius: 8px;

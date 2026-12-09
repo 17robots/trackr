@@ -111,10 +111,14 @@ fn find_vault(name: str) *VaultSlot {
   return nil
 }
 
-fn encode_vaults(arena: *mem.Arena, meta: bool) []const u8 {
+// The server and the vaults this request's account may open: all of them
+// while the server has no accounts.
+fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []const u8 {
+  active := accounts_active(arena)
+  user := request_user(arena, req)
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
-  size: usize = 512
+  size: usize = 1024 + 6 * user.username.len
   for i in 0..vault_host.count {
     size += 128 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len)
   }
@@ -125,11 +129,20 @@ fn encode_vaults(arena: *mem.Arena, meta: bool) []const u8 {
     json.field(&w, "version", Version)
     json.field(&w, "protocol", "v1")
     json.field(&w, "mode", "vaults")
+    json.field(&w, "accounts", active)
+    json.field(&w, "setup_needed", !active && exposed)
+    json.key(&w, "user")
+    if user.id == 0 {
+      json.null(&w)
+    } else {
+      write_user(&w, user)
+    }
   }
   json.key(&w, "vaults")
   json.array_begin(&w)
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]
+    if active && (user.id == 0 || !can_see_vault(arena, user, slot.name)) { continue }
     json.object_begin(&w)
     json.field(&w, "name", slot.name)
     json.field(&w, "title", slot.title)
@@ -143,6 +156,21 @@ fn encode_vaults(arena: *mem.Arena, meta: bool) []const u8 {
 
 fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr {
   arena := evented.arena(res)
+  creator := core.User{}
+  if accounts_active(arena) {
+    creator = request_user(arena, req)
+    if creator.id == 0 {
+      try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
+      return
+    }
+    if creator.can_create_vaults == 0 && creator.is_admin == 0 {
+      try send_json(res, 403, "{\"error\":\"this account may not create vaults; an admin can allow it\"}")
+      return
+    }
+  } else if exposed {
+    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return
+  }
   body := json.parse(arena, req.body) catch &json.Nil
   title := bytes.trim(json.get<str>(body, "name") catch "")
   name := vault_name_from_title(arena, title)
@@ -165,6 +193,11 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     return
   }
   sync.unlock(&vault_host.lock)
+  if creator.id != 0 {
+    sync.lock(&accounts_lock)
+    core.set_member(arena, accounts, slot.name, creator.id, "owner") catch {}
+    sync.unlock(&accounts_lock)
+  }
   start_automation_worker(arena, &slot.app) catch {}
   console.println("trackr: created vault {} at /v/{}", slot.title, slot.name)
   w := json.writer(mem.push_bytes(arena, 256 + 6 * (2 * name.len + slot.title.len)))
@@ -203,6 +236,16 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       try send_redirect(res, strings.format(arena, "/v/{}/", slot.name))
       return
     }
+    if bytes.starts_with(sub, "/api/") {
+      if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+        cors_origin = ""
+        try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
+        return
+      }
+      ok := try check_vault_access(res, req, slot, sub)
+      cors_origin = ""
+      if !ok { return }
+    }
     // The vault's own routes see the path without /v/NAME.
     inner := req.*
     inner.path = sub
@@ -225,7 +268,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   }
   arena := evented.arena(res)
   if bytes.equal(path, "/api/v1/meta") {
-    try send_json(res, 200, encode_vaults(arena, true))
+    try send_json(res, 200, encode_vaults(arena, req, true))
     return
   }
   if bytes.equal(path, "/api/v1/vaults") {
@@ -233,9 +276,10 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       try handle_create_vault(res, req)
       return
     }
-    try send_json(res, 200, encode_vaults(arena, false))
+    try send_json(res, 200, encode_vaults(arena, req, false))
     return
   }
+  if try account_routes(res, req, arena) { return }
   if bytes.equal(path, "/") || bytes.equal(path, "/index.html") {
     first: str = ""
     sync.lock(&vault_host.lock)
@@ -262,12 +306,12 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   defer mem.arena_release(arena)
   setup_origins(arena, allow_origins)
   address := try listen_address(arena, host, port)
-  if require_login {
-    console.eprintln("trackr: --vaults only listens on this computer for now (accounts for shared servers are next)")
-    fail .Unsupported
-  }
+  // Accounts guard the vaults here, not each vault's own access tokens.
+  exposed = require_login
+  require_login = false
 
   try fs.make_directory_all(dir)
+  accounts = try core.open_accounts(arena, strings.format(arena, "{}/.trackr-server.db", dir))
   vault_host.dir = dir
   entries := try fs.list(arena, dir)
   sync.lock(&vault_host.lock)
@@ -302,6 +346,13 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
   }
   try start_parent_watch(arena, &vault_host.slots[0].app)
+  users := core.user_count(arena, accounts)
+  if users == 0 && exposed {
+    console.println("trackr: this server has no accounts yet. Open it in a browser and create the admin with setup code {}", make_setup_code(arena))
+    console.println("trackr: (or run trackr user add {} NAME --admin)", dir)
+  } else if users > 0 {
+    console.println("trackr: {} accounts; vaults need a signed-in member", users)
+  }
   console.println("trackr server listening on http://{}:{} ({} vaults in {})", host_label(host), port, vault_host.count, dir)
   try evented.serve(arena, workers[..], address, config, vaults_dispatch, &vault_host)
 }

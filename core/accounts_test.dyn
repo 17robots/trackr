@@ -1,0 +1,94 @@
+// Server accounts: the first admin, passwords, sessions, API keys, the last
+// admin, and vault members.
+
+use "core/bytes"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/testing"
+
+fn test_accounts_sign_in_and_permissions() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-accounts-test-{}", random_token(arena) catch "x")
+  fs.make_directory_all(dir) catch {}
+  acc := open_accounts(arena, strings.format(arena, "{}/server.db", dir)) catch {
+    testing.expect(false, "open_accounts failed")
+    return
+  }
+  defer close_accounts(acc)
+  testing.expect(user_count(arena, acc) == 0, "a new server has no accounts")
+
+  // The first account is an admin even when not asked; later ones aren't.
+  ana := create_user(arena, acc, "ana", "correct horse", false, false) catch { break User{} }
+  testing.expect(ana.id > 0 && ana.is_admin == 1 && ana.can_create_vaults == 1, "the first account is an admin")
+  bo := create_user(arena, acc, "bo", "battery staple", false, false) catch { break User{} }
+  testing.expect(bo.id > 0 && bo.is_admin == 0 && bo.can_create_vaults == 0 && bo.mcp_allowed == 0, "a second account is a plain one")
+  dup := create_user(arena, acc, "bo", "another password", false, false) catch { break User{} }
+  testing.expect(dup.id == 0, "usernames are unique")
+  bad := create_user(arena, acc, "Bad Name", "long enough", false, false) catch { break User{} }
+  testing.expect(bad.id == 0, "usernames are checked")
+  short := create_user(arena, acc, "cy", "short", false, false) catch { break User{} }
+  testing.expect(short.id == 0, "passwords need 8 characters")
+
+  // Passwords.
+  ok := check_password(arena, acc, "bo", "battery staple") catch { break User{} }
+  testing.expect(ok.id == bo.id, "the right password signs in")
+  wrong := check_password(arena, acc, "bo", "battery stapler") catch { break User{} }
+  testing.expect(wrong.id == 0, "a wrong password does not")
+  nobody := check_password(arena, acc, "zed", "battery staple") catch { break User{} }
+  testing.expect(nobody.id == 0, "an unknown name does not")
+
+  // Sessions; a new password ends them.
+  session := start_session(arena, acc, bo.id) catch ""
+  testing.expect(bytes.starts_with(session, SessionPrefix), "sessions are trs_ tokens")
+  who := token_user(arena, acc, session) catch { break User{} }
+  testing.expect(who.id == bo.id, "a session belongs to its account")
+  set_password(arena, acc, bo.id, "a new password") catch { testing.expect(false, "set_password failed") }
+  gone := token_user(arena, acc, session) catch { break User{} }
+  testing.expect(gone.id == 0, "a new password signs every session out")
+  again := check_password(arena, acc, "bo", "a new password") catch { break User{} }
+  testing.expect(again.id == bo.id, "the new password works")
+
+  // API keys work only for accounts allowed to use them.
+  key := create_api_key(arena, acc, bo.id, "mcp") catch ""
+  testing.expect(bytes.starts_with(key, ApiKeyPrefix), "API keys are tka_ tokens")
+  blocked := token_user(arena, acc, key) catch { break User{} }
+  testing.expect(blocked.id == 0, "an account without MCP access can't use its key")
+  set_user_flags(arena, acc, bo.id, false, false, true, false) catch { testing.expect(false, "set_user_flags failed") }
+  allowed := token_user(arena, acc, key) catch { break User{} }
+  testing.expect(allowed.id == bo.id, "once allowed, the key works")
+
+  // The last admin can't be demoted, disabled or deleted.
+  last := true
+  set_user_flags(arena, acc, ana.id, false, true, true, false) catch { last = false }
+  testing.expect(!last, "the last admin keeps admin")
+  delete_user(arena, acc, ana.id) catch { last = false }
+  stays := user_by_id(arena, acc, ana.id) catch { break User{} }
+  testing.expect(stays.id == ana.id, "the last admin can't be deleted")
+
+  // Disabling signs out and blocks sign in.
+  s2 := start_session(arena, acc, bo.id) catch ""
+  set_user_flags(arena, acc, bo.id, false, false, true, true) catch { testing.expect(false, "disable failed") }
+  out := token_user(arena, acc, s2) catch { break User{} }
+  testing.expect(out.id == 0, "disabling signs the account out")
+  locked := check_password(arena, acc, "bo", "a new password") catch { break User{} }
+  testing.expect(locked.id == 0, "a disabled account can't sign in")
+
+  // Vault members.
+  set_member(arena, acc, "work", ana.id, "owner") catch { testing.expect(false, "set_member failed") }
+  set_member(arena, acc, "work", bo.id, "editor") catch { testing.expect(false, "set_member failed") }
+  testing.expect(bytes.equal(vault_role(arena, acc, "work", bo.id), "editor"), "bo edits work")
+  testing.expect(vault_role(arena, acc, "home", bo.id).len == 0, "bo has no role in home")
+  testing.expect(owner_count(arena, acc, "work") == 1, "work has one owner")
+  members := list_members(arena, acc, "work") catch []
+  testing.expect(members.len == 2 && bytes.equal(members[0].username, "ana"), "members are listed by name")
+  remove_member(arena, acc, "work", bo.id) catch {}
+  testing.expect(vault_role(arena, acc, "work", bo.id).len == 0, "a removed member has no role")
+  testing.expect(member_vaults(arena, acc, ana.id).len == 1, "ana is in one vault")
+
+  fs.remove(strings.format(arena, "{}/server.db", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-wal", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-shm", dir)) catch {}
+  fs.remove_directory(dir) catch {}
+}

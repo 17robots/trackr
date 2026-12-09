@@ -31,7 +31,18 @@ just test-desktop               # headless smoke test (private gamescope display
 ./build/trackr serve --vaults ~/Trackr --port 7331
 ```
 
-Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`. That address opens that vault, with the same API under `/v/NAME/api/v1/...`. `/` opens the first vault, and an empty folder gets a `Personal` vault. `GET /api/v1/vaults` lists them, and `POST /api/v1/vaults` with `{"name": "Work"}` creates `work.trackr`. For now this mode only listens on this computer; accounts for shared servers come next.
+Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`. That address opens that vault, with the same API under `/v/NAME/api/v1/...`. `/` opens the first vault, and an empty folder gets a `Personal` vault. `GET /api/v1/vaults` lists them, and `POST /api/v1/vaults` with `{"name": "Work"}` creates `work.trackr`.
+
+#### Accounts
+
+A vault server can have accounts, kept in `~/Trackr/.trackr-server.db`, apart from the vaults. With none, every vault is open, which is only allowed while the server listens on this computer alone. Once there is an account, a vault's API needs a signed-in member of that vault (an owner or an editor) or an admin. Its page still loads and shows a sign-in form.
+
+- Started with `--host 0.0.0.0` and no accounts, the server prints a one-time setup code. The first person to open it in a browser enters that code to create the admin, who becomes owner of the existing vaults.
+- From the command line: `trackr user add ~/Trackr ann --admin` (password from `TRACKR_PASSWORD` or stdin), `trackr user grant ~/Trackr bob work`, `trackr user list ~/Trackr`, `trackr user passwd`, `trackr user remove`.
+- Sign in with `POST /api/v1/auth/login` `{"username", "password"}`. It sets a session cookie and returns the token, which also works as `Authorization: Bearer`.
+- Admins manage accounts under `/api/v1/users`: who is an admin, who may create vaults, and who may make API keys for MCP (`/api/v1/auth/keys`, `tka_…`).
+- Owners and admins manage a vault's members at `/api/v1/vaults/NAME/members`. A vault keeps at least one owner, and the server keeps at least one active admin.
+- A vault's own access tokens (`trackr token new`) still open just that vault, so synced devices and existing tokens keep working.
 
 `trackr serve` serves the UI from `web/dist` by default. `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
 
