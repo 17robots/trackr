@@ -236,7 +236,7 @@ pub fn parse_str_array(arena: *mem.Arena, obj: *const json.Value, key: str) []co
   arr := json.object_get(obj, key)
   if !json.is_array(arr) { return [] }
   n := json.count(arr)
-  out := array.make<str>(arena)
+  out := array.make_in<str>(arena)
   for i in 0..n {
     item := json.at(arr, i)
     if json.is_string(item) {
@@ -250,7 +250,7 @@ pub fn parse_str_array(arena: *mem.Arena, obj: *const json.Value, key: str) []co
 pub fn parse_props_object(arena: *mem.Arena, obj: *const json.Value, key: str) []const core.PropInput {
   props_val := json.object_get(obj, key)
   if !json.is_object(props_val) { return [] }
-  out := array.make<core.PropInput>(arena)
+  out := array.make_borrowing<core.PropInput>(arena)
   child := props_val.first
   for child != nil {
     case json.kind(child) {
@@ -294,7 +294,7 @@ pub fn parse_props_object(arena: *mem.Arena, obj: *const json.Value, key: str) [
 pub fn parse_null_prop_keys(arena: *mem.Arena, obj: *const json.Value, key: str) []const str {
   props_val := json.object_get(obj, key)
   if !json.is_object(props_val) { return [] }
-  out := array.make<str>(arena)
+  out := array.make_in<str>(arena)
   child := props_val.first
   for child != nil {
     if json.kind(child) == .Null && child.key.len > 0 {

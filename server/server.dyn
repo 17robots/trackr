@@ -935,7 +935,7 @@ fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app:
     try send_json(res, 400, encode_error(arena, "ids array is required"))
     return
   }
-  ids := array.make<i64>(arena)
+  ids := array.make_in<i64>(arena)
   n := json.count(ids_val)
   for i in 0..n {
     item := json.at(ids_val, i)
@@ -1240,7 +1240,7 @@ pub fn serve_http(engine: *core.Engine, port: u16, allow_origins: []const str) !
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
   defer mem.arena_release(arena)
 
-  origins := array.make<str>(arena)
+  origins := array.make_in<str>(arena)
   push_origins(arena, &origins, process.environment_or(arena, "TRACKR_ALLOW_ORIGINS", ""))
   for o in allow_origins {
     push_origins(arena, &origins, o)

@@ -390,7 +390,7 @@ pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io
 // Every parseable automation in a workspace.
 pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []AutomationDef {
   blocks := list_all_blocks(arena, eng, workspace_id) catch { return [] }
-  out := array.make<AutomationDef>(arena)
+  out := array.make_borrowing<AutomationDef>(arena)
   for blk in blocks {
     if !bytes.equal(blk.kind, "automation") { continue }
     def := parse_automation(arena, blk) catch { continue }
@@ -807,7 +807,7 @@ fn tpl_json(r: *Runner, text: str) str {
 }
 
 fn rendered_props(r: *Runner, step: *const json.Value) []PropInput {
-  out := array.make<PropInput>(r.arena)
+  out := array.make_borrowing<PropInput>(r.arena)
   obj := json.object_get(step, "props")
   if !json.is_object(obj) { return out.items }
   ch := obj.first
@@ -850,7 +850,7 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   if title.len == 0 { title = "New item" }
   body := tpl(r, json.get<str>(step, "body") catch "")
   kind := parse_node_kind(json.get<str>(step, "nodeKind") catch "item")
-  props := array.make<PropInput>(r.arena)
+  props := array.make_borrowing<PropInput>(r.arena)
   for p in rendered_props(r, step) {
     if p.val_text.len > 0 { array.push(&props, p) }
   }
@@ -858,7 +858,7 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   if collection.len > 0 {
     array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
   }
-  models := array.make<str>(r.arena)
+  models := array.make_in<str>(r.arena)
   model := bytes.trim(json.get<str>(step, "model") catch "")
   if model.len > 0 { array.push(&models, model) }
   parent := create_parent(r, step)
@@ -946,7 +946,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
 }
 
 fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header {
-  out := array.make<http.Header>(r.arena)
+  out := array.make_borrowing<http.Header>(r.arena)
   if json_body { array.push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
   array.push(&out, http.Header{ name: "User-Agent", value: "trackr" })
   hs := json.object_get(step, "headers")
@@ -1081,7 +1081,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
       continue
     }
     key := bytes.trim(json_value_text(r.arena, json_path(rec, key_field)))
-    props := array.make<PropInput>(r.arena)
+    props := array.make_borrowing<PropInput>(r.arena)
     if json.is_object(mapping) {
       ch := mapping.first
       for ch != nil {
@@ -1125,7 +1125,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
         if first_error.len == 0 { first_error = strings.format(r.arena, "\"{}\": {}", title, last_error(r.eng)) }
       }
     } else {
-      models := array.make<str>(r.arena)
+      models := array.make_in<str>(r.arena)
       if model.len > 0 { array.push(&models, model) }
       ok := true
       _ = create_node(r.arena, r.eng, CreateNode{
@@ -1231,10 +1231,10 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
       now: clock[1],
       secrets: secrets,
     },
-    logs: array.make<StepLog>(arena),
-    notices: array.make<str>(arena),
-    step_items: array.make<ItemView>(arena),
-    step_files: array.make<FileView>(arena),
+    logs: array.make_borrowing<StepLog>(arena),
+    notices: array.make_in<str>(arena),
+    step_items: array.make_borrowing<ItemView>(arena),
+    step_files: array.make_borrowing<FileView>(arena),
   }
 
   steps := req.def.steps

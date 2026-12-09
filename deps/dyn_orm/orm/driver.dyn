@@ -162,13 +162,14 @@ pub fn find_many_with<P, C>(
   if parents.len == 0 { return out }
 
   ids := mem.push_array<i64>(arena, parents.len)
-  idx_by_id := map.make<i64, usize>(arena)
+  idx_by_id := map.make_in<i64, usize>(arena)
   buckets := mem.push_array<array.Array<C>>(arena, parents.len)
   for i in 0..parents.len {
     pid := try read_i64_field<P>(&parents[i], parent_key.name)
     ids[i] = pid
     map.insert(&idx_by_id, pid, i)
-    array.init(&buckets[i], arena, 0)
+    // Children hold text from the arena, which outlives the buckets.
+    buckets[i] = array.make_borrowing<C>(arena)
     out[i] = WithMany<P, C>{ parent: parents[i] }
   }
 
@@ -178,10 +179,8 @@ pub fn find_many_with<P, C>(
   })
   for child in children {
     fk := try read_i64_field<C>(&child, child_fk.name)
-    slot := map.get(&idx_by_id, fk)
-    if slot != nil {
-      array.push(&buckets[slot.*], child)
-    }
+    slot := map.get(&idx_by_id, fk) catch { continue }
+    array.push(&buckets[slot], child)
   }
   for i in 0..parents.len {
     out[i].children = buckets[i].items
@@ -230,7 +229,7 @@ pub fn migrate(arena: *mem.Arena, db: *const Db, migrations: []const Migration) 
     if_not_exists: true,
   })
   applied := try find<AppliedMigration>(arena, db, Q{ from: "_dyn_migrations" })
-  seen := map.make<i64, bool>(arena)
+  seen := map.make_in<i64, bool>(arena)
   for m in applied {
     map.insert(&seen, m.version, true)
   }

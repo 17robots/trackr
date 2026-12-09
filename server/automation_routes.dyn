@@ -11,6 +11,7 @@ use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/time"
+use "std/thread"
 use posix "std/thread/posix"
 use core "../core"
 
@@ -293,7 +294,7 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
 
 // Every second: run item_created / prop_changed automations for new events.
 // Every 30 seconds: run due schedules. Each pass gets its own arena.
-fn automation_worker(app: *ServerApp) isize {
+fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
   for {
     arena := mem.arena_alloc(0)
@@ -311,9 +312,8 @@ fn automation_worker(app: *ServerApp) isize {
     ticks += 1
     time.sleep(time.Second)
   }
-  return 0
 }
 
 pub fn start_automation_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
-  _ = try posix.spawn<ServerApp>(arena, 1 * mem.MiB, automation_worker, app)
+  _ = try posix.spawn<ServerApp>(arena, automation_worker, app, thread.SpawnOptions{ stack_size: 1 * mem.MiB })
 }

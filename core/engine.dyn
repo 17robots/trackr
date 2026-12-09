@@ -542,7 +542,7 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
 
   scope := orm.some<i64>(node_id)
   model_names: []const str = try list_node_models(arena, eng, node_id)
-  model_ids := array.make<i64>(arena)
+  model_ids := array.make_in<i64>(arena)
   if in.set_models {
     for name in in.models {
       m := resolve_model_for_scope(arena, eng, ws_id, scope, name) catch {
@@ -558,7 +558,7 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   writes := in.props
   if in.props.len > 0 && model_names.len > 0 {
     existing_props := try list_props(arena, eng, node_id)
-    combined := array.make<PropInput>(arena)
+    combined := array.make_borrowing<PropInput>(arena)
     for ep in existing_props {
       if contains_key(in.delete_keys, ep.key) || prop_inputs_have(in.props, ep.key) { continue }
       array.push(&combined, stored_prop_to_input(ep))
@@ -579,8 +579,8 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   for i in 0..in.props.len {
     befores[i] = current_prop_text(arena, eng, node_id, in.props[i].key)
   }
-  deletes := array.make<str>(arena)
-  delete_befores := array.make<str>(arena)
+  deletes := array.make_in<str>(arena)
+  delete_befores := array.make_in<str>(arena)
   for k in in.delete_keys {
     if bytes.trim(k).len == 0 { continue }
     row := orm.one_sql<PropTextRow>(
@@ -730,7 +730,7 @@ pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64
   mnames := try list_node_models(arena, eng, node_id)
   if mnames.len > 0 {
     existing := try list_props(arena, eng, node_id)
-    combined := array.make<PropInput>(arena)
+    combined := array.make_borrowing<PropInput>(arena)
     replaced := false
     for ep in existing {
       if bytes.equal(ep.key, p.key) {
@@ -987,7 +987,7 @@ pub fn set_node_models(
 
 pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuery) []Node!io.IoErr {
   b := strings.make_builder(arena, 256)
-  params := array.make<orm.Value>(arena)
+  params := array.make_borrowing<orm.Value>(arena)
 
   strings.push(&b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
 

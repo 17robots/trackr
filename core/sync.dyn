@@ -71,10 +71,13 @@ fn name_reserved(parent_id: i64, lower: str) bool {
 }
 
 fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
-  names := ExportNames{ segments: mem.push_array<str>(arena, nodes.len) }
-  map.init(&names.index_of, arena, nodes.len)
-  used: map.Map<[]const u8, bool>
-  map.init(&used, arena, nodes.len)
+  names := ExportNames{
+    index_of: map.make_in<i64, usize>(arena),
+    segments: mem.push_array<str>(arena, nodes.len),
+  }
+  map.reserve(&names.index_of, nodes.len)
+  used := map.make_in<[]const u8, bool>(arena)
+  map.reserve(&used, nodes.len)
   for i in 0..nodes.len {
     n := nodes[i]
     map.insert(&names.index_of, n.id, i)
@@ -99,18 +102,17 @@ fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
     }
     names.segments[i] = name
   }
-  return names
+  return #take(&names)
 }
 
 fn container_rel_path(arena: *mem.Arena, nodes: []const Node, names: *const ExportNames, container_id: i64) str {
-  parts := array.make<str>(arena)
+  parts := array.make_in<str>(arena)
   cur_id := container_id
   guard: i32 = 0
   for cur_id > 0 && guard < 64 {
-    idx := map.get(&names.index_of, cur_id)
-    if idx == nil { break }
-    n := nodes[idx.*]
-    array.push(&parts, names.segments[idx.*])
+    idx := map.get(&names.index_of, cur_id) catch { break }
+    n := nodes[idx]
+    array.push(&parts, names.segments[idx])
     if n.parent_id.valid {
       cur_id = n.parent_id.value
     } else {
@@ -385,8 +387,8 @@ fn import_markdown_file(
   kind_str: str = "doc"
   title := fallback_title
   body := content
-  models := array.make<str>(arena)
-  props := array.make<PropInput>(arena)
+  models := array.make_in<str>(arena)
+  props := array.make_borrowing<PropInput>(arena)
 
   if bytes.starts_with(content, "---\n") {
     rest := content[4..]

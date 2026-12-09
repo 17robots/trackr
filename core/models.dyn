@@ -1,4 +1,4 @@
-// Dynamic Model Registry backed by DCF 0.6 (dcf v0.9.1).
+// Dynamic Model Registry backed by DCF 0.6 (dcf v0.15.0).
 // - Resolves `use <model>` and `extend <model>` directly against the workspace's
 //   `models` table via `dcf.SchemaLoader`.
 // - Validates Model-declared properties with `dcf.resolve` (injecting schema
@@ -574,7 +574,7 @@ pub fn validate_props_for_scope(
   }
 
   // Convert merged DCF table back into []PropInput for `node_props` storage.
-  out := array.make<PropInput>(arena)
+  out := array.make_borrowing<PropInput>(arena)
   member := merged.first
   for member != nil {
     array.push(&out, dcf_value_to_prop_input(arena, member.key, member))
@@ -648,10 +648,10 @@ pub fn describe_model_form_scoped(
   m := try resolve_model_for_scope(arena, eng, workspace_id, scope_node_id, name)
   s := try compile_model_schema_scoped(arena, eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
 
-  fields := array.make<FormField>(arena)
+  fields := array.make_borrowing<FormField>(arena)
   rule := s.root.fields
   for rule != nil {
-    choices := array.make<str>(arena)
+    choices := array.make_in<str>(arena)
     if rule.one_of != nil {
       ch := rule.one_of.first
       for ch != nil {

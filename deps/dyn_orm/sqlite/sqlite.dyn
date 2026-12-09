@@ -57,7 +57,7 @@ fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const o
   try bind_orm_params(&prep.statement, params)
 
   ncols := sq.column_count(&prep.statement)
-  rows := array.make<orm.Row>(arena)
+  rows := array.make_borrowing<orm.Row>(arena)
   for {
     st := try sq.step(&prep.statement)
     if st == .Done { break }

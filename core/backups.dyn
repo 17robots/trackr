@@ -105,7 +105,7 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
   bdir := backups_dir(eng)
   if bdir.len == 0 || !fs.exists(bdir) { return [] }
   entries := fs.list(arena, bdir) catch { return [] }
-  out := array.make<BackupInfo>(arena)
+  out := array.make_borrowing<BackupInfo>(arena)
   for entry in entries {
     name := entry.name
     kind: str = ""

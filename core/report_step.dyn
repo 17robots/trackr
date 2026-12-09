@@ -95,7 +95,7 @@ fn find_bun(arena: *mem.Arena) BunLookup {
 // time zone, so {{today}} in a report matches the server's.
 fn child_environment(arena: *mem.Arena) [][]const u8 {
   names: [7]str = ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "TRACKR_CHROME"]
-  out := array.make<[]const u8>(arena)
+  out := array.make_in<[]const u8>(arena)
   for name in names {
     value := process.environment(arena, name) catch { continue }
     array.push(&out, strings.format(arena, "{}={}", name, value))
@@ -140,8 +140,8 @@ fn report_input_json(arena: *mem.Arena, eng: *Engine, workspace_id: i64, report_
   all_props := list_workspace_props(arena, eng, workspace_id) catch []
   blocks := try list_all_blocks(arena, eng, workspace_id)
   models := list_models(arena, eng, workspace_id) catch []
-  forms := array.make<ModelForm>(arena)
-  form_ok := array.make<bool>(arena)
+  forms := array.make_borrowing<ModelForm>(arena)
+  form_ok := array.make_in<bool>(arena)
   for m in models {
     form := describe_model_form_scoped(arena, eng, workspace_id, m.scope_node_id, m.name) catch {
       array.push(&forms, ModelForm{})
@@ -310,8 +310,8 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
     log_step(r, "generate_report", false, "The filename can't use {{secret...}}: report files may be shared")
     return
   }
-  keys := array.make<str>(r.arena)
-  values := array.make<str>(r.arena)
+  keys := array.make_in<str>(r.arena)
+  values := array.make_in<str>(r.arena)
   size: usize = 64
   params := json.object_get(step, "params")
   if json.is_object(params) {
