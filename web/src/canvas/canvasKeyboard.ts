@@ -31,6 +31,10 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     focusedBlockId,
     setFocusedBlockId,
     focusBlockById,
+    titleFocused,
+    setTitleFocused,
+    focusTitle,
+    editTitle,
     expandedBlock,
     isFullPageDb,
     isFullWidth,
@@ -133,6 +137,11 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         setSpaceBodyDraft(null);
         return;
       }
+      if (titleFocused()) {
+        e.preventDefault();
+        setTitleFocused(false);
+        return;
+      }
       if (focusedBlockId() !== null) {
         setFocusedBlockId(null);
         return;
@@ -208,6 +217,39 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     }
 
     const low = e.key.toLowerCase();
+
+    // The title highlight: j goes down into the page, k stays, Enter edits.
+    if (titleFocused() && !e.altKey && !e.shiftKey) {
+      if (e.key === "ArrowDown" || low === "j") {
+        e.preventDefault();
+        const first = orderedVisibleBlocks()[0];
+        if (focusProperties("first")) return;
+        if (hasSpaceIntro()) {
+          focusSpaceIntro("start");
+        } else if (first) {
+          focusBlockById(first.id);
+        }
+        return;
+      }
+      if (e.key === "ArrowUp" || low === "k") {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        editTitle();
+        return;
+      }
+    }
+
+    // Shift+R -> Rename: edit the page or hub title
+    if (e.shiftKey && !e.altKey && low === "r") {
+      if (editTitle()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
 
     // Shift+T -> Jump directly to the Container's Markdown text part (works even if empty!)
     if (e.shiftKey && !e.altKey && low === "t" && props.onSaveContainerBody) {
@@ -302,7 +344,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         if (hasSpaceIntro()) {
           e.preventDefault();
           focusSpaceIntro("end");
-        } else if (focusProperties("last")) {
+        } else if (focusProperties("last") || focusTitle()) {
           e.preventDefault();
         }
       } else if (!e.altKey && !e.shiftKey && (e.key === "ArrowDown" || low === "j")) {
@@ -391,8 +433,8 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       } else if (hasSpaceIntro()) {
         // Stepping up from the very top row flows seamlessly into the Container's Markdown text
         focusSpaceIntro("end");
-      } else {
-        focusProperties("last");
+      } else if (!focusProperties("last")) {
+        focusTitle();
       }
       return;
     }
@@ -507,6 +549,10 @@ interface CanvasKeyboardDeps {
   focusedBlockId: Accessor<number | null>;
   setFocusedBlockId: (id: number | null) => void;
   focusBlockById: (id: number | null) => void;
+  titleFocused: Accessor<boolean>;
+  setTitleFocused: (on: boolean) => void;
+  focusTitle: () => boolean;
+  editTitle: () => boolean;
   expandedBlock: Accessor<ContainerBlock | null>;
   isFullPageDb: () => boolean;
   isFullWidth: () => boolean;

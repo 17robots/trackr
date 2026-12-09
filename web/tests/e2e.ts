@@ -3683,6 +3683,7 @@ async function run() {
         const where = a.closest('.space-intro-wrap') ? 'intro' : 'page';
         return where + ':' + v.state.doc.lineAt(v.state.selection.main.head).number;
       }
+      if (document.querySelector('.container-hero-title.kbd-title-focused')) return a?.classList?.contains('container-hero-title') ? 'title-edit' : 'title';
       const prop = document.querySelector('.layout-props-wrap .item-row-focused');
       if (prop) return 'prop:' + prop.getAttribute('data-layout-prop-slot');
       const row = document.querySelector('.base-wrap .row-focused');
@@ -3761,18 +3762,18 @@ async function run() {
         `j should walk properties, page text, then the block: ${JSON.stringify(down)}`,
       );
       assert(
-        JSON.stringify(up) === JSON.stringify(["intro:2", "intro:1", "prop:1", "prop:0", "prop:0"]),
-        `k should walk back up and stop at the first property: ${JSON.stringify(up)}`,
+        JSON.stringify(up) === JSON.stringify(["intro:2", "intro:1", "prop:1", "prop:0", "title"]),
+        `k should walk back up past the first property to the title: ${JSON.stringify(up)}`,
       );
 
-      // With no properties and no blocks, the page text keeps focus at both ends.
+      // With no properties and no blocks, the page text keeps focus at the bottom; k at the top goes to the title.
       const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", kind: "container", view_mode: "grid", body_md: "One\nTwo" })) as { id: number };
       await openPage(bare.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const bareTrail = await walkKeys(["j", "j", "j", "k", "k", "k"]);
       assert(
-        JSON.stringify(bareTrail) === JSON.stringify(["intro:1", "intro:2", "intro:2", "intro:1", "intro:1", "intro:1"]),
-        `Page text with nothing around it should keep focus: ${JSON.stringify(bareTrail)}`,
+        JSON.stringify(bareTrail) === JSON.stringify(["intro:1", "intro:2", "intro:2", "intro:1", "title", "title"]),
+        `Page text with nothing below should keep focus, and k at the top should reach the title: ${JSON.stringify(bareTrail)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -3794,7 +3795,7 @@ async function run() {
       const expected = [
         "intro:1", "block:J79 First", "row:J79 First 1", "row:J79 First 2", "block:J79 Second",
         "row:J79 Second 1", "row:J79 Second 2", "row:J79 Second 1", "block:J79 First",
-        "row:J79 First 1", "intro:1", "intro:1",
+        "row:J79 First 1", "intro:1", "title",
       ];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `Hub collection exits went wrong: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -3996,6 +3997,45 @@ async function run() {
       assert(modal.includes("Add Container"), `Shift+O should open Add Container: ${JSON.stringify(modal)}`);
       await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await Bun.sleep(200);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("84. [R] k reaches a layout page's title; Enter or Shift+R renames, Escape cancels", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "R84 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const key = async (k: string, shift = false) => {
+        const code = k.length === 1 ? "Key" + k.toUpperCase() : k;
+        const vk = k.length === 1 ? k.toUpperCase().charCodeAt(0) : k === "Enter" ? 13 : 27;
+        const mods = shift ? { modifiers: 8 } : {};
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...mods, ...(k.length === 1 ? { text: k } : k === "Enter" ? { text: "\r" } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, ...mods });
+        await Bun.sleep(180);
+        return String(await cdp.eval(FOCUS_DESC));
+      };
+      const type = async (text: string) => {
+        await cdp.send("Input.insertText", { text });
+        await Bun.sleep(120);
+      };
+      const title = async () => String(await cdp.eval(`document.querySelector('.container-hero-title')?.value ?? ''`));
+      const walk = [await key("j"), await key("k"), await key("k"), await key("j"), await key("k")];
+      assert(JSON.stringify(walk) === JSON.stringify(["prop:0", "title", "title", "prop:0", "title"]), `k should stop on the title: ${JSON.stringify(walk)}`);
+      // Enter edits; Escape drops the draft and keeps the highlight.
+      const editing = await key("Enter");
+      await cdp.eval(`document.querySelector('.container-hero-title').select()`);
+      await type("Dropped");
+      const cancelled = await key("Escape");
+      assert(editing === "title-edit" && cancelled === "title" && (await title()) === "R84 Hub", `Escape should cancel the rename: ${editing} ${cancelled} ${await title()}`);
+      // Shift+R edits from anywhere; Enter saves.
+      await key("Escape");
+      const renaming = await key("R", true);
+      await type("R84 Renamed");
+      const saved = await key("Enter");
+      await Bun.sleep(300);
+      const stored = (await api("GET", `${wsPath}/nodes/${hub.id}`)) as { title: string };
+      assert(renaming === "title-edit" && saved === "title" && stored.title === "R84 Renamed", `Shift+R rename failed: ${renaming} ${saved} ${stored.title}`);
+      const cleared = await key("Escape");
+      assert(cleared === "none", `Escape should clear the title highlight: ${cleared}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

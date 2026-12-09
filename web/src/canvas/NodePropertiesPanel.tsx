@@ -58,6 +58,8 @@ export interface NodePropertiesPanelProps {
   onFocusSlot?: (slot: number) => void;
   /** Leave the panel downward; omit when nothing is below, so the last row keeps focus. */
   onExitDown?: () => void;
+  /** Leave the panel upward from the first row; omit to keep focus there. */
+  onExitUp?: () => void;
   paneActive?: boolean;
 }
 
@@ -153,6 +155,11 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       if (e.key === "ArrowUp" || (!e.shiftKey && low === "k")) {
         e.preventDefault();
         e.stopPropagation();
+        if (slot === 0 && props.onExitUp) {
+          props.onFocusSlot?.(-1);
+          props.onExitUp();
+          return;
+        }
         const next = Math.max(0, slot - 1);
         props.onFocusSlot?.(next);
         queueMicrotask(() => {

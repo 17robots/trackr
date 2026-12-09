@@ -1099,7 +1099,8 @@ tr.row-drag-over,
 
 .page-hero.item-row-focused:not(:focus-within),
 .page-prop-row.item-row-focused:not(:focus-within),
-.page-add-prop-quiet.item-row-focused:not(:focus-within) {
+.page-add-prop-quiet.item-row-focused:not(:focus-within),
+.container-hero-title.kbd-title-focused:not(:focus) {
   background: var(--accent-soft);
   border-radius: 6px;
   outline: 1px solid var(--accent-border);

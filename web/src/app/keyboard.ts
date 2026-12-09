@@ -557,7 +557,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (isTypingTarget(e.target)) {
         // Let inline inputs / cell editors / quick-add / property-add inputs exit cleanly before closing Peek/Page/Expanded Collection
         const el = e.target as HTMLElement | null;
-        if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar")) {
+        // The hub title input handles its own Escape so it can drop the draft instead of saving it.
+        if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar, .container-hero-title")) {
           e.preventDefault();
           el.blur();
         }
@@ -585,6 +586,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       } else if (document.querySelector(".node-page-shell .item-row-focused[data-item-slot]")) {
         // The page clears its highlighted title or property row first (NodePageView).
+        return;
+      } else if (document.querySelector(".container-hero-title.kbd-title-focused")) {
+        // A layout page clears its highlighted title first (canvasKeyboard).
         return;
       } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {

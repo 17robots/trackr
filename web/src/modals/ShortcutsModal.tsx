@@ -31,7 +31,8 @@ const SHORTCUT_GROUPS: {
   {
     title: "Container Canvas",
     items: [
-      { keys: ["↑", "↓"], desc: "Move through properties, page text & blocks (or j / k · with nothing focused, starts at the top)" },
+      { keys: ["↑", "↓"], desc: "Move through title, properties, page text & blocks (or j / k · with nothing focused, starts at the top)" },
+      { keys: ["⇧", "R"], desc: "Rename the page or hub title (or k up to the title, then ↵)" },
       { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else page text end) · gg back to the top" },
       { keys: ["⇧", "T"], desc: "Jump directly to the Container's Markdown text part" },
       { keys: ["←", "→"], desc: "Move across columns or collapse/expand Section" },
@@ -84,7 +85,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["I", "A", "O"], desc: "Jump straight into Insert mode (start, end, or new bottom line) · C add checklist" },
       { keys: ["⌘", "F"], desc: "Find in Page (⌘H Find & Replace · ↵ / ⇧↵ step matches)" },
       { keys: ["Alt", "↑", "↓"], desc: "Move line / bullet / task up or down (⌘⇧D duplicates line)" },
-      { keys: ["⇧", "T"], desc: "Rename title (auto-updates [[wikilinks]] across vault)" },
+      { keys: ["⇧", "T"], desc: "Rename title, also ⇧R (auto-updates [[wikilinks]] across vault)" },
       { keys: ["S"], desc: "Toggle Favorite · P show/hide properties" },
       { keys: ["⌘", "↵"], desc: "Expand Peek / Card temporarily to full page" },
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width on open page or card" },

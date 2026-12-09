@@ -192,6 +192,27 @@ export function GridCanvas(props: GridCanvasProps) {
     })(),
   );
   const [focusedPropSlot, setFocusedPropSlot] = createSignal<number>(-1);
+  // Keyboard highlight on the title input in the header (k past the top of the page).
+  const [titleFocused, setTitleFocused] = createSignal(false);
+  const [editTitleTick, setEditTitleTick] = createSignal(0);
+  const hasTitle = () => Boolean(canvasRootEl?.querySelector(".container-hero-title"));
+  function focusTitle(): boolean {
+    const input = canvasRootEl?.querySelector(".container-hero-title");
+    if (!(input instanceof HTMLElement)) return false;
+    setFocusedBlockId(null);
+    setFocusedPropSlot(-1);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && canvasRootEl?.contains(active)) active.blur();
+    setTitleFocused(true);
+    input.scrollIntoView({ block: "nearest" });
+    return true;
+  }
+  function editTitle(): boolean {
+    if (!focusTitle()) return false;
+    setEditTitleTick((t) => t + 1);
+    return true;
+  }
+  const titleExitUp = () => (hasTitle() ? () => void focusTitle() : undefined);
   function togglePropsCollapsed() {
     const next = !propsCollapsed();
     setPropsCollapsed(next);
@@ -238,6 +259,7 @@ export function GridCanvas(props: GridCanvasProps) {
   }
   function focusSpaceIntro(edge: "start" | "end" = "start"): boolean {
     if (!props.onSaveContainerBody) return false;
+    setTitleFocused(false);
     setFocusedBlockId(null);
     setFocusedPropSlot(-1);
     if (!hasSpaceIntro()) {
@@ -274,6 +296,7 @@ export function GridCanvas(props: GridCanvasProps) {
       setSpaceBodyDraft(null);
       setSpaceBodyMode("live");
       setFocusedPropSlot(-1);
+      setTitleFocused(false);
     },
   );
 
@@ -292,10 +315,20 @@ export function GridCanvas(props: GridCanvasProps) {
     if (slashInsertOpen() && (!t || !t.closest(".slash-insert-popover, .slash-trigger-chip"))) {
       setSlashInsertOpen(false);
     }
+    if (titleFocused() && !(t && t.closest(".container-hero-title"))) {
+      setTitleFocused(false);
+    }
   }
 
   const [focusedBlockId, setFocusedBlockId] = createSignal<number | null>(null);
   const isBlockFocused = createKeySelector(focusedBlockId);
+  // Any block or property highlight replaces the title highlight.
+  createEffect(
+    () => focusedBlockId() !== null || focusedPropSlot() >= 0,
+    (elsewhere) => {
+      if (elsewhere) setTitleFocused(false);
+    },
+  );
   let canvasRootEl: HTMLDivElement | undefined;
 
   const {
@@ -329,10 +362,16 @@ export function GridCanvas(props: GridCanvasProps) {
   // panel then keeps focus instead of dropping it, which used to let the next j/k
   // restart from the top of the page.
   const spaceIntroExitUp = () => {
-    if (!canvasRootEl?.querySelector(".layout-props-wrap")) return undefined;
+    if (canvasRootEl?.querySelector(".layout-props-wrap")) {
+      return () => {
+        closeSpaceIntroIfEmpty();
+        focusProperties("last");
+      };
+    }
+    if (!hasTitle()) return undefined;
     return () => {
       closeSpaceIntroIfEmpty();
-      focusProperties("last");
+      focusTitle();
     };
   };
   const propertiesExitDown = () => {
@@ -596,6 +635,7 @@ export function GridCanvas(props: GridCanvasProps) {
         focusProperties("last");
       };
     }
+    if (dir === -1) return titleExitUp();
     return undefined;
   }
 
@@ -650,6 +690,10 @@ export function GridCanvas(props: GridCanvasProps) {
     focusedBlockId,
     setFocusedBlockId,
     focusBlockById,
+    titleFocused,
+    setTitleFocused,
+    focusTitle,
+    editTitle,
     expandedBlock,
     isFullPageDb,
     isFullWidth,
@@ -698,6 +742,9 @@ export function GridCanvas(props: GridCanvasProps) {
         onTogglePin={props.onTogglePin}
         onSwitchToPage={props.onSwitchToPage}
         onSaveAsTemplate={props.onSaveAsTemplate}
+        titleFocused={titleFocused()}
+        editTitleTick={editTitleTick()}
+        onTitleEditDone={() => setTitleFocused(true)}
       />
     );
   }
@@ -851,6 +898,7 @@ export function GridCanvas(props: GridCanvasProps) {
               setFocusedPropSlot(slot);
             }}
             onExitDown={propertiesExitDown()}
+            onExitUp={titleExitUp()}
             paneActive={props.paneActive}
           />
 

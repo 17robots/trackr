@@ -978,7 +978,7 @@ export function NodePageView(props: NodePageViewProps) {
       enterTextSegment(0, "end", "o");
       return;
     }
-    if (e.shiftKey && low === "t") {
+    if (e.shiftKey && (low === "t" || low === "r")) {
       e.preventDefault();
       e.stopPropagation();
       setFocusedSlot(0);

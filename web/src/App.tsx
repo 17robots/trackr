@@ -4519,13 +4519,11 @@ export function App() {
           <AddBlockModal
             initialKind={bk()}
             models={models()}
-            subContainers={
-              activeContainer()
-                ? nodes().filter(
-                    (n) => n.kind === "container" && n.parent_id === activeContainer()!.id,
-                  )
-                : []
-            }
+            subContainers={(() => {
+              const hostId = addBlockHostId();
+              const host = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
+              return host ? nodes().filter((n) => n.kind === "container" && n.parent_id === host.id) : [];
+            })()}
             allContainers={allContainers()}
             allCollections={workspaceCollections()}
             automations={automations()}

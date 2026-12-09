@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { isTemplateNode, type PropValue, type TrackrNode } from "../api";
 import { CURATED_ICONS } from "../NodePageView";
 
@@ -18,6 +18,12 @@ export interface ContainerHeroHeaderProps {
   onTogglePin?: () => void;
   onSwitchToPage?: () => void;
   onSaveAsTemplate?: () => void;
+  /** Keyboard highlight on the title (k past the top of the page). */
+  titleFocused?: boolean;
+  /** Bumped to start editing the title (Enter on the highlight, or Shift+R). */
+  editTitleTick?: number;
+  /** Enter or Escape in the title input hands focus back to the highlight. */
+  onTitleEditDone?: () => void;
 }
 
 export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
@@ -25,6 +31,17 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
   const [headerTitleDraft, setHeaderTitleDraft] = createSignal<string | null>(null);
   const [headerDescDraft, setHeaderDescDraft] = createSignal<string | null>(null);
+  let titleInputEl: HTMLInputElement | undefined;
+  // Escape drops the draft. A plain flag, because the blur handler runs before a signal write lands.
+  let titleCancelled = false;
+  createEffect(
+    () => props.editTitleTick ?? 0,
+    (tick) => {
+      if (!tick) return;
+      titleInputEl?.focus();
+      titleInputEl?.select();
+    },
+  );
 
   onSettled(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -132,11 +149,13 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
 
           <div class="container-hero-text">
             <input
-              class="container-hero-title"
+              ref={titleInputEl}
+              class={props.titleFocused ? "container-hero-title kbd-title-focused" : "container-hero-title"}
               value={headerTitleDraft() !== null ? headerTitleDraft()! : props.container.title}
               onInput={(e) => setHeaderTitleDraft(e.currentTarget.value)}
               onBlur={() => {
-                const d = headerTitleDraft();
+                const d = titleCancelled ? null : headerTitleDraft();
+                titleCancelled = false;
                 setHeaderTitleDraft(null);
                 if (d !== null && d.trim() && d.trim() !== props.container.title) {
                   props.onQuickRename(props.container, d.trim());
@@ -146,9 +165,13 @@ export function ContainerHeroHeader(props: ContainerHeroHeaderProps) {
                 if (e.key === "Enter") {
                   e.preventDefault();
                   e.currentTarget.blur();
+                  props.onTitleEditDone?.();
                 } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  titleCancelled = true;
                   setHeaderTitleDraft(null);
                   e.currentTarget.blur();
+                  props.onTitleEditDone?.();
                 }
               }}
               placeholder="Untitled container..."
