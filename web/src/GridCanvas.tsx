@@ -217,7 +217,8 @@ export function GridCanvas(props: GridCanvasProps) {
     queueMicrotask(() => {
       const freshWrap = canvasRootEl?.querySelector(".layout-props-wrap");
       const count = Number(freshWrap?.getAttribute("data-layout-prop-count") ?? "0");
-      const targetSlot = edge === "first" ? 0 : Math.max(0, count - 1);
+      // The "+ Add property" row is slot `count`, the last one, as on doc pages.
+      const targetSlot = edge === "first" ? 0 : count;
       setFocusedPropSlot(targetSlot);
       queueMicrotask(() => {
         freshWrap
@@ -324,8 +325,28 @@ export function GridCanvas(props: GridCanvasProps) {
     }
   }
 
-  // j/↓ on the intro's last line moves to the first block. With no block below,
-  // there is nowhere to go, so the editor keeps focus instead of blurring.
+  // Each exit returns undefined when there is nothing on that side. The editor or
+  // panel then keeps focus instead of dropping it, which used to let the next j/k
+  // restart from the top of the page.
+  const spaceIntroExitUp = () => {
+    if (!canvasRootEl?.querySelector(".layout-props-wrap")) return undefined;
+    return () => {
+      closeSpaceIntroIfEmpty();
+      focusProperties("last");
+    };
+  };
+  const propertiesExitDown = () => {
+    const first = orderedVisibleBlocks()[0];
+    if (!hasSpaceIntro() && !first) return undefined;
+    return () => {
+      setFocusedPropSlot(-1);
+      if (hasSpaceIntro()) {
+        focusSpaceIntro("start");
+      } else if (first) {
+        focusBlockById(first.id);
+      }
+    };
+  };
   const spaceIntroExitDown = () => {
     const first = orderedVisibleBlocks()[0];
     if (!first) return undefined;
@@ -676,10 +697,7 @@ export function GridCanvas(props: GridCanvasProps) {
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onAddText={() => focusSpaceIntro("start")}
-              onExitUp={() => {
-                closeSpaceIntroIfEmpty();
-                focusProperties("last");
-              }}
+              onExitUp={spaceIntroExitUp()}
               onExitDown={spaceIntroExitDown()}
               onModeChange={setSpaceBodyMode}
               onLeave={() => {
@@ -803,15 +821,7 @@ export function GridCanvas(props: GridCanvasProps) {
               if (slot >= 0) setFocusedBlockId(null);
               setFocusedPropSlot(slot);
             }}
-            onExitDown={() => {
-              setFocusedPropSlot(-1);
-              if (hasSpaceIntro()) {
-                focusSpaceIntro("start");
-              } else {
-                const first = orderedVisibleBlocks()[0];
-                if (first) focusBlockById(first.id);
-              }
-            }}
+            onExitDown={propertiesExitDown()}
             paneActive={props.paneActive}
           />
 
@@ -828,10 +838,7 @@ export function GridCanvas(props: GridCanvasProps) {
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onAddText={() => focusSpaceIntro("start")}
-              onExitUp={() => {
-                closeSpaceIntroIfEmpty();
-                focusProperties("last");
-              }}
+              onExitUp={spaceIntroExitUp()}
               onExitDown={spaceIntroExitDown()}
               onModeChange={setSpaceBodyMode}
               onLeave={() => {

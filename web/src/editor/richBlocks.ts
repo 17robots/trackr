@@ -42,7 +42,7 @@ class MathBlockWidget extends WidgetType {
       view.dispatch({ selection: { anchor: this.editPos } });
       view.focus();
     });
-    return div;
+    return blockGap(div);
   }
   ignoreEvent() {
     return true;
@@ -153,7 +153,7 @@ class TransclusionWidget extends WidgetType {
       }
     }
     card.appendChild(body);
-    return card;
+    return blockGap(card);
   }
   ignoreEvent() {
     return true;
@@ -164,6 +164,17 @@ interface RichBlocks {
   decos: DecorationSet;
   /** Every block range whose rendering depends on whether the selection touches it. */
   regions: [number, number][];
+}
+
+/**
+ * Wrap a block widget so its vertical gap is padding, not margin. CodeMirror does not
+ * measure margins on block widgets, so a margin puts j/k on the wrong line.
+ */
+function blockGap(el: HTMLElement): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "cm-block-gap";
+  wrap.appendChild(el);
+  return wrap;
 }
 
 function selectionTouches(sel: EditorSelection, from: number, to: number): boolean {

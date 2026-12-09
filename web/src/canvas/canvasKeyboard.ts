@@ -334,6 +334,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     if (e.key === "ArrowDown" || (low === "j" && !e.shiftKey)) {
       e.preventDefault();
       if (gRow < 0) {
+        // Nothing focused yet: start at the top, as k and pages without blocks do.
+        if (focusProperties("first")) return;
+        if (hasSpaceIntro() && focusSpaceIntro("start")) return;
         if (list[0]) focusBlockById(list[0].id);
         return;
       }

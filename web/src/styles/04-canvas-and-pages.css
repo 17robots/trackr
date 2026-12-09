@@ -2004,6 +2004,16 @@ table.md-table tbody tr:hover td {
   cursor: text;
 }
 
+/* Block widget wrapper: holds the gap as padding (see .cm-embed-slot). */
+.cm-block-gap {
+  padding: 8px 0;
+}
+
+.cm-block-gap > .cm-md-math-block,
+.cm-block-gap > .md-transclusion-card {
+  margin: 0;
+}
+
 /* Note Embeds / Transclusions (![[Page]]) */
 .md-transclusion-card {
   margin: 8px 0;
@@ -3346,10 +3356,13 @@ table.md-table tbody tr:hover td {
   margin: 10px 0 12px;
 }
 
+/* CodeMirror cannot measure margins on block widgets: a margin leaves its line map
+   out of step with the page, and j/k then land several lines away. Block widgets
+   keep their gap as padding instead. */
 .cm-embed-slot {
   display: block;
   width: 100%;
-  margin: 8px 0;
+  padding: 8px 0;
   white-space: normal;
   line-height: normal;
   font-family: var(--font-sans, inherit);
@@ -3459,7 +3472,7 @@ table.md-table tbody tr:hover td {
 .cm-embed-slot:focus::after {
   content: "↵ Enter · Space fold · j/k move";
   position: absolute;
-  top: -10px;
+  top: -2px;
   right: 10px;
   padding: 1px 8px;
   border-radius: 999px;

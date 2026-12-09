@@ -56,6 +56,7 @@ export interface NodePropertiesPanelProps {
   onToggleCollapsed?: () => void;
   focusedSlot?: number;
   onFocusSlot?: (slot: number) => void;
+  /** Leave the panel downward; omit when nothing is below, so the last row keeps focus. */
   onExitDown?: () => void;
   paneActive?: boolean;
 }
@@ -143,9 +144,9 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
               ?.querySelector(`[data-layout-prop-slot="${slot + 1}"]`)
               ?.scrollIntoView({ block: "nearest" });
           });
-        } else {
+        } else if (props.onExitDown) {
           props.onFocusSlot?.(-1);
-          props.onExitDown?.();
+          props.onExitDown();
         }
         return;
       }

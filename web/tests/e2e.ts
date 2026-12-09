@@ -1215,10 +1215,10 @@ async function run() {
         }
         const layoutPropKeys = Array.from(document.querySelectorAll('.layout-props-wrap .page-prop-key')).map(el => el.textContent?.trim() || '');
         const layoutShowsStatusProp = layoutPropKeys.includes('status');
-        // Keyboard navigation into Layout view properties: press 'k' -> focuses property row with .item-row-focused!
+        // Keyboard navigation into Layout view properties: k focuses the last properties row (+ Add property)
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true }));
         await sleep(100);
-        const layoutPropFocusedOnK = Boolean(document.querySelector('.layout-props-wrap .page-prop-row.item-row-focused'));
+        const layoutPropFocusedOnK = Boolean(document.querySelector('.layout-props-wrap .item-row-focused'));
         // Compact intro editor must NOT render the 96px .obsidian-tail-pad gap
         const hasCompactTailGap = Boolean(document.querySelector('.space-intro-wrap .obsidian-tail-pad'));
 
@@ -3668,6 +3668,108 @@ async function run() {
       assert(
         presses.every((p: any) => p.inEditor) && last.line === last.lines,
         `j past the last line should stay on it with focus kept: ${JSON.stringify(presses)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Trusted j/k presses with a short read of where focus ended up after each one.
+    const FOCUS_DESC = `(() => {
+      const a = document.activeElement;
+      if (a?.classList?.contains('cm-embed-slot')) return 'card';
+      const ed = a?.closest?.('.cm-editor');
+      if (ed) {
+        const c = ed.querySelector('.cm-content');
+        const v = c.cmView?.view ?? c.cmTile?.view ?? c.cmTile?.root?.view;
+        const where = a.closest('.space-intro-wrap') ? 'intro' : 'page';
+        return where + ':' + v.state.doc.lineAt(v.state.selection.main.head).number;
+      }
+      const prop = document.querySelector('.layout-props-wrap .item-row-focused');
+      if (prop) return 'prop:' + prop.getAttribute('data-layout-prop-slot');
+      if (document.querySelector('.canvas-block.kbd-focused, [data-block-id].kbd-focused')) return 'block';
+      return 'none';
+    })()`;
+    const walkKeys = async (keys: string[]) => {
+      const trail: string[] = [];
+      for (const key of keys) {
+        const code = key === "j" ? "KeyJ" : "KeyK";
+        const vk = key === "j" ? 74 : 75;
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, text: key });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(160);
+        trail.push(String(await cdp.eval(FOCUS_DESC)));
+      }
+      return trail;
+    };
+
+    await test("77. [J] k and j walk past tables, math, note embeds and collections one line at a time", async () => {
+      await post(`${wsPath}/nodes`, { title: "J77 Target", kind: "doc", body_md: "# Sec\nhello" });
+      const doc = (await post(`${wsPath}/nodes`, { title: "J77 Doc", kind: "doc", body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      const blk = (await post(`${wsPath}/containers/${doc.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "J77 Rows", scope: "local", collection_tag: "j77", view: "table" }),
+        x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "J77 Row", kind: "item", parent_id: doc.id, props: { _collection: "j77" } });
+      const body = `L1 text\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nL7 text\n\n$$\nx^2\n$$\n\nL13 text\n\n![[J77 Target]]\n\nL17 text\n\n:::trackr-embed ${blk.id}:::\n\nL21 text\nL22 last`;
+      await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: body });
+      await openPage(doc.id);
+      const ready = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap'); i++) await sleep(100);
+        await sleep(300);
+        const c = document.querySelector('.page-editor-wrap .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        if (!v) return false;
+        v.focus();
+        v.dispatch({ selection: { anchor: v.state.doc.line(22).from } });
+        return true;
+      })()`);
+      assert(ready === true, "J77 editor did not mount");
+      const up = await walkKeys(Array(17).fill("k"));
+      const down = await walkKeys(Array(17).fill("j"));
+      const lines = (trail: string[]) => trail.filter((t) => t.startsWith("page:")).map((t) => Number(t.slice(5)));
+      const upLines = lines(up);
+      const downLines = lines(down);
+      const textLines = [21, 17, 13, 7, 1];
+      assert(
+        upLines.every((n, i) => i === 0 || n < upLines[i - 1]) && textLines.every((n) => upLines.includes(n)) && up.includes("card"),
+        `k should step up one line at a time and stop on the collection: ${JSON.stringify(up)}`,
+      );
+      assert(
+        downLines.every((n, i) => i === 0 || n > downLines[i - 1]) && [21, 17, 13, 7, 22].every((n) => downLines.includes(n)) && down.includes("card"),
+        `j should step down one line at a time and stop on the collection: ${JSON.stringify(down)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("78. [J] j and k on a hub walk properties, page text and blocks without dropping focus", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "J78 Hub", kind: "container", view_mode: "grid", body_md: "One\nTwo", props: { status: "open" } })) as { id: number };
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "J78 Rows", scope: "local", collection_tag: "j78", view: "table" }),
+        x: 0, y: 0, w: 12, h: 6,
+      });
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const down = await walkKeys(["j", "j", "j", "j", "j", "j"]);
+      const up = await walkKeys(["k", "k", "k", "k", "k"]);
+      assert(
+        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "intro:1", "intro:2", "block", "block"]),
+        `j should walk properties, page text, then the block: ${JSON.stringify(down)}`,
+      );
+      assert(
+        JSON.stringify(up) === JSON.stringify(["intro:2", "intro:1", "prop:1", "prop:0", "prop:0"]),
+        `k should walk back up and stop at the first property: ${JSON.stringify(up)}`,
+      );
+
+      // With no properties and no blocks, the page text keeps focus at both ends.
+      const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", kind: "container", view_mode: "grid", body_md: "One\nTwo" })) as { id: number };
+      await openPage(bare.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const bareTrail = await walkKeys(["j", "j", "j", "k", "k", "k"]);
+      assert(
+        JSON.stringify(bareTrail) === JSON.stringify(["intro:1", "intro:2", "intro:2", "intro:1", "intro:1", "intro:1"]),
+        `Page text with nothing around it should keep focus: ${JSON.stringify(bareTrail)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });

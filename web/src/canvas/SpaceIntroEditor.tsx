@@ -15,7 +15,8 @@ export interface SpaceIntroEditorProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onAddText: () => void;
-  onExitUp: () => void;
+  /** Leave the editor upward; omit when nothing is above, so the editor keeps focus. */
+  onExitUp?: () => void;
   /** Leave the editor downward; omit when nothing is below, so the editor keeps focus. */
   onExitDown?: () => void;
   onModeChange: (mode: ObsidianMode) => void;
@@ -74,7 +75,7 @@ export function SpaceIntroEditor(props: SpaceIntroEditorProps) {
             onOpenWikilink={props.onOpenWikilink}
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
-            onExitUp={() => props.onExitUp()}
+            onExitUp={props.onExitUp}
             onExitDown={props.onExitDown}
             onModeChange={props.onModeChange}
             onBlur={() => {
