@@ -864,38 +864,16 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
     }
 
-    // Shift + key: quick-add blocks directly to the active container!
-    if (e.shiftKey && activeContainer() && expandedBlockId() === null) {
-      if (low === "c") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("collection");
-        return;
-      }
-      if (low === "d") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("doc");
-        return;
-      }
-      if (low === "b") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("button");
-        return;
-      }
-      if (low === "o") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("container");
-        return;
-      }
-      if (low === "h") {
-        e.preventDefault();
-        setContainerTab("layout");
-        openAddBlock("hoist");
-        return;
-      }
+    // Shift + key: quick-add a block to the layout on screen. A layout page opened over its
+    // hub is that layout; switching the hub to its layout tab would close the page, so the
+    // tab only changes when no page is open.
+    const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "doc", b: "button", o: "container", h: "hoist" };
+    if (e.shiftKey && activeContainer() && expandedBlockId() === null && ADD_KIND[low]) {
+      e.preventDefault();
+      const host = layoutHost();
+      if (openNodeId() === null) setContainerTab("layout");
+      openAddBlock(ADD_KIND[low], host ? { hostId: host.id } : {});
+      return;
     }
 
     // Single-key quick actions

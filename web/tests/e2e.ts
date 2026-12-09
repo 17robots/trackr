@@ -4108,6 +4108,24 @@ async function run() {
       const added = String(await cdp.eval(pageState));
       assert(added === "K86 Item +▣Add Container", `Shift+O should still add a block to the page: ${added}`);
       await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
+
+      // A doc whose collection shows its pages as layouts opens over its hub (like the Schema
+      // page); Shift+C/O must not close it to reach the hub.
+      await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "K86 Docs", scope: "local", collection_tag: "k86_docs", view: "list", item_surface: "grid" }),
+        x: 0, y: 10, w: 12, h: 6,
+      });
+      const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", kind: "doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
+      for (const [k, title] of [["O", "▣Add Container"], ["C", "⊞Add Collection"]] as const) {
+        await openPage(doc.id);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        const shown = String(await cdp.eval(pageState));
+        await press(k);
+        const state = String(await cdp.eval(pageState));
+        assert(state === `${shown} +${title}`, `Shift+${k} on a layout doc should keep the page open: ${shown} -> ${state}`);
+        await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
+      }
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
