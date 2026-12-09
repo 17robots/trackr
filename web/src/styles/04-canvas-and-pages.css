@@ -2010,8 +2010,14 @@ table.md-table tbody tr:hover td {
 }
 
 .cm-block-gap > .cm-md-math-block,
-.cm-block-gap > .md-transclusion-card {
+.cm-block-gap > .md-transclusion-card,
+.cm-block-gap > .cm-md-table-widget {
   margin: 0;
+}
+
+/* Same gap the table had as margin (.obsidian-table-wrap). */
+.cm-block-gap.cm-table-gap {
+  padding: 10px 0 12px;
 }
 
 /* Note Embeds / Transclusions (![[Page]]) */

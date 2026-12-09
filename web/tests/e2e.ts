@@ -4039,6 +4039,38 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("85. [J] k from the end of page text with several tables moves up one line", async () => {
+      const table = (n: number) => `| Col ${n} | Other |\n| --- | --- |\n| a${n} | b |\n| c${n} | d |\n| e${n} | f |`;
+      const body = ["Top", "", table(1), "", "Middle one", "", table(2), "", "Middle two", "", table(3), "", "Near end", "Second last", "Last line"].join("\n");
+      const lineCount = body.split("\n").length;
+      // The same text on a doc page and on a layout page (where it is the page text above the blocks).
+      const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", kind: "doc", body_md: body, props: { _surface: "doc" } })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "J85 Hub", kind: "container", view_mode: "grid", body_md: body })) as { id: number };
+      for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"], [hub.id, ".space-intro-wrap .cm-content"]] as const) {
+        await openPage(id);
+        const ready = await cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 40 && document.querySelectorAll('${sel.split(" ")[0]} .cm-md-table-widget').length < 3; i++) await sleep(100);
+          await sleep(300);
+          const c = document.querySelector('${sel}');
+          const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+          if (!v) return 'no editor';
+          v.focus();
+          v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true });
+          await sleep(300);
+          return Math.round(v.contentHeight) + '/' + Math.round(v.contentDOM.getBoundingClientRect().height);
+        })()`);
+        const [mapped, real] = String(ready).split("/").map(Number);
+        assert(Math.abs(mapped - real) <= 2, `CodeMirror's height map should match the page (${sel}): ${ready}`);
+        const trail = (await walkKeys(["k", "k", "k"])).map((t) => t.replace(/^\w+:/, ""));
+        assert(
+          JSON.stringify(trail) === JSON.stringify([String(lineCount - 1), String(lineCount - 2), String(lineCount - 3)]),
+          `k from the last line should step up one line at a time (${sel}): ${JSON.stringify(trail)}`,
+        );
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

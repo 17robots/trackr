@@ -567,7 +567,12 @@ export class MarkdownTableWidget extends WidgetType {
       queueMicrotask(() => activateCell(target.row, target.col, target.selectAll));
     }
 
-    return wrap;
+    // The gap around the table is padding on this wrapper, not margin on the table:
+    // CodeMirror does not measure block widget margins, so they put j/k on the wrong line.
+    const gap = document.createElement("div");
+    gap.className = "cm-block-gap cm-table-gap";
+    gap.appendChild(wrap);
+    return gap;
   }
   ignoreEvent() {
     return true;
