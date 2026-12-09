@@ -4071,6 +4071,46 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("86. [Keys] An item shown as a layout ignores its hub's shortcuts but keeps its block keys", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "K86 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "K86 Rows", hub.id, 0);
+      const item = (await post(`${wsPath}/nodes`, {
+        title: "K86 Item", kind: "item", parent_id: hub.id, body_md: "Hello",
+        props: { _collection: "k86_rows", _surface: "grid" },
+      })) as { id: number };
+      const nodeCount = async () => {
+        const r = (await api("GET", `${wsPath}/nodes`)) as unknown;
+        return (Array.isArray(r) ? r : (r as { nodes: unknown[] }).nodes).length;
+      };
+      const press = async (k: string) => {
+        const shift = k !== k.toLowerCase();
+        const code = /^[a-z]$/i.test(k) ? "Key" + k.toUpperCase() : k === "[" ? "BracketLeft" : k === "]" ? "BracketRight" : "Digit" + k;
+        const vk = /^[a-z]$/i.test(k) ? k.toUpperCase().charCodeAt(0) : k === "[" ? 219 : k === "]" ? 221 : k.charCodeAt(0);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: k, ...(shift ? { modifiers: 8 } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, ...(shift ? { modifiers: 8 } : {}) });
+        await Bun.sleep(250);
+      };
+      const pageState = `document.title.split(' —')[0] + (document.querySelector('.modal h3') ? ' +' + document.querySelector('.modal h3').textContent.trim() : '')`;
+      const leaked: string[] = [];
+      for (const k of ["n", "i", "c", "m", "a", "u", "1", "2", "4", "[", "]"]) {
+        await openPage(item.id);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        const before = await nodeCount();
+        await press(k);
+        const state = String(await cdp.eval(pageState));
+        if (state !== "K86 Item" || (await nodeCount()) !== before) leaked.push(`${k} -> ${state}`);
+        await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
+      }
+      assert(leaked.length === 0, `Hub shortcuts should not act on a layout item page: ${JSON.stringify(leaked)}`);
+      await openPage(item.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await press("O");
+      const added = String(await cdp.eval(pageState));
+      assert(added === "K86 Item +▣Add Container", `Shift+O should still add a block to the page: ${added}`);
+      await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

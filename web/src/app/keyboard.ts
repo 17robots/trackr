@@ -124,6 +124,9 @@ export interface AppKeyDeps {
   deleteContainer: (target: TrackrNode) => Promise<void>;
 }
 
+/** Shift+key block adds that still work on a layout page opened over its hub. */
+const PAGE_BLOCK_KEYS = new Set(["c", "d", "b", "o", "h"]);
+
 export function createAppKeyHandler(deps: AppKeyDeps) {
   const {
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
@@ -803,6 +806,15 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setSlashMenuTrigger(slashMenuTrigger() + 1);
       return;
     }
+
+    // A page open over its hub, even one shown as a layout, must not run the hub's own
+    // shortcuts: they would create docs, items or containers, switch the hub's tabs, or
+    // leave the page. Only the layout's own keys stay: Shift+C/D/B/O/H add a block to
+    // this page, and e toggles its layout editing.
+    // Items and docs shown as a layout open as the active container, so test the node kind.
+    const pageOverHub =
+      openNodeId() !== null || (activeSurfaceNode !== null && activeSurfaceNode.kind !== "container");
+    if (pageOverHub && !(e.shiftKey ? PAGE_BLOCK_KEYS.has(low) : low === "e")) return;
 
     // Tab switching: 1-4
     if (!e.shiftKey && activeContainer()) {
