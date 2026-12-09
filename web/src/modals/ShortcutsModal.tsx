@@ -32,6 +32,7 @@ const SHORTCUT_GROUPS: {
     title: "Container Canvas",
     items: [
       { keys: ["↑", "↓"], desc: "Move through properties, page text & blocks (or j / k · with nothing focused, starts at the top)" },
+      { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else page text end) · gg back to the top" },
       { keys: ["⇧", "T"], desc: "Jump directly to the Container's Markdown text part" },
       { keys: ["←", "→"], desc: "Move across columns or collapse/expand Section" },
       { keys: ["↵"], desc: "Enter Collection / Open Doc / Toggle Section" },

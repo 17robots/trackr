@@ -3960,6 +3960,35 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("83. [G] G and gg on a layout item page jump to the bottom and top instead of opening Add Container", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "G83 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "G83 Rows", hub.id, 0);
+      const item = (await post(`${wsPath}/nodes`, {
+        title: "G83 Item", kind: "item", parent_id: hub.id, body_md: "One\nTwo",
+        props: { _collection: "g83_rows", status: "open", _surface: "grid" },
+      })) as { id: number };
+      await openPage(item.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const press = async (key: string) => {
+        const shift = key === "G";
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: "KeyG", windowsVirtualKeyCode: 71, text: key, ...(shift ? { modifiers: 8 } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: "KeyG", windowsVirtualKeyCode: 71, ...(shift ? { modifiers: 8 } : {}) });
+        await Bun.sleep(160);
+        const modal = await cdp.eval(`!!document.querySelector('.modal')`);
+        return String(await cdp.eval(FOCUS_DESC)) + (modal ? "+modal" : "");
+      };
+      const bottom = await press("G");
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await press("g");
+      const top = await press("g");
+      const back = await press("G");
+      assert(
+        JSON.stringify([bottom, top, back]) === JSON.stringify(["intro:2", "prop:0", "intro:2"]),
+        `G / gg on a layout item page went wrong: ${JSON.stringify([bottom, top, back])}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

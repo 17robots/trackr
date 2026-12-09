@@ -250,6 +250,49 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       }
     }
 
+    // G jumps to the bottom (last block, else the page text end, else the last property row).
+    // gg jumps to the top block; from the top block, or with nothing below the text, to the first
+    // property row or the start of the page text.
+    if (!e.altKey && e.key === "G" && e.shiftKey) {
+      lastGridGAt = 0;
+      const blocks = orderedVisibleBlocks();
+      const last = blocks[blocks.length - 1];
+      if (last) {
+        e.preventDefault();
+        focusBlockById(last.id);
+      } else if (hasSpaceIntro()) {
+        e.preventDefault();
+        focusSpaceIntro("end");
+      } else if (focusProperties("last")) {
+        e.preventDefault();
+      }
+      return;
+    }
+    if (!e.altKey && e.key === "g" && !e.shiftKey) {
+      const now = Date.now();
+      if (now - lastGridGAt >= 500) {
+        lastGridGAt = now;
+        return;
+      }
+      lastGridGAt = 0;
+      const blocks = orderedVisibleBlocks();
+      const curId = focusedBlockId();
+      if (blocks[0] && curId !== null && curId !== blocks[0].id) {
+        e.preventDefault();
+        focusBlockById(blocks[0].id);
+      } else if (focusProperties("first")) {
+        e.preventDefault();
+      } else if (hasSpaceIntro()) {
+        e.preventDefault();
+        focusSpaceIntro("start");
+      } else if (blocks[0]) {
+        e.preventDefault();
+        focusBlockById(blocks[0].id);
+      }
+      return;
+    }
+    lastGridGAt = 0;
+
     // When a property row is focused, NodePropertiesPanel handles j/k/h/l/Enter/Esc
     if (focusedPropSlot() >= 0) return;
 
@@ -287,31 +330,6 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       return;
     }
     if (e.altKey) return;
-
-    // G (jump to bottom block) and gg (jump to top block or intro text)
-    if (e.key === "G" && e.shiftKey) {
-      e.preventDefault();
-      lastGridGAt = 0;
-      const last = list[list.length - 1];
-      if (last) focusBlockById(last.id);
-      return;
-    }
-    if (e.key === "g" && !e.shiftKey) {
-      const now = Date.now();
-      if (now - lastGridGAt < 500) {
-        e.preventDefault();
-        lastGridGAt = 0;
-        if (hasSpaceIntro() && (curId === null || curId === list[0]?.id)) {
-          focusSpaceIntro("start");
-        } else if (list[0]) {
-          focusBlockById(list[0].id);
-        }
-      } else {
-        lastGridGAt = now;
-      }
-      return;
-    }
-    lastGridGAt = 0;
 
     const grid = visibleGridRows();
     let gRow = -1;
