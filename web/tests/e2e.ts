@@ -3685,15 +3685,18 @@ async function run() {
       }
       const prop = document.querySelector('.layout-props-wrap .item-row-focused');
       if (prop) return 'prop:' + prop.getAttribute('data-layout-prop-slot');
-      if (document.querySelector('.canvas-block.kbd-focused, [data-block-id].kbd-focused')) return 'block';
+      const row = document.querySelector('.base-wrap .row-focused');
+      if (row && a?.closest?.('.base-wrap')) return 'row:' + (row.textContent || '').match(/J\\d+ \\w+ \\d/)?.[0];
+      const blk = document.querySelector('[data-block-id].kbd-focused');
+      if (blk) return 'block:' + (blk.textContent || '').match(/J\\d+ \\w+/)?.[0];
       return 'none';
     })()`;
     const walkKeys = async (keys: string[]) => {
       const trail: string[] = [];
       for (const key of keys) {
-        const code = key === "j" ? "KeyJ" : "KeyK";
-        const vk = key === "j" ? 74 : 75;
-        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, text: key });
+        const code = key === "j" ? "KeyJ" : key === "k" ? "KeyK" : key;
+        const vk = key === "j" ? 74 : key === "k" ? 75 : 13;
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, text: key === "Enter" ? "\r" : key });
         await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
         await Bun.sleep(160);
         trail.push(String(await cdp.eval(FOCUS_DESC)));
@@ -3754,7 +3757,7 @@ async function run() {
       const down = await walkKeys(["j", "j", "j", "j", "j", "j"]);
       const up = await walkKeys(["k", "k", "k", "k", "k"]);
       assert(
-        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "intro:1", "intro:2", "block", "block"]),
+        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "intro:1", "intro:2", "block:J78 Rows", "block:J78 Rows"]),
         `j should walk properties, page text, then the block: ${JSON.stringify(down)}`,
       );
       assert(
@@ -3771,6 +3774,61 @@ async function run() {
         JSON.stringify(bareTrail) === JSON.stringify(["intro:1", "intro:2", "intro:2", "intro:1", "intro:1", "intro:1"]),
         `Page text with nothing around it should keep focus: ${JSON.stringify(bareTrail)}`,
       );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("79. [J] j past a hub collection's last row goes to the next block; k past its first row goes back up", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "J79 Hub", kind: "container", view_mode: "grid", body_md: "Intro" })) as { id: number };
+      for (const tag of ["J79 First", "J79 Second"]) {
+        const slug = tag.toLowerCase().replace(" ", "_");
+        await post(`${wsPath}/containers/${hub.id}/blocks`, {
+          kind: "collection",
+          config_dcf: encodeFlatDcf({ title: tag, scope: "local", collection_tag: slug, view: "table", sort_field: "title", sort_dir: "asc" }),
+          x: 0, y: 0, w: 12, h: 6,
+        });
+        for (const n of [1, 2]) await post(`${wsPath}/nodes`, { title: `${tag} ${n}`, kind: "item", parent_id: hub.id, props: { _collection: slug } });
+      }
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr').length < 4; i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const trail = await walkKeys(["j", "j", "Enter", "j", "j", "Enter", "j", "k", "k", "Enter", "k", "k"]);
+      const expected = [
+        "intro:1", "block:J79 First", "row:J79 First 1", "row:J79 First 2", "block:J79 Second",
+        "row:J79 Second 1", "row:J79 Second 2", "row:J79 Second 1", "block:J79 First",
+        "row:J79 First 1", "intro:1", "intro:1",
+      ];
+      assert(JSON.stringify(trail) === JSON.stringify(expected), `Hub collection exits went wrong: ${JSON.stringify(trail)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("80. [J] In reading view, j and k scroll the page text and k at the top returns to the properties", async () => {
+      const lines = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}`).join("\n");
+      const doc = (await post(`${wsPath}/nodes`, { title: "J80 Doc", kind: "doc", body_md: lines, props: { _surface: "doc" } })) as { id: number };
+      await openPage(doc.id);
+      const switched = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Live'))?.click();
+        await sleep(200);
+        const item = [...document.querySelectorAll('.popover-item')].find(b => b.textContent.includes('Reading view'));
+        item?.click();
+        await sleep(300);
+        document.activeElement?.blur?.();
+        window.__j80 = () => {
+          const focused = document.querySelector('.node-page-shell .item-row-focused')?.getAttribute('data-item-slot') ?? 'text';
+          return focused + '@' + Math.round(document.querySelector('.node-page-scroll')?.scrollTop ?? -1);
+        };
+        return Boolean(item);
+      })()`);
+      assert(switched === true, "Could not switch J80 to reading view");
+      const trail: string[] = [];
+      for (const key of ["j", "j", "j", "j", "j", "k", "k", "k", "k", "k"]) {
+        const code = key === "j" ? "KeyJ" : "KeyK";
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: key === "j" ? 74 : 75, text: key });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: key === "j" ? 74 : 75 });
+        await Bun.sleep(150);
+        trail.push(String(await cdp.eval("window.__j80()")));
+      }
+      const expected = ["0@0", "1@0", "text@0", "text@80", "text@160", "text@80", "text@0", "1@0", "0@0", "0@0"];
+      assert(JSON.stringify(trail) === JSON.stringify(expected), `Reading view j/k went wrong: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

@@ -582,6 +582,23 @@ export function GridCanvas(props: GridCanvasProps) {
       renderBlockInner: (blockId, initialBlock) => renderBlockInner(blockId, initialBlock),
     });
 
+  // j on a collection's last row (or k on its first) leaves for the next block up or
+  // down, as collections embedded in docs leave for the text around them.
+  function collectionBlockExit(id: number, dir: 1 | -1) {
+    const list = orderedVisibleBlocks();
+    const idx = list.findIndex((b) => b.id === id);
+    if (idx < 0) return undefined;
+    const next = list[idx + dir];
+    if (next) return () => focusBlockById(next.id);
+    if (dir === -1 && hasSpaceIntro()) return () => focusSpaceIntro("end");
+    if (dir === -1 && canvasRootEl?.querySelector(".layout-props-wrap")) {
+      return () => {
+        focusProperties("last");
+      };
+    }
+    return undefined;
+  }
+
   const { renderCollectionBase } = createCollectionBaseRenderer({
     props,
     cfgOf,
@@ -590,6 +607,7 @@ export function GridCanvas(props: GridCanvasProps) {
     openBlockMenuAt,
     openBlockMenuFromButton,
     collections,
+    blockExit: collectionBlockExit,
   });
 
   const { renderBlockInner, renderExpandedBlock } = createBlockRenderers({

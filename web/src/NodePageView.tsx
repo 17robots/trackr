@@ -250,6 +250,9 @@ export interface NodePageViewProps {
   onDelete: (node: TrackrNode) => Promise<void>;
 }
 
+/** How far one j/k scrolls the page in reading view. */
+const READING_STEP_PX = 80;
+
 export function NodePageView(props: NodePageViewProps) {
   const mode = (): OpenDisplayMode => props.displayMode ?? "full";
   const isPeek = () => mode() !== "full";
@@ -693,8 +696,20 @@ export function NodePageView(props: NodePageViewProps) {
     queueMicrotask(() => tryFocus(4));
   }
 
+  // Reading view has no editor to put the cursor in, so its text is one slot that
+  // j/k scroll through; k at the top goes back up to the properties.
+  const readingTextFocused = () => noteMode() === "preview" && focusedSlot() === notesSlotIdx();
+  function pageScroller(): HTMLElement | null {
+    const el = pageRootEl?.querySelector(".node-page-scroll");
+    return el instanceof HTMLElement ? el : null;
+  }
+
   function focusSlot(idx: number) {
     const maxSlot = totalNavSlots() - 1;
+    if (idx >= notesSlotIdx() && noteMode() === "preview") {
+      setFocusedSlot(notesSlotIdx());
+      return;
+    }
     if (idx >= notesSlotIdx()) {
       // Stepping down from Properties (or pressing j again when focus dropped to body)
       // flows straight into the full-page editor
@@ -889,6 +904,10 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      if (readingTextFocused()) {
+        pageScroller()?.scrollBy({ top: READING_STEP_PX });
+        return;
+      }
       focusSlot(focusedSlot() < 0 ? 0 : focusedSlot() + 1);
       return;
     }
@@ -896,6 +915,13 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      if (readingTextFocused()) {
+        const scroller = pageScroller();
+        if (scroller && scroller.scrollTop > 0) {
+          scroller.scrollBy({ top: -READING_STEP_PX });
+          return;
+        }
+      }
       focusSlot(focusedSlot() <= 0 ? 0 : focusedSlot() - 1);
       return;
     }

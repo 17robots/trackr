@@ -35,6 +35,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     openBlockMenuAt,
     openBlockMenuFromButton,
     collections,
+    blockExit,
   } = deps;
   const {
     collectionTemplatesFor,
@@ -486,6 +487,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         onQuickPropChange={props.onQuickPropChange}
         keyboardActive={(expanded || isFullPageDb()) && props.paneActive !== false}
+        onExitUp={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, -1)}
+        onExitDown={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, 1)}
         onExpandCollection={
           !expanded && !isFullPageDb() ? () => props.onExpandBlock(liveBlock().id) : undefined
         }
@@ -508,4 +511,9 @@ interface CollectionBaseDeps {
   openBlockMenuAt: (block: ContainerBlock, left: number, top: number) => void;
   openBlockMenuFromButton: (block: ContainerBlock, ev: MouseEvent) => void;
   collections: CollectionBlockActions;
+  /**
+   * Where j past a collection's last row (dir 1) or k past its first (dir -1) goes on
+   * the canvas. Undefined when nothing is there, so the row keeps focus.
+   */
+  blockExit: (blockId: number, dir: 1 | -1) => (() => void) | undefined;
 }
