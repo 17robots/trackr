@@ -2,6 +2,7 @@
 // (trackr serve --host) and this browser has not logged in yet.
 
 import { createSignal } from "solid-js";
+import { pageVaultPrefix } from "./workspacePrefs";
 
 export function LoginScreen() {
   const [token, setToken] = createSignal("");
@@ -14,7 +15,7 @@ export function LoginScreen() {
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/v1/login", {
+      const res = await fetch(`${pageVaultPrefix()}/api/v1/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: token().trim() }),

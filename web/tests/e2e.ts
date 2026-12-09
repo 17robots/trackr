@@ -4355,6 +4355,43 @@ async function run() {
       assert(cdp.errors.filter((e) => !e.includes("401")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("92. [Vaults] One server hosts a folder of vaults; each address opens its own vault and their pages stay apart", async () => {
+      const dir = `/tmp/trackr-e2e-vaults-${process.pid}`;
+      rmSync(dir, { recursive: true, force: true });
+      const port = serverPort + 1003;
+      const url = `http://127.0.0.1:${port}`;
+      const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${url}/api/v1/meta`);
+        const made = await fetch(`${url}/api/v1/vaults`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Work" }) });
+        assert(made.status === 201, `creating a vault answers 201, got ${made.status}`);
+        const meta = (await (await fetch(`${url}/api/v1/meta`)).json()) as { vaults: { name: string; title: string }[] };
+        assert(meta.vaults.map((v) => v.name).join(",") === "personal,work", `vaults: ${JSON.stringify(meta.vaults)}`);
+        const nodeIn = async (vault: string, title: string) => {
+          const r = await fetch(`${url}/v/${vault}/api/v1/workspaces/1/nodes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, kind: "doc", body_md: "" }) });
+          assert(r.ok, `create a page in ${vault}: ${r.status}`);
+        };
+        await nodeIn("work", "S92 Work only");
+        await nodeIn("personal", "S92 Personal only");
+        const titles = async (vault: string) =>
+          JSON.stringify(await (await fetch(`${url}/v/${vault}/api/v1/workspaces/1/nodes`)).json());
+        assert(!(await titles("personal")).includes("S92 Work only"), "a work page must not show up in personal");
+        assert((await titles("work")).includes("S92 Work only"), "the work page is in work");
+
+        const shown = () => cdp.eval(`({ vault: document.querySelector('.vault-name')?.textContent ?? '', text: document.body.innerText })`) as Promise<{ vault: string; text: string }>;
+        await cdp.navigate(`${url}/`);
+        await until("/ opens the first vault", shown, (s) => s.vault === "Personal" && s.text.includes("S92 Personal only"));
+        await cdp.navigate(`${url}/v/work/`);
+        await until("/v/work/ opens Work", shown, (s) => s.vault === "Work" && s.text.includes("S92 Work only") && !s.text.includes("S92 Personal only"));
+        await cdp.navigate(`${url}/v/personal/`);
+        await until("the address wins over the last session", shown, (s) => s.vault === "Personal");
+      } finally {
+        host.kill("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

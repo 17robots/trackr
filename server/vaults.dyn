@@ -1,0 +1,307 @@
+// Serving a folder of vaults: trackr serve --vaults DIR.
+//
+// Each DIR/NAME.trackr is a vault at /v/NAME/, with exactly the API and UI a
+// single-vault server has at /: a request for /v/NAME/api/v1/nodes reaches
+// that vault's routes as /api/v1/nodes. The root itself answers
+//   GET  /api/v1/meta     the server and its vaults
+//   GET  /api/v1/vaults   the vaults
+//   POST /api/v1/vaults   {"name": "Work"} creates DIR/work.trackr
+// and sends / to the first vault. The UI's files (/assets/...) are shared.
+
+use "core/bytes"
+use "core/io"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/fs"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/sync"
+use "std/thread/posix"
+use core "../core"
+
+const MaxVaults: usize = 64
+const MaxVaultName: usize = 48
+
+// One open vault. app and table live here for the whole run, so their
+// addresses stay valid for the workers that hold them.
+struct VaultSlot {
+  name: str,
+  title: str,
+  app: ServerApp,
+  table: http.Router<ServerApp>,
+}
+
+struct VaultHost {
+  dir: str,
+  lock: sync.Mutex,
+  count: usize,
+  slots: [MaxVaults]VaultSlot,
+}
+
+vault_host: VaultHost
+
+// A vault's URL name: 1-48 of a-z, 0-9, '-' and '_'.
+fn valid_vault_name(name: str) bool {
+  if name.len == 0 || name.len > MaxVaultName { return false }
+  for ch in name {
+    ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
+    if !ok { return false }
+  }
+  return true
+}
+
+// "My Work Notes" -> "my-work-notes": lowercase letters and digits, other
+// runs of characters become one '-'.
+fn vault_name_from_title(arena: *mem.Arena, title: str) str {
+  out := mem.push_bytes(arena, MaxVaultName)
+  n: usize = 0
+  dash := false
+  for ch in title {
+    c := ch
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+    if ok {
+      if dash && n > 0 && n < MaxVaultName {
+        out[n] = '-'
+        n += 1
+      }
+      dash = false
+      if n < MaxVaultName {
+        out[n] = c
+        n += 1
+      }
+    } else {
+      dash = true
+    }
+  }
+  return out[..n]
+}
+
+// Opens DIR/name.trackr (creating it when new, with one workspace called
+// title) and adds it to the table. Call with the host lock held.
+fn open_vault_locked(name: str, title: str) *VaultSlot!io.IoErr {
+  if vault_host.count >= MaxVaults { fail .Capacity }
+  // Engines and names live as long as the server, in their own arena.
+  arena := mem.arena_alloc(0)
+  path := strings.format(arena, "{}/{}.trackr", vault_host.dir, name)
+  eng := try core.open_sqlite(arena, path)
+  ws_title := title
+  if ws_title.len == 0 { ws_title = "Personal" }
+  ws := try core.ensure_workspace(arena, eng, "default", ws_title)
+  slot := &vault_host.slots[vault_host.count]
+  slot.name = strings.format(arena, "{}", name)
+  slot.title = strings.format(arena, "{}", ws.name)
+  slot.app = ServerApp{ engine: eng }
+  slot.table = http.router(routes[..], &slot.app)
+  slot.table.fallback = handle_fallback
+  if slot.table.failed { fail slot.table.failure }
+  vault_host.count += 1
+  return slot
+}
+
+// The open vault called name, or nil.
+fn find_vault(name: str) *VaultSlot {
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    if bytes.equal(vault_host.slots[i].name, name) { return &vault_host.slots[i] }
+  }
+  return nil
+}
+
+fn encode_vaults(arena: *mem.Arena, meta: bool) []const u8 {
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  size: usize = 512
+  for i in 0..vault_host.count {
+    size += 128 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len)
+  }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  if meta {
+    json.field(&w, "name", "trackr")
+    json.field(&w, "version", Version)
+    json.field(&w, "protocol", "v1")
+    json.field(&w, "mode", "vaults")
+  }
+  json.key(&w, "vaults")
+  json.array_begin(&w)
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    json.object_begin(&w)
+    json.field(&w, "name", slot.name)
+    json.field(&w, "title", slot.title)
+    json.field(&w, "path", strings.format(arena, "/v/{}", slot.name))
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch EncodeFailed
+}
+
+fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr {
+  arena := evented.arena(res)
+  body := json.parse(arena, req.body) catch &json.Nil
+  title := bytes.trim(json.get<str>(body, "name") catch "")
+  name := vault_name_from_title(arena, title)
+  if title.len == 0 || title.len > 120 || !valid_vault_name(name) {
+    try send_json(res, 400, "{\"error\":\"give the vault a name with letters or digits\"}")
+    return
+  }
+  sync.lock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    if bytes.equal(vault_host.slots[i].name, name) {
+      sync.unlock(&vault_host.lock)
+      try send_json(res, 409, "{\"error\":\"a vault with that name already exists\"}")
+      return
+    }
+  }
+  slot := open_vault_locked(name, title) catch err {
+    sync.unlock(&vault_host.lock)
+    console.eprintln("trackr: create vault {}: {}", name, err)
+    try send_json(res, 500, "{\"error\":\"could not create the vault\"}")
+    return
+  }
+  sync.unlock(&vault_host.lock)
+  start_automation_worker(arena, &slot.app) catch {}
+  console.println("trackr: created vault {} at /v/{}", slot.title, slot.name)
+  w := json.writer(mem.push_bytes(arena, 256 + 6 * (2 * name.len + slot.title.len)))
+  json.object_begin(&w)
+  json.field(&w, "name", slot.name)
+  json.field(&w, "title", slot.title)
+  json.field(&w, "path", strings.format(arena, "/v/{}", slot.name))
+  json.object_end(&w)
+  try send_json(res, 201, json.finish(&w) catch EncodeFailed)
+}
+
+fn send_redirect(res: *http.Response, location: str) !io.IoErr {
+  headers: [2]http.Header
+  headers[0] = http.Header{ name: "Location", value: location }
+  headers[1] = http.Header{ name: "Cache-Control", value: "no-store" }
+  try http.respond(res, "", http.ResponseOptions{ status: 302, content_type: "text/plain", headers: headers[..] })
+}
+
+fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHost) !io.IoErr {
+  _ = host
+  path := req.path
+  if bytes.starts_with(path, "/v/") {
+    rest := path[3..]
+    end: usize = 0
+    for end < rest.len && rest[end] != '/' { end += 1 }
+    slot := find_vault(rest[..end])
+    if slot == nil {
+      defer cors_origin = ""
+      _ = accept_origin(req)
+      try send_json(res, 404, "{\"error\":\"no such vault\"}")
+      return
+    }
+    sub := rest[end..]
+    if sub.len == 0 {
+      arena := evented.arena(res)
+      try send_redirect(res, strings.format(arena, "/v/{}/", slot.name))
+      return
+    }
+    // The vault's own routes see the path without /v/NAME.
+    inner := req.*
+    inner.path = sub
+    inner.target = sub
+    if req.query.len > 0 {
+      inner.target = strings.format(evented.arena(res), "{}?{}", sub, req.query)
+    }
+    try cors_dispatch(res, &inner, &slot.table)
+    return
+  }
+
+  defer cors_origin = ""
+  if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+    try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
+    return
+  }
+  if bytes.equal(req.method, "OPTIONS") {
+    try send_json(res, 204, "")
+    return
+  }
+  arena := evented.arena(res)
+  if bytes.equal(path, "/api/v1/meta") {
+    try send_json(res, 200, encode_vaults(arena, true))
+    return
+  }
+  if bytes.equal(path, "/api/v1/vaults") {
+    if bytes.equal(req.method, "POST") {
+      try handle_create_vault(res, req)
+      return
+    }
+    try send_json(res, 200, encode_vaults(arena, false))
+    return
+  }
+  if bytes.equal(path, "/") || bytes.equal(path, "/index.html") {
+    first: str = ""
+    sync.lock(&vault_host.lock)
+    if vault_host.count > 0 { first = vault_host.slots[0].name }
+    sync.unlock(&vault_host.lock)
+    try send_redirect(res, strings.format(arena, "/v/{}/", first))
+    return
+  }
+  if bytes.starts_with(path, "/api/") {
+    try send_json(res, 404, "{\"error\":\"vault API calls go to /v/NAME/api/...\"}")
+    return
+  }
+  // The UI's shared files (/assets/...).
+  try handle_fallback(res, req, &vault_host.slots[0].app)
+}
+
+// Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
+// Loopback only for now: accounts for a shared server come next.
+pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
+  spawner := posix.spawner()
+  config := server_config(&spawner)
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
+  defer mem.arena_release(arena)
+  setup_origins(arena, allow_origins)
+  address := try listen_address(arena, host, port)
+  if require_login {
+    console.eprintln("trackr: --vaults only listens on this computer for now (accounts for shared servers are next)")
+    fail .Unsupported
+  }
+
+  try fs.make_directory_all(dir)
+  vault_host.dir = dir
+  entries := try fs.list(arena, dir)
+  sync.lock(&vault_host.lock)
+  for e in entries {
+    if !bytes.ends_with(e.name, ".trackr") { continue }
+    name := e.name[..e.name.len - 7]
+    if !valid_vault_name(name) {
+      console.eprintln("trackr: skipping {}: vault file names use a-z, 0-9, - and _", e.name)
+      continue
+    }
+    _ = open_vault_locked(name, "") catch err {
+      console.eprintln("trackr: skipping {}: {}", e.name, err)
+      continue
+    }
+  }
+  if vault_host.count == 0 {
+    _ = open_vault_locked("personal", "Personal") catch err {
+      sync.unlock(&vault_host.lock)
+      fail err
+    }
+  }
+  sync.unlock(&vault_host.lock)
+
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    if core.is_device(slot.app.engine) {
+      console.eprintln("trackr: {} is a synced copy; open it on its own with trackr serve FILE", slot.name)
+      continue
+    }
+    ensure_daily_backup_today(&slot.app)
+    try start_automation_worker(arena, &slot.app)
+    console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
+  }
+  try start_parent_watch(arena, &vault_host.slots[0].app)
+  console.println("trackr server listening on http://{}:{} ({} vaults in {})", host_label(host), port, vault_host.count, dir)
+  try evented.serve(arena, workers[..], address, config, vaults_dispatch, &vault_host)
+}

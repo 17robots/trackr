@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { syncPillState, type SyncStatus } from "../src/syncStatus";
+import { pageVaultPrefix } from "../src/workspacePrefs";
 
 const device: SyncStatus = {
   role: "device",
@@ -28,5 +29,15 @@ describe("sync pill", () => {
     expect(offline).toMatchObject({ label: "⇅ Home offline · 2", tone: "error" });
     expect(offline?.title).toContain("2 changes waiting");
     expect(syncPillState({ ...device, last_error: "x" }, now)?.label).toBe("⇅ Home offline");
+  });
+});
+
+describe("vault addresses", () => {
+  test("a page under /v/NAME belongs to that vault", () => {
+    expect(pageVaultPrefix("/v/work/")).toBe("/v/work");
+    expect(pageVaultPrefix("/v/my-notes_2")).toBe("/v/my-notes_2");
+    expect(pageVaultPrefix("/")).toBe("");
+    expect(pageVaultPrefix("/assets/x.js")).toBe("");
+    expect(pageVaultPrefix("/v/Bad Name/")).toBe("");
   });
 });

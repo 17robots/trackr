@@ -170,6 +170,7 @@ import { createSyncStatus, syncPillState } from "./syncStatus";
 import {
   applyScale,
   applyTheme,
+  defaultVaultUrl,
   loadLastSession,
   loadSavedScale,
   loadSavedSidebarCollapsed,
@@ -178,6 +179,7 @@ import {
   loadSavedVaults,
   makeTabId,
   normalizeVaultUrl,
+  pageVaultPrefix,
   parseFormHash,
   reconcileSavedTabs,
   saveLastSession,
@@ -243,11 +245,19 @@ export function App() {
   // Vault / server connections (bottom of sidebar) + restore last accessed vault/workspace/container
   const initialVaults = loadSavedVaults();
   const initialSession = loadLastSession();
+  // A page opened at a vault's own address (/v/NAME on a server hosting
+  // several vaults) opens that vault, whatever was open last.
+  const pageVault = pageVaultPrefix() ? defaultVaultUrl() : "";
+  if (pageVault && !initialVaults.some((v) => normalizeVaultUrl(v.url) === normalizeVaultUrl(pageVault))) {
+    initialVaults.push({ label: pageVaultPrefix().slice(3), url: pageVault });
+  }
   const initialUrl =
-    (initialSession?.url &&
+    pageVault ||
+    ((initialSession?.url &&
     initialVaults.some((v) => normalizeVaultUrl(v.url) === normalizeVaultUrl(initialSession.url))
       ? initialSession.url
-      : initialVaults[0]?.url) ?? "";
+      : initialVaults[0]?.url) ??
+      "");
   const [vaults, setVaults] = createSignal<VaultConnection[]>(initialVaults);
   const [activeUrl, setActiveUrl] = createSignal(initialUrl);
   const [connecting, setConnecting] = createSignal(true);

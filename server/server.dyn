@@ -1239,10 +1239,6 @@ fn push_origins(arena: *mem.Arena, out: *array.Array<str>, list: str) {
   }
 }
 
-// allow_origins: extra origins (each may be a comma-separated list) allowed
-// cross-origin on top of TRACKR_ALLOW_ORIGINS, loopback and the server itself.
-// host is the address to listen on ("127.0.0.1", "0.0.0.0" or one
-// interface's); anything but loopback makes /api requests need a token.
 // Exits this server once parent_pid is gone, so a desktop app that crashed
 // doesn't leave its local server running. Checks /proc, so Linux only; on
 // other systems the app stops the server itself when it closes.
@@ -1261,14 +1257,10 @@ fn parent_watch(app: *ServerApp) {
   }
 }
 
-pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
-  app := ServerApp{ engine: engine }
-  spawner := posix.spawner()
-  router := http.router(routes[..], &app)
-  router.fallback = handle_fallback
-
+// The evented server settings every trackr server uses.
+fn server_config(spawner: *const thread.Spawner) evented.Config {
   config := evented.default_config()
-  config.spawner = &spawner
+  config.spawner = spawner
   config.connections_per_worker = 32
   config.request_arena_size = 32 * mem.MiB
   config.send_size = 64 * mem.KiB
@@ -1277,11 +1269,12 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   config.overflow_send_size = 32 * mem.MiB
   config.overflow_send_count = 4
   config.on_too_large = handle_too_large
+  return config
+}
 
-  workers: [2]evented.Worker
-  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
-  defer mem.arena_release(arena)
-
+// Sets allowed_origins from TRACKR_ALLOW_ORIGINS and allow_origins (each may
+// be a comma-separated list), on top of loopback and the server itself.
+fn setup_origins(arena: *mem.Arena, allow_origins: []const str) {
   origins := array.make_in<str>(arena)
   push_origins(arena, &origins, process.environment_or(arena, "TRACKR_ALLOW_ORIGINS", ""))
   for o in allow_origins {
@@ -1291,15 +1284,45 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   for o in allowed_origins {
     console.println("allowing cross-origin requests from {}", o)
   }
+}
+
+// The address to listen on. host is "127.0.0.1", "0.0.0.0" or one
+// interface's; anything but loopback turns on require_login.
+fn listen_address(arena: *mem.Arena, host: str, port: u16) socket.Ipv4Address!io.IoErr {
+  bind_host := host
+  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
+  require_login = !bytes.starts_with(bind_host, "127.")
+  return try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
+}
+
+fn start_parent_watch(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
+  if parent_pid > 0 {
+    _ = try posix.spawn<ServerApp>(arena, parent_watch, app, thread.SpawnOptions{ stack_size: 256 * mem.KiB })
+  }
+  if ui_root.len == 0 {
+    console.println("trackr: serving the API only (--no-ui)")
+  }
+}
+
+// Serves one vault at /. allow_origins: extra origins allowed cross-origin.
+// host: see listen_address; anything but loopback makes /api requests need
+// a token.
+pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
+  app := ServerApp{ engine: engine }
+  spawner := posix.spawner()
+  router := http.router(routes[..], &app)
+  router.fallback = handle_fallback
+  config := server_config(&spawner)
+
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
+  defer mem.arena_release(arena)
+  setup_origins(arena, allow_origins)
 
   // Daily snapshot now, then again on the first request of each new day
   // (keeps the latest 7 daily snapshots in <db>.backups/)
   ensure_daily_backup_today(&app)
-
-  bind_host := host
-  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-  address := try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
-  require_login = !bytes.starts_with(bind_host, "127.")
+  address := try listen_address(arena, host, port)
 
   // Only home runs automations; a synced device syncs with home instead.
   if core.is_device(engine) {
@@ -1309,16 +1332,16 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   } else {
     try start_automation_worker(arena, &app)
   }
-  if parent_pid > 0 {
-    _ = try posix.spawn<ServerApp>(arena, parent_watch, &app, thread.SpawnOptions{ stack_size: 256 * mem.KiB })
-  }
-  if ui_root.len == 0 {
-    console.println("trackr: serving the API only (--no-ui)")
-  }
-  console.println("trackr server listening on http://{}:{}", bind_host, port)
+  try start_parent_watch(arena, &app)
+  console.println("trackr server listening on http://{}:{}", host_label(host), port)
   if require_login {
     console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
   }
   if router.failed { fail router.failure }
   try evented.serve(arena, workers[..], address, config, cors_dispatch, &router)
+}
+
+fn host_label(host: str) str {
+  if host.len == 0 || ascii_equal_ci(host, "localhost") { return "127.0.0.1" }
+  return host
 }

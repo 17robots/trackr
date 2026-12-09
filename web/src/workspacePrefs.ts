@@ -155,11 +155,29 @@ export function defaultVaultUrl(): string {
   if (import.meta.env.DEV) return fallback;
   try {
     const { protocol, origin } = window.location;
-    if (protocol === "http:" || protocol === "https:") return origin;
+    if (protocol === "http:" || protocol === "https:") return origin + pageVaultPrefix();
   } catch {
     // no window (tests)
   }
   return fallback;
+}
+
+/**
+ * "/v/NAME" when this page was served for one vault of a server that hosts
+ * several (trackr serve --vaults), otherwise "". The vault's API lives under
+ * the same prefix.
+ */
+export function pageVaultPrefix(pathname = currentPathname()): string {
+  const m = pathname.match(/^\/v\/([a-z0-9_-]+)(?:\/|$)/);
+  return m ? `/v/${m[1]}` : "";
+}
+
+function currentPathname(): string {
+  try {
+    return window.location.pathname;
+  } catch {
+    return "";
+  }
 }
 
 export function parseFormHash(): number | null {

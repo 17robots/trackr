@@ -2,6 +2,7 @@ import { render } from "@solidjs/web";
 import { App } from "./App";
 import { LoginScreen } from "./LoginScreen";
 import "./styles.css";
+import { pageVaultPrefix } from "./workspacePrefs";
 
 function markNoPasswordManager(el: Element) {
   const tag = el.tagName;
@@ -118,7 +119,7 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
 /** Whether this server wants a login first (it listens beyond its own computer). */
 async function needsLogin(): Promise<boolean> {
   try {
-    const res = await fetch("/api/v1/meta", { cache: "no-store" });
+    const res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
     return res.status === 401;
   } catch {
     return false;

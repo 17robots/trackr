@@ -25,6 +25,14 @@ just test-desktop               # headless smoke test (private gamescope display
 - `trackr-desktop --url URL` opens a Trackr server's UI and runs nothing locally.
 - Set `TRACKR_DEVTOOLS=1` to enable the web inspector.
 
+### A server with several vaults
+
+```sh
+./build/trackr serve --vaults ~/Trackr --port 7331
+```
+
+Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`. That address opens that vault, with the same API under `/v/NAME/api/v1/...`. `/` opens the first vault, and an empty folder gets a `Personal` vault. `GET /api/v1/vaults` lists them, and `POST /api/v1/vaults` with `{"name": "Work"}` creates `work.trackr`. For now this mode only listens on this computer; accounts for shared servers come next.
+
 `trackr serve` serves the UI from `web/dist` by default. `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
 
 ## Quick Start
