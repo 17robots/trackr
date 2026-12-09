@@ -1823,7 +1823,8 @@ async function run() {
           };
         })()`);
         const after = await listNodes();
-        const newDocs = after.slice(before).filter((n: any) => n.kind === "doc").length;
+        // A stray page is a new node that is not a collection row.
+        const newDocs = after.slice(before).filter((n: any) => !n.props?._collection).length;
         return { label, newDocs, created: after.length - before, ...r };
       };
 
@@ -2124,7 +2125,7 @@ async function run() {
         return { clicked: Boolean(btn) };
       })()`);
       assert(res.clicked, `Split pane showed no New page button: ${JSON.stringify(res)}`);
-      const created = (await listNodes()).filter((n) => n.kind === "doc" && n.id > splitHub.id);
+      const created = (await listNodes()).filter((n) => n.id > splitHub.id && !n.props?._collection);
       assert(
         created.length === 1 && created[0].parent_id === splitHub.id,
         `New page should be filed under Split Hub (${splitHub.id}), not E2E Hub (${fixture.spaceId}): ${JSON.stringify(created.map((n) => ({ id: n.id, parent: n.parent_id, title: n.title })))}`,
@@ -4366,6 +4367,45 @@ async function run() {
       assert(cells.some((c) => c.includes("Layout")) && cells.some((c) => c.includes("Page")), `the view column names each view: ${JSON.stringify(cells)}`);
       const rows = await cdp.eval(`Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim())`) as string[];
       assert(!rows.includes("P94 Socks"), `a collection row's own pages stay out of the parent table: ${JSON.stringify(rows)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("95. [Pages] Turn into full page makes the collection a real page and keeps a link in its spot", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "P95 Hub", kind: "container" })) as { id: number };
+      const blockId = await tableBlock(hub.id, "P95 Days", hub.id, 2);
+      await post(`${wsPath}/nodes`, { title: "P95 Loose", kind: "item", parent_id: hub.id });
+      await openPage(hub.id);
+      const clicked = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.notion-db-block'); i++) await sleep(100);
+        const block = document.querySelector('.notion-db-block');
+        const r = block.getBoundingClientRect();
+        block.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10 }));
+        await sleep(200);
+        const item = Array.from(document.querySelectorAll('.popover-item')).find((b) => b.textContent.includes('Turn into full page'));
+        item?.click();
+        for (let i = 0; i < 40 && !document.querySelector('.notion-page-row'); i++) await sleep(100);
+        return Boolean(item);
+      })()`);
+      assert(clicked, "the block menu offers Turn into full page");
+      const nodes = ((await api("GET", `${wsPath}/nodes`)) as { nodes: any[] }).nodes;
+      const page = nodes.find((n) => n.title === "P95 Days");
+      assert(page?.view_mode === "collection" && page.parent_id === hub.id && page.kind === "page", `a collection page under the hub: ${JSON.stringify(page)}`);
+      const rows = nodes.filter((n) => n.props?._collection === "p95_days");
+      assert(rows.length === 2 && rows.every((n) => n.parent_id === page.id), `the rows move under the page: ${JSON.stringify(rows.map((n) => n.parent_id))}`);
+      assert(nodes.find((n) => n.title === "P95 Loose")?.parent_id === hub.id, "other pages stay on the hub");
+      const moved = (await api("GET", `${wsPath}/containers/${page.id}/blocks`)) as { blocks: any[] };
+      assert(moved.blocks.some((b) => b.id === blockId), "the block keeps its id on the new page");
+      const link = await cdp.eval(`document.querySelector('.notion-page-row .notion-page-title')?.textContent ?? ''`);
+      assert(link === "P95 Days", `the hub shows a link where the block was: ${link}`);
+      const opened = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        document.querySelector('.notion-page-link').click();
+        for (let i = 0; i < 40 && location.hash !== '#node/${page.id}'; i++) await sleep(100);
+        for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await sleep(100);
+        return { hash: location.hash, rows: Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim()) };
+      })()`) as { hash: string; rows: string[] };
+      assert(opened.hash === `#node/${page.id}` && opened.rows.includes("P95 Days 1"), `the link opens the page with its rows: ${JSON.stringify(opened)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

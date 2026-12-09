@@ -31,7 +31,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
   const [caseSensitive, setCaseSensitive] = createSignal(false);
-  const [kindFilter, setKindFilter] = createSignal<"all" | "container" | "doc" | "item">("all");
+  const [kindFilter, setKindFilter] = createSignal<"all" | "page" | "hub">("all");
   const [modelFilter, setModelFilter] = createSignal("");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   let ftsTimer: number | undefined;
@@ -145,9 +145,8 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 each={
                   [
                     ["all", "All"],
-                    ["doc", "Docs"],
-                    ["item", "Items"],
-                    ["container", "Spaces"],
+                    ["page", "Pages"],
+                    ["hub", "Spaces"],
                   ] as const
                 }
               >

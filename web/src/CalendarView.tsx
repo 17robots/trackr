@@ -776,7 +776,8 @@ export function CalendarView(props: CalendarViewProps) {
       return notionColorForValue(String(n.props.status), props.statusColors);
     }
     if (n.props.priority !== undefined) return notionColorForValue(String(n.props.priority));
-    return notionColorForValue(n.models[0] ?? n.kind);
+    // "item" keeps the color rows had when they still had kinds.
+    return notionColorForValue(n.models[0] ?? "item");
   }
 
   async function submitDayAdd(ev: SubmitEvent, iso: string) {

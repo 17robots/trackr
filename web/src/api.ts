@@ -119,7 +119,8 @@ export interface TrackrNode {
   id: number;
   workspace_id: number;
   parent_id: number | null;
-  kind: "container" | "doc" | "item";
+  /** "page" since migration 3; older servers still send container, doc or item. */
+  kind: "page" | "container" | "doc" | "item";
   title: string;
   body_md: string;
   view_mode: string;
@@ -1913,7 +1914,8 @@ export class TrackrClient {
     wsId: number,
     input: {
       title: string;
-      kind: "container" | "doc" | "item";
+      /** Every node is a page; "container" is an older way to ask for the layout view. */
+      kind: "page" | "container" | "doc" | "item";
       parent_id?: number | null;
       body_md?: string;
       view_mode?: string;
@@ -2016,6 +2018,13 @@ export class TrackrClient {
         body: JSON.stringify(block),
       },
     );
+  }
+
+  /** Moves a collection block and its rows onto a new collection page; returns the page. */
+  promoteBlock(wsId: number, blockId: number) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/promote`, {
+      method: "POST",
+    });
   }
 
   deleteBlock(wsId: number, containerId: number, blockId: number) {

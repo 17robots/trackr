@@ -76,8 +76,8 @@ struct ReportFixture {
 fn report_fixture(arena: *mem.Arena, output_json: str) ReportFixture!io.IoErr {
   eng := try open_memory(arena)
   ws := try ensure_workspace(arena, eng, "rep", "Reports")
-  hub := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" })
-  page := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Doc, title: "Timesheets", actor: "test" })
+  hub := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" })
+  page := try create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Timesheets", actor: "test" })
   blk := add_report(arena, eng, ws.id, hub.id, output_json)
   return ReportFixture{ eng: eng, ws: ws.id, hub: hub.id, page: page.id, report: blk.id }
 }
@@ -260,8 +260,8 @@ fn test_report_step_renders_with_bun() {
     PropInput{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
     PropInput{ key: "day", val_type: .String, val_text: "2026-03-02", val_dcf: "2026-03-02" },
   ]
-  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), kind: .Item, title: "January task", props: early[..], actor: "test" }) catch { break Node{} }
-  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), kind: .Item, title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
+  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch { break Node{} }
+  _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
   lock := sync.mutex()
   run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
   testing.expect(bytes.equal(run.status, "ok"), strings.format(arena, "real render ok: {}", run.steps_json))

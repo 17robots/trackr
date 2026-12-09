@@ -4,10 +4,17 @@
 use "core/bytes"
 use orm "../deps/dyn_orm/orm"
 
-pub enum NodeKind {
-  Container,
-  Doc,
-  Item,
+// Every node is a page, and its view (see normalize_view) says what it
+// shows. Clients and steps may still send the older kinds "container", "doc"
+// and "item"; only "container" means anything now, the layout view.
+pub const PageKind: str = "page"
+
+// Which pages a query keeps. A hub is a layout or collection page that is
+// not itself a collection row (what a "container" used to be); every other
+// page is a leaf.
+pub enum PageRole {
+  Hub,
+  Leaf,
 }
 
 pub enum Scope {
@@ -26,18 +33,18 @@ pub enum PropType {
   Dcf,
 }
 
-pub fn node_kind_str(k: NodeKind) str {
-  case k {
-    .Container => { return "container" }
-    .Doc => { return "doc" }
-    .Item => { return "item" }
-  }
+// The view an older kind asks for when nothing else names one.
+pub fn legacy_kind_view(kind: str) str {
+  if bytes.equal(kind, "container") { return "layout" }
+  return ""
 }
 
-pub fn parse_node_kind(s: str) NodeKind {
-  if bytes.equal(s, "container") { return .Container }
-  if bytes.equal(s, "doc") { return .Doc }
-  return .Item
+// The role a kind filter asks for: "hub" or the older "container" keep hubs,
+// "leaf", "doc" and "item" keep the rest, and "page" or "" keep every page.
+pub fn parse_page_role(kind: str) orm.Null<PageRole> {
+  if bytes.equal(kind, "hub") || bytes.equal(kind, "container") { return orm.some<PageRole>(.Hub) }
+  if bytes.equal(kind, "leaf") || bytes.equal(kind, "doc") || bytes.equal(kind, "item") { return orm.some<PageRole>(.Leaf) }
+  return orm.none<PageRole>()
 }
 
 pub fn prop_type_str(t: PropType) str {
@@ -154,7 +161,6 @@ pub struct PropInput {
 pub struct CreateNode {
   workspace_id: i64,
   parent_id: orm.Null<i64>,
-  kind: NodeKind,
   title: str,
   body_md: str,
   view_mode: str,
@@ -200,7 +206,7 @@ pub struct CollectionQuery {
   workspace_id: i64,
   scope: Scope,
   container_id: orm.Null<i64>,
-  kind: orm.Null<NodeKind>,
+  role: orm.Null<PageRole>,
   model: orm.Null<str>,
   prop_key: orm.Null<str>,
   prop_eq: orm.Null<str>,

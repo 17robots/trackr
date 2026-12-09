@@ -103,11 +103,11 @@ fn test_automation_manual_run_steps_and_history() {
     testing.expect(false, "ensure_workspace failed")
     return
   }
-  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
     testing.expect(false, "create hub failed")
     return
   }
-  other := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Item, title: "Bystander", actor: "test" }) catch {
+  other := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Bystander", actor: "test" }) catch {
     testing.expect(false, "create bystander failed")
     return
   }
@@ -188,11 +188,11 @@ fn test_automation_event_triggers() {
     testing.expect(false, "ensure_workspace failed")
     return
   }
-  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
     testing.expect(false, "create hub failed")
     return
   }
-  elsewhere := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Elsewhere", actor: "test" }) catch {
+  elsewhere := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Elsewhere", actor: "test" }) catch {
     testing.expect(false, "create elsewhere failed")
     return
   }
@@ -206,7 +206,6 @@ fn test_automation_event_triggers() {
   task := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(hub.id),
-    kind: .Item,
     title: "Write docs",
     props: [PropInput{ key: "_collection", val_type: .String, val_text: "tasks" }],
     actor: "web",
@@ -214,7 +213,7 @@ fn test_automation_event_triggers() {
     testing.expect(false, "create task failed")
     return
   }
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), kind: .Item, title: "Untagged", actor: "web" }) catch { break Node{} }
+  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), title: "Untagged", actor: "web" }) catch { break Node{} }
 
   runs := dispatch_events(arena, eng, &lock, ws.id)
   testing.expect(runs == 1, "only the tagged item matches item_created")
@@ -270,7 +269,7 @@ fn test_automation_secret_scope_and_tokens() {
     testing.expect(false, "ensure_workspace failed")
     return
   }
-  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
     testing.expect(false, "create hub failed")
     return
   }
@@ -324,7 +323,7 @@ fn test_automation_write_failures_steps_and_scope() {
     testing.expect(false, "ensure_workspace failed")
     return
   }
-  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", actor: "test" }) catch {
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
     testing.expect(false, "create hub failed")
     return
   }
@@ -368,15 +367,15 @@ fn test_automation_write_failures_steps_and_scope() {
   testing.expect(bytes.equal(wrong_run.status, "error"), "containerStep naming a step that made nothing fails")
 
   // directChildren: only items placed straight in the container trigger.
-  sub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Container, title: "Sub", actor: "test" }) catch {
+  sub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), view_mode: "layout", title: "Sub", actor: "test" }) catch {
     testing.expect(false, "create sub failed")
     return
   }
-  direct := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), kind: .Item, title: "Direct", actor: "test" }) catch {
+  direct := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Direct", actor: "test" }) catch {
     testing.expect(false, "create direct failed")
     return
   }
-  deep := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(sub.id), kind: .Item, title: "Deep", actor: "test" }) catch {
+  deep := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(sub.id), title: "Deep", actor: "test" }) catch {
     testing.expect(false, "create deep failed")
     return
   }

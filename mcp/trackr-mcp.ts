@@ -27,11 +27,11 @@ const TOKEN = (process.env.TRACKR_TOKEN || "").trim();
 const SERVER_INSTRUCTIONS = [
   "Trackr is a local-first workspace combining Obsidian-style Markdown notes (with [[wikilinks]] and backlinks), Notion-style Collections/Views, and typed DCF 0.6 Models.",
   "Tips for working safely with Trackr:",
-  "- Call trackr_get_blueprint first to learn the workspace's models, fields, and top-level containers.",
+  "- Call trackr_get_blueprint first to learn the workspace's models, fields, and top-level pages.",
   "- Use trackr_search for full-text lookup across titles, bodies, and properties, and trackr_get_node (by id or title) to inspect full body, backlinks, attachments, and embedded collections.",
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
-  "- Any Container OR Document can host embedded collections (trackr_embed_collection).",
+  "- Every node is a page whose view is text, layout, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
   "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
 ].join("\n");
 
@@ -46,13 +46,30 @@ interface TrackrNode {
   id: number;
   workspace_id: number;
   parent_id: number | null;
-  kind: "container" | "doc" | "item";
+  /** "page" since migration 3; older servers send container, doc or item. */
+  kind: string;
   title: string;
   body_md: string;
   view_mode: string;
   models: string[];
   props: Record<string, string | number | boolean>;
   updated_at: string;
+}
+
+// Every node is a page; a hub is a layout or collection page that is not a
+// collection row (what a container used to be).
+function isHub(n: TrackrNode): boolean {
+  if (n.view_mode === "layout" || n.view_mode === "collection") {
+    return !(typeof n.props._collection === "string" && n.props._collection !== "");
+  }
+  return n.kind === "container";
+}
+
+// The kind filters agents may send: hub (or the older container) keeps hubs;
+// page, doc and item keep the rest.
+function matchesKind(n: TrackrNode, kind: string): boolean {
+  if (kind === "hub" || kind === "container") return isHub(n);
+  return !isHub(n);
 }
 
 interface ContainerBlock {
@@ -265,12 +282,12 @@ const TOOLS = [
   {
     name: "trackr_list_nodes",
     description:
-      "List nodes (containers, docs, or items) in a workspace with optional filters. Returns compact summaries (use trackr_get_node for full body_md).",
+      "List pages in a workspace with optional filters. kind=hub keeps layout and collection pages that are not collection rows; kind=page keeps the rest. Returns compact summaries (use trackr_get_node for full body_md).",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
-        kind: { type: "string", enum: ["container", "doc", "item"] },
+        kind: { type: "string", enum: ["hub", "page", "container", "doc", "item"] },
         parent_id: { type: "integer" },
         model: { type: "string" },
         title_contains: { type: "string" },
@@ -297,14 +314,19 @@ const TOOLS = [
   {
     name: "trackr_create_node",
     description:
-      "Create a new container, doc, or item in Trackr. Optionally pass collection_block_id to place an item directly inside a specific collection.",
+      "Create a page in Trackr. view picks what it shows: text (default), layout, canvas or collection. Optionally pass collection_block_id to add it as a row of a specific collection.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
         title: { type: "string" },
-        kind: { type: "string", enum: ["container", "doc", "item"], default: "doc" },
-        parent_id: { type: "integer", description: "Parent container or doc ID." },
+        view: { type: "string", enum: ["text", "layout", "canvas", "collection"] },
+        kind: {
+          type: "string",
+          enum: ["page", "container", "doc", "item"],
+          description: "Older spelling; container means view=layout.",
+        },
+        parent_id: { type: "integer", description: "Parent page ID." },
         body_md: { type: "string", default: "" },
         models: { type: "array", items: { type: "string" } },
         props: {
@@ -375,7 +397,7 @@ const TOOLS = [
         workspace_id: { type: ["integer", "string"] },
         scope: { type: "string", enum: ["global", "subtree", "local"], default: "global" },
         container_id: { type: "integer" },
-        kind: { type: "string", enum: ["container", "doc", "item"] },
+        kind: { type: "string", enum: ["hub", "leaf", "container", "doc", "item"] },
         model: { type: "string" },
         prop_key: { type: "string" },
         prop_eq: { type: "string" },
@@ -525,6 +547,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
           .map((n) => ({
             id: n.id,
             kind: n.kind,
+            view: n.view_mode,
             title: n.title,
             parent_id: n.parent_id,
             models: n.models,
@@ -551,7 +574,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
 
       const filtered = nodes.filter((n) => {
         if (!includeTrashed && isTrashed(n)) return false;
-        if (kind && n.kind !== kind) return false;
+        if (kind && !matchesKind(n, kind)) return false;
         if (parentId !== undefined && n.parent_id !== parentId) return false;
         if (model && !n.models.includes(model)) return false;
         if (titleContains && !n.title.toLowerCase().includes(titleContains)) return false;
@@ -564,6 +587,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         nodes: filtered.slice(0, limit).map((n) => ({
           id: n.id,
           kind: n.kind,
+          view: n.view_mode,
           title: n.title,
           parent_id: n.parent_id,
           models: n.models,
@@ -642,7 +666,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         method: "POST",
         body: JSON.stringify({
           title: String(args.title),
-          kind: (args.kind as string) || "doc",
+          kind: (args.kind as string) || "page",
+          view_mode: typeof args.view === "string" ? args.view : "",
           parent_id: parentId,
           body_md: typeof args.body_md === "string" ? args.body_md : "",
           models,

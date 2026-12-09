@@ -19,6 +19,7 @@ type NodePatch = {
   props?: Record<string, PropValue | null>;
 };
 import type { NodesUpdate } from "./workspaceHelpers";
+import { isStandaloneHub } from "../pageView";
 
 // Copy / cut / paste, duplicate, move and bulk delete of pages and items.
 // Extracted from App.tsx; App passes its state in.
@@ -97,18 +98,18 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       if (opts.collectionTag) {
         nextProps._collection = opts.collectionTag;
       }
-      const nextKind: "container" | "doc" | "item" =
-        opts.kind === "container" ? "container" : src.kind === "container" ? "item" : src.kind;
+      const asHub = opts.kind === "container";
+      const srcHub = isStandaloneHub(src);
       const nextModels = opts.model ? [opts.model] : [...src.models];
       return {
         tempId: takeOptimisticId(),
         input: {
           title: src.title,
-          kind: nextKind,
+          kind: asHub ? ("container" as const) : ("page" as const),
           parent_id: targetParentId,
           body_md: src.body_md,
-          // A container pasted as an item takes the item default.
-          view_mode: nextKind === src.kind ? src.view_mode : "",
+          // A hub pasted as a row (or a row as a hub) takes the default view.
+          view_mode: asHub === srcHub ? src.view_mode : "",
           models: nextModels,
           props: nextProps,
         },
@@ -276,10 +277,10 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     try {
       const created = await client().createNode(ws.id, {
         title: `${node.title} (copy)`,
-        kind: node.kind === "container" ? "item" : node.kind,
+        kind: "page",
         parent_id: node.parent_id,
         body_md: node.body_md,
-        view_mode: node.kind === "container" ? "" : node.view_mode,
+        view_mode: isStandaloneHub(node) ? "" : node.view_mode,
         models: node.models,
         props: { ...node.props },
       });

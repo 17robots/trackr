@@ -1,0 +1,169 @@
+// Collection blocks shown as their own page become real pages.
+//
+// A collection block with `display = page` used to stand in for a page: its
+// host drew it as a link row and opened it full-page in place. Now every page
+// is a node, so such a block moves onto a new collection page under its host,
+// its rows move under that page, and a link block keeps the old spot on the
+// host. The block keeps its id, so reports that name it still find it.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+struct BlockIdRow {
+  id: i64,
+  workspace_id: i64,
+}
+
+// Whether a block's config asks to be shown as its own page.
+fn shows_as_page(arena: *mem.Arena, config_dcf: str) bool {
+  cfg := dcf.parse_value(arena, config_dcf) catch { return false }
+  return bytes.equal(dcf.text(dcf.get(cfg, "display")), "page")
+}
+
+// The config without its `display` line, one key per line as blocks store it.
+fn drop_display(arena: *mem.Arena, config_dcf: str) str {
+  b := strings.make_builder(arena, config_dcf.len)
+  rest := config_dcf
+  for rest.len > 0 {
+    end := bytes.find_byte(rest, '\n') catch rest.len
+    line := rest[..end]
+    if end < rest.len {
+      rest = rest[end + 1..]
+    } else {
+      rest = rest[rest.len..]
+    }
+    key := bytes.trim(line)
+    if bytes.starts_with(key, "display ") || bytes.starts_with(key, "display=") { continue }
+    if strings.bytes(&b).len > 0 { strings.push_byte(&b, '\n') }
+    strings.push(&b, line)
+  }
+  return strings.bytes(&b)
+}
+
+// Turns one `display = page` collection block into a collection page and
+// returns that page. Blocks that read rows from elsewhere (other
+// collections, named containers, a subtree) are left alone, since moving
+// them would change what they show; so are blocks without a tag under local
+// scope, whose rows cannot be told apart from the host's other pages.
+pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i64, block_id: i64, actor: str) Node!io.IoErr {
+  clear_last_error(eng)
+  blk := try get_block(arena, eng, workspace_id, block_id)
+  if !bytes.equal(blk.kind, "collection") {
+    set_last_error(eng, "only collection blocks can become pages")
+    fail .InvalidInput
+  }
+  cfg := dcf.parse_value(arena, blk.config_dcf) catch {
+    set_last_error(eng, "block config does not parse")
+    fail .InvalidInput
+  }
+  scope := dcf.text(dcf.get(cfg, "scope"))
+  tag := bytes.trim(dcf.text(dcf.get(cfg, "collection_tag")))
+  local := scope.len == 0 || bytes.equal(scope, "local")
+  if !local && !bytes.equal(scope, "global") {
+    set_last_error(eng, "this collection reads rows from more than one page")
+    fail .InvalidInput
+  }
+  if bytes.trim(dcf.text(dcf.get(cfg, "source_collections"))).len > 0 || bytes.trim(dcf.text(dcf.get(cfg, "source_containers"))).len > 0 {
+    set_last_error(eng, "this collection reads rows from other places")
+    fail .InvalidInput
+  }
+  if local && tag.len == 0 {
+    set_last_error(eng, "this collection has no tag to tell its rows apart")
+    fail .InvalidInput
+  }
+  title := bytes.trim(dcf.text(dcf.get(cfg, "title")))
+  if title.len == 0 { title = "Collection" }
+  host := blk.container_id
+  now := now_iso(arena)
+
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+
+  page_id := try next_id(arena, eng, "nodes")
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, '', 'collection', {})",
+    page_id,
+    workspace_id,
+    host,
+    PageKind,
+    title,
+    now,
+  )
+  try emit_event(arena, eng, workspace_id, "node.created", orm.some<i64>(page_id), actor, "{}")
+
+  if local {
+    moved := try orm.query_sql<IdRow>(
+      arena,
+      &eng.db,
+      "SELECT n.id AS id FROM nodes n INNER JOIN node_props p ON p.node_id = n.id AND p.key = '_collection' WHERE n.workspace_id = {} AND n.parent_id = {} AND p.val_text = {} ORDER BY n.id",
+      workspace_id,
+      host,
+      tag,
+    )
+    for row in moved {
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "UPDATE nodes SET parent_id = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
+        page_id,
+        now,
+        workspace_id,
+        row.id,
+      )
+      try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(row.id), actor, "{}")
+    }
+  }
+
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "UPDATE container_blocks SET container_id = {}, config_dcf = {}, x = 0, y = 0, w = 12 WHERE workspace_id = {} AND id = {}",
+    page_id,
+    drop_display(arena, blk.config_dcf),
+    workspace_id,
+    block_id,
+  )
+  link_cfg := strings.format(arena, "title = {}\ncontainer_id = {}", dcf_str_lit(arena, title), page_id)
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'container', {}, {}, {}, {}, {})",
+    try next_id(arena, eng, "container_blocks"),
+    workspace_id,
+    host,
+    link_cfg,
+    blk.x,
+    blk.y,
+    blk.w,
+    blk.h,
+  )
+  try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(host), actor, "{}")
+  try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, "{}")
+  try orm.commit(arena, &tx)
+
+  return try get_node(arena, eng, workspace_id, page_id)
+}
+
+// Promotes every `display = page` collection block that can be. Runs when a
+// vault opens on its home copy; a synced device gets the result by sync
+// rather than making its own, differently numbered pages.
+pub fn promote_page_collections(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  rows := try orm.query_sql<BlockIdRow>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id FROM container_blocks WHERE kind = 'collection' AND config_dcf LIKE '%display%page%' ORDER BY id",
+  )
+  for row in rows {
+    blk := get_block(arena, eng, row.workspace_id, row.id) catch { continue }
+    if !shows_as_page(arena, blk.config_dcf) { continue }
+    _ = promote_collection_block(arena, eng, row.workspace_id, row.id, "migration") catch { continue }
+  }
+}

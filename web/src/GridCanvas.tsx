@@ -168,6 +168,8 @@ export interface GridCanvasProps {
   ) => void;
   onPromoteCollectionToModel?: (block: ContainerBlock) => void;
   onMoveCollectionBlock?: (block: ContainerBlock) => void;
+  /** Turns a collection block into its own collection page. */
+  onPromoteCollectionBlock?: (block: ContainerBlock) => void;
   onMoveContainerNode?: (container: TrackrNode) => void;
   onOpenDailyNote?: () => void;
   onDropNodesToContainer?: (

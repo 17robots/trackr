@@ -173,9 +173,9 @@ Add to your MCP client config:
 ```sh
 ./build/trackr workspace list dev.trackr --json
 ./build/trackr search dev.trackr --query "Bastion" --json
-./build/trackr node list dev.trackr --kind doc --json
+./build/trackr node list dev.trackr --kind leaf --json
 ./build/trackr node get dev.trackr --id 1 --json
-./build/trackr node add dev.trackr --title "New Note" --kind doc --prop status=draft --json
+./build/trackr node add dev.trackr --title "New Note" --view text --prop status=draft --json
 ./build/trackr node update dev.trackr --id 1 --append "More details" --prop status=canon --json
 ./build/trackr node delete dev.trackr --id 1 --json
 ```

@@ -75,6 +75,7 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   }
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
+  try promote_page_collections(arena, eng)
   return eng
 }
 
@@ -199,7 +200,7 @@ pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: 
   _ = try orm.exec_sql(
     arena,
     &eng.db,
-    "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, 'container', 'Home', '', 'layout', {})",
+    "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, 'page', 'Home', '', 'layout', {})",
     try next_id(arena, eng, "nodes"),
     ws.id,
     now,
@@ -424,8 +425,7 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, raw: CreateNode) Node!io.IoE
   validated := try validate_props_for_scope(arena, eng, in.workspace_id, in.parent_id, in.models, in.props)
 
   view_mode := normalize_view(in.view_mode)
-  if view_mode.len == 0 && in.kind == .Container { view_mode = "layout" }
-  kind_text := node_kind_str(in.kind)
+  kind_text := PageKind
 
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
@@ -481,6 +481,17 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, raw: CreateNode) Node!io.IoE
   try orm.commit(arena, &tx)
 
   return try get_node(arena, eng, in.workspace_id, node_id)
+}
+
+// SQL that holds for a hub row `n` (see PageRole).
+const HubSql: str = "(n.view_mode IN ('layout', 'collection') AND NOT EXISTS (SELECT 1 FROM node_props hp WHERE hp.node_id = n.id AND hp.key = '_collection' AND hp.val_text <> ''))"
+
+// Whether n is a hub: a layout or collection page that is not a row of some
+// collection. Hubs are what used to be containers; export writes them as
+// folders and item triggers skip them.
+pub fn is_hub(arena: *mem.Arena, eng: *const Engine, n: Node) bool {
+  if !bytes.equal(n.view_mode, "layout") && !bytes.equal(n.view_mode, "collection") { return false }
+  return current_prop_text(arena, eng, n.id, "_collection").len == 0
 }
 
 pub fn get_node(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) Node!io.IoErr {
@@ -1077,9 +1088,12 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
     }
   }
 
-  if q.kind.valid {
-    strings.push(&b, " AND n.kind = {}")
-    array.push(&params, orm.val(node_kind_str(q.kind.value)))
+  if q.role.valid {
+    case q.role.value {
+      .Hub => { strings.push(&b, " AND ") }
+      .Leaf => { strings.push(&b, " AND NOT ") }
+    }
+    strings.push(&b, HubSql)
   }
 
   if q.model.valid {

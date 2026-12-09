@@ -191,6 +191,12 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
 
   function toggleCollectionPageMode(stale: ContainerBlock, toPage: boolean) {
     const b = freshBlock(stale);
+    // A collection block becomes a real collection page; the server moves the
+    // block and its rows there and leaves a link in this spot.
+    if (toPage && b.kind === "collection" && props.onPromoteCollectionBlock) {
+      props.onPromoteCollectionBlock(b);
+      return;
+    }
     const cfg = parseFlatDcf(b.config_dcf);
     cfg.display = toPage ? "page" : "";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });

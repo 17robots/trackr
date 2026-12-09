@@ -89,11 +89,11 @@ fn test_replica_device_syncs_with_home() {
     testing.expect(false, "workspace failed")
     return
   }
-  doc := create_node(arena, home, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
+  doc := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
     testing.expect(false, "create doc failed")
     return
   }
-  gone := create_node(arena, home, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Old", body_md: "x", view_mode: "grid" }) catch {
+  gone := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "x", view_mode: "grid" }) catch {
     testing.expect(false, "create doc failed")
     return
   }
@@ -123,7 +123,7 @@ fn test_replica_device_syncs_with_home() {
   // Apart: the device edits line 1 and makes a page; home edits line 5 and
   // the title. The device deletes a page home left alone.
   edit_body(arena, dev, ws.id, doc.id, "A\nb\nc\nd\ne\n")
-  fresh := create_node(arena, dev, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
+  fresh := create_node(arena, dev, CreateNode{ workspace_id: ws.id, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
     testing.expect(false, "create on device failed")
     return
   }
@@ -133,7 +133,7 @@ fn test_replica_device_syncs_with_home() {
   }
   edit_body(arena, home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
   _ = update_node(arena, home, UpdateNode{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch { break Node{} }
-  home_page := create_node(arena, home, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "From home", view_mode: "grid" }) catch { break Node{} }
+  home_page := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch { break Node{} }
   testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
 
   conflicts := sync_round(arena, home, dev)

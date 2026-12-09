@@ -46,9 +46,8 @@ fn test_workspace_models_nodes_and_collections() {
   // Create root Projects container
   projects := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Container,
+    view_mode: "layout",
     title: "Projects",
-    view_mode: "",
   }) catch {
     testing.expect(false, "create projects container failed")
     return
@@ -58,7 +57,7 @@ fn test_workspace_models_nodes_and_collections() {
   alpha := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(projects.id),
-    kind: .Container,
+    view_mode: "layout",
     title: "Alpha",
     models: ["project"],
     props: [
@@ -73,7 +72,7 @@ fn test_workspace_models_nodes_and_collections() {
   beta := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(projects.id),
-    kind: .Container,
+    view_mode: "layout",
     title: "Beta",
     models: ["project"],
     props: [
@@ -88,7 +87,6 @@ fn test_workspace_models_nodes_and_collections() {
   t1 := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(alpha.id),
-    kind: .Doc,
     title: "Ship v0.1",
     body_md: "# Ship v0.1\n\nBuild the core.",
     models: ["task"],
@@ -105,7 +103,6 @@ fn test_workspace_models_nodes_and_collections() {
   _ = create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(beta.id),
-    kind: .Item,
     title: "Write docs",
     models: ["task"],
     props: [
@@ -158,7 +155,7 @@ fn test_workspace_models_nodes_and_collections() {
   project_containers := query_collection(arena, eng, CollectionQuery{
     workspace_id: ws.id,
     scope: .Global,
-    kind: orm.some<NodeKind>(.Container),
+    role: orm.some<PageRole>(.Hub),
     model: orm.some<str>("project"),
   }) catch {
     testing.expect(false, "collection of containers query failed")
@@ -247,7 +244,6 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
   // 4. Omitting defaulted fields auto-injects defaults, while preserving ad-hoc fields!
   node := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Doc,
     title: "Implement DCF 0.5",
     models: ["sprint_task"],
     props: [
@@ -279,7 +275,6 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
   bad_choice_failed := false
   _ = create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Bad priority",
     models: ["task"],
     props: [
@@ -294,7 +289,6 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
   bad_date_failed := false
   _ = create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Bad date",
     models: ["task"],
     props: [
@@ -410,7 +404,6 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
   ]
   n1 := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Robotics Review",
     body_md: "Discuss inverse kinematics",
     models: m1[..],
@@ -422,7 +415,6 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
   }
   n2 := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Dentist Appointment",
     body_md: "Downtown clinic",
     models: m1[..],
@@ -496,7 +488,6 @@ pub fn test_dcf06_unions_and_rest_rules() {
   ]
   n := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Union Item",
     models: models_arr[..],
     props: good_props[..],
@@ -515,7 +506,6 @@ pub fn test_dcf06_unions_and_rest_rules() {
   rejected := false
   _ = create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Item,
     title: "Bad Rest Item",
     models: models_arr[..],
     props: bad_props[..],
@@ -544,7 +534,6 @@ pub fn test_blobs_upload_dedup_list_and_gc() {
 
   n := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Doc,
     title: "Diagram Note",
     actor: "test",
   }) catch {
@@ -607,15 +596,15 @@ pub fn test_reparent_nodes_and_move_blocks() {
     return
   }
 
-  c1 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Worlds", actor: "test" }) catch {
+  c1 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Worlds", actor: "test" }) catch {
     testing.expect(false, "create c1 failed")
     return
   }
-  c2 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Campaigns", actor: "test" }) catch {
+  c2 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Campaigns", actor: "test" }) catch {
     testing.expect(false, "create c2 failed")
     return
   }
-  c3 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Sub", parent_id: orm.some<i64>(c1.id), actor: "test" }) catch {
+  c3 := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Sub", parent_id: orm.some<i64>(c1.id), actor: "test" }) catch {
     testing.expect(false, "create c3 failed")
     return
   }
@@ -708,11 +697,11 @@ pub fn test_scoped_models_and_delete_prop() {
     return
   }
 
-  hub_a := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Fantasy World", actor: "test" }) catch {
+  hub_a := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Fantasy World", actor: "test" }) catch {
     testing.expect(false, "create hub_a failed")
     return
   }
-  hub_b := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Sci-Fi World", actor: "test" }) catch {
+  hub_b := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Sci-Fi World", actor: "test" }) catch {
     testing.expect(false, "create hub_b failed")
     return
   }
@@ -744,7 +733,6 @@ pub fn test_scoped_models_and_delete_prop() {
   c_a := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(hub_a.id),
-    kind: .Item,
     title: "Alden",
     models: ["character"],
     actor: "test",
@@ -755,7 +743,6 @@ pub fn test_scoped_models_and_delete_prop() {
   c_b := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
     parent_id: orm.some<i64>(hub_b.id),
-    kind: .Item,
     title: "Unit-7",
     models: ["character"],
     actor: "test",
@@ -819,7 +806,6 @@ pub fn test_backups_and_bm25_fts_search() {
   }
   _ = create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
-    kind: .Doc,
     title: "Godshards",
     body_md: "Godshards power biological circuits across Erganhelm.",
     actor: "test",

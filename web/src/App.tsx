@@ -1674,6 +1674,18 @@ export function App() {
     }
   }
 
+  async function handlePromoteCollectionBlock(b: ContainerBlock) {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      const page = await client().promoteBlock(ws.id, b.id);
+      await reloadWorkspaceData();
+      showToast(`"${page.title}" is now its own page`);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   /** Reloads nodes and blocks after something outside this tab (e.g. an automation run) changed them. */
   async function reloadWorkspaceData() {
     const ws = workspace();
@@ -3563,6 +3575,7 @@ export function App() {
       onOpenQuickCapture: () => setQuickCaptureOpen(true),
       onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
       onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
+      onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
       onMoveContainerNode: (c: TrackrNode) => setMoveParentTarget({ kind: "container", node: c }),
       onDropNodesToContainer: ((ids, cid, opts) => void handleDropNodesToContainer(ids, cid, opts)) satisfies GridCanvasProps["onDropNodesToContainer"],
       onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),

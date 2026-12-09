@@ -60,7 +60,7 @@ import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
-import { isCollectionPage, isHub, isRow, isStandaloneHub, pageIcon } from "./pageView";
+import { isCollectionPage, isHub, isRow, isStandaloneHub, pageIcon, VIEW_LABELS, pageViewOf } from "./pageView";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -2071,7 +2071,7 @@ export function NodePageView(props: NodePageViewProps) {
                                   ? "diagram"
                                   : typeof item.props.type === "string" && item.props.type
                                     ? String(item.props.type)
-                                    : item.kind}
+                                    : VIEW_LABELS[pageViewOf(item)]}
                               </span>
                             </button>
                           )}

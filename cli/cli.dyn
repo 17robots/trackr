@@ -49,9 +49,9 @@ fn print_help() i32 {
   console.println("  trackr model list [DB] [--workspace W] [--json]")
   console.println("  trackr model add [DB] NAME [SCHEMA_DCF]      Register or update a model")
   console.println("  trackr search [DB] --query Q [--workspace W] [--limit N] [--json]")
-  console.println("  trackr node list [DB] [--kind K] [--model M] [--workspace W] [--json]")
+  console.println("  trackr node list [DB] [--kind hub|leaf] [--model M] [--workspace W] [--json]")
   console.println("  trackr node get [DB] --id ID [--workspace W] [--json]")
-  console.println("  trackr node add [DB] --title T [--kind K] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
+  console.println("  trackr node add [DB] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
   console.println("  trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
   console.println("  trackr node delete [DB] --id ID [--workspace W] [--json]")
   console.println("  trackr blueprint [DB] [--workspace W]        Export workspace.dcf blueprint to stdout")
@@ -185,10 +185,9 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
 
   home := core.create_node(arena, eng, core.CreateNode{
     workspace_id: ws_id,
-    kind: .Container,
     title: "Home",
     body_md: "# Welcome to Trackr\n\nDrag block headers to move, drag corners to resize, or switch tabs above to manage Models, Items, and Container Settings.",
-    view_mode: "",
+    view_mode: "layout",
     actor: "cli",
   }) catch core.Node{}
 
@@ -196,7 +195,6 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
     notes_doc := core.create_node(arena, eng, core.CreateNode{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
-      kind: .Doc,
       title: "Notes",
       body_md: "# Welcome to Trackr\n\nWrite Markdown like **Obsidian** — toggle preview with the eye icon or `Cmd+E`.\n\n- [x] Scaffold Trackr on Dyn + DCF 0.6\n- [ ] Click **Edit Layout** to move, resize, or add blocks\n- [ ] Try filtering and switching views in **All Tasks**",
       actor: "cli",
@@ -205,9 +203,8 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
     projects_sub := core.create_node(arena, eng, core.CreateNode{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
-      kind: .Container,
       title: "Projects",
-      view_mode: "",
+      view_mode: "layout",
       actor: "cli",
     }) catch core.Node{}
 
@@ -513,7 +510,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       limit: 200,
     }
     kind_f := flag_value(rest, "--kind", "")
-    if kind_f.len > 0 { q.kind = orm.some<core.NodeKind>(core.parse_node_kind(kind_f)) }
+    if kind_f.len > 0 { q.role = core.parse_page_role(kind_f) }
     model_f := flag_value(rest, "--model", "")
     if model_f.len > 0 { q.model = orm.some<str>(model_f) }
 
@@ -568,10 +565,11 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
   if bytes.equal(sub, "add") {
     title := flag_value(rest, "--title", "")
     if title.len == 0 {
-      console.eprintln("usage: trackr node add [DB] --title TITLE [--kind container|doc|item] [--parent ID] [--model NAME] [--prop K=V]")
+      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|layout|canvas|collection] [--parent ID] [--model NAME] [--prop K=V]")
       return 2
     }
-    kind_f := flag_value(rest, "--kind", "item")
+    view_f := flag_value(rest, "--view", "")
+    if core.normalize_view(view_f).len == 0 { view_f = core.legacy_kind_view(flag_value(rest, "--kind", "")) }
     body_f := flag_value(rest, "--body", "")
     parent_f := flag_value(rest, "--parent", "")
     model_f := flag_value(rest, "--model", "")
@@ -590,10 +588,9 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     node := core.create_node(arena, eng, core.CreateNode{
       workspace_id: ws.id,
       parent_id: parent_id,
-      kind: core.parse_node_kind(kind_f),
       title: title,
       body_md: body_f,
-      view_mode: "",
+      view_mode: view_f,
       models: models_arr.items,
       props: props,
       actor: actor_f,

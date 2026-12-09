@@ -50,7 +50,7 @@ pub parent_pid: isize = 0
 // send_json reflects it in Access-Control-Allow-Origin.
 thread_local cors_origin: []const u8
 
-routes: [47]http.Route<ServerApp> = [
+routes: [48]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -77,6 +77,7 @@ routes: [47]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
   http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
   http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
+  http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
   http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
   http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
   http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
@@ -646,9 +647,11 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "title is required"))
     return
   }
-  kind_str := json.get<str>(doc, "kind") catch "item"
+  // "kind" is an older spelling of the view: "container" asks for layout.
+  kind_str := json.get<str>(doc, "kind") catch ""
   body_md := json.get<str>(doc, "body_md") catch ""
   view_mode := json.get<str>(doc, "view_mode") catch ""
+  if core.normalize_view(view_mode).len == 0 { view_mode = core.legacy_kind_view(kind_str) }
 
   parent_id := orm.none<i64>()
   parent_val := json.object_get(doc, "parent_id")
@@ -665,7 +668,6 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
   node := core.create_node(arena, app.engine, core.CreateNode{
     workspace_id: ws_id,
     parent_id: parent_id,
-    kind: core.parse_node_kind(kind_str),
     title: title,
     body_md: body_md,
     view_mode: view_mode,
@@ -814,7 +816,7 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
   }
   kind_v := json.object_get(doc, "kind")
   if json.is_string(kind_v) {
-    q.kind = orm.some<core.NodeKind>(core.parse_node_kind(kind_v.text))
+    q.role = core.parse_page_role(kind_v.text)
   }
   model_v := json.object_get(doc, "model")
   if json.is_string(model_v) && model_v.text.len > 0 {
@@ -914,6 +916,30 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
     return
   }
   try send_json(res, 200, encode_block(arena, blk))
+}
+
+// Turns a collection block into its own collection page (see core/pages.dyn)
+// and answers with the new page.
+fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  bid := parse_id_param(req, "bid") catch {
+    try send_json(res, 400, encode_error(arena, "invalid block id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  page := core.promote_collection_block(arena, app.engine, ws_id, bid, request_actor(req)) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to turn the block into a page" }
+    try send_json(res, 400, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 201, encode_node(arena, app.engine, page))
 }
 
 fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

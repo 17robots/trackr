@@ -1,5 +1,6 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
 import { EMBED_MARKER_RE } from "./docEmbeds";
+import { isStandaloneHub } from "./pageView";
 
 export interface SearchMatchLine {
   kind: "title" | "prop" | "body";
@@ -21,7 +22,8 @@ interface SearchNodeHit {
 interface GlobalSearchOptions {
   caseSensitive?: boolean;
   modelFilter?: string;
-  kindFilter?: "all" | "container" | "doc" | "item";
+  /** "hub": layout and collection pages that are not rows; "page": the rest. */
+  kindFilter?: "all" | "page" | "hub";
   maxNodes?: number;
   maxLinesPerNode?: number;
 }
@@ -83,7 +85,7 @@ export function searchWorkspaceMatches(
 
   for (const n of nodes) {
     if (isTemplateNode(n) || isTrashedNode(n)) continue;
-    if (kindFilter !== "all" && n.kind !== kindFilter) continue;
+    if (kindFilter !== "all" && isStandaloneHub(n) !== (kindFilter === "hub")) continue;
     if (modelFilter && !(n.models ?? []).some((m) => m.toLowerCase() === modelFilter)) continue;
 
     const matches: SearchMatchLine[] = [];

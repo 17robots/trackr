@@ -324,8 +324,12 @@ pub fn export_workspace_dir(
   })
   names := build_export_names(arena, nodes)
 
-  for n in nodes {
-    if bytes.equal(n.kind, "container") {
+  hubs := array.make_in<bool>(arena)
+  for n in nodes { array.push(&hubs, is_hub(arena, eng, n)) }
+
+  for i in 0..nodes.len {
+    n := nodes[i]
+    if hubs.items[i] {
       rel := container_rel_path(arena, nodes, &names, n.id)
       cdir := strings.format(arena, "{}/{}", dir_path, rel)
       try fs.make_directory_all(cdir)
@@ -341,7 +345,7 @@ pub fn export_workspace_dir(
   // 4. Export Docs & Items as plain .md files inside their parent Container folder
   for i in 0..nodes.len {
     n := nodes[i]
-    if bytes.equal(n.kind, "container") { continue }
+    if hubs.items[i] { continue }
     target_dir := dir_path
     if n.parent_id.valid {
       rel := container_rel_path(arena, nodes, &names, n.parent_id.value)
@@ -517,8 +521,8 @@ fn import_markdown_file(
     _ = try create_node(arena, eng, CreateNode{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
-      kind: parse_node_kind(kind_str),
       title: title,
+      view_mode: legacy_kind_view(kind_str),
       body_md: body,
       models: models.items,
       props: props.items,
@@ -539,7 +543,7 @@ fn ensure_container_by_title(
   all := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
-    kind: orm.some<NodeKind>(.Container),
+    role: orm.some<PageRole>(.Hub),
     limit: NoLimit,
   })
   for n in all {
@@ -552,8 +556,8 @@ fn ensure_container_by_title(
   created := try create_node(arena, eng, CreateNode{
     workspace_id: workspace_id,
     parent_id: parent_id,
-    kind: .Container,
     title: title,
+    view_mode: "layout",
     actor: "sync",
   })
   report.nodes_created += 1
@@ -594,7 +598,7 @@ fn import_container(
   if meta.id > 0 {
     existing := get_node(arena, eng, workspace_id, meta.id) catch { break Node{} }
     same := trust_ids || bytes.equal(existing.title, meta.title)
-    if existing.id > 0 && same && bytes.equal(existing.kind, "container") { return existing }
+    if existing.id > 0 && same && is_hub(arena, eng, existing) { return existing }
   }
   title := dir_name
   if bytes.trim(meta.title).len > 0 { title = meta.title }
