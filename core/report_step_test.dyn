@@ -20,10 +20,21 @@ struct ReportBlockCfg {
 
 const fake_output: str = "{\"ok\":true,\"filename\":\"hours.md\",\"mime\":\"text/markdown;charset=utf-8\",\"ext\":\"md\",\"content\":\"# Hours\\n\\n| Task |\\n\",\"itemCount\":2}"
 
+// What the renderer sends for a PDF report: the printed file ("%PDF-1.4 test"), base64-encoded.
+const fake_pdf_output: str = "{\"ok\":true,\"kind\":\"pdf\",\"filename\":\"hours.pdf\",\"mime\":\"application/pdf\",\"ext\":\"pdf\",\"content\":\"JVBERi0xLjQgdGVzdA==\",\"encoding\":\"base64\",\"itemCount\":2}"
+// ...and when no browser could print it: the HTML page and a note.
+const fake_unprinted_output: str = "{\"ok\":true,\"kind\":\"pdf\",\"filename\":\"hours.html\",\"mime\":\"text/html;charset=utf-8\",\"ext\":\"html\",\"content\":\"<p>Hours</p>\",\"note\":\"made the print-ready HTML page instead of a PDF: no Chrome or Chromium was found\",\"itemCount\":2}"
+const fake_bad_base64_output: str = "{\"ok\":true,\"kind\":\"pdf\",\"filename\":\"hours.pdf\",\"mime\":\"application/pdf\",\"ext\":\"pdf\",\"content\":\"%%%\",\"encoding\":\"base64\",\"itemCount\":2}"
+
 // A stand-in bun that keeps a copy of its input file and prints fake_output.
 fn write_fake_bun(arena: *mem.Arena, dir: str) str {
+  return write_fake_bun_printing(arena, dir, fake_output)
+}
+
+// A stand-in bun that keeps a copy of its input file and prints output.
+fn write_fake_bun_printing(arena: *mem.Arena, dir: str, output: str) str {
   path := strings.format(arena, "{}/bun", dir)
-  script := strings.format(arena, "#!/bin/sh\ncp \"$2\" \"{}/input.json\"\nprintf '%s\\n' '{}'\n", dir, fake_output)
+  script := strings.format(arena, "#!/bin/sh\ncp \"$2\" \"{}/input.json\"\nprintf '%s\\n' '{}'\n", dir, output)
   _ = fs.remove(path) catch {}
   file := fs.create_private_executable(path) catch {
     testing.expect(false, "could not create the fake bun")
@@ -178,6 +189,36 @@ fn test_report_step_refuses_secrets() {
   testing.expect(bytes.equal(in_name.status, "error") && bytes.contains(in_name.summary, "filename can't use"), "secret in the filename refused")
   testing.expect(!fs.exists(strings.format(arena, "{}/input.json", dir)), "the renderer never ran")
   testing.expect(!bytes.contains(in_param.steps_json, "s3cret") && !bytes.contains(in_name.steps_json, "s3cret"), "the secret never reaches the log")
+  _ = fs.remove_tree_in(arena, dir) catch {}
+}
+
+fn test_report_step_stores_a_printed_pdf() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := fresh_dir(arena, "pdf")
+  report_bun_path = write_fake_bun_printing(arena, dir, fake_pdf_output)
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"pdf\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  lock := sync.mutex()
+  step := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report)
+
+  run := run_steps(arena, &fx, &lock, step, "{}", 0)
+  testing.expect(bytes.equal(run.status, "ok") && bytes.contains(run.summary, "Made hours.pdf"), strings.format(arena, "pdf run: {}", run.summary))
+  atts := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
+  testing.expect(atts.len == 1 && bytes.equal(atts[0].mime_type, "application/pdf") && atts[0].size_bytes == 13, "the decoded PDF bytes are stored, not the base64 text")
+
+  // No browser: the HTML page is stored and the log says why.
+  report_bun_path = write_fake_bun_printing(arena, dir, fake_unprinted_output)
+  html := run_steps(arena, &fx, &lock, step, "{}", 0)
+  testing.expect(bytes.equal(html.status, "ok") && bytes.contains(html.summary, "Made hours.html") && bytes.contains(html.summary, "instead of a PDF: no Chrome or Chromium was found"), strings.format(arena, "unprinted pdf run: {}", html.summary))
+
+  report_bun_path = write_fake_bun_printing(arena, dir, fake_bad_base64_output)
+  bad := run_steps(arena, &fx, &lock, step, "{}", 0)
+  testing.expect(bytes.equal(bad.status, "error") && bytes.contains(bad.summary, "not valid base64"), strings.format(arena, "bad base64 fails clearly: {}", bad.summary))
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
 

@@ -1178,7 +1178,7 @@ function StepFields(props: {
           {(r) => (
             <div class="muted auto-hint">
               {r().kind === "pdf"
-                ? "PDF reports can't be printed on the server, so this makes the print-ready HTML page: open it and choose Print → Save as PDF."
+                ? "PDF reports are printed with headless Chrome or Chromium on the server (set TRACKR_CHROME to pick one). Without a browser this saves the print-ready HTML page instead and says so in the run log."
                 : `Makes a ${r().kindLabel} file.`}
             </div>
           )}

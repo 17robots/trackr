@@ -7,6 +7,7 @@ import type { ContainerBlock, FormField, Model, TrackrNode } from "../src/api";
 import { reportStepIssues, reportParamRows, type AutomationStep } from "../src/automations/model";
 import type { OutputDocSpec } from "../src/outputStudio";
 import { encodeOutputConfig, type ContainerOutputKind } from "../src/reports";
+import { findChrome } from "../scripts/render-report";
 import { renderReportInput, reportFilename, type ReportRenderInput } from "../src/reportRender";
 
 // The generate_report automation step: the server runs scripts/render-report.ts
@@ -146,6 +147,37 @@ describe("[R] report rendering for automations", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("scripts/render-report.ts prints a PDF report to a real PDF, or says why it made HTML", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trackr-render-"));
+    try {
+      const file = join(dir, "input.json");
+      writeFileSync(file, JSON.stringify(input("pdf", { filename: "Q1 hours" })));
+      const script = resolve(import.meta.dir, "..", "scripts", "render-report.ts");
+      // No browser: the print-ready HTML page, and a note for the run log.
+      const env = { ...process.env, TRACKR_CHROME: join(dir, "no-such-chrome") };
+      const html = JSON.parse(spawnSync(process.execPath, [script, file], { encoding: "utf8", env }).stdout);
+      expect(html.ok).toBe(true);
+      expect(html.mime).toContain("text/html");
+      expect(html.note).toContain("instead of a PDF");
+      expect(html.encoding).toBeUndefined();
+      // With the browser the script finds itself, a PDF named like the report, base64-encoded.
+      const { TRACKR_CHROME: _pinned, ...unpinned } = process.env;
+      const saved = process.env.TRACKR_CHROME;
+      delete process.env.TRACKR_CHROME;
+      const chrome = findChrome().path;
+      if (saved !== undefined) process.env.TRACKR_CHROME = saved;
+      if (!chrome) return;
+      const run = spawnSync(process.execPath, [script, file], { encoding: "utf8", env: unpinned, timeout: 60_000 });
+      const pdf = JSON.parse(run.stdout);
+      expect(pdf.ok).toBe(true);
+      expect([pdf.mime, pdf.ext, pdf.encoding, pdf.filename]).toEqual(["application/pdf", "pdf", "base64", "Q1 hours.pdf"]);
+      expect(Buffer.from(pdf.content, "base64").subarray(0, 5).toString()).toBe("%PDF-");
+      expect(pdf.note).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   test("the step editor maps report params and flags removed params, missing reports and secrets", () => {
     const params = hoursSpec.params;

@@ -24,10 +24,16 @@
 //
 // Bun is found through TRACKR_BUN (used as is: when it names no program the
 // step fails), then PATH, then $HOME/.local/share/mise/installs/bun/latest/bin/bun.
+//
+// PDF reports: the renderer prints the report's HTML page with headless Chrome
+// or Chromium (TRACKR_CHROME, else one on PATH or Playwright's) and sends the
+// PDF base64-encoded ("encoding": "base64"). With no browser it sends the
+// print-ready HTML page and a "note" that the run log shows.
 
 use "core/bytes"
 use "core/io"
 use "heap/container/array"
+use base64 "heap/encoding/base64"
 use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
@@ -88,7 +94,7 @@ fn find_bun(arena: *mem.Arena) BunLookup {
 // The child gets a small environment: what bun needs to start and the
 // time zone, so {{today}} in a report matches the server's.
 fn child_environment(arena: *mem.Arena) [][]const u8 {
-  names: [6]str = ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL"]
+  names: [7]str = ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "TRACKR_CHROME"]
   out := array.make<[]const u8>(arena)
   for name in names {
     value := process.environment(arena, name) catch { continue }
@@ -194,6 +200,8 @@ pub struct RenderedReport {
   mime: str,
   content: str,
   item_count: i64,
+  // Something the run log should add, such as a PDF made as its HTML page.
+  note: str,
 }
 
 fn render_failed(msg: str) RenderedReport {
@@ -261,6 +269,11 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
     return render_failed(strings.format(arena, "the renderer failed: {}", msg))
   }
   content := json.get<str>(doc, "content") catch ""
+  if bytes.equal(json.get<str>(doc, "encoding") catch "", "base64") {
+    content = base64.decode(arena, content) catch {
+      return render_failed("the renderer sent a file that is not valid base64")
+    }
+  }
   if content.len > ReportFileLimit { return render_failed("the report is too large (over 16 MiB)") }
   return RenderedReport{
     ok: true,
@@ -268,6 +281,7 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
     mime: json.get<str>(doc, "mime") catch "text/plain",
     content: content,
     item_count: json.get<i64>(doc, "itemCount") catch 0,
+    note: json.get<str>(doc, "note") catch "",
   }
 }
 
@@ -410,7 +424,9 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   if out.item_count == 1 { entries = "entry" }
   where := "kept for download"
   if target > 0 { where = strings.format(r.arena, "attached to \"{}\"", target_title) }
-  log_file_step(r, "generate_report", strings.format(r.arena, "Made {} from \"{}\" ({} {}), {}", att.filename, report_name, out.item_count, entries, where), file)
+  msg := strings.format(r.arena, "Made {} from \"{}\" ({} {}), {}", att.filename, report_name, out.item_count, entries, where)
+  if out.note.len > 0 { msg = strings.format(r.arena, "{} · {}", msg, out.note) }
+  log_file_step(r, "generate_report", msg, file)
 }
 
 // A report block's name: its output_json name, else its title.

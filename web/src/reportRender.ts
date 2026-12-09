@@ -29,7 +29,20 @@ export interface ReportRenderInput {
 }
 
 export type ReportRenderOutput =
-  | { ok: true; filename: string; mime: string; ext: string; content: string; itemCount: number }
+  | {
+      ok: true;
+      /** The report's format; "pdf" renders print-ready HTML that render-report.ts then prints. */
+      kind: string;
+      filename: string;
+      mime: string;
+      ext: string;
+      content: string;
+      /** "base64" when content is binary (a printed PDF); absent for text. */
+      encoding?: "base64";
+      /** Something the run log should say about the file, such as a PDF made as HTML. */
+      note?: string;
+      itemCount: number;
+    }
   | { ok: false; error: string };
 
 /**
@@ -79,6 +92,7 @@ export function renderReportInput(input: ReportRenderInput): ReportRenderOutput 
   const rendered = renderOutputDocument(report, container, nodes, input.blocks, params, formsForScope(input, container.id, byId));
   return {
     ok: true,
+    kind: report.kind,
     filename: reportFilename(input.filename, rendered),
     mime: rendered.mime,
     ext: rendered.ext,
