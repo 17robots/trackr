@@ -57,6 +57,7 @@ import type {
   PeekState,
 } from "./app/modalState";
 import { writeClipboardText } from "./clipboardText";
+import { isCollectionPage, type PageView } from "./pageView";
 
 const CommandPaletteModal = lazy(() => import("./CommandPalette"), {
   export: "CommandPaletteModal",
@@ -1061,7 +1062,8 @@ export function App() {
   }
 
   async function handleSwitchSurface(node: TrackrNode, target: "doc" | "grid") {
-    if (isCanvasPageNode(node)) return;
+    // Canvas and full-page collection pages keep their own view.
+    if (isCanvasPageNode(node) || isCollectionPage(node)) return;
     setNodeSettingsId(null);
     setExpandedBlockId(null);
     const colSurface = collectionDefaultSurfaceForNode(node);
@@ -1118,7 +1120,7 @@ export function App() {
         ? `Switched "${node.title}" → Container / Layout view (Alt+Shift+L)`
         : `Switched "${node.title}" → Page view (Alt+Shift+L)`,
     );
-    await handleQuickPropChange(node, "_surface", savedSurface);
+    await handleViewChange(node, savedSurface === "grid" ? "layout" : savedSurface === "doc" ? "text" : "");
   }
 
   function toggleCurrentNodeSurface() {
@@ -1922,7 +1924,7 @@ export function App() {
     if (blk.kind === "container") {
       const linkedId = Number(parseFlatDcf(blk.config_dcf).container_id || 0);
       const linked = linkedId > 0 ? nodes().find((n) => n.id === linkedId) : undefined;
-      if (linked?.view_mode === "database") return blk;
+      if (isCollectionPage(linked)) return blk;
     }
     return null;
   }
@@ -2603,7 +2605,7 @@ export function App() {
         parent_id: cur?.id ?? null,
         body_md: `# ${clean}\n\n`,
       });
-      if (cur && cur.view_mode !== "database") {
+      if (cur && !isCollectionPage(cur)) {
         const nextRowY = blocks().reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
           kind: "doc",
@@ -2789,6 +2791,34 @@ export function App() {
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Sets a page's view ("" = the default where it lives), with undo. */
+  async function handleViewChange(node: TrackrNode, view: PageView | "") {
+    const ws = workspace();
+    if (!ws) return;
+    const prevView = node.view_mode;
+    // Pages saved before views existed keep their choice in _surface; clear it.
+    const legacy = node.props._surface !== undefined ? { _surface: null } : undefined;
+    const apply = async (v: string, props?: Record<string, PropValue | null>) => {
+      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, view_mode: v } : n)));
+      const r = await client().updateNode(ws.id, node.id, { view_mode: v, ...(props ? { props } : {}) });
+      setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+    };
+    try {
+      await apply(view, legacy);
+      markLocalMutation();
+      if (prevView !== view) {
+        pushHistory({
+          label: `Change the view of "${node.title}"`,
+          undo: () => apply(prevView),
+          redo: () => apply(view),
+        });
+      }
+    } catch (e) {
+      setNodes((prev) => prev.map((n) => (n.id === node.id ? node : n)));
+      showToast(`Could not change the view: ${(e as Error).message}`);
     }
   }
 

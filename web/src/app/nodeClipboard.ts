@@ -107,6 +107,8 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
           kind: nextKind,
           parent_id: targetParentId,
           body_md: src.body_md,
+          // A container pasted as an item takes the item default.
+          view_mode: nextKind === src.kind ? src.view_mode : "",
           models: nextModels,
           props: nextProps,
         },
@@ -121,7 +123,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       kind: p.input.kind,
       title: p.input.title,
       body_md: p.input.body_md,
-      view_mode: "grid",
+      view_mode: p.input.view_mode,
       updated_at: nowIso,
       models: p.input.models,
       props: p.input.props,
@@ -157,6 +159,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
               kind: orig.kind,
               parent_id: orig.parent_id,
               body_md: orig.body_md,
+              view_mode: orig.view_mode,
               models: orig.models,
               props: orig.props,
             });
@@ -276,6 +279,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         kind: node.kind === "container" ? "item" : node.kind,
         parent_id: node.parent_id,
         body_md: node.body_md,
+        view_mode: node.kind === "container" ? "" : node.view_mode,
         models: node.models,
         props: { ...node.props },
       });

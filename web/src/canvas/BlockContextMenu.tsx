@@ -8,6 +8,7 @@ import {
 } from "../api";
 import type { LayoutRow } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
+import { isCollectionPage } from "../pageView";
 
 export interface BlockContextMenuProps {
   block: ContainerBlock;
@@ -51,7 +52,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
   const isColPage = () => isCol() && cfg().display === "page";
   const linkedCont = () =>
     b().kind === "container" ? props.linkedContainerForBlock(cfg()) : null;
-  const isLinkedDb = () => linkedCont()?.view_mode === "database";
+  const isLinkedDb = () => isCollectionPage(linkedCont());
   const isLinkedDbInline = () => isLinkedDb() && cfg().inline === "true";
 
   const colTargetBlock = (): ContainerBlock | null => {

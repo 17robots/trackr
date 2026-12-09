@@ -347,3 +347,42 @@ fn test_sync_import_ignores_ids_from_another_database() {
   testing.expect(bytes.equal(kept.title, "Mine") && bytes.equal(kept.body_md, "keep"), "an unrelated node with the same id is left alone")
   testing.expect(report.nodes_created == 1 && report.nodes_updated == 0, "the foreign note is created as a new node")
 }
+
+fn test_page_views_and_their_older_spellings() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+
+  // Containers default to layout; other pages to "" (the default where they live).
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Hub", view_mode: "grid" }) catch { break Node{} }
+  testing.expect(bytes.equal(hub.view_mode, "layout"), "a container is a layout page")
+  doc := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Doc", view_mode: "grid" }) catch { break Node{} }
+  testing.expect(doc.view_mode.len == 0, "the old grid default means the default view")
+  db := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Container, title: "Db", view_mode: "database" }) catch { break Node{} }
+  testing.expect(bytes.equal(db.view_mode, "collection"), "database means a collection page")
+
+  // _surface and page_view props become the view and are not stored.
+  surface: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "grid" }]
+  laid := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Item, title: "Laid out", props: surface[..] }) catch { break Node{} }
+  testing.expect(bytes.equal(laid.view_mode, "layout"), "_surface grid makes a layout page")
+  canvas: [2]PropInput = [
+    PropInput{ key: "page_view", val_type: .String, val_text: "canvas" },
+    PropInput{ key: "icon", val_type: .String, val_text: "x" },
+  ]
+  drawn := create_node(arena, eng, CreateNode{ workspace_id: ws.id, kind: .Doc, title: "Drawn", props: canvas[..] }) catch { break Node{} }
+  testing.expect(bytes.equal(drawn.view_mode, "canvas"), "page_view canvas makes a canvas page")
+  kept := list_props(arena, eng, drawn.id) catch []
+  testing.expect(kept.len == 1 && bytes.equal(kept[0].key, "icon"), "only the other props are stored")
+
+  to_doc: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "doc" }]
+  texted := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id }, props: to_doc[..] }) catch { break Node{} }
+  testing.expect(bytes.equal(texted.view_mode, "text"), "patching _surface doc makes a text page")
+  testing.expect((list_props(arena, eng, laid.id) catch []).len == 0, "_surface is not stored")
+  back := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("") } }) catch { break Node{} }
+  testing.expect(back.view_mode.len == 0, "an empty view goes back to the default")
+}

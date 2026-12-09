@@ -13,6 +13,7 @@ import {
   type Workspace,
 } from "../api";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { isCollectionPage } from "../pageView";
 
 // Drag-and-drop moves of pages and items between collections, containers,
 // host pages and Unfiled. Extracted from App.tsx; App passes its state in.
@@ -121,7 +122,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     if (!ws || !targetContainer || nodeIds.length === 0) return;
 
     // If dropping into a full-page database container, assign into its primary collection!
-    if (targetContainer.view_mode === "database") {
+    if (isCollectionPage(targetContainer)) {
       const dbBlk = allBlocks().find(
         (b) =>
           b.container_id === targetContainer.id &&

@@ -491,7 +491,7 @@ fn save_conflicted_copy(arena: *mem.Arena, eng: *Engine, row: *const json.Value,
       json.get<str>(row, "kind") catch "doc",
       title,
       text,
-      json.get<str>(row, "view_mode") catch "grid",
+      json.get<str>(row, "view_mode") catch "",
       now_iso(arena),
     )
   } else {
@@ -504,7 +504,7 @@ fn save_conflicted_copy(arena: *mem.Arena, eng: *Engine, row: *const json.Value,
       json.get<str>(row, "kind") catch "doc",
       title,
       text,
-      json.get<str>(row, "view_mode") catch "grid",
+      json.get<str>(row, "view_mode") catch "",
       now_iso(arena),
     )
   }

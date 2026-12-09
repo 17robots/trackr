@@ -1,5 +1,6 @@
 import type { TrackrNode } from "./api";
 import { downloadFile } from "./exporting";
+import { explicitView } from "./pageView";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 type CanvasEnd = "none" | "arrow";
@@ -140,12 +141,8 @@ export function resolveCanvasColor(color?: string): {
 }
 
 /** Returns true if a Trackr node is an Obsidian-style Canvas diagram page. */
-export function isCanvasPageNode(node: Pick<TrackrNode, "props"> | null | undefined): boolean {
-  if (!node?.props) return false;
-  return (
-    node.props.source_format === "obsidian_canvas" ||
-    node.props.page_view === "canvas"
-  );
+export function isCanvasPageNode(node: Partial<Pick<TrackrNode, "props" | "view_mode">> | null | undefined): boolean {
+  return explicitView(node) === "canvas";
 }
 
 export function generateCanvasId(): string {

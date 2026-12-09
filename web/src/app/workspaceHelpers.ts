@@ -5,6 +5,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
+import { explicitView, isCollectionPage } from "../pageView";
 
 // App's setNodes: a new active-node list, or an updater over the latest one.
 export type NodesUpdate = TrackrNode[] | ((prev: TrackrNode[]) => TrackrNode[]);
@@ -45,7 +46,8 @@ export function saveJsonIds(key: string, ids: number[]): void {
 
 
 export function isSidebarContainer(n: TrackrNode): boolean {
-  return n.kind === "container" || String(n.props?._surface ?? "").trim() === "grid";
+  const v = explicitView(n);
+  return n.kind === "container" || v === "layout" || v === "collection";
 }
 
 export function nodeIconOf(n: TrackrNode | undefined, fallback: string): string {
@@ -124,7 +126,7 @@ export function computeTabDisplayInfo(
   if (t.containerTab === "automations") return { icon: "▷", title: "Automations" };
   if (t.containerTab === "settings") return { icon: "≡", title: cont?.title ?? "Settings" };
   return {
-    icon: nodeIconOf(cont, cont?.view_mode === "database" ? "⊞" : "▣"),
+    icon: nodeIconOf(cont, isCollectionPage(cont) ? "⊞" : "▣"),
     title: cont?.title ?? "Container",
   };
 }
@@ -198,7 +200,7 @@ export function buildTabPickerCandidates(opts: {
   const matchCont = (n: TrackrNode) =>
     !q ||
     n.title.toLowerCase().includes(q) ||
-    (n.view_mode === "database" ? "database collection" : "container").includes(q);
+    (isCollectionPage(n) ? "database collection" : "container").includes(q);
   const matchCol = (c: { title: string; containerTitle: string }) =>
     !q ||
     c.title.toLowerCase().includes(q) ||
@@ -220,9 +222,9 @@ export function buildTabPickerCandidates(opts: {
     out.push({
       kind: "node",
       key: `node:${c.id}`,
-      icon: nodeIconOf(c, c.view_mode === "database" ? "⊞" : "▣"),
+      icon: nodeIconOf(c, isCollectionPage(c) ? "⊞" : "▣"),
       label: c.title,
-      meta: c.view_mode === "database" ? "Database" : "Container",
+      meta: isCollectionPage(c) ? "Database" : "Container",
       node: c,
     });
     if (++added >= contLimit) break;

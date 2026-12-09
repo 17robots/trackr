@@ -8,6 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
+import { explicitView, surfaceToView } from "../pageView";
 
 /**
  * Resolve all collection blocks that own `node` (explicit collection template,
@@ -85,13 +86,15 @@ export function collectionDefaultSurfaceForNode(
   if (sourceBlockId) {
     const srcBlk = allBlocks.find((b) => b.id === sourceBlockId);
     if (srcBlk) {
-      const s = parseFlatDcf(srcBlk.config_dcf).item_surface;
-      if (s === "grid" || s === "doc") return s;
+      const v = surfaceToView(parseFlatDcf(srcBlk.config_dcf).item_surface);
+      if (v === "layout") return "grid";
+      if (v === "text") return "doc";
     }
   }
   for (const blk of owningCollectionsForNode(node, allBlocks)) {
-    const s = parseFlatDcf(blk.config_dcf).item_surface;
-    if (s === "grid" || s === "doc") return s;
+    const v = surfaceToView(parseFlatDcf(blk.config_dcf).item_surface);
+    if (v === "layout") return "grid";
+    if (v === "text") return "doc";
   }
   return null;
 }
@@ -101,9 +104,8 @@ export function collectionDefaultSurfaceForNode(
  * ignores the owning collection's default surface, so it needs no blocks.
  */
 export function isLayoutNode(n: TrackrNode): boolean {
-  const surface = String(n.props?._surface ?? "").trim();
-  if (surface === "doc") return false;
-  if (surface === "grid") return true;
+  const v = explicitView(n);
+  if (v) return v === "layout" || v === "collection";
   return n.kind === "container";
 }
 
@@ -113,9 +115,8 @@ export function isLayoutSurfaceForNode(
   sourceBlockId?: number,
 ): boolean {
   if (isCanvasPageNode(node)) return false;
-  const surface = String(node.props?._surface ?? "").trim();
-  if (surface === "doc") return false;
-  if (surface === "grid") return true;
+  const v = explicitView(node);
+  if (v) return v === "layout" || v === "collection";
   const colSurface = collectionDefaultSurfaceForNode(node, allBlocks, sourceBlockId);
   if (colSurface === "grid") return true;
   if (colSurface === "doc") return false;

@@ -669,6 +669,8 @@ export interface CollectionItemTemplate {
   props?: Record<string, PropValue>;
   body_md: string;
   nodeId?: number;
+  /** The view of pages made from a template node (its view_mode). */
+  view?: string;
 }
 
 export function parseCollectionTemplates(cfg: Record<string, string>): CollectionItemTemplate[] {

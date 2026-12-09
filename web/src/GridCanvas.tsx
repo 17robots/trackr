@@ -35,6 +35,7 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
+import { isCollectionPage } from "./pageView";
 
 export interface GridCanvasProps {
   container: TrackrNode;
@@ -589,7 +590,7 @@ export function GridCanvas(props: GridCanvasProps) {
     if (raw === false || raw === "false") return false;
     return props.defaultFullWidth === true;
   };
-  const isFullPageDb = () => props.container.view_mode === "database";
+  const isFullPageDb = () => isCollectionPage(props.container);
   const primaryDbBlock = createMemo(
     () =>
       props.blocks.find(

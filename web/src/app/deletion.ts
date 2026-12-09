@@ -17,6 +17,7 @@ import {
 import { makeTabId, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
+import { isCollectionPage } from "../pageView";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -215,7 +216,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         const alreadyHasTile = allBlocks().some(
           (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === updated.id,
         );
-        if (parentCont && !alreadyHasTile && parentCont.view_mode !== "database") {
+        if (parentCont && !alreadyHasTile && !isCollectionPage(parentCont)) {
           const nextY = allBlocks()
             .filter((b) => b.container_id === parentCont.id)
             .reduce((acc, b) => Math.max(acc, b.y + 1), 0);

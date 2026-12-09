@@ -191,7 +191,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
           title: cTitle,
           kind: "container",
           parent_id: null,
-          view_mode: "grid",
+          view_mode: "layout",
         });
         targetContainerId = created.id;
         createdContainerId = created.id;

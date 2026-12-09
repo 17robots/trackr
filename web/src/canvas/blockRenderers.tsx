@@ -6,6 +6,7 @@ import type { GridCanvasProps } from "../GridCanvas";
 import type { ObsidianMode } from "../ObsidianEditor";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { ObsidianEditor } from "./lazyObsidianEditor";
+import { explicitView, isCollectionPage } from "../pageView";
 
 // Per-kind rendering of Layout canvas blocks (section, button, container,
 // collection, doc) and the expanded single-block view, with the per-block doc
@@ -404,7 +405,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     cfg: () => Record<string, string>,
   ) {
     const target = () => linkedContainerForBlock(cfg());
-    const isDb = () => target()?.view_mode === "database";
+    const isDb = () => isCollectionPage(target());
     const linkedDbBlockId = createMemo(() => {
       if (!isDb() || cfg().inline !== "true") return null;
       const t = target();
@@ -586,8 +587,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const docIcon = () => {
       const raw = docNode()?.props?.icon;
       if (typeof raw === "string" && raw.trim()) return raw.trim();
-      return docNode()?.props?.source_format === "obsidian_canvas" ||
-        docNode()?.props?.page_view === "canvas"
+      return explicitView(docNode()) === "canvas"
         ? "❖"
         : docNode()?.kind === "item"
           ? "◇"

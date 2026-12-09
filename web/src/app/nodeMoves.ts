@@ -18,6 +18,7 @@ import { stripEmbedMarker } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
+import { isCollectionPage } from "../pageView";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -148,7 +149,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
       // If standalone doc in a grid container, place a clean doc tile on that canvas
-      if (finalNode.kind === "doc" && targetContainer.view_mode !== "database") {
+      if (finalNode.kind === "doc" && !isCollectionPage(targetContainer)) {
         const targetBlks = allBlocks().filter(
           (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
         );
@@ -197,7 +198,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       const shouldPlaceTileOnTarget =
         targetNode !== null &&
         targetNode.kind === "container" &&
-        targetNode.view_mode !== "database";
+        !isCollectionPage(targetNode);
 
       if (oldTiles.length > 0) {
         const [firstTile, ...restTiles] = oldTiles;

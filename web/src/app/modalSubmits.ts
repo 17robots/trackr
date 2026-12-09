@@ -22,6 +22,7 @@ import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { ContainerModalState, CreateModalState, ModelModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { isCollectionPage, explicitView, templateView } from "../pageView";
 
 type ContainerSubmit = Parameters<typeof CreateContainerModal>[0]["onSubmit"];
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
@@ -67,7 +68,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         title,
         kind: "container",
         parent_id: cm().parentId,
-        view_mode: isDb ? "database" : "grid",
+        view_mode: isDb ? "collection" : "layout",
       });
       setNodes((prev) => [...prev, created]);
 
@@ -250,7 +251,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       // If created inside a parent Space (like Home), also place it right on that Space's canvas!
       if (cm().parentId !== null) {
         const parentNode = nodes().find((n) => n.id === cm().parentId);
-        if (parentNode && parentNode.view_mode !== "database") {
+        if (parentNode && !isCollectionPage(parentNode)) {
           const parentBlocks = allBlocks().filter(
             (b) => b.container_id === parentNode.id && isCanvasBlock(b),
           );
@@ -316,11 +317,13 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           ? liveTplNode.models
           : [];
 
+      const tplView = liveTplNode ? explicitView(liveTplNode) : tpl ? templateView(tpl.props, tpl.view) : null;
       let created = await client().createNode(ws.id, {
         title: data.title,
         kind: data.kind,
         parent_id: cm().parentId,
         body_md: data.body_md,
+        ...(tplView ? { view_mode: tplView } : {}),
         models: finalModels,
         props: finalProps,
       });

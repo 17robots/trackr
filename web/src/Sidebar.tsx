@@ -12,6 +12,7 @@ import { VaultSwitcherPopover } from "./modals/VaultSwitcherPopover";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
+import { explicitView, isCollectionPage } from "./pageView";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -316,7 +317,7 @@ export function Sidebar(props: SidebarProps) {
             <Show
               when={props.nodeIconOf(container, "")}
               fallback={
-                container.view_mode === "database" ? (
+                isCollectionPage(container) ? (
                   <span style="font-size: 13px; opacity: 0.78">⊞</span>
                 ) : (
                   <IconFolder size={13} />
@@ -477,8 +478,7 @@ export function Sidebar(props: SidebarProps) {
               {(pNode) => {
                 const isNodeActive = () => isActiveOpenNode(pNode.id);
                 const fallbackIc = () =>
-                  pNode.props?.source_format === "obsidian_canvas" ||
-                  pNode.props?.page_view === "canvas"
+                  explicitView(pNode) === "canvas"
                     ? "❖"
                     : pNode.kind === "doc"
                       ? "¶"

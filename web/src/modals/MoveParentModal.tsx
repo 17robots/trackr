@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import { isCollectionPage } from "../pageView";
 
 interface MoveParentOption {
   id: string;
@@ -86,8 +87,8 @@ export function MoveParentModal(props: MoveParentModalProps) {
         targetParentId: c.id,
         title: c.title,
         subtitle: crumb || "Workspace root",
-        icon: iconProp || (c.view_mode === "database" ? "⊞" : "▣"),
-        kindLabel: c.view_mode === "database" ? "Collection" : "Container",
+        icon: iconProp || (isCollectionPage(c) ? "⊞" : "▣"),
+        kindLabel: isCollectionPage(c) ? "Collection" : "Container",
         isCurrent: props.currentParentId === c.id,
       });
     }

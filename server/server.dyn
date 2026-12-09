@@ -648,7 +648,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
   }
   kind_str := json.get<str>(doc, "kind") catch "item"
   body_md := json.get<str>(doc, "body_md") catch ""
-  view_mode := json.get<str>(doc, "view_mode") catch "grid"
+  view_mode := json.get<str>(doc, "view_mode") catch ""
 
   parent_id := orm.none<i64>()
   parent_val := json.object_get(doc, "parent_id")

@@ -1713,7 +1713,7 @@ async function run() {
       );
       assert(res.modalClosed, `Shift+N modal should close after Create`);
 
-      // Verify backend: "Aethelgard" has overridden status="published", _surface="grid", and 2 cloned sub-collection blocks!
+      // Verify backend: "Aethelgard" has overridden status="published", view_mode="layout", and 2 cloned sub-collection blocks!
       const nodesResp = (await (
         await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
       ).json()) as { nodes: any[] };
@@ -1721,7 +1721,7 @@ async function run() {
       assert(created, `Expected created item "Aethelgard"`);
       assert(
         created.props?.status === "published" &&
-          created.props?._surface === "grid" &&
+          created.view_mode === "layout" &&
           created.props?._collection === "e2e_col",
         `Aethelgard props mismatch: ${JSON.stringify(created.props)}`,
       );

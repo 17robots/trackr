@@ -256,9 +256,9 @@ export function createCreationActions(deps: CreationDeps) {
         kind: "doc",
         parent_id: cur ? cur.id : null,
         body_md: emptyCanvasJson(),
+        view_mode: "canvas",
         props: {
           source_format: "obsidian_canvas",
-          page_view: "canvas",
           icon: "❖",
         },
       });
@@ -410,7 +410,7 @@ export function createCreationActions(deps: CreationDeps) {
       kind: opts.kind,
       title: cleanTitle,
       body_md: opts.body_md ?? "",
-      view_mode: "grid",
+      view_mode: "",
       updated_at: new Date().toISOString(),
       models: finalModels,
       props: finalProps,

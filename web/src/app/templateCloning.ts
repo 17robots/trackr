@@ -176,6 +176,7 @@ export async function cloneNodeLayoutBlocks(opts: {
         kind: "doc",
         parent_id: opts.targetNodeId,
         body_md: oldDoc?.body_md ?? "",
+        view_mode: oldDoc?.view_mode ?? "",
         props:
           oldDoc && typeof oldDoc.props.icon === "string" && oldDoc.props.icon.trim()
             ? { icon: oldDoc.props.icon.trim() }
@@ -248,6 +249,7 @@ export async function cloneNodeLayoutBlocks(opts: {
         title: tplNode.title,
         kind: tplNode.kind,
         parent_id: opts.targetNodeId,
+        view_mode: tplNode.view_mode,
         models: tplNode.models,
         props: nextProps,
         body_md: tplNode.body_md,

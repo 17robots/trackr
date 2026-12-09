@@ -53,7 +53,7 @@ pub fn export_blueprint_dcf(arena: *mem.Arena, eng: *const Engine, workspace_id:
       }
       strings.push_format(&b, "    kind = {}\n", n.kind)
       strings.push_format(&b, "    title = {}\n", dcf_str_lit(arena, n.title))
-      strings.push_format(&b, "    view_mode = {}\n", n.view_mode)
+      strings.push_format(&b, "    view_mode = {}\n", dcf_str_lit(arena, n.view_mode))
 
       mnames := list_node_models(arena, eng, n.id) catch []
       if mnames.len > 0 {

@@ -22,6 +22,7 @@ import { emptyCanvasJson } from "../canvasDiagram";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "../QuickCaptureModal";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { explicitView, type PageView } from "../pageView";
 
 export interface QuickCaptureDeps {
   activeContainerId: () => number | null;
@@ -74,6 +75,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
             props: n.props,
             body_md: n.body_md,
             nodeId: n.id,
+            view: n.view_mode,
           }));
         const allTpls = [...nodeTpls, ...parseCollectionTemplates(cfg)];
         return {
@@ -200,6 +202,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     let defTplProps: Record<string, PropValue> = {};
     let defTplModels: string[] = [];
     let defTplNodeId: number | undefined;
+    let defTplView: PageView | null = null;
     if (targetCol && opts.templateId === undefined) {
       const colCfg = parseFlatDcf(targetCol.block.config_dcf);
       const defId = (colCfg.default_template_id || "").trim();
@@ -210,6 +213,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           defTplNodeId = liveNode?.id;
           defTplBody = liveNode ? liveNode.body_md : hit.body_md;
           defTplModels = liveNode && liveNode.models.length > 0 ? liveNode.models : [];
+          defTplView = explicitView(liveNode ?? { props: hit.props });
           const rawP: Record<string, PropValue> = {
             ...(liveNode ? liveNode.props : (hit.props ?? {})),
           };
@@ -225,10 +229,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     const mergedProps: Record<string, PropValue> = {
       ...(modelsToAttach[0] ? resolveDefaultProps(formsByModel()[modelsToAttach[0]]) : {}),
       ...defTplProps,
-      ...(isCanvas
-        ? { source_format: "obsidian_canvas", page_view: "canvas", icon: "❖" }
-        : {}),
-      ...(isLayout ? { _surface: "grid" } : {}),
+      ...(isCanvas ? { source_format: "obsidian_canvas", icon: "❖" } : {}),
       ...(targetCol?.tag ? { _collection: targetCol.tag } : {}),
       ...opts.props,
     };
@@ -238,6 +239,13 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
       kind: desiredKind,
       parent_id: destParentId,
       body_md: isCanvas ? emptyCanvasJson() : opts.body_md || defTplBody,
+      ...(isCanvas
+        ? { view_mode: "canvas" }
+        : isLayout
+          ? { view_mode: "layout" }
+          : defTplView
+            ? { view_mode: defTplView }
+            : {}),
       models: defTplModels.length > 0 ? defTplModels : modelsToAttach,
       props: mergedProps,
     });

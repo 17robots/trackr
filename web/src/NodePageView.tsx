@@ -60,6 +60,7 @@ import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
+import { isCollectionPage } from "./pageView";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -2016,13 +2017,13 @@ export function NodePageView(props: NodePageViewProps) {
                               <span class="base-view-icon">
                                 {typeof c.props.icon === "string" && c.props.icon.trim()
                                   ? c.props.icon.trim()
-                                  : c.view_mode === "database"
+                                  : isCollectionPage(c)
                                     ? "⊞"
                                     : "▣"}
                               </span>
                               <span class="popover-item-label">{c.title}</span>
                               <span class="popover-item-meta">
-                                {c.view_mode === "database" ? "collection" : "container"}
+                                {isCollectionPage(c) ? "collection" : "container"}
                               </span>
                             </button>
                           )}

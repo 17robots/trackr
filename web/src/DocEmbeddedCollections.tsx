@@ -26,6 +26,7 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { WikilinkText } from "./WikilinkText";
+import { isCollectionPage } from "./pageView";
 
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
@@ -251,7 +252,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
               const containerIcon = () => {
                 const raw = linkedContainer()?.props.icon;
                 if (typeof raw === "string" && raw.trim()) return raw.trim();
-                return linkedContainer()?.view_mode === "database" ? "⊞" : "▣";
+                return isCollectionPage(linkedContainer()) ? "⊞" : "▣";
               };
               const primaryDbBlock = createMemo(() => {
                 const cont = linkedContainer();
@@ -1659,6 +1660,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   icon: typeof n.props.icon === "string" ? n.props.icon : undefined,
                   props: n.props,
                   body_md: n.body_md,
+                  view: n.view_mode,
                 }));
               return [...nodeTpls, ...cfgTpls];
             });

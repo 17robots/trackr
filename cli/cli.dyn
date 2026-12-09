@@ -188,7 +188,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
     kind: .Container,
     title: "Home",
     body_md: "# Welcome to Trackr\n\nDrag block headers to move, drag corners to resize, or switch tabs above to manage Models, Items, and Container Settings.",
-    view_mode: "grid",
+    view_mode: "",
     actor: "cli",
   }) catch core.Node{}
 
@@ -207,7 +207,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       parent_id: orm.some<i64>(home.id),
       kind: .Container,
       title: "Projects",
-      view_mode: "grid",
+      view_mode: "",
       actor: "cli",
     }) catch core.Node{}
 
@@ -593,7 +593,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       kind: core.parse_node_kind(kind_f),
       title: title,
       body_md: body_f,
-      view_mode: "grid",
+      view_mode: "",
       models: models_arr.items,
       props: props,
       actor: actor_f,

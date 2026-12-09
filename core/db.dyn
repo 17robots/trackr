@@ -13,8 +13,9 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -16000")
     _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
   }
-  migrations: [1]orm.Migration = [
+  migrations: [2]orm.Migration = [
     orm.Migration{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
+    orm.Migration{ version: 2, name: "page_views", sql: #load("migrations/002_page_views.sql") },
   ]
   _ = try orm.migrate(arena, db, migrations[..])
 

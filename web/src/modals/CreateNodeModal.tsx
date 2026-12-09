@@ -13,6 +13,7 @@ import {
 } from "../api";
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
 import { todayIso } from "../dates";
+import { templateView } from "../pageView";
 
 const HIDDEN_MODAL_PROP_KEYS = new Set([
   "icon",
@@ -170,7 +171,7 @@ export function CreateNodeModal(props: {
   };
 
   const templateIsLayout = (tpl: CollectionItemTemplate): boolean => {
-    if (tpl.props?._surface === "grid") return true;
+    if (templateView(tpl.props, tpl.view) === "layout") return true;
     if (tpl.nodeId && (props.templateBlockCounts?.[tpl.nodeId] ?? 0) > 0) return true;
     return false;
   };

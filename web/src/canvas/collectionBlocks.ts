@@ -16,6 +16,7 @@ import {
 } from "../api";
 import { parseCsvList } from "../gridLayout";
 import type { GridCanvasProps } from "../GridCanvas";
+import { isCollectionPage } from "../pageView";
 
 // Collection-block helpers for the Layout canvas: item templates, the Create
 // form options, paste targets, collapse and display toggles. Extracted from
@@ -38,6 +39,7 @@ export function collectionItemTemplates(
       props: n.props,
       body_md: n.body_md,
       nodeId: n.id,
+      view: n.view_mode,
     }));
   return [...nodeTpls, ...parseCollectionTemplates(cfg)];
 }
@@ -104,7 +106,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (b.kind === "container") {
       const target = linkedContainerForBlock(cfgOf(b));
-      if (target?.view_mode === "database") {
+      if (target && isCollectionPage(target)) {
         colBlk = dbBlockForContainer(target.id) ?? null;
       }
     }
@@ -153,7 +155,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (b.kind === "container") {
       const target = linkedContainerForBlock(cfgOf(b));
-      if (target?.view_mode === "database") {
+      if (target && isCollectionPage(target)) {
         colBlk = dbBlockForContainer(target.id) ?? null;
       }
     }
@@ -169,7 +171,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     if (b.kind === "container") {
       const c = cfgOf(b);
       const linked = linkedContainerForBlock(c);
-      return Boolean(linked && linked.view_mode === "database" && c.inline === "true");
+      return Boolean(linked && isCollectionPage(linked) && c.inline === "true");
     }
     return false;
   }

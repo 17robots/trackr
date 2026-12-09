@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { ContainerModalState, CreateModalState } from "./modalState";
+import { isCollectionPage } from "../pageView";
 
 export interface DocBlockDeps {
   workspace: Accessor<Workspace | null>;
@@ -62,7 +63,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
           title,
           kind: "container",
           parent_id: hostNode.id,
-          view_mode: "grid",
+          view_mode: "layout",
         });
         targetContainer = created;
         setRawNodes((prev) => [...prev, created]);
@@ -74,12 +75,12 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         config_dcf: encodeFlatDcf({
           title: targetContainer.title,
           container_id: String(targetContainer.id),
-          inline: targetContainer.view_mode === "database" ? "true" : "false",
+          inline: isCollectionPage(targetContainer) ? "true" : "false",
         }),
         x: 0,
         y: nextY,
         w: 12,
-        h: targetContainer.view_mode === "database" ? 6 : 2,
+        h: isCollectionPage(targetContainer) ? 6 : 2,
       });
       setAllBlocks((prev) => [...prev, created]);
       showToast(`Embedded container "${targetContainer.title}"`);
@@ -262,9 +263,9 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         kind: "doc",
         parent_id: hostNode.id,
         body_md: emptyCanvasJson(),
+        view_mode: "canvas",
         props: {
           source_format: "obsidian_canvas",
-          page_view: "canvas",
           icon: "❖",
         },
       });

@@ -21,6 +21,7 @@ import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { isCollectionPage, explicitView, templateView } from "../pageView";
 
 // Page, layout and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
@@ -115,9 +116,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       delete baseProps._page_template;
       delete baseProps._trashed;
       delete baseProps._trashed_at;
-      if (isLayoutSurface(node) && !baseProps._surface) {
-        baseProps._surface = "grid";
-      }
+      delete baseProps._surface;
+      delete baseProps.page_view;
+      const tplView = explicitView(node) ?? (isLayoutSurface(node) ? "layout" : "");
 
       const tplProps: Record<string, PropValue> = ownerCol
         ? {
@@ -129,9 +130,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
             ...(typeof baseProps.icon === "string" && baseProps.icon.trim()
               ? { icon: baseProps.icon.trim() }
               : {}),
-            ...(typeof baseProps._surface === "string" && baseProps._surface.trim()
-              ? { _surface: baseProps._surface.trim() }
-              : {}),
             ...(baseProps.full_width !== undefined && baseProps.full_width !== ""
               ? { full_width: baseProps.full_width }
               : {}),
@@ -141,6 +139,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         title: tplTitle,
         kind: ownerCol ? node.kind : "doc",
         parent_id: ownerCol ? ownerCol.container_id : null,
+        view_mode: tplView,
         models: ownerCol ? node.models : [],
         body_md: node.body_md,
         props: tplProps,
@@ -194,8 +193,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const initProps: Record<string, PropValue> = {};
       if (tpl.icon) initProps.icon = tpl.icon;
       if (liveTplNode) {
-        const surf = String(liveTplNode.props._surface ?? "").trim();
-        if (surf === "grid" || surf === "doc") initProps._surface = surf;
         if (liveTplNode.props.full_width !== undefined && liveTplNode.props.full_width !== "") {
           initProps.full_width = liveTplNode.props.full_width;
         }
@@ -204,6 +201,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         title,
         kind: "doc",
         parent_id: cur.id,
+        view_mode: liveTplNode ? (explicitView(liveTplNode) ?? "") : "",
         body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
         props: Object.keys(initProps).length > 0 ? initProps : undefined,
       });
@@ -227,7 +225,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
           }
         }
       }
-      if (cur.view_mode !== "database") {
+      if (!isCollectionPage(cur)) {
         const curBlocks = canvasBlocksForNode(cur.id);
         const nextRowY = curBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
@@ -308,6 +306,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         title: tpl.titlePrefix ? `${tpl.titlePrefix}${tplTitle}` : tplTitle,
         kind: cfg.item_kind === "doc" ? "doc" : "item",
         parent_id: fresh.container_id,
+        view_mode: (liveTplNode ? explicitView(liveTplNode) : templateView(tpl.props, tpl.view)) ?? "",
         models: tplModels,
         props: propsOut,
         body_md: tplBody,

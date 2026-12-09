@@ -332,7 +332,7 @@ pub fn export_workspace_dir(
       cb := strings.make_builder(arena, 256)
       strings.push_format(&cb, "id = {}\n", n.id)
       strings.push_format(&cb, "title = {}\n", dcf_str_lit(arena, n.title))
-      strings.push_format(&cb, "view_mode = {}\n", n.view_mode)
+      strings.push_format(&cb, "view_mode = {}\n", dcf_str_lit(arena, n.view_mode))
       try fs.write_all(strings.format(arena, "{}/_container.dcf", cdir), strings.bytes(&cb))
       report.nodes_exported += 1
     }

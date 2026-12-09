@@ -48,7 +48,7 @@ fn test_workspace_models_nodes_and_collections() {
     workspace_id: ws.id,
     kind: .Container,
     title: "Projects",
-    view_mode: "grid",
+    view_mode: "",
   }) catch {
     testing.expect(false, "create projects container failed")
     return

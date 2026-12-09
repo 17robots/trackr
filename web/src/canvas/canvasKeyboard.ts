@@ -4,6 +4,7 @@ import type { GridCanvasProps } from "../GridCanvas";
 import { hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import type { LayoutActions } from "./layoutActions";
+import { isCollectionPage } from "../pageView";
 
 // Window-level keyboard handling for the Layout canvas: Escape to dismiss,
 // block focus navigation (arrows, hjkl, gg/G), Alt+arrow moves, Enter to open,
@@ -186,7 +187,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
           (curBlk.kind === "collection" ||
             curBlk.kind === "containers" ||
             (curBlk.kind === "container" &&
-              linkedContainerForBlock(cfgOf(curBlk))?.view_mode === "database"))
+              isCollectionPage(linkedContainerForBlock(cfgOf(curBlk)))))
         ) {
           e.preventDefault();
           e.stopPropagation();

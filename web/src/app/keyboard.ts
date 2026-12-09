@@ -21,6 +21,7 @@ import type {
   MoveParentTarget,
   PeekState,
 } from "./modalState";
+import { isCollectionPage } from "../pageView";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -645,7 +646,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {
         setExpandedBlockId(null);
-      } else if (activeContainer()?.view_mode === "database") {
+      } else if (isCollectionPage(activeContainer())) {
         const cur = activeContainer();
         if (cur && cur.parent_id !== null) {
           const parent = nodes().find((n) => n.id === cur.parent_id);
@@ -768,7 +769,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       focusInCollection: Boolean(activeEl && activeEl.closest(".base-wrap")),
       collectionExpanded: expandedBlockId() !== null,
       fullPageDatabase:
-        activeSurfaceNode?.view_mode === "database" && isLayoutSurface(activeSurfaceNode),
+        !!activeSurfaceNode && isCollectionPage(activeSurfaceNode) && isLayoutSurface(activeSurfaceNode),
       pageSurface: onPageSurface,
       collectionBlockSelected: kbdFocusedCollectionBlock() !== null,
     });
