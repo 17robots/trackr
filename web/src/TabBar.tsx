@@ -3,6 +3,7 @@ import type { TrackrNode } from "./api";
 import { IconCheck, IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { createKeySelector } from "./reactive";
+import type { SyncPillState } from "./syncStatus";
 import type { ContainerTab, WorkspaceTab } from "./workspacePrefs";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error" | "offline";
@@ -20,6 +21,8 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   openNodeId: number | null;
   editLayout: boolean;
   saveStatus?: SaveStatus;
+  /** A synced device's sync state; absent on home and unsynced vaults. */
+  syncPill?: SyncPillState | null;
   canReopenClosedTab?: boolean;
   tabDisplayInfo: (tab: WorkspaceTab) => { icon: string; title: string };
   getNewTabCandidates: (query: string) => C[];
@@ -306,6 +309,13 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
 
       {/* Right side of single slim bar: Quiet Save Pill + Breadcrumbs + Customize + Quick Jump */}
       <div class="tabbar-right">
+        <Show when={props.syncPill}>
+          {(pill) => (
+            <span class={`sync-status-pill tone-${pill().tone}`} title={pill().title}>
+              {pill().label}
+            </span>
+          )}
+        </Show>
         <Show when={props.saveStatus && props.saveStatus !== "idle"}>
           <span
             class={`save-status-pill status-${props.saveStatus}`}

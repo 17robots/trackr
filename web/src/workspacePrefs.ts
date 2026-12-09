@@ -142,7 +142,24 @@ export function loadSavedVaults(): VaultConnection[] {
   } catch {
     // ignore storage errors
   }
-  return [{ label: "Local Vault", url: "http://127.0.0.1:7331" }];
+  return [{ label: "Local Vault", url: defaultVaultUrl() }];
+}
+
+/**
+ * The server a browser with no saved vaults talks to: the one that served the
+ * page (so another computer opening this server's address gets this server),
+ * or the usual local server under the Vite dev server, which serves no API.
+ */
+export function defaultVaultUrl(): string {
+  const fallback = "http://127.0.0.1:7331";
+  if (import.meta.env.DEV) return fallback;
+  try {
+    const { protocol, origin } = window.location;
+    if (protocol === "http:" || protocol === "https:") return origin;
+  } catch {
+    // no window (tests)
+  }
+  return fallback;
 }
 
 export function parseFormHash(): number | null {

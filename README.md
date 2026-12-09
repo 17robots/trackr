@@ -50,6 +50,50 @@ Behind a reverse proxy, forward the original `Host` header (or allow the public
 origin) so the app's own writes are not rejected. The CLI and MCP server send no
 `Origin` header and are unaffected.
 
+### Using Trackr from other computers
+
+There are two ways, and they work together.
+
+**Open this server from another computer's browser.** By default the server
+only listens on this computer. To let other computers in, make an access token
+and listen on another address; the API then needs that token, and a browser
+shows a login screen asking for it once (it is kept in a cookie for a year):
+
+```sh
+./build/trackr token new dev.trackr --name browser   # prints trk_…; shown only once
+./build/trackr serve dev.trackr --host 0.0.0.0        # or TRACKR_HOST=0.0.0.0
+```
+
+Then open `http://<this computer>:7331` elsewhere. Traffic is plain HTTP, so
+use it over a private network such as Tailscale (or an SSH tunnel), not the open
+internet. `trackr token list` and `trackr token revoke --name NAME` manage
+tokens. Scripts send the token as `Authorization: Bearer trk_…`; the MCP server
+reads it from `TRACKR_TOKEN`.
+
+**Keep a full copy on another computer that syncs.** One computer is the home
+server; others join it, keep their own copy, work offline, and sync every few
+seconds while `trackr serve` runs on them. On the other computer (with this
+repository built there):
+
+```sh
+./build/trackr sync join http://<home>:7331 laptop.trackr --token trk_… --name laptop
+./build/trackr serve laptop.trackr                    # open http://127.0.0.1:7331
+```
+
+The home server only needs to be reachable by the device (`--host`, or an SSH
+tunnel to its loopback port). Edits made apart merge when they meet: a field
+changed on one side takes that change; changed on both, the newer wins. Page
+text changed on both sides merges line by line, and when the same lines changed
+two ways the newer text wins and the other is kept as a page titled
+"… (conflicted copy from …)" next to it. An edit beats a delete.
+
+Automations run only on home, so they never run twice; on a device, running one
+or managing secrets is passed on to home (secret values never leave it). The tab
+bar on a device shows `⇅ Synced`, the number of changes waiting, or
+`⇅ Home offline`. `trackr sync status` shows the same; on home,
+`trackr sync devices` lists devices and `trackr sync remove --device N` cuts one
+off.
+
 ### Reports in automations (needs bun)
 
 The **Generate a report** automation step renders a saved report on the server

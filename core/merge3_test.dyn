@@ -1,0 +1,41 @@
+// Unit tests for the three-way line merge.
+
+use "core/bytes"
+use "heap/mem"
+use "std/testing"
+
+fn expect_merge(arena: *mem.Arena, base: str, ours: str, theirs: str, want: str) {
+  m := merge_text(arena, base, ours, theirs)
+  testing.expect(m.clean, "merge should be clean")
+  testing.expect(bytes.equal(m.text, want), "merged text differs")
+}
+
+fn test_merge_text_keeps_both_sides_changes() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  base := "one\ntwo\nthree\nfour\nfive\n"
+  // Different lines on each side.
+  expect_merge(arena, base, "ONE\ntwo\nthree\nfour\nfive\n", "one\ntwo\nthree\nfour\nFIVE\n", "ONE\ntwo\nthree\nfour\nFIVE\n")
+  // Inserts at both ends, and a delete in the middle.
+  expect_merge(arena, base, "zero\none\ntwo\nfour\nfive\n", "one\ntwo\nthree\nfour\nfive\nsix\n", "zero\none\ntwo\nfour\nfive\nsix\n")
+  // The same change on both sides is no conflict.
+  expect_merge(arena, base, "one\n2\nthree\nfour\nfive\n", "one\n2\nthree\nfour\nfive\n", "one\n2\nthree\nfour\nfive\n")
+  // One side unchanged takes the other.
+  expect_merge(arena, base, base, "x\n", "x\n")
+  // Text without a final newline.
+  expect_merge(arena, "a\nb\nc", "A\nb\nc", "a\nb\nC", "A\nb\nC")
+  // Empty base, only one side wrote.
+  expect_merge(arena, "", "", "new\n", "new\n")
+}
+
+fn test_merge_text_reports_conflicts() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  base := "one\ntwo\nthree\n"
+  same_line := merge_text(arena, base, "one\nTWO\nthree\n", "one\n2\nthree\n")
+  testing.expect(!same_line.clean, "the same line changed two ways should conflict")
+  touching := merge_text(arena, base, "one\nTWO\nthree\n", "one\ntwo\nTHREE\n")
+  testing.expect(!touching.clean, "touching changes should conflict")
+  both_new := merge_text(arena, "", "a\n", "b\n")
+  testing.expect(!both_new.clean, "two different texts from nothing should conflict")
+}

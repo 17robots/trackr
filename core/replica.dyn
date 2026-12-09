@@ -1,0 +1,865 @@
+// Syncing a vault between computers: one home server and any number of
+// devices that keep a full copy, work offline, and sync with home.
+//
+// Ids: device 0 (home, and every vault that never joined one) makes ids in
+// 1 .. 2^40; device n makes ids in n * 2^40 + 1 .. (n + 1) * 2^40, so rows
+// made apart never collide and links in page text stay valid (next_id).
+//
+// Change log: triggers on each synced table record the latest change to each
+// row in sync_log (table, primary key as a JSON array, time in ms). On home
+// sync_log is the feed devices pull from, by seq. On a device it holds only
+// local changes not yet pushed: rows the device writes while applying what
+// it got from home are not logged (sync_self.applying). Before a device
+// first changes a row, the trigger keeps the row as it was in sync_base, so
+// home can tell which side changed which field.
+//
+// Merge (on home, merge_push): a field changed on one side takes that
+// side's value; changed on both, the newer change wins. Page text changed on
+// both sides is merged line by line (merge3.dyn); when the same lines changed
+// two ways, the newer text wins and the other is kept as a "conflicted copy"
+// page next to it. An edit beats a delete.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "core/crypto/sha256"
+use "heap/encoding/hex"
+use orm "../deps/dyn_orm/orm"
+use sqlitedb "../deps/dyn_orm/sqlite"
+
+pub const DeviceSpan: i64 = 1099511627776
+
+// A synced table and its primary key columns, comma-separated.
+struct SyncedTable {
+  name: str,
+  keys: str,
+}
+
+// Parents before children, so applied rows meet their parents first.
+synced_tables: [8]SyncedTable = [
+  SyncedTable{ name: "workspaces", keys: "id" },
+  SyncedTable{ name: "nodes", keys: "id" },
+  SyncedTable{ name: "models", keys: "id" },
+  SyncedTable{ name: "node_models", keys: "node_id,model_id" },
+  SyncedTable{ name: "node_props", keys: "node_id,key" },
+  SyncedTable{ name: "container_blocks", keys: "id" },
+  SyncedTable{ name: "views", keys: "id" },
+  SyncedTable{ name: "attachments", keys: "id" },
+]
+
+// Tables a device never gets: secrets stay on home, tokens and device
+// records are home's own, and automation state is home's because only home
+// runs automations.
+home_only_tables: [7]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "sync_log", "sync_base"]
+
+trigger_suffixes: [3]str = ["ai", "au", "ad"]
+copied_with_page: [2]str = ["node_props", "node_models"]
+
+const NowMs: str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+
+pub struct SyncSelf {
+  device: i64,
+  applying: i64,
+  remote: str,
+  token: str,
+  name: str,
+  pulled_seq: i64,
+  events_pushed: i64,
+}
+
+pub struct SyncDevice {
+  device: i64,
+  name: str,
+  created_at: str,
+  last_seen: str,
+  revoked: i64,
+}
+
+struct TextRow {
+  t: str,
+}
+
+struct NumRow {
+  seq: i64,
+}
+
+struct LogRow {
+  seq: i64,
+  tbl: str,
+  pk: str,
+  at: i64,
+}
+
+struct BaseRow {
+  is_new: i64,
+  body: str,
+}
+
+struct ColumnRow {
+  name: str,
+}
+
+struct FkRow {
+  tbl: str,
+  rid: i64,
+}
+
+fn is_synced_table(name: str) bool {
+  for t in synced_tables {
+    if bytes.equal(t.name, name) { return true }
+  }
+  return false
+}
+
+fn table_keys(arena: *mem.Arena, name: str) []const []const u8 {
+  for t in synced_tables {
+    if bytes.equal(t.name, name) { return strings.split(arena, t.keys, ",") }
+  }
+  return []
+}
+
+fn is_key(keys: []const []const u8, column: str) bool {
+  for k in keys {
+    if bytes.equal(k, column) { return true }
+  }
+  return false
+}
+
+fn table_columns(arena: *mem.Arena, db: *const orm.Db, table: str) []ColumnRow {
+  return orm.query_sql<ColumnRow>(arena, db, "SELECT name FROM pragma_table_info({}) ORDER BY cid", table) catch []
+}
+
+// --- Setup ---
+
+pub fn ensure_sync_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_self (one INTEGER PRIMARY KEY CHECK (one = 1), device INTEGER NOT NULL DEFAULT 0, applying INTEGER NOT NULL DEFAULT 0, remote TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, events_pushed INTEGER NOT NULL DEFAULT 0)",
+  )
+  _ = try orm.exec_sql(arena, db, "INSERT OR IGNORE INTO sync_self (one) VALUES (1)")
+  // A crash while applying leaves nothing half-done (it is one transaction),
+  // but never leave logging switched off.
+  _ = try orm.exec_sql(arena, db, "UPDATE sync_self SET applying = 0")
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (tbl, pk))",
+  )
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_base (tbl TEXT NOT NULL, pk TEXT NOT NULL, body TEXT, PRIMARY KEY (tbl, pk))",
+  )
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_devices (device INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0)",
+  )
+  for t in synced_tables {
+    try install_triggers(arena, db, t.name)
+  }
+}
+
+fn json_args(arena: *mem.Arena, prefix: str, names: []const []const u8) str {
+  parts := array.make_in<str>(arena)
+  for n in names {
+    array.push(&parts, strings.format(arena, "{}.{}", prefix, n))
+  }
+  return strings.join(arena, parts.items, ", ")
+}
+
+fn json_row(arena: *mem.Arena, prefix: str, columns: []ColumnRow) str {
+  parts := array.make_in<str>(arena)
+  for c in columns {
+    array.push(&parts, strings.format(arena, "'{}', {}.{}", c.name, prefix, c.name))
+  }
+  return strings.format(arena, "json_object({})", strings.join(arena, parts.items, ", "))
+}
+
+// (Re)creates the change-log triggers on table, from its current columns.
+fn install_triggers(arena: *mem.Arena, db: *const orm.Db, table: str) !io.IoErr {
+  columns := table_columns(arena, db, table)
+  if columns.len == 0 { return }
+  keys := table_keys(arena, table)
+  pk_new := strings.format(arena, "json_array({})", json_args(arena, "NEW", keys))
+  pk_old := strings.format(arena, "json_array({})", json_args(arena, "OLD", keys))
+  row_new := json_row(arena, "NEW", columns)
+  row_old := json_row(arena, "OLD", columns)
+  guard: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
+  on_device: str = "(SELECT device FROM sync_self WHERE one = 1) > 0"
+  for suffix in trigger_suffixes {
+    _ = try orm.exec_sql(arena, db, strings.format(arena, "DROP TRIGGER IF EXISTS sync_{}_{}", table, suffix))
+  }
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER sync_{}_ai AFTER INSERT ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
+    table, table, guard, table, pk_new, on_device, table, pk_new, table, pk_new, NowMs,
+  ))
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER sync_{}_au AFTER UPDATE ON {} WHEN {} AND {} IS NOT {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {} AND {} IS NOT {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk IN ({}, {}); INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); INSERT INTO sync_log (tbl, pk, at) SELECT '{}', {}, {} WHERE {} IS NOT {}; END",
+    table, table, guard, row_old, row_new,
+    table, pk_old, row_old, on_device,
+    table, pk_new, on_device, pk_old, pk_new,
+    table, pk_old, pk_new,
+    table, pk_new, NowMs,
+    table, pk_old, NowMs, pk_old, pk_new,
+  ))
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER sync_{}_ad AFTER DELETE ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
+    table, table, guard, table, pk_old, row_old, on_device, table, pk_old, table, pk_old, NowMs,
+  ))
+}
+
+pub fn load_device(arena: *mem.Arena, db: *const orm.Db) i64 {
+  rows := orm.query_sql<NumRow>(arena, db, "SELECT device AS seq FROM sync_self WHERE one = 1") catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].seq
+}
+
+pub fn sync_self(arena: *mem.Arena, eng: *const Engine) SyncSelf {
+  rows := orm.query_sql<SyncSelf>(
+    arena,
+    &eng.db,
+    "SELECT device, applying, remote, token, name, pulled_seq, events_pushed FROM sync_self WHERE one = 1",
+  ) catch []
+  if rows.len == 0 { return SyncSelf{} }
+  return rows[0]
+}
+
+pub fn is_device(eng: *const Engine) bool {
+  return eng.device > 0
+}
+
+// The next free id in table for this computer's id range.
+pub fn next_id(arena: *mem.Arena, eng: *const Engine, table: str) i64!io.IoErr {
+  lo := eng.device * DeviceSpan
+  hi := lo + DeviceSpan
+  row := try orm.one_sql<NumRow>(
+    arena,
+    &eng.db,
+    strings.format(arena, "SELECT COALESCE(MAX(id), {}) + 1 AS seq FROM {} WHERE id > {} AND id < {}", lo, table, lo, hi),
+  )
+  if row.seq >= hi { fail .Capacity }
+  return row.seq
+}
+
+// --- Rows as JSON ---
+
+fn key_match(arena: *mem.Arena, keys: []const []const u8) str {
+  parts := array.make_in<str>(arena)
+  for i in 0..keys.len {
+    array.push(&parts, strings.format(arena, "{} = json_extract({{}}, '$[{}]')", keys[i], i))
+  }
+  return strings.join(arena, parts.items, " AND ")
+}
+
+// The row of table with primary key pk (a JSON array) as a JSON object, or
+// "" when there is none.
+pub fn row_json(arena: *mem.Arena, db: *const orm.Db, table: str, pk: str) str {
+  if !is_synced_table(table) { return "" }
+  keys := table_keys(arena, table)
+  sql := strings.format(arena, "SELECT {} AS t FROM {} WHERE {}", json_row(arena, table, table_columns(arena, db, table)), table, key_match(arena, keys))
+  rows: []TextRow
+  if keys.len == 1 {
+    rows = orm.query_sql<TextRow>(arena, db, sql, pk) catch []
+  } else {
+    rows = orm.query_sql<TextRow>(arena, db, sql, pk, pk) catch []
+  }
+  if rows.len == 0 { return "" }
+  return rows[0].t
+}
+
+// Writes row (a JSON object of every column) into table, inserting or
+// updating by primary key.
+fn upsert_row(arena: *mem.Arena, db: *const orm.Db, table: str, row: str) !io.IoErr {
+  keys := table_keys(arena, table)
+  columns := table_columns(arena, db, table)
+  names := array.make_in<str>(arena)
+  values := array.make_in<str>(arena)
+  sets := array.make_in<str>(arena)
+  for c in columns {
+    array.push(&names, c.name)
+    array.push(&values, strings.format(arena, "json_extract(j, '$.{}')", c.name))
+    if !is_key(keys, c.name) { array.push(&sets, strings.format(arena, "{} = excluded.{}", c.name, c.name)) }
+  }
+  action: str = "DO NOTHING"
+  if sets.items.len > 0 { action = strings.format(arena, "DO UPDATE SET {}", strings.join(arena, sets.items, ", ")) }
+  sql := strings.format(
+    arena,
+    "INSERT INTO {} ({}) SELECT {} FROM (SELECT {{}} AS j) WHERE true ON CONFLICT ({}) {}",
+    table,
+    strings.join(arena, names.items, ", "),
+    strings.join(arena, values.items, ", "),
+    strings.join(arena, keys, ", "),
+    action,
+  )
+  _ = try orm.exec_sql(arena, db, sql, row)
+}
+
+fn delete_row(arena: *mem.Arena, db: *const orm.Db, table: str, pk: str) !io.IoErr {
+  keys := table_keys(arena, table)
+  sql := strings.format(arena, "DELETE FROM {} WHERE {}", table, key_match(arena, keys))
+  if keys.len == 1 {
+    _ = try orm.exec_sql(arena, db, sql, pk)
+  } else {
+    _ = try orm.exec_sql(arena, db, sql, pk, pk)
+  }
+}
+
+// After applying rows with foreign keys deferred: a page whose parent is gone
+// moves to the unfiled tray; any other row whose parent is gone is dropped.
+fn repair_foreign_keys(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  for pass in 0..8 {
+    _ = pass
+    bad := orm.query_sql<FkRow>(arena, db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
+    if bad.len == 0 { return }
+    for b in bad {
+      if bytes.equal(b.tbl, "nodes") {
+        _ = try orm.exec_sql(arena, db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
+        _ = orm.exec_sql(arena, db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+      } else if bytes.equal(b.tbl, "attachments") {
+        _ = try orm.exec_sql(arena, db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
+        _ = orm.exec_sql(arena, db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+      } else if is_synced_table(b.tbl) {
+        _ = try orm.exec_sql(arena, db, strings.format(arena, "DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
+      } else {
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+fn value_text(v: *const json.Value) str {
+  case json.kind(v) {
+    .String => { return json.as<str>(v) catch v.text }
+    .Number => { return v.text }
+    .Bool => {
+      if v.boolean { return "true" }
+      return "false"
+    }
+    _ => { return "" }
+  }
+}
+
+fn same_value(a: *const json.Value, b: *const json.Value) bool {
+  ka := json.kind(a)
+  kb := json.kind(b)
+  a_null := ka == .Null || ka == .Missing
+  b_null := kb == .Null || kb == .Missing
+  if a_null || b_null { return a_null && b_null }
+  if ka != kb { return false }
+  return bytes.equal(value_text(a), value_text(b))
+}
+
+fn value_json(arena: *mem.Arena, v: *const json.Value) str {
+  k := json.kind(v)
+  if k == .Null || k == .Missing { return "null" }
+  return json.encode(arena, v)
+}
+
+// --- Home: devices, snapshots, pull and merge ---
+
+pub fn list_devices(arena: *mem.Arena, eng: *const Engine) []SyncDevice!io.IoErr {
+  return try orm.query_sql<SyncDevice>(arena, &eng.db, "SELECT device, name, created_at, last_seen, revoked FROM sync_devices ORDER BY device")
+}
+
+pub fn device_name(arena: *mem.Arena, eng: *const Engine, device: i64) str {
+  if device == 0 { return "home" }
+  rows := orm.query_sql<TextRow>(arena, &eng.db, "SELECT name AS t FROM sync_devices WHERE device = {}", device) catch []
+  if rows.len == 0 { return strings.format(arena, "device {}", device) }
+  return rows[0].t
+}
+
+pub fn revoke_device(arena: *mem.Arena, eng: *Engine, device: i64) !io.IoErr {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT device AS seq FROM sync_devices WHERE device = {}", device) catch []
+  if rows.len == 0 { fail .NotFound }
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_devices SET revoked = 1 WHERE device = {}", device)
+}
+
+pub fn touch_device(arena: *mem.Arena, eng: *Engine, device: i64) {
+  _ = orm.exec_sql(arena, &eng.db, "UPDATE sync_devices SET last_seen = {} WHERE device = {}", now_iso(arena), device) catch 0
+}
+
+pub struct JoinedDevice {
+  device: i64,
+  token: str,
+}
+
+// Registers a new device called name; its token is returned once.
+pub fn add_device(arena: *mem.Arena, eng: *Engine, name: str) JoinedDevice!io.IoErr {
+  if eng.device != 0 { fail .Unsupported }
+  if !valid_token_name(name) { fail .InvalidInput }
+  row := try orm.one_sql<NumRow>(arena, &eng.db, "SELECT COALESCE(MAX(device), 0) + 1 AS seq FROM sync_devices")
+  token := try random_token(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO sync_devices (device, name, token_hash, created_at) VALUES ({}, {}, {}, {})",
+    row.seq,
+    name,
+    token_hash(arena, token),
+    now_iso(arena),
+  )
+  return JoinedDevice{ device: row.seq, token: token }
+}
+
+pub fn last_seq(arena: *mem.Arena, eng: *const Engine) i64 {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log") catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].seq
+}
+
+// Writes a copy of the vault for a new device to path, without home's own
+// tables (secrets, tokens, devices, automation state, change log).
+pub fn write_snapshot(arena: *mem.Arena, eng: *const Engine, path: str) !io.IoErr {
+  if fs.exists(path) {
+    fs.remove(path) catch {}
+  }
+  _ = try orm.exec_sql(arena, &eng.db, "VACUUM INTO {}", path)
+  snap := try sqlitedb.open(arena, path)
+  defer orm.close(&snap)
+  for t in home_only_tables {
+    _ = orm.exec_sql(arena, &snap, strings.format(arena, "DELETE FROM {}", t)) catch 0
+  }
+  _ = try orm.exec_sql(arena, &snap, "UPDATE sync_self SET device = 0, applying = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0")
+  _ = try orm.exec_sql(arena, &snap, "VACUUM")
+}
+
+pub struct PullPage {
+  json: str,
+  seq: i64,
+  more: bool,
+}
+
+// Home's changes after seq since, at most limit of them, as
+// {"seq":..,"more":..,"changes":[{"tbl":..,"pk":[..],"row":{..}|null}]}.
+pub fn pull_page(arena: *mem.Arena, eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr {
+  rows := try orm.query_sql<LogRow>(arena, &eng.db, "SELECT seq, tbl, pk, at FROM sync_log WHERE seq > {} ORDER BY seq LIMIT {}", since, limit + 1)
+  more := #cast(i64, rows.len) > limit
+  n := rows.len
+  if more { n = #cast(usize, limit) }
+  out := strings.make_builder(arena, 4096)
+  seq := since
+  strings.push(&out, "{\"changes\":[")
+  for i in 0..n {
+    r := rows[i]
+    if i > 0 { strings.push(&out, ",") }
+    row := row_json(arena, &eng.db, r.tbl, r.pk)
+    if row.len == 0 { row = "null" }
+    strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"row\":{}}}", json.write_string(arena, r.tbl), r.pk, row)
+    seq = r.seq
+  }
+  if !more { seq = last_seq(arena, eng) }
+  if seq < since { seq = since }
+  strings.push_format(&out, "],\"seq\":{},\"more\":{}}}", seq, more)
+  return PullPage{ json: strings.bytes(&out), seq: seq, more: more }
+}
+
+pub struct PushOutcome {
+  json: str,
+  conflicts: i64,
+}
+
+fn home_change_at(arena: *mem.Arena, eng: *const Engine, table: str, pk: str) i64 {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT at AS seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].seq
+}
+
+// Saves text as a new page beside the page in row: same place, kind and
+// properties, titled as a conflicted copy from who.
+fn save_conflicted_copy(arena: *mem.Arena, eng: *Engine, row: *const json.Value, text: str, who: str) !io.IoErr {
+  orig := json.get<i64>(row, "id") catch 0
+  id := try next_id(arena, eng, "nodes")
+  title := strings.format(arena, "{} (conflicted copy from {})", json.get<str>(row, "title") catch "Untitled", who)
+  parent := json.object_get(row, "parent_id")
+  if json.kind(parent) == .Number {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+      id,
+      json.get<i64>(row, "workspace_id") catch 0,
+      json.as<i64>(parent) catch 0,
+      json.get<str>(row, "kind") catch "doc",
+      title,
+      text,
+      json.get<str>(row, "view_mode") catch "grid",
+      now_iso(arena),
+    )
+  } else {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
+      id,
+      json.get<i64>(row, "workspace_id") catch 0,
+      json.get<str>(row, "kind") catch "doc",
+      title,
+      text,
+      json.get<str>(row, "view_mode") catch "grid",
+      now_iso(arena),
+    )
+  }
+  for table in copied_with_page {
+    columns := table_columns(arena, &eng.db, table)
+    names := array.make_in<str>(arena)
+    picks := array.make_in<str>(arena)
+    for c in columns {
+      array.push(&names, c.name)
+      if bytes.equal(c.name, "node_id") {
+        array.push(&picks, "{}")
+      } else {
+        array.push(&picks, c.name)
+      }
+    }
+    sql := strings.format(
+      arena,
+      "INSERT OR IGNORE INTO {} ({}) SELECT {} FROM {} WHERE node_id = {{}}",
+      table,
+      strings.join(arena, names.items, ", "),
+      strings.join(arena, picks.items, ", "),
+      table,
+    )
+    _ = try orm.exec_sql(arena, &eng.db, sql, id, orig)
+  }
+}
+
+// Merges one device change into home. Returns whether it conflicted.
+fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *const json.Value) bool!io.IoErr {
+  table := json.get<str>(change, "tbl") catch { fail .InvalidInput }
+  if !is_synced_table(table) { fail .InvalidInput }
+  pk := json.encode(arena, json.object_get(change, "pk"))
+  theirs := json.object_get(change, "row")
+  base := json.object_get(change, "base")
+  is_new := json.get<bool>(change, "new") catch false
+  their_at := json.get<i64>(change, "at") catch 0
+  ours_text := row_json(arena, &eng.db, table, pk)
+  has_theirs := json.kind(theirs) == .Object
+  has_base := json.kind(base) == .Object && !is_new
+
+  if !has_base {
+    // Made on the device (or its start was lost): new rows go in; a key
+    // that home also made merges field by field with the newer side winning.
+    if !has_theirs { return false }
+    if ours_text.len == 0 {
+      try upsert_row(arena, &eng.db, table, value_json(arena, theirs))
+      return false
+    }
+    base = &json.Nil
+  } else if !has_theirs {
+    // Deleted on the device: delete here too unless home changed it since.
+    if ours_text.len == 0 { return false }
+    ours_now := json.parse(arena, ours_text) catch { fail .InvalidInput }
+    unchanged := true
+    member := ours_now.first
+    for member != nil {
+      if !same_value(member, json.object_get(base, member.key)) { unchanged = false }
+      member = member.next
+    }
+    if unchanged { try delete_row(arena, &eng.db, table, pk) }
+    return false
+  } else if ours_text.len == 0 {
+    // Deleted at home but edited on the device: the edit wins.
+    try upsert_row(arena, &eng.db, table, value_json(arena, theirs))
+    return false
+  }
+
+  ours := json.parse(arena, ours_text) catch { fail .InvalidInput }
+  our_at := home_change_at(arena, eng, table, pk)
+  theirs_newer := their_at >= our_at
+  conflicted := false
+  out := strings.make_builder(arena, ours_text.len + 256)
+  strings.push(&out, "{")
+  first := true
+  for c in table_columns(arena, &eng.db, table) {
+    b := json.object_get(base, c.name)
+    o := json.object_get(ours, c.name)
+    t := json.object_get(theirs, c.name)
+    picked := value_json(arena, o)
+    if same_value(t, b) || same_value(t, o) {
+      picked = value_json(arena, o)
+    } else if same_value(o, b) {
+      picked = value_json(arena, t)
+    } else if bytes.equal(table, "nodes") && bytes.equal(c.name, "body_md") {
+      base_text := json.as<str>(b) catch ""
+      our_text := json.as<str>(o) catch ""
+      their_text := json.as<str>(t) catch ""
+      merged := merge_text(arena, base_text, our_text, their_text)
+      if merged.clean {
+        picked = json.write_string(arena, merged.text)
+      } else {
+        conflicted = true
+        if theirs_newer {
+          picked = value_json(arena, t)
+          try save_conflicted_copy(arena, eng, ours, our_text, "home")
+        } else {
+          try save_conflicted_copy(arena, eng, ours, their_text, device_label)
+        }
+      }
+    } else if theirs_newer {
+      picked = value_json(arena, t)
+    }
+    if !first { strings.push(&out, ",") }
+    first = false
+    strings.push_format(&out, "{}:{}", json.write_string(arena, c.name), picked)
+  }
+  strings.push(&out, "}")
+  try upsert_row(arena, &eng.db, table, strings.bytes(&out))
+  return conflicted
+}
+
+// Applies a device's push on home:
+// {"changes":[{"tbl","pk","seq","at","row","base","new"}],"events":[..]}.
+// Answers {"results":[{"tbl","pk","seq","row"}],"conflicts":n}, the rows as
+// home now has them, for the device to take.
+pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr {
+  doc := json.parse(arena, body) catch { fail .InvalidInput }
+  changes := json.object_get(doc, "changes")
+  events := json.object_get(doc, "events")
+  label := device_name(arena, eng, device)
+  conflicts: i64 = 0
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  _ = try orm.exec_sql(arena, &eng.db, "PRAGMA defer_foreign_keys = ON")
+  for i in 0..json.count(changes) {
+    if try merge_change(arena, eng, label, json.at(changes, i)) { conflicts += 1 }
+  }
+  for i in 0..json.count(events) {
+    ev := json.at(events, i)
+    node_id := json.get<i64>(ev, "node_id") catch 0
+    ws := json.get<i64>(ev, "workspace_id") catch 0
+    if node_id > 0 {
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+        ws,
+        json.get<str>(ev, "event_type") catch "",
+        node_id,
+        json.get<str>(ev, "actor") catch label,
+        json.get<str>(ev, "payload_json") catch "{}",
+        json.get<str>(ev, "created_at") catch now_iso(arena),
+      )
+    } else {
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
+        ws,
+        json.get<str>(ev, "event_type") catch "",
+        json.get<str>(ev, "actor") catch label,
+        json.get<str>(ev, "payload_json") catch "{}",
+        json.get<str>(ev, "created_at") catch now_iso(arena),
+      )
+    }
+  }
+  try repair_foreign_keys(arena, &eng.db)
+  try orm.commit(arena, &tx)
+
+  out := strings.make_builder(arena, 4096)
+  strings.push(&out, "{\"results\":[")
+  for i in 0..json.count(changes) {
+    ch := json.at(changes, i)
+    table := json.get<str>(ch, "tbl") catch ""
+    pk := json.encode(arena, json.object_get(ch, "pk"))
+    row := row_json(arena, &eng.db, table, pk)
+    if row.len == 0 { row = "null" }
+    if i > 0 { strings.push(&out, ",") }
+    strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(arena, table), pk, json.get<i64>(ch, "seq") catch 0, row)
+  }
+  strings.push_format(&out, "],\"conflicts\":{}}}", conflicts)
+  return PushOutcome{ json: strings.bytes(&out), conflicts: conflicts }
+}
+
+// --- Device: what to push, and taking home's rows ---
+
+pub struct PushBatch {
+  json: str,
+  count: i64,
+  last_event: i64,
+}
+
+struct EventRow {
+  seq: i64,
+  workspace_id: i64,
+  event_type: str,
+  node_id: i64,
+  actor: str,
+  payload_json: str,
+  created_at: str,
+}
+
+pub fn pending_count(arena: *mem.Arena, eng: *const Engine) i64 {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT COUNT(*) AS seq FROM sync_log") catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].seq
+}
+
+// Local changes not yet on home (up to limit), with each row as it was
+// before the first local change, plus events made here since the last push.
+pub fn push_batch(arena: *mem.Arena, eng: *const Engine, limit: i64) PushBatch!io.IoErr {
+  me := sync_self(arena, eng)
+  rows := try orm.query_sql<LogRow>(arena, &eng.db, "SELECT seq, tbl, pk, at FROM sync_log ORDER BY seq LIMIT {}", limit)
+  out := strings.make_builder(arena, 4096)
+  strings.push(&out, "{\"changes\":[")
+  for i in 0..rows.len {
+    r := rows[i]
+    row := row_json(arena, &eng.db, r.tbl, r.pk)
+    if row.len == 0 { row = "null" }
+    bases := orm.query_sql<BaseRow>(arena, &eng.db, "SELECT body IS NULL AS is_new, COALESCE(body, '') AS body FROM sync_base WHERE tbl = {} AND pk = {}", r.tbl, r.pk) catch []
+    base: str = "null"
+    is_new := true
+    if bases.len > 0 && bases[0].is_new == 0 {
+      base = bases[0].body
+      is_new = false
+    }
+    if i > 0 { strings.push(&out, ",") }
+    strings.push_format(
+      &out,
+      "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"at\":{},\"row\":{},\"base\":{},\"new\":{}}}",
+      json.write_string(arena, r.tbl),
+      r.pk,
+      r.seq,
+      r.at,
+      row,
+      base,
+      is_new,
+    )
+  }
+  strings.push(&out, "],\"events\":[")
+  events := try orm.query_sql<EventRow>(
+    arena,
+    &eng.db,
+    "SELECT seq, workspace_id, event_type, COALESCE(node_id, 0), actor, payload_json, created_at FROM events_log WHERE seq > {} ORDER BY seq LIMIT 500",
+    me.events_pushed,
+  )
+  last_event := me.events_pushed
+  for i in 0..events.len {
+    e := events[i]
+    if i > 0 { strings.push(&out, ",") }
+    strings.push_format(
+      &out,
+      "{{\"workspace_id\":{},\"event_type\":{},\"node_id\":{},\"actor\":{},\"payload_json\":{},\"created_at\":{}}}",
+      e.workspace_id,
+      json.write_string(arena, e.event_type),
+      e.node_id,
+      json.write_string(arena, e.actor),
+      json.write_string(arena, e.payload_json),
+      json.write_string(arena, e.created_at),
+    )
+    last_event = e.seq
+  }
+  strings.push(&out, "]}")
+  return PushBatch{ json: strings.bytes(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
+}
+
+// Takes rows from home on a device without logging them as local changes.
+// From a push answer (pushed = true) a row replaces the local one unless it
+// changed again after it was sent; from a pull a row with a local change
+// waiting is left alone, since home merges it on the next push.
+pub fn apply_home_rows(arena: *mem.Arena, eng: *Engine, items: *const json.Value, pushed: bool) !io.IoErr {
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 1")
+  _ = try orm.exec_sql(arena, &eng.db, "PRAGMA defer_foreign_keys = ON")
+  for i in 0..json.count(items) {
+    item := json.at(items, i)
+    table := json.get<str>(item, "tbl") catch ""
+    if !is_synced_table(table) { continue }
+    pk := json.encode(arena, json.object_get(item, "pk"))
+    local := orm.query_sql<NumRow>(arena, &eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
+    if pushed {
+      sent := json.get<i64>(item, "seq") catch 0
+      if local.len > 0 && local[0].seq > sent { continue }
+      _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+      _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+    } else if local.len > 0 { continue }
+    row := json.object_get(item, "row")
+    if json.kind(row) == .Object {
+      try upsert_row(arena, &eng.db, table, json.encode(arena, row))
+    } else {
+      try delete_row(arena, &eng.db, table, pk)
+    }
+  }
+  try repair_foreign_keys(arena, &eng.db)
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0")
+  try orm.commit(arena, &tx)
+}
+
+pub fn set_pulled_seq(arena: *mem.Arena, eng: *Engine, seq: i64) !io.IoErr {
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET pulled_seq = {}", seq)
+}
+
+pub fn set_events_pushed(arena: *mem.Arena, eng: *Engine, seq: i64) !io.IoErr {
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET events_pushed = {}", seq)
+}
+
+// Makes this vault (a fresh snapshot from home) device n of remote.
+pub fn become_device(arena: *mem.Arena, eng: *Engine, device: i64, remote: str, token: str, name: str, pulled_seq: i64) !io.IoErr {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT COALESCE(MAX(seq), 0) AS seq FROM events_log") catch []
+  events: i64 = 0
+  if rows.len > 0 { events = rows[0].seq }
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_log")
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_base")
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "UPDATE sync_self SET device = {}, applying = 0, remote = {}, token = {}, name = {}, pulled_seq = {}, events_pushed = {}",
+    device,
+    remote,
+    token,
+    name,
+    pulled_seq,
+    events,
+  )
+  eng.device = device
+}
+
+// Blob hashes the vault's attachments use that have no file here.
+pub fn missing_blobs(arena: *mem.Arena, eng: *const Engine, limit: usize) []str {
+  rows := orm.query_sql<TextRow>(arena, &eng.db, "SELECT DISTINCT hash AS t FROM attachments ORDER BY hash") catch []
+  out := array.make_in<str>(arena)
+  for r in rows {
+    if out.items.len >= limit { break }
+    if !is_valid_blob_hash(r.t) { continue }
+    path := strings.format(arena, "{}/{}", blobs_dir(eng), r.t)
+    if !fs.exists(path) { array.push(&out, r.t) }
+  }
+  return out.items
+}
+
+// Stores bytes as the blob named hash, if they hash to it.
+pub fn store_blob_bytes(arena: *mem.Arena, eng: *const Engine, hash: str, data: []const u8) !io.IoErr {
+  if !is_valid_blob_hash(hash) { fail .InvalidInput }
+  digest: [32]u8
+  if !bytes.equal(hex.encode(arena, sha256.sum(digest[..], data)), hash) { fail .InvalidInput }
+  dir := blobs_dir(eng)
+  if !fs.exists(dir) { try fs.make_directory_all(dir) }
+  path := strings.format(arena, "{}/{}", dir, hash)
+  if fs.exists(path) { return }
+  try fs.write_all(path, data)
+}
+
+// Files of attachments with changes waiting to be pushed, so home has them
+// before it gets the rows.
+pub fn pending_blob_hashes(arena: *mem.Arena, eng: *const Engine) []str {
+  rows := orm.query_sql<TextRow>(
+    arena,
+    &eng.db,
+    "SELECT DISTINCT a.hash AS t FROM attachments a JOIN sync_log l ON l.tbl = 'attachments' AND l.pk = json_array(a.id)",
+  ) catch []
+  out := array.make_in<str>(arena)
+  for r in rows {
+    if !is_valid_blob_hash(r.t) { continue }
+    if fs.exists(strings.format(arena, "{}/{}", blobs_dir(eng), r.t)) { array.push(&out, r.t) }
+  }
+  return out.items
+}

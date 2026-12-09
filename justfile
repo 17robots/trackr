@@ -36,9 +36,10 @@ release:
     mkdir -p build
     {{dyn}} build . --release --output build/trackr
 
-# Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}})
-serve db="dev.trackr" port="7331": build-all
-    ./build/trackr serve {{db}} --port {{port}}
+# Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
+# host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).
+serve db="dev.trackr" port="7331" host="127.0.0.1": build-all
+    ./build/trackr serve {{db}} --port {{port}} --host {{host}}
 
 # Open Trackr in the default browser (starts server if not already listening)
 open db="dev.trackr" port="7331":

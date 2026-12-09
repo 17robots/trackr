@@ -1,5 +1,6 @@
 import { render } from "@solidjs/web";
 import { App } from "./App";
+import { LoginScreen } from "./LoginScreen";
 import "./styles.css";
 
 function markNoPasswordManager(el: Element) {
@@ -114,8 +115,20 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
   );
 }
 
+/** Whether this server wants a login first (it listens beyond its own computer). */
+async function needsLogin(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/v1/meta", { cache: "no-store" });
+    return res.status === 401;
+  } catch {
+    return false;
+  }
+}
+
 const root = document.getElementById("root");
 if (root) {
   suppressPasswordManagers(root);
-  render(() => <App />, root);
+  void needsLogin().then((login) => {
+    render(() => (login ? <LoginScreen /> : <App />), root);
+  });
 }

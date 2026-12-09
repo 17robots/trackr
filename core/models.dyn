@@ -100,7 +100,8 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
       _ = try orm.exec_sql(
         arena,
         &eng.db,
-        "INSERT INTO models (workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, {}, {}, {}, 1, {})",
+        "INSERT INTO models (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, {}, {}, {}, {}, 1, {})",
+        try next_id(arena, eng, "models"),
         in.workspace_id,
         sid,
         in.name,
@@ -144,7 +145,8 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
     _ = try orm.exec_sql(
       arena,
       &eng.db,
-      "INSERT INTO models (workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, NULL, {}, {}, 1, {})",
+      "INSERT INTO models (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, {}, NULL, {}, {}, 1, {})",
+      try next_id(arena, eng, "models"),
       in.workspace_id,
       in.name,
       in.schema_dcf,

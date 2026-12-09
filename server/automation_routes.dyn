@@ -125,6 +125,11 @@ fn token_ok(arena: *mem.Arena, app: *ServerApp, req: *const http.Request, body: 
 // button, form). Form and webhook automations that require a token need it
 // here too, so the run route is no way around it.
 fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations and keeps secrets; a synced device asks it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
@@ -154,6 +159,11 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
 // becomes {{input.*}}. When the trigger names a secret, the caller must send
 // its value as X-Trackr-Token or ?token=.
 fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations; a synced device passes hooks on to it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
@@ -184,6 +194,11 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
 // GET /workspaces/:ws/automation-runs?automation=ID&since=RUN_ID&limit=N
 // Without since: newest first. With since (0 or more): the runs after it, oldest first.
 fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations and keeps secrets; a synced device asks it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
@@ -207,6 +222,11 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
 // --- Secrets ---
 
 fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations and keeps secrets; a synced device asks it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
@@ -237,6 +257,11 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
 // With only_if_new, an existing secret is never replaced: the answer is 200
 // when it already holds this value and 409 when it holds another.
 fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations and keeps secrets; a synced device asks it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
@@ -275,6 +300,11 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  // Home runs automations and keeps secrets; a synced device asks it.
+  if on_device(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
   arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))

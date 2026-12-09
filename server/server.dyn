@@ -43,7 +43,7 @@ allowed_origins: []const str
 // send_json reflects it in Access-Control-Allow-Origin.
 thread_local cors_origin: []const u8
 
-routes: [37]http.Route<ServerApp> = [
+routes: [47]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -81,6 +81,16 @@ routes: [37]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
   http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
   http.get("/api/v1/blobs/:hash", handle_get_blob),
+  http.post("/api/v1/login", handle_login),
+  http.post("/api/v1/logout", handle_logout),
+  http.get("/api/v1/sync/status", handle_sync_status),
+  http.delete("/api/v1/sync/devices/:device", handle_revoke_device),
+  http.post("/api/v1/sync/join", handle_sync_join),
+  http.get("/api/v1/sync/snapshot", handle_sync_snapshot),
+  http.post("/api/v1/sync/push", handle_sync_push),
+  http.get("/api/v1/sync/pull", handle_sync_pull),
+  http.put("/api/v1/sync/blobs/:hash", handle_sync_put_blob),
+  http.get("/api/v1/sync/ping", handle_sync_ping),
 ]
 
 fn ascii_equal_ci(a: str, b: str) bool {
@@ -1189,6 +1199,7 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }
+  if !(try check_login(res, req, table.state)) { return }
   ensure_daily_backup_today(table.state)
   if bytes.equal(req.method, "OPTIONS") {
     try send_json(res, 204, "")
@@ -1219,7 +1230,9 @@ fn push_origins(arena: *mem.Arena, out: *array.Array<str>, list: str) {
 
 // allow_origins: extra origins (each may be a comma-separated list) allowed
 // cross-origin on top of TRACKR_ALLOW_ORIGINS, loopback and the server itself.
-pub fn serve_http(engine: *core.Engine, port: u16, allow_origins: []const str) !io.IoErr {
+// host is the address to listen on ("127.0.0.1", "0.0.0.0" or one
+// interface's); anything but loopback makes /api requests need a token.
+pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
   spawner := posix.spawner()
   router := http.router(routes[..], &app)
@@ -1254,8 +1267,23 @@ pub fn serve_http(engine: *core.Engine, port: u16, allow_origins: []const str) !
   // (keeps the latest 7 daily snapshots in <db>.backups/)
   ensure_daily_backup_today(&app)
 
-  try start_automation_worker(arena, &app)
-  console.println("trackr server listening on http://127.0.0.1:{}", port)
+  bind_host := host
+  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
+  address := try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
+  require_login = !bytes.starts_with(bind_host, "127.")
+
+  // Only home runs automations; a synced device syncs with home instead.
+  if core.is_device(engine) {
+    me := core.sync_self(arena, engine)
+    console.println("trackr: synced device {} of {}", me.name, me.remote)
+    try start_sync_worker(arena, &app)
+  } else {
+    try start_automation_worker(arena, &app)
+  }
+  console.println("trackr server listening on http://{}:{}", bind_host, port)
+  if require_login {
+    console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
+  }
   if router.failed { fail router.failure }
-  try evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, port), config, cors_dispatch, &router)
+  try evented.serve(arena, workers[..], address, config, cors_dispatch, &router)
 }

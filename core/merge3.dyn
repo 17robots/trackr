@@ -1,0 +1,104 @@
+// Three-way line merge for page text that two computers changed while apart.
+//
+// Both sides are diffed against the text they started from (base). Changes
+// to different lines are both kept. Where the two sides changed the same or
+// touching lines, the merge is clean only if they made the same change;
+// otherwise it reports a conflict and the caller picks a winner.
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use linediff "heap/text/diff"
+
+// Past this many changed lines on either side the merge gives up and reports
+// a conflict instead of searching on.
+pub const MergeMaxEdits: usize = 4000
+
+pub struct TextMerge {
+  text: str,
+  clean: bool,
+}
+
+// Where each line starts, plus text.len at the end: line i is
+// text[starts[i]..starts[i + 1]], counting lines as heap/text/diff does.
+fn line_starts(arena: *mem.Arena, text: str) []usize {
+  starts := array.make_in<usize>(arena)
+  array.push(&starts, 0)
+  for i in 0..text.len {
+    if text[i] == '\n' { array.push(&starts, i + 1) }
+  }
+  if text.len > 0 && text[text.len - 1] != '\n' { array.push(&starts, text.len) }
+  return starts.items
+}
+
+fn shift(line: usize, delta: i64) usize {
+  return #cast(usize, #cast(i64, line) + delta)
+}
+
+// Merges ours and theirs, which both started from base.
+pub fn merge_text(arena: *mem.Arena, base: str, ours: str, theirs: str) TextMerge {
+  if bytes.equal(ours, theirs) { return TextMerge{ text: ours, clean: true } }
+  if bytes.equal(base, ours) { return TextMerge{ text: theirs, clean: true } }
+  if bytes.equal(base, theirs) { return TextMerge{ text: ours, clean: true } }
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+  da := linediff.lines(arena, scratch, base, ours, MergeMaxEdits)
+  db := linediff.lines(arena, scratch, base, theirs, MergeMaxEdits)
+  if !da.exact || !db.exact { return TextMerge{ text: "", clean: false } }
+  bs := line_starts(arena, base)
+  os := line_starts(arena, ours)
+  ts := line_starts(arena, theirs)
+  out := strings.make_builder(arena, ours.len + theirs.len)
+  pos: usize = 0
+  ia: usize = 0
+  ib: usize = 0
+  a_delta: i64 = 0
+  b_delta: i64 = 0
+  for ia < da.hunks.len || ib < db.hunks.len {
+    start: usize = base.len + 1
+    if ia < da.hunks.len { start = da.hunks[ia].old_start }
+    if ib < db.hunks.len && db.hunks[ib].old_start < start { start = db.hunks[ib].old_start }
+    strings.push(&out, base[bs[pos]..bs[start]])
+    lo := start
+    hi := start
+    a_first := ia
+    b_first := ib
+    a_in: i64 = 0
+    b_in: i64 = 0
+    for {
+      grew := false
+      if ia < da.hunks.len && da.hunks[ia].old_start <= hi {
+        h := da.hunks[ia]
+        if h.old_start + h.old_count > hi { hi = h.old_start + h.old_count }
+        a_in += #cast(i64, h.new_count) - #cast(i64, h.old_count)
+        ia += 1
+        grew = true
+      }
+      if ib < db.hunks.len && db.hunks[ib].old_start <= hi {
+        h := db.hunks[ib]
+        if h.old_start + h.old_count > hi { hi = h.old_start + h.old_count }
+        b_in += #cast(i64, h.new_count) - #cast(i64, h.old_count)
+        ib += 1
+        grew = true
+      }
+      if !grew { break }
+    }
+    a_text := ours[os[shift(lo, a_delta)]..os[shift(hi, a_delta + a_in)]]
+    b_text := theirs[ts[shift(lo, b_delta)]..ts[shift(hi, b_delta + b_in)]]
+    if ib == b_first {
+      strings.push(&out, a_text)
+    } else if ia == a_first {
+      strings.push(&out, b_text)
+    } else if bytes.equal(a_text, b_text) {
+      strings.push(&out, a_text)
+    } else {
+      return TextMerge{ text: "", clean: false }
+    }
+    a_delta += a_in
+    b_delta += b_in
+    pos = hi
+  }
+  strings.push(&out, base[bs[pos]..])
+  return TextMerge{ text: strings.bytes(&out), clean: true }
+}

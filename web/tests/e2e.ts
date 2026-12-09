@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { encodeFlatDcf, parseFlatDcf } from "../src/api";
@@ -4223,6 +4223,136 @@ async function run() {
       const expected = ["L89 Left shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/open"];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `l / → at the end of a row should not expand: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Two more servers on their own vaults: a home and a device synced with it.
+    const extraServer = (db: string, port: number, extra: string[] = []): ChildProcess =>
+      spawn(BINARY_PATH, ["serve", db, "--port", String(port), ...extra], { cwd: TRACKR_ROOT, stdio: "ignore" });
+    const runCli = (args: string[]) => {
+      const r = spawnSync(BINARY_PATH, args, { cwd: TRACKR_ROOT, encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`trackr ${args.join(" ")} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const until = async <T,>(what: string, read: () => Promise<T>, ok: (v: T) => boolean, ms = 15000): Promise<T> => {
+      const end = Date.now() + ms;
+      let last = await read();
+      while (!ok(last) && Date.now() < end) {
+        await Bun.sleep(250);
+        last = await read();
+      }
+      assert(ok(last), `${what}: ${JSON.stringify(last)}`);
+      return last;
+    };
+    const removeVault = (db: string) => {
+      for (const p of [db, `${db}-wal`, `${db}-shm`, `${db}.blobs`, `${db}.backups`, `${db}.sync-snapshot`]) {
+        try { rmSync(p, { recursive: true, force: true }); } catch {}
+      }
+    };
+
+    await test("90. [Sync] A joined device merges edits with home both ways, shows its state and catches up after home was offline", async () => {
+      const homeDb = `/tmp/trackr-e2e-home-${process.pid}.trackr`;
+      const devDb = `/tmp/trackr-e2e-device-${process.pid}.trackr`;
+      removeVault(homeDb);
+      removeVault(devDb);
+      const homePort = serverPort + 1000;
+      const devPort = serverPort + 1001;
+      const homeUrl = `http://127.0.0.1:${homePort}`;
+      const devUrl = `http://127.0.0.1:${devPort}`;
+      let home = extraServer(homeDb, homePort);
+      let device: ChildProcess | null = null;
+      try {
+        await waitForHttp(`${homeUrl}/api/v1/meta`);
+        const token = runCli(["token", "new", homeDb, "--name", "e2e"]);
+        const ws = ((await (await fetch(`${homeUrl}/api/v1/meta`)).json()) as { workspaces: { id: number }[] }).workspaces[0].id;
+        const call = async (base: string, method: string, path: string, body?: unknown) => {
+          const r = await fetch(`${base}/api/v1/workspaces/${ws}${path}`, {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: body === undefined ? undefined : JSON.stringify(body),
+          });
+          return r.ok ? r.json() : null;
+        };
+        const doc = (await call(homeUrl, "POST", "/nodes", { title: "S90 Plan", kind: "doc", body_md: "one\ntwo\nthree\n" })) as { id: number };
+        runCli(["sync", "join", homeUrl, devDb, "--token", token, "--name", "e2e-laptop"]);
+        device = extraServer(devDb, devPort);
+        await waitForHttp(`${devUrl}/api/v1/meta`);
+
+        const bodyOf = async (base: string, id: number) => {
+          const n = (await call(base, "GET", `/nodes/${id}`)) as { node?: { body_md: string }; body_md?: string } | null;
+          return n ? (n.node ?? n).body_md ?? "" : "<missing>";
+        };
+        // Different lines changed on each side merge; a page made on the device reaches home.
+        await call(homeUrl, "PATCH", `/nodes/${doc.id}`, { body_md: "one\ntwo\nTHREE home\n" });
+        await call(devUrl, "PATCH", `/nodes/${doc.id}`, { body_md: "ONE laptop\ntwo\nthree\n" });
+        const made = (await call(devUrl, "POST", "/nodes", { title: "S90 From laptop", kind: "doc", body_md: "hi" })) as { id: number };
+        assert(made.id > 2 ** 40, `device pages get ids in its own range: ${made.id}`);
+        const merged = "ONE laptop\ntwo\nTHREE home\n";
+        await until("home merges both edits", () => bodyOf(homeUrl, doc.id), (b) => b === merged);
+        await until("the device gets the merge", () => bodyOf(devUrl, doc.id), (b) => b === merged);
+        await until("home gets the device's page", () => bodyOf(homeUrl, made.id), (b) => b === "hi");
+
+        // The device's tab bar shows its sync state.
+        await cdp.navigate(`${devUrl}/`);
+        const pill = () => cdp.eval(`document.querySelector('.sync-status-pill')?.textContent?.trim() ?? ''`) as Promise<string>;
+        await until("the device shows it is synced", pill, (t) => t === "⇅ Synced");
+
+        // Home goes away: edits wait on the device, then go through when it is back.
+        home.kill("SIGKILL");
+        await call(devUrl, "PATCH", `/nodes/${made.id}`, { body_md: "written offline" });
+        await until("the device says home is offline", pill, (t) => t === "⇅ Home offline · 1", 20000);
+        home = extraServer(homeDb, homePort);
+        await waitForHttp(`${homeUrl}/api/v1/meta`);
+        await until("home gets the offline edit", () => bodyOf(homeUrl, made.id), (b) => b === "written offline", 30000);
+        await until("the device is synced again", pill, (t) => t === "⇅ Synced", 20000);
+
+        // Secrets stay on home; the device asks home for them.
+        await call(devUrl, "PUT", "/secrets/S90_KEY", { value: "v" });
+        const names = (await call(homeUrl, "GET", "/secrets")) as { secrets: { name: string }[] };
+        assert(names.secrets.some((x) => x.name === "S90_KEY"), "a secret set on the device is saved on home");
+      } finally {
+        home.kill("SIGKILL");
+        device?.kill("SIGKILL");
+        removeVault(homeDb);
+        removeVault(devDb);
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
+      const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
+      removeVault(db);
+      const port = serverPort + 1002;
+      const url = `http://127.0.0.1:${port}`;
+      const refused = spawnSync(BINARY_PATH, ["serve", db, "--host", "0.0.0.0", "--port", String(port)], { cwd: TRACKR_ROOT, encoding: "utf8" });
+      assert(refused.status === 1 && refused.stderr.includes("trackr token new"), `--host without a token should refuse to start: ${refused.stderr}`);
+      const token = runCli(["token", "new", db, "--name", "e2e"]);
+      const open = extraServer(db, port, ["--host", "0.0.0.0"]);
+      try {
+        await waitForHttp(`${url}/`);
+        assert((await fetch(`${url}/api/v1/meta`)).status === 401, "the API needs a token");
+        await cdp.navigate(`${url}/`);
+        const state = () => cdp.eval(`({ login: !!document.querySelector('.login-card'), app: !!document.querySelector('.ws-tab, .sidebar'), error: document.querySelector('.login-error')?.textContent ?? '' })`) as Promise<{ login: boolean; app: boolean; error: string }>;
+        await until("the login screen shows", state, (s) => s.login && !s.app);
+        const typeToken = async (value: string) => {
+          await cdp.eval(`(() => {
+            const input = document.querySelector('.login-token');
+            input.focus();
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            set.call(input, ${JSON.stringify(value)});
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          })()`);
+          await Bun.sleep(100);
+          await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        };
+        await typeToken("trk_wrong");
+        await until("a wrong token is refused", state, (s) => s.error.includes("not valid"));
+        await typeToken(token);
+        await until("the right token opens the app", state, (s) => !s.login && s.app);
+      } finally {
+        open.kill("SIGKILL");
+        removeVault(db);
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     cdp.close();

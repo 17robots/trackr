@@ -166,6 +166,7 @@ import {
 import { isTypingTarget, kbdFocusedBlockEl } from "./shortcuts";
 import { todayIso } from "./dates";
 import { createBodySaveQueue } from "./app/bodySaveQueue";
+import { createSyncStatus, syncPillState } from "./syncStatus";
 import {
   applyScale,
   applyTheme,
@@ -445,6 +446,7 @@ export function App() {
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
   const effectiveSaveStatus = (): SaveStatus => (!connected() ? "offline" : saveStatusRaw());
+  const syncStatus = createSyncStatus(activeUrl);
 
   function handleReopenClosedTab() {
     if (reopenClosedTab()) {
@@ -3642,6 +3644,7 @@ export function App() {
           openNodeId={openNodeId()}
           editLayout={editLayout()}
           saveStatus={effectiveSaveStatus()}
+          syncPill={syncPillState(syncStatus())}
           canReopenClosedTab={canReopenClosedTab()}
           tabDisplayInfo={tabDisplayInfo}
           getNewTabCandidates={(q) => buildPickerCandidates(q, false)}

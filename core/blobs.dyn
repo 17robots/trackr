@@ -188,7 +188,8 @@ pub fn save_blob(
     _ = try orm.exec_sql(
       arena,
       &eng.db,
-      "INSERT INTO attachments (workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {})",
+      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+      try next_id(arena, eng, "attachments"),
       workspace_id,
       node_id.value,
       hash_hex,
@@ -201,7 +202,8 @@ pub fn save_blob(
     _ = try orm.exec_sql(
       arena,
       &eng.db,
-      "INSERT INTO attachments (workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, NULL, {}, {}, {}, {}, {})",
+      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
+      try next_id(arena, eng, "attachments"),
       workspace_id,
       hash_hex,
       safe_name,

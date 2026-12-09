@@ -9,6 +9,7 @@
  *   TRACKR_URL        Base URL of Trackr server (default: http://127.0.0.1:7331)
  *   TRACKR_WORKSPACE  Optional default workspace id or slug (default: first workspace)
  *   TRACKR_ACTOR      Actor name recorded in events_log (default: ai)
+ *   TRACKR_TOKEN      Access token, for a server started with --host (trackr token new)
  */
 
 import fs from "node:fs";
@@ -21,6 +22,7 @@ const PROTOCOL_VERSION = "2024-11-05";
 const BASE_URL = (process.env.TRACKR_URL || "http://127.0.0.1:7331").replace(/\/+$/, "");
 const DEFAULT_WS_ENV = (process.env.TRACKR_WORKSPACE || "").trim();
 const ACTOR = (process.env.TRACKR_ACTOR || "ai").trim() || "ai";
+const TOKEN = (process.env.TRACKR_TOKEN || "").trim();
 
 const SERVER_INSTRUCTIONS = [
   "Trackr is a local-first workspace combining Obsidian-style Markdown notes (with [[wikilinks]] and backlinks), Notion-style Collections/Views, and typed DCF 0.6 Models.",
@@ -83,6 +85,7 @@ async function apiRequest<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     "X-Trackr-Actor": ACTOR,
+    ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (init?.body !== undefined && !headers["Content-Type"]) {
