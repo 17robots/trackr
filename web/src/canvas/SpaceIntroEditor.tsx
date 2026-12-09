@@ -16,7 +16,8 @@ export interface SpaceIntroEditorProps {
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onAddText: () => void;
   onExitUp: () => void;
-  onExitDown: () => void;
+  /** Leave the editor downward; omit when nothing is below, so the editor keeps focus. */
+  onExitDown?: () => void;
   onModeChange: (mode: ObsidianMode) => void;
   /** Focus left the editor: close it if empty, otherwise drop the draft. */
   onLeave: () => void;
@@ -74,7 +75,7 @@ export function SpaceIntroEditor(props: SpaceIntroEditorProps) {
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onExitUp={() => props.onExitUp()}
-            onExitDown={() => props.onExitDown()}
+            onExitDown={props.onExitDown}
             onModeChange={props.onModeChange}
             onBlur={() => {
               queueMicrotask(() => {

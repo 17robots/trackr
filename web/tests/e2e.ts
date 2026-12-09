@@ -3631,6 +3631,47 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("76. [J] j on the last line of page text with no block below keeps the cursor there", async () => {
+      const body = "# J76\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n1. First\n2. Last line";
+      const hub = (await post(`${wsPath}/nodes`, { title: "J76 Hub", kind: "container", view_mode: "grid", body_md: body })) as { id: number };
+      await openPage(hub.id);
+      const ready = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await sleep(100);
+        const content = document.querySelector('.space-intro-wrap .cm-content');
+        const view = content?.cmView?.view ?? content?.cmTile?.view;
+        if (!view) return JSON.stringify({ intro: !!document.querySelector('.space-intro-wrap'), cms: document.querySelectorAll('.cm-content').length, add: !!document.querySelector('.space-intro-add-btn'), title: document.title, h: document.querySelector('h1')?.textContent });
+        view.focus();
+        view.dispatch({ selection: { anchor: view.state.doc.line(view.state.doc.lines - 1).from } });
+        await sleep(100);
+        window.__j76 = () => {
+          const head = view.state.selection.main.head;
+          return {
+            line: view.state.doc.lineAt(head).number,
+            lines: view.state.doc.lines,
+            inEditor: Boolean(document.activeElement?.closest('.space-intro-wrap')),
+          };
+        };
+        return true;
+      })()`);
+      assert(ready === true, `J76 page text editor did not mount: ${ready}`);
+      const presses: unknown[] = [];
+      for (const key of ["j", "j", "j", "ArrowDown"]) {
+        const code = key === "j" ? "KeyJ" : "ArrowDown";
+        const vk = key === "j" ? 74 : 40;
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, ...(key === "j" ? { text: "j" } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(150);
+        presses.push(await cdp.eval("window.__j76()"));
+      }
+      const last = presses[presses.length - 1] as { line: number; lines: number; inEditor: boolean };
+      assert(
+        presses.every((p: any) => p.inEditor) && last.line === last.lines,
+        `j past the last line should stay on it with focus kept: ${JSON.stringify(presses)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

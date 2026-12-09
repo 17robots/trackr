@@ -324,6 +324,17 @@ export function GridCanvas(props: GridCanvasProps) {
     }
   }
 
+  // j/↓ on the intro's last line moves to the first block. With no block below,
+  // there is nowhere to go, so the editor keeps focus instead of blurring.
+  const spaceIntroExitDown = () => {
+    const first = orderedVisibleBlocks()[0];
+    if (!first) return undefined;
+    return () => {
+      closeSpaceIntroIfEmpty();
+      focusBlockById(first.id);
+    };
+  };
+
   const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
   const {
     linkedContainerForBlock,
@@ -669,11 +680,7 @@ export function GridCanvas(props: GridCanvasProps) {
                 closeSpaceIntroIfEmpty();
                 focusProperties("last");
               }}
-              onExitDown={() => {
-                closeSpaceIntroIfEmpty();
-                const first = orderedVisibleBlocks()[0];
-                if (first) focusBlockById(first.id);
-              }}
+              onExitDown={spaceIntroExitDown()}
               onModeChange={setSpaceBodyMode}
               onLeave={() => {
                 closeSpaceIntroIfEmpty();
@@ -825,11 +832,7 @@ export function GridCanvas(props: GridCanvasProps) {
                 closeSpaceIntroIfEmpty();
                 focusProperties("last");
               }}
-              onExitDown={() => {
-                closeSpaceIntroIfEmpty();
-                const first = orderedVisibleBlocks()[0];
-                if (first) focusBlockById(first.id);
-              }}
+              onExitDown={spaceIntroExitDown()}
               onModeChange={setSpaceBodyMode}
               onLeave={() => {
                 closeSpaceIntroIfEmpty();
