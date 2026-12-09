@@ -62,7 +62,7 @@ export function CreateContainerModal(props: {
         onSubmit={(e) => void submit(e)}
       >
         <div class="modal-head">
-          <h3>New Container in {props.parentLabel}</h3>
+          <h3>New Page in {props.parentLabel}</h3>
           <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
         </div>
         <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
@@ -90,7 +90,7 @@ export function CreateContainerModal(props: {
               class={spaceKind() === "page" ? "active" : ""}
               onClick={() => setSpaceKind("page")}
             >
-              ▣ Container
+              ▣ Layout Page
             </button>
             <button
               type="button"
@@ -227,7 +227,7 @@ export function CreateContainerModal(props: {
               value={templateId()}
               onChange={(e) => setTemplateId(e.currentTarget.value)}
             >
-              <option value="">Blank Container</option>
+              <option value="">Blank Page</option>
               <For each={props.templates ?? []}>
                 {(tpl) => (
                   <option value={String(tpl.id)}>
@@ -241,7 +241,7 @@ export function CreateContainerModal(props: {
         <div class="row" style="justify-content: flex-end">
           <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
           <button type="submit" class="btn primary">
-            {spaceKind() === "database" ? "Create Database" : "Create Container"}
+            {spaceKind() === "database" ? "Create Database" : "Create Page"}
           </button>
         </div>
       </form>

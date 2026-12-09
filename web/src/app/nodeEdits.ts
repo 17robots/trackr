@@ -20,7 +20,7 @@ import {
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
 import { rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "../markdownHelpers";
-import { isCollectionPage, type PageView } from "../pageView";
+import { isCollectionPage, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry, PeekState } from "./modalState";
@@ -279,10 +279,62 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
     showToast(
       target === "grid"
-        ? `Switched "${node.title}" → Container / Layout view (Alt+Shift+L)`
+        ? `Switched "${node.title}" → Layout view (Alt+Shift+L)`
         : `Switched "${node.title}" → Page view (Alt+Shift+L)`,
     );
     await handleViewChange(node, savedSurface === "grid" ? "layout" : savedSurface === "doc" ? "text" : "");
+  }
+
+  /** The view a page shows in now. */
+  function shownView(node: TrackrNode): PageView {
+    if (isCanvasPageNode(node)) return "canvas";
+    if (isCollectionPage(node)) return "collection";
+    return isLayoutSurface(node) ? "layout" : "text";
+  }
+
+  /**
+   * Switches a page to any view from the view picker. Text and layout go
+   * through handleSwitchSurface; canvas and collection set the view directly,
+   * and the tab follows the page like it does for layout.
+   */
+  async function handleSwitchView(node: TrackrNode, target: PageView) {
+    const current = shownView(node);
+    if (current === target) return;
+    const blocked = viewSwitchBlocked(current, target, node.body_md);
+    if (blocked) {
+      showToast(blocked);
+      return;
+    }
+    if ((current === "text" || current === "layout") && (target === "text" || target === "layout")) {
+      await handleSwitchSurface(node, target === "layout" ? "grid" : "doc");
+      return;
+    }
+    setNodeSettingsId(null);
+    setExpandedBlockId(null);
+    // An empty canvas still keeps its (empty) canvas data as its text; drop it.
+    if (current === "canvas" && node.body_md.trim()) await handleQuickBodyChange(node, "");
+    const fresh = nodesById().get(node.id) ?? node;
+    if (target === "collection") {
+      if (peekNode()?.id === node.id) setPeekState(null);
+      const parentContId = nearestSidebarContainerParentId(node);
+      if (parentContId !== null) setExpanded((prev) => ({ ...prev, [parentContId]: true }));
+      patchFocusedPaneTab({ containerId: node.id, openNodeId: null, containerTab: "layout", expandedBlockId: null });
+    } else if (focusedTab()?.containerId === node.id) {
+      const fallbackParentId =
+        nearestSidebarContainerParentId(node) ??
+        rootContainers().find((c) => c.id !== node.id)?.id ??
+        activeContainerId();
+      patchFocusedPaneTab({
+        containerId: fallbackParentId ?? undefined,
+        openNodeId: node.id,
+        containerTab: "layout",
+        expandedBlockId: null,
+      });
+    } else if (peekNode()?.id !== node.id) {
+      patchFocusedPaneTab({ openNodeId: node.id, containerTab: "layout", expandedBlockId: null });
+    }
+    showToast(`Switched "${node.title}" → ${VIEW_NAMES[target]} view`);
+    await handleViewChange(fresh, target);
   }
 
   function toggleCurrentNodeSurface() {
@@ -502,6 +554,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
 
   return {
     updateNodeClearProps, handlePromoteCollectionToModel, handlePromoteChecklistLine,
-    handleSwitchSurface, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
+    handleSwitchSurface, handleSwitchView, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
   };
 }

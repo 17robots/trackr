@@ -350,7 +350,7 @@ function validate(d: AutomationDraft, reports: ReportChoice[]): string | null {
     if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new item needs a title.`;
     if (s.kind === "create_item" && s.containerStep) {
       const host = before[s.containerStep - 1];
-      if (!host || host.kind !== "create_item" || host.nodeKind !== "container") return `${n}: step ${s.containerStep} no longer creates a container before it.`;
+      if (!host || host.kind !== "create_item" || host.nodeKind !== "container") return `${n}: step ${s.containerStep} no longer creates a layout page before it.`;
     }
     if (s.kind === "update_item" && (s.target ?? "item") === "item" && !itemTrigger) return `${n}: no item starts this run; update the item an earlier step created instead.`;
     if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates an item to update.`;
@@ -641,7 +641,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
       .slice(0, i)
       .map((st, j) => ({ st, j }))
       .filter(({ st }) => st.kind === "create_item" && st.nodeKind === "container")
-      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The container step ${j + 1} creates` }));
+      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The layout page step ${j + 1} creates` }));
 
   function setStep(i: number, fn: (st: EditStep) => void) {
     setS((st) => {
@@ -756,7 +756,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             <Show when={s.trigger.containerId}>
               <label class="req-toggle auto-direct-toggle">
                 <input type="checkbox" checked={Boolean(s.trigger.directChildren)} onChange={(e) => setTrigger((t) => void (t.directChildren = e.currentTarget.checked || undefined))} />
-                <span>Only items directly in it (not in containers inside it)</span>
+                <span>Only items directly in it (not in pages inside it)</span>
               </label>
             </Show>
           </Show>
@@ -1025,7 +1025,7 @@ function StepFields(props: {
       <Select
         label="In"
         value={fromSteps && st().containerStep ? `step:${st().containerStep}` : String(st().containerId ?? "")}
-        options={[{ value: "", label: "This automation's container" }, ...(fromSteps ? props.stepContainers : []), ...props.containers]}
+        options={[{ value: "", label: "This automation's page" }, ...(fromSteps ? props.stepContainers : []), ...props.containers]}
         onChange={(v) =>
           props.set((s) => {
             const step = v.startsWith("step:") ? Number(v.slice(5)) : undefined;
@@ -1083,7 +1083,7 @@ function StepFields(props: {
             options={[
               { value: "item", label: "Item" },
               { value: "doc", label: "Page" },
-              { value: "container", label: "Container" },
+              { value: "container", label: "Layout page" },
             ]}
             onChange={(v) => props.set((s) => void (s.nodeKind = v as EditStep["nodeKind"]))}
           />
@@ -1186,7 +1186,7 @@ function StepFields(props: {
         <Show when={report() && paramRows().length === 0}>
           <div class="muted auto-hint">
             This report has no parameters, so it always renders the same way. To pass values in, add parameters to it in
-            the Studio (Container Settings → Reports).
+            the Studio (Page settings → Reports).
           </div>
         </Show>
         <Show when={paramRows().length > 0}>
@@ -1337,7 +1337,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
           }
         >
           <Show when={here().length > 0}>
-            <div class="auto-group-label">In {props.containerId !== null ? (props.containerTitle(props.containerId) ?? "this container") : "this container"}</div>
+            <div class="auto-group-label">In {props.containerId !== null ? (props.containerTitle(props.containerId) ?? "this page") : "this page"}</div>
             <div class="auto-list">
               <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
             </div>
@@ -1376,7 +1376,7 @@ export function ContainerAutomations(props: AutomationsPageProps & { onOpenAll: 
           + New automation
         </button>
       </div>
-      <Show when={here().length > 0} fallback={<div class="empty-state muted">No automations live in this container yet.</div>}>
+      <Show when={here().length > 0} fallback={<div class="empty-state muted">No automations live in this page yet.</div>}>
         <div class="auto-list">
           <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
         </div>

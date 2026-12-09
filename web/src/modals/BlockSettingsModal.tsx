@@ -195,7 +195,7 @@ export function BlockSettingsModal(props: {
 
         <Show when={props.block.kind === "container" && props.containers.length > 0}>
           <div class="field">
-            <label><span>Target Container</span></label>
+            <label><span>Target Page</span></label>
             <select
               class="input"
               value={linkedContainerId()}
@@ -280,7 +280,7 @@ export function BlockSettingsModal(props: {
               <span>Default view</span>
               <span>
                 {itemSurface() === "grid"
-                  ? "Container / Layout canvas for all entries"
+                  ? "Layout view for all entries"
                   : "Text-first Page view for all entries"}
               </span>
             </label>
@@ -306,10 +306,10 @@ export function BlockSettingsModal(props: {
           <div class="field">
             <label><span>Source Scope</span></label>
             <select class="input" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
-              <option value="local">Local (this container)</option>
-              <option value="subtree">Subtree (nested containers)</option>
+              <option value="local">Local (this page)</option>
+              <option value="subtree">Subtree (nested pages)</option>
               <option value="global">Global (workspace-wide)</option>
-              <option value="custom">Custom (tie in collections / containers)</option>
+              <option value="custom">Custom (tie in collections / pages)</option>
             </select>
           </div>
 
@@ -340,7 +340,7 @@ export function BlockSettingsModal(props: {
               </Show>
 
               <div class="field">
-                <label><span>Gather from Specific Containers</span></label>
+                <label><span>Gather from Specific Pages</span></label>
                 <div class="source-chip-list">
                   <For each={props.allContainers}>
                     {(c) => (
@@ -364,7 +364,7 @@ export function BlockSettingsModal(props: {
                       checked={includeSubtrees()}
                       onChange={(e) => setIncludeSubtrees(e.currentTarget.checked)}
                     />
-                    <span>Also include nested containers</span>
+                    <span>Also include nested pages</span>
                   </label>
                 </Show>
               </div>
@@ -421,7 +421,7 @@ export function BlockSettingsModal(props: {
                 setButtonAction(e.currentTarget.value as "create" | "automation" | "report")
               }
             >
-              <option value="create">Create Entry / Container</option>
+              <option value="create">Create Entry / Page</option>
               <option value="report">↓ Run a report</option>
               <option value="automation">▷ Fire Automation Workflow</option>
             </select>
@@ -466,7 +466,7 @@ export function BlockSettingsModal(props: {
                 >
                   <option value="item">Item</option>
                   <option value="doc">Doc</option>
-                  <option value="container">Container</option>
+                  <option value="container">Layout Page</option>
                 </select>
               </div>
               <div class="field">

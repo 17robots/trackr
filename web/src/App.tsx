@@ -659,7 +659,8 @@ export function App() {
     (key) => {
       if (key === lastSettingsNavKey) return;
       lastSettingsNavKey = key;
-      setNodeSettingsId(null);
+      // Settings opened for the page being navigated to stay open.
+      if (nodeSettingsId() !== (openNodeId() ?? activeContainerId())) setNodeSettingsId(null);
     },
   );
   const settingsHostNode = createMemo<TrackrNode | null>(() => {
@@ -1246,7 +1247,7 @@ export function App() {
         const cont = nodes().find((n) => n.id === b.container_id);
         return {
           block: b,
-          containerTitle: cont?.title ?? "Container",
+          containerTitle: cont?.title ?? "Page",
           title: cfg.title || b.kind,
         };
       });
@@ -1443,7 +1444,7 @@ export function App() {
 
   const {
     updateNodeClearProps, handlePromoteCollectionToModel, handlePromoteChecklistLine,
-    handleSwitchSurface, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
+    handleSwitchView, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     activeContainerId, rootContainers, allBlocks, formsByModel, setNodes, handleQuickBodyChange,
@@ -1634,13 +1635,12 @@ export function App() {
     nodeSettingsId, isLayoutSurface, sharedSettingsProps, setNodeSettingsId, setContainerTab,
     handleDeletePageNode, setOpenNodeId, setBrowseBaseModel, dueTodayNodes, handleQuickPropChange,
     sharedPageProps, splitTabId, activePane, setPeekState, nodesById, openWikilink,
-    handleSwitchSurface, setSettingsSection, activeTab, patchActiveTab, sharedCanvasProps,
+    handleSwitchView, setSettingsSection, activeTab, patchActiveTab, sharedCanvasProps,
     canvasBlocksForNode, expandedBlockId, setExpandedBlockId, openNodeFromCollection,
     slashMenuTrigger, browseBaseModel, globalBaseViews, setGlobalBaseViews, formsByModel,
     setCreateModal, handleQuickCreate, handleQuickRename, handleCopyNodes, handlePasteNodes,
-    itemClipboard, automationPageProps, activeContainerId, blocks, client, setNodes, showToast,
-    deleteContainer, nonTemplateNodes, closeGraphView, allBlocks, closeVaultHealthView,
-    openVaultHealthView,
+    itemClipboard, automationPageProps, activeContainerId, nonTemplateNodes, closeGraphView,
+    allBlocks, closeVaultHealthView, openVaultHealthView,
   };
 
   const splitPaneCtx: AppSplitPaneCtx = {
@@ -1650,14 +1650,14 @@ export function App() {
     swapSplitPanes, promoteSplitToMain, closeSplitPane, sharedEmptyTabProps, openNodeInNewTab,
     setTabs, rootContainers, nonTemplateNodes, openNode, allBlocks, handleQuickCreate,
     sharedSettingsProps, patchTabById, handleDeletePageNode, setBrowseBaseModel, setContainerTab,
-    isLayoutSurface, sharedCanvasProps, handleSwitchSurface, setSettingsSection, openGraphView,
-    sharedPageProps, openWikilink,
+    isLayoutSurface, sharedCanvasProps, handleSwitchView, setSettingsSection, openGraphView,
+    sharedPageProps, openWikilink, nodeSettingsId, setNodeSettingsId,
   };
 
   const modalsCtx: AppModalsCtx = {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    patchActiveTab, handleSwitchSurface, openGraphView, handleDeletePageNode, containerModal,
+    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, containerModal,
     models, templates, modalError, setContainerModal, submitContainerModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,

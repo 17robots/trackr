@@ -102,8 +102,8 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
         }}
         placeholder={
           props.mode === "split"
-            ? "Switch tab, container, collection or doc..."
-            : "Filter containers, collections & pages..."
+            ? "Switch tab, page, collection or doc..."
+            : "Filter pages & collections..."
         }
       />
       <div class="popover-list" style="margin-top: 6px; max-height: 280px">
@@ -113,7 +113,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
             <div class="muted" style="padding: 8px">
               {props.mode === "split"
                 ? "No matching items."
-                : "No matching containers, collections, or pages."}
+                : "No matching pages or collections."}
             </div>
           }
         >

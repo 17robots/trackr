@@ -250,7 +250,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 return cid > 0 ? (nodesById().get(cid) ?? null) : null;
               });
               const containerTitle = () =>
-                linkedContainer()?.title || cfg().title || "Container";
+                linkedContainer()?.title || cfg().title || "Page";
               const containerIcon = () => {
                 const raw = linkedContainer()?.props.icon;
                 if (typeof raw === "string" && raw.trim()) return raw.trim();
@@ -426,7 +426,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             <button
                               type="button"
                               class="ghost-tool"
-                              title="Show container contents inline"
+                              title="Show page contents inline"
                               onClick={toggleInline}
                             >
                               ⊞ Inline
@@ -457,7 +457,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             <button
                               type="button"
                               class="ghost-tool danger"
-                              title="Remove container embed from document"
+                              title="Remove page embed from document"
                               onClick={() => props.onDeleteBlock?.(blockId)}
                             >
                               ×
@@ -498,7 +498,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           >
                             {containerTitle()}
                           </button>
-                          <span class="subtle-tag">container</span>
+                          <span class="subtle-tag">page</span>
                         </div>
                       }
                       headerRight={
@@ -506,7 +506,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           <button
                             type="button"
                             class="ghost-tool"
-                            title="Collapse to compact container card"
+                            title="Collapse to compact page card"
                             onClick={toggleInline}
                           >
                             ⊟
@@ -538,7 +538,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             <button
                               type="button"
                               class="ghost-tool danger"
-                              title="Remove container embed from document"
+                              title="Remove page embed from document"
                               onClick={() => props.onDeleteBlock?.(blockId)}
                             >
                               ×
@@ -1790,7 +1790,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           <button
                             type="button"
                             class="ghost-tool"
-                            title="Move collection to another container or document"
+                            title="Move collection to another page or document"
                             onClick={(e) => {
                               e.stopPropagation();
                               props.onMoveBlock?.(block());
@@ -1923,7 +1923,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                         <button
                           type="button"
                           class="ghost-tool"
-                          title="Move collection to another container or document"
+                          title="Move collection to another page or document"
                           onClick={() => props.onMoveBlock?.(block())}
                         >
                           ⇄

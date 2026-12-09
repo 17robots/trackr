@@ -1,66 +1,57 @@
 import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
 import {
-  choiceColorsOf,
-  cleanFieldDoc,
-  collectionFieldToFormField,
   computeBacklinks,
   formatFileSize,
-  formatMultiValue,
-  formulaExprOf,
   isComputedField,
   isImageMime,
-  isInternalPropKey,
-  isMultiSelectField,
   isTemplateNode,
   isTrashedNode,
-  multiSelectChoicesOf,
-  notionColorForValue,
-  parseMultiValue,
-  relationCandidates,
-  relationTargetOf,
   resolveBlobUrl,
-  resolveRelationNode,
-  rollupSpecOf,
   type Attachment,
   type BaseViewStyle,
   type CollectionFieldSpec,
-  type CollectionFieldType,
   type CollectionItemTemplate,
   type ContainerBlock,
-  type FormField,
   type Model,
   type ModelForm,
   type PageTemplate,
   type PropValue,
   type TrackrNode,
 } from "./api";
-import { evaluateComputedField } from "./formulas";
 import type { ObsidianMode } from "./ObsidianEditor";
 const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
   export: "DocEmbeddedBlock",
 });
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 import {
-  CORE_PROPERTY_TYPES,
-  DefaultValueEditor,
-  optionDraftsToResult,
-  SelectOptionsEditor,
-  type OptionDraft,
-} from "./PropertyEditorParts";
-import { DateRangeInput } from "./InlineCellEditors";
-import {
   ensureEmbedMarkersInBody,
   stripAllEmbedMarkers,
   stripEmbedMarker,
 } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
-import { parseHttpUrl } from "./collectionEngine";
 import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
-import { WikilinkPropField } from "./WikilinkText";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
-import { isCollectionPage, isHub, isRow, isStandaloneHub, pageIcon, VIEW_LABELS, pageViewOf } from "./pageView";
-import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
+import {
+  isCollectionPage,
+  isHub,
+  isRow,
+  isStandaloneHub,
+  pageIcon,
+  VIEW_LABELS,
+  pageViewOf,
+  viewSwitchBlocked,
+  type PageView,
+} from "./pageView";
+import { PageHeader } from "./PageHeader";
+import { PageMenu } from "./PageMenu";
+import {
+  loadPropsCollapsed,
+  pageCustomKeys,
+  pageModelFields,
+  PagePropertiesPanel,
+  savePropsCollapsed,
+} from "./PagePropertiesPanel";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -68,48 +59,7 @@ const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
   export: "PageHistoryModal",
 });
 
-export const CURATED_ICONS = [
-  "▣",
-  "⊞",
-  "¶",
-  "◈",
-  "◇",
-  "◉",
-  "◎",
-  "✦",
-  "★",
-  "❖",
-  "◷",
-  "⇄",
-  "↗",
-  "≡",
-  "▤",
-  "◫",
-  "✓",
-  "ƒ",
-  "Σ",
-  "#",
-];
-
 export type OpenDisplayMode = "center" | "side" | "full";
-
-const PROPS_COLLAPSED_STORAGE_KEY = "trackr.propsCollapsed.v1";
-
-function loadPropsCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(PROPS_COLLAPSED_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function savePropsCollapsed(collapsed: boolean): void {
-  try {
-    window.localStorage.setItem(PROPS_COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0");
-  } catch {
-    // ignore storage quota errors
-  }
-}
 
 export function checklistStatsOf(md: string): { done: number; total: number } {
   let done = 0;
@@ -201,7 +151,8 @@ export interface NodePageViewProps {
   onAddDocButton?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   onAddDocCanvas?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   onRunButtonBlock?: (block: ContainerBlock) => void;
-  onSwitchToLayout?: (node: TrackrNode) => void;
+  /** Switches the page to another view (the view picker). */
+  onChangeView?: (node: TrackrNode, view: PageView) => void;
   onOpenNodeSettings?: (node: TrackrNode) => void;
   nodeWorkflowCount?: number;
   onCommitBlock?: (block: ContainerBlock) => void;
@@ -262,12 +213,6 @@ export function NodePageView(props: NodePageViewProps) {
 
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
   const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
-  const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
-  // The ⋯ menu shows the Export menu in its place while this is on.
-  const [exportOpen, setExportOpen] = createSignal(false);
-  createEffect(moreMenuOpen, (open) => {
-    if (!open) setExportOpen(false);
-  });
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [vimBarInfo, setVimBarInfo] = createSignal<{ mode: string; line: number; col: number }>({
     mode: "NORMAL",
@@ -276,18 +221,9 @@ export function NodePageView(props: NodePageViewProps) {
   });
   const [noteMode, setNoteMode] = createSignal<ObsidianMode>("live");
   const [noteModeMenuOpen, setNoteModeMenuOpen] = createSignal(false);
-  const [openPropPicker, setOpenPropPicker] = createSignal<string | null>(null);
-  const [relPickerFilter, setRelPickerFilter] = createSignal("");
-  const [iconPickerOpen, setIconPickerOpen] = createSignal(false);
-  const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
-  const [addingProp, setAddingProp] = createSignal(false);
-  const [newPropMode, setNewPropMode] = createSignal<"typed" | "custom">("custom");
-  const [newPropKey, setNewPropKey] = createSignal("");
-  const [newPropVal, setNewPropVal] = createSignal("");
-  const [newPropType, setNewPropType] = createSignal<CollectionFieldType>("text");
-  const [newPropOpts, setNewPropOpts] = createSignal<OptionDraft[]>([]);
-  const [newPropRel, setNewPropRel] = createSignal("any");
-  const [newPropDef, setNewPropDef] = createSignal("");
+  // Bumped to toggle the header's model picker (m) and to open the add-property box (Shift+A, +).
+  const [modelPickerTick, setModelPickerTick] = createSignal(0);
+  const [startAddTick, setStartAddTick] = createSignal(0);
   const [promoteMenuOpen, setPromoteMenuOpen] = createSignal(false);
   const [embedMenuOpen, setEmbedMenuOpen] = createSignal(false);
   const [embedContainerFilter, setEmbedContainerFilter] = createSignal("");
@@ -514,14 +450,6 @@ export function NodePageView(props: NodePageViewProps) {
     savePropsCollapsed(next);
   }
   const [focusedSlot, setFocusedSlot] = createSignal<number>(-1);
-  // On the "+ Add property" row, l moves the highlight to the Hide / Show button.
-  const [footerOnToggle, setFooterOnToggle] = createSignal(false);
-  createEffect(
-    () => focusedSlot(),
-    (slot) => {
-      if (slot < 0) setFooterOnToggle(false);
-    },
-  );
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [attUploading, setAttUploading] = createSignal(false);
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
@@ -629,14 +557,8 @@ export function NodePageView(props: NodePageViewProps) {
       setTitleDraft(null);
       setBodyDraft(null);
       setFocusedSlot(-1);
-      setAddingProp(false);
-      setIconPickerOpen(false);
-      setModelPickerOpen(false);
       setEmbedMenuOpen(false);
-      setMoreMenuOpen(false);
       setNoteModeMenuOpen(false);
-      setOpenPropPicker(null);
-      setRelPickerFilter("");
       setAttLightbox(null);
       void refreshAttachments(nodeId);
     },
@@ -742,79 +664,21 @@ export function NodePageView(props: NodePageViewProps) {
     });
   }
 
+  // Property rows handle their own keys (PagePropertiesPanel); this covers the title,
+  // the add-property row when reached from here, and the text.
   function activateSlot(slotIdx: number) {
     if (slotIdx === 0) {
       titleInputEl?.focus();
       titleInputEl?.select();
       return;
     }
-    const propCount = visiblePropCount();
     if (slotIdx === addPropSlotIdx()) {
-      setPropsCollapsed(false);
-      if (props.onAddCollectionProperty) setNewPropMode("typed");
-      setAddingProp(true);
+      setStartAddTick((t) => t + 1);
       return;
     }
     if (slotIdx >= notesSlotIdx()) {
       enterTextSegment(0, "start");
-      return;
     }
-    const mFields = modelFields();
-    if (slotIdx >= 1 && slotIdx <= mFields.length) {
-      const f = mFields[slotIdx - 1];
-      if (f && (f.widget === "checkbox" || typeof props.node.props[f.name] === "boolean")) {
-        props.onUpdateProp(props.node, f.name, !Boolean(props.node.props[f.name]));
-        return;
-      }
-    }
-    if (slotIdx >= 1 && slotIdx <= propCount) {
-      const rowEl = pageRootEl?.querySelector(`[data-item-slot="${slotIdx}"]`);
-      if (rowEl instanceof HTMLElement) {
-        const pickerTrigger = rowEl.querySelector(".prop-picker-trigger");
-        if (pickerTrigger instanceof HTMLElement) {
-          pickerTrigger.click();
-          return;
-        }
-        const wikiView = rowEl.querySelector(".page-prop-wikilink-view");
-        if (wikiView instanceof HTMLElement) {
-          wikiView.click();
-          return;
-        }
-        const focusable = rowEl.querySelector("input, select, textarea, button");
-        if (focusable instanceof HTMLElement) {
-          focusable.focus();
-          if (focusable instanceof HTMLInputElement && focusable.type !== "checkbox") {
-            focusable.select();
-          }
-        }
-      }
-    }
-  }
-
-  function cycleFocusedProperty(dir: -1 | 1): boolean {
-    const slotIdx = focusedSlot();
-    if (propsCollapsed() || slotIdx < 1) return false;
-    const mFields = modelFields();
-    if (slotIdx > mFields.length) return false;
-    const f = mFields[slotIdx - 1];
-    if (!f) return false;
-    if (f.widget === "checkbox" || typeof props.node.props[f.name] === "boolean") {
-      props.onUpdateProp(props.node, f.name, !Boolean(props.node.props[f.name]));
-      return true;
-    }
-    if (f.widget === "select" && !isMultiSelectField(f) && f.choices.length > 0) {
-      const cur = String(props.node.props[f.name] ?? "");
-      const idx = f.choices.indexOf(cur);
-      const nextIdx =
-        idx < 0
-          ? dir > 0
-            ? 0
-            : f.choices.length - 1
-          : (idx + dir + f.choices.length) % f.choices.length;
-      props.onUpdateProp(props.node, f.name, f.choices[nextIdx]);
-      return true;
-    }
-    return false;
   }
 
   function onPageKeyDown(e: KeyboardEvent) {
@@ -826,23 +690,13 @@ export function NodePageView(props: NodePageViewProps) {
 
     if (
       e.key === "Escape" &&
-      (moreMenuOpen() ||
-        embedMenuOpen() ||
-        iconPickerOpen() ||
-        modelPickerOpen() ||
-        noteModeMenuOpen() ||
-        openPropPicker() !== null)
+      (embedMenuOpen() || noteModeMenuOpen())
     ) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      setMoreMenuOpen(false);
       setEmbedMenuOpen(false);
-      setIconPickerOpen(false);
-      setModelPickerOpen(false);
       setNoteModeMenuOpen(false);
-      setOpenPropPicker(null);
-      setRelPickerFilter("");
       if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".base-popover")) {
         document.activeElement.blur();
       }
@@ -930,7 +784,6 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      setFooterOnToggle(false);
       if (readingTextFocused()) {
         pageScroller()?.scrollBy({ top: READING_STEP_PX });
         return;
@@ -942,7 +795,6 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      setFooterOnToggle(false);
       if (readingTextFocused()) {
         const scroller = pageScroller();
         if (scroller && scroller.scrollTop > 0) {
@@ -954,35 +806,15 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    // ← / → (or h / l): cycle focused Select/Checkbox property (use [ / ] or Alt+←/→ to step sibling items)
-    if (e.key === "ArrowLeft" || low === "h" || e.key === "ArrowRight" || low === "l") {
-      const dir = e.key === "ArrowLeft" || low === "h" ? -1 : 1;
-      if (focusedSlot() === addPropSlotIdx() && modelFields().length + customKeys().length > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        setFooterOnToggle(dir > 0);
-        return;
-      }
-      if (cycleFocusedProperty(dir)) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
-      return;
-    }
+    // ← / → (or h / l) cycle a highlighted property in PagePropertiesPanel; nothing else
+    // here uses them (use [ / ] or Alt+←/→ to step sibling items).
+    if (e.key === "ArrowLeft" || low === "h" || e.key === "ArrowRight" || low === "l") return;
 
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (focusedSlot() >= 0 && focusedSlot() === addPropSlotIdx() && footerOnToggle()) {
-        // Hide or show the properties and stay on the button. The footer row follows the
-        // properties, so its slot is computed here rather than read back after the toggle.
-        const collapse = !propsCollapsed();
-        setPropsCollapsed(collapse);
-        setFocusedSlot(collapse ? 1 : modelFields().length + customKeys().length + 1);
-      } else if (focusedSlot() >= 0) {
+      if (focusedSlot() >= 0) {
         activateSlot(focusedSlot());
       } else {
         // Default Enter focuses Notes editor
@@ -1032,15 +864,13 @@ export function NodePageView(props: NodePageViewProps) {
     if ((e.shiftKey && low === "a") || e.key === "+") {
       e.preventDefault();
       e.stopPropagation();
-      setPropsCollapsed(false);
-      if (props.onAddCollectionProperty) setNewPropMode("typed");
-      setAddingProp(true);
+      setStartAddTick((t) => t + 1);
       return;
     }
     if (low === "m" && props.onUpdateModels && (props.availableModels?.length ?? 0) > 0) {
       e.preventDefault();
       e.stopPropagation();
-      setModelPickerOpen(!modelPickerOpen());
+      setModelPickerTick((t) => t + 1);
       return;
     }
     if ((low === "s" || e.key === "*") && props.onTogglePin) {
@@ -1126,24 +956,11 @@ export function NodePageView(props: NodePageViewProps) {
     };
     const onOutsidePointer = (e: PointerEvent) => {
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (moreMenuOpen() && (!t || !t.closest(".page-more-anchor"))) {
-        setMoreMenuOpen(false);
-      }
       if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor"))) {
         setEmbedMenuOpen(false);
       }
       if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor"))) {
         setNoteModeMenuOpen(false);
-      }
-      if (openPropPicker() !== null && (!t || !t.closest(".prop-picker-anchor"))) {
-        setOpenPropPicker(null);
-        setRelPickerFilter("");
-      }
-      if (iconPickerOpen() && (!t || !t.closest(".icon-picker-anchor"))) {
-        setIconPickerOpen(false);
-      }
-      if (modelPickerOpen() && (!t || !t.closest(".model-picker-anchor"))) {
-        setModelPickerOpen(false);
       }
     };
     window.addEventListener("keydown", onPageCaptureKeyDown, { capture: true });
@@ -1155,11 +972,6 @@ export function NodePageView(props: NodePageViewProps) {
       window.removeEventListener("pointerdown", onOutsidePointer);
     };
   });
-
-  const currentIcon = () => {
-    const raw = props.node.props.icon;
-    return typeof raw === "string" && raw.trim() ? raw.trim() : "";
-  };
 
   const isFullWidth = () => {
     const raw = props.node.props.full_width;
@@ -1178,31 +990,11 @@ export function NodePageView(props: NodePageViewProps) {
       ? (props.allNodes.find((n) => n.id === props.node.parent_id) ?? null)
       : null;
 
-  const modelFields = createMemo(() => {
-    const seen = new Set<string>();
-    const out: FormField[] = [];
-    for (const m of props.node.models) {
-      for (const f of props.formsByModel[m]?.fields ?? []) {
-        if (!seen.has(f.name)) {
-          seen.add(f.name);
-          out.push(f);
-        }
-      }
-    }
-    for (const spec of props.collectionFields ?? []) {
-      if (!spec.name || seen.has(spec.name)) continue;
-      seen.add(spec.name);
-      out.push(collectionFieldToFormField(spec));
-    }
-    return out;
-  });
+  const modelFields = createMemo(() =>
+    pageModelFields(props.node, props.formsByModel, props.collectionFields),
+  );
 
-  const customKeys = createMemo(() => {
-    const mkeys = new Set(modelFields().map((f) => f.name));
-    return Object.keys(props.node.props).filter(
-      (k) => !mkeys.has(k) && !isInternalPropKey(k) && props.node.props[k] !== "",
-    );
-  });
+  const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
 
   const backlinks = createMemo(() =>
     computeBacklinks(props.node, props.allNodes, props.formsByModel),
@@ -1291,387 +1083,565 @@ export function NodePageView(props: NodePageViewProps) {
     if (next !== target.body_md) props.onUpdateBody(target, next);
   }
 
-  function handleAddCustomProp(ev: SubmitEvent) {
-    ev.preventDefault();
-    const k = newPropKey().trim();
-    const v = newPropVal().trim();
-    if (!k) return;
-    props.onUpdateProp(props.node, k, v);
-    setNewPropKey("");
-    setNewPropVal("");
-    setAddingProp(false);
+  // The view this screen shows the page in.
+  const currentView = (): PageView => (isCanvasPageNode(props.node) ? "canvas" : "text");
+
+  function flushAllDrafts() {
+    flushTitle();
+    if (bodyDraft() !== null) flushBody(bodyDraft()!);
   }
 
-  function renderFieldControl(f: FormField) {
-    if (isComputedField(f)) {
-      const res = evaluateComputedField(props.node, f, props.allNodes, props.formsByModel);
-      if (!res) return <span class="muted">—</span>;
-      if (res.percent !== undefined) {
-        const pct = Math.max(0, Math.min(100, res.percent));
-        return (
-          <span class="rollup-progress" style="min-width: 140px">
-            <span class="rollup-bar-track" style="width: 96px">
-              <span class="rollup-bar-fill" style={{ width: `${pct}%` }} />
-            </span>
-            <span class="rollup-pct">{pct}%</span>
-          </span>
-        );
-      }
-      return (
-        <span class="computed-pill">
-          <span class="computed-glyph">{res.kind === "formula" ? "ƒ" : "Σ"}</span>
-          <span>{res.display || "—"}</span>
-        </span>
-      );
-    }
+  function changeView(view: PageView) {
+    flushAllDrafts();
+    props.onChangeView?.(props.node, view);
+  }
 
-    const raw = props.node.props[f.name];
-    const relTarget = relationTargetOf(f);
-    if (relTarget) {
-      const linked = () => resolveRelationNode(props.allNodes, props.node.props[f.name]);
-      const candidates = () => relationCandidates(props.allNodes, relTarget, props.node.id);
-      const pickerOpen = () => openPropPicker() === f.name;
-      const filteredCandidates = () => {
-        const q = relPickerFilter().trim().toLowerCase();
-        const list = candidates();
-        return q ? list.filter((c) => c.title.toLowerCase().includes(q)) : list;
-      };
-      return (
-        <div class="popover-anchor prop-picker-anchor row" style="gap: 6px; flex: 1; min-width: 0">
-          <Show
-            when={linked()}
-            fallback={
-              <button
-                type="button"
-                class="prop-picker-trigger"
-                aria-expanded={pickerOpen() ? "true" : "false"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRelPickerFilter("");
-                  setOpenPropPicker(pickerOpen() ? null : f.name);
-                }}
-              >
-                <span class="prop-pill-empty">+ Link {relTarget}</span>
-              </button>
-            }
+  // Escape in the title drops the draft. A plain flag, because the blur handler runs
+  // before a signal write lands.
+  let titleCancelled = false;
+
+  function renderCanvasStats() {
+    const stats = createMemo(() => {
+      const d = parseCanvasDocument(displayBody());
+      return { cards: d.nodes.length, edges: d.edges.length };
+    });
+    return (
+      <span class="cd-page-stats">
+        {stats().cards} {stats().cards === 1 ? "card" : "cards"} · {stats().edges}{" "}
+        {stats().edges === 1 ? "link" : "links"}
+      </span>
+    );
+  }
+
+  function renderBarLeft() {
+    return (
+      <>
+      <Show when={siblingIndex() >= 0 && (props.siblingNodes?.length ?? 0) > 1 && props.onSelectSibling}>
+        <div class="item-sibling-nav" title="Previous / next item in collection ([ / ] or Alt+←/→)">
+          <button
+            type="button"
+            class="ghost-tool"
+            style="padding: 2px 6px"
+            title="Previous item ([)"
+            onClick={() => stepSibling(-1)}
           >
-            {(target) => (
-              <>
-                <button
-                  type="button"
-                  class="relation-pill"
-                  title={`Open "${target().title}" (⌘/Ctrl+Click for new tab)`}
-                  onClick={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && props.onOpenNodeNewTab) {
-                      props.onOpenNodeNewTab(target());
-                    } else {
-                      props.onOpenNode(target());
-                    }
-                  }}
-                >
-                  <span>⇄</span>
-                  <span>{target().title}</span>
-                </button>
-                <button
-                  type="button"
-                  class="prop-picker-change-btn"
-                  title={`Change linked ${relTarget}`}
-                  aria-label={`Change linked ${relTarget}`}
-                  aria-expanded={pickerOpen() ? "true" : "false"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRelPickerFilter("");
-                    setOpenPropPicker(pickerOpen() ? null : f.name);
-                  }}
-                >
-                  ▾
-                </button>
-              </>
-            )}
-          </Show>
-          <Show when={pickerOpen()}>
+            ‹
+          </button>
+          <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums">
+            {siblingIndex() + 1} / {props.siblingNodes!.length}
+          </span>
+          <button
+            type="button"
+            class="ghost-tool"
+            style="padding: 2px 6px"
+            title="Next item (])"
+            onClick={() => stepSibling(1)}
+          >
+            ›
+          </button>
+        </div>
+      </Show>
+      <Show when={props.onMoveToCollection && !isEditingTemplate()}>
+        <button
+          type="button"
+          class="ghost-tool toolbar-truncate-btn"
+          title="Move or assign to a Collection / Base (Alt+M)"
+          onClick={() => {
+            flushTitle();
+            if (bodyDraft() !== null) flushBody(bodyDraft()!);
+            props.onMoveToCollection?.(props.node);
+          }}
+        >
+          {props.collectionBadgeLabel
+            ? `⊞ ${props.collectionBadgeLabel}`
+            : "+ Collection"}
+        </button>
+      </Show>
+      </>
+    );
+  }
+
+  function renderBarRight() {
+    return (
+      <>
+      <Show
+        when={
+          !isPeek() &&
+          (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) &&
+          !isEditingTemplate() &&
+          !isCanvasPageNode(props.node)
+        }
+      >
+        <div class="popover-anchor embed-menu-anchor">
+          <button
+            type="button"
+            class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}
+            title="Embed an inline collection, page, item, or diagram in this page"
+            onClick={() => setEmbedMenuOpen(!embedMenuOpen())}
+          >
+            + Embed
+          </button>
+          <Show when={embedMenuOpen()}>
             <div
-              class="base-popover prop-picker-popover"
-              style="left: 0; top: calc(100% + 4px); min-width: 220px"
+              class="base-popover"
+              style="right: 0; top: calc(100% + 4px); min-width: 240px; max-height: 70vh; overflow-y: auto"
               onClick={(e) => e.stopPropagation()}
             >
-              <Show when={candidates().length > 6}>
-                <input
-                  class="input compact"
-                  style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                  placeholder={`Filter ${relTarget}…`}
-                  value={relPickerFilter()}
-                  ref={(el) => queueMicrotask(() => el.focus())}
-                  onInput={(e) => setRelPickerFilter(e.currentTarget.value)}
-                />
-              </Show>
-              <div class="popover-list" style="max-height: 220px; overflow-y: auto">
-                <For each={filteredCandidates()}>
-                  {(cand) => {
-                    const isCurrent = () => linked()?.id === cand.id;
-                    return (
-                      <button
-                        type="button"
-                        class={isCurrent() ? "popover-item active" : "popover-item"}
-                        onClick={() => {
-                          props.onUpdateProp(props.node, f.name, cand.id);
-                          setOpenPropPicker(null);
-                          setRelPickerFilter("");
-                        }}
-                      >
-                        <span class="base-view-icon">⇄</span>
-                        <span class="popover-item-label">{cand.title}</span>
-                        <Show when={isCurrent()}>
-                          <span class="popover-check">✓</span>
-                        </Show>
-                      </button>
-                    );
-                  }}
-                </For>
-                <Show when={filteredCandidates().length === 0}>
-                  <div class="muted" style="padding: 6px 8px; font-size: 12px">
-                    No matching {relTarget}
-                  </div>
-                </Show>
-              </div>
-              <Show when={linked()}>
-                <div class="popover-sep" />
+              <Show when={props.onAddDocCollection}>
+                <div class="popover-label">Inline Collection</div>
                 <div class="popover-list">
                   <button
                     type="button"
                     class="popover-item"
-                    onClick={() => {
-                      props.onUpdateProp(props.node, f.name, "");
-                      setOpenPropPicker(null);
-                      setRelPickerFilter("");
-                    }}
+                    onClick={() => void embedCollectionAndScroll({ viewType: "table" })}
                   >
-                    <span class="base-view-icon">×</span>
-                    <span class="popover-item-label">Clear link</span>
+                    <span class="base-view-icon">⊞</span>
+                    <span class="popover-item-label">Table</span>
                   </button>
+                  <button
+                    type="button"
+                    class="popover-item"
+                    onClick={() => void embedCollectionAndScroll({ viewType: "board" })}
+                  >
+                    <span class="base-view-icon">◫</span>
+                    <span class="popover-item-label">Board</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="popover-item"
+                    onClick={() => void embedCollectionAndScroll({ viewType: "calendar" })}
+                  >
+                    <span class="base-view-icon">◷</span>
+                    <span class="popover-item-label">Calendar</span>
+                  </button>
+                </div>
+              </Show>
+              <Show when={props.onAddDocContainer}>
+                <div class="popover-divider" />
+                <div class="popover-label">Page</div>
+                <div class="popover-list">
+                  <button
+                    type="button"
+                    class="popover-item"
+                    onClick={() => void embedContainerAndScroll({ title: "New Page" })}
+                  >
+                    <span class="base-view-icon">+</span>
+                    <span class="popover-item-label">New sub-page</span>
+                  </button>
+                </div>
+                <Show when={props.allNodes.some((n) => isHub(n) && n.id !== props.node.id)}>
+                  <input
+                    class="input compact"
+                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                    placeholder="Embed existing page…"
+                    value={embedContainerFilter()}
+                    onInput={(e) => setEmbedContainerFilter(e.currentTarget.value)}
+                  />
+                  <div class="popover-list" style="max-height: 150px; overflow-y: auto">
+                    <For each={embeddableContainers().slice(0, 20)}>
+                      {(c) => (
+                        <button
+                          type="button"
+                          class="popover-item"
+                          onClick={() =>
+                            void embedContainerAndScroll({
+                              containerId: c.id,
+                              title: c.title,
+                            })
+                          }
+                        >
+                          <span class="base-view-icon">
+                            {typeof c.props.icon === "string" && c.props.icon.trim()
+                              ? c.props.icon.trim()
+                              : isCollectionPage(c)
+                                ? "⊞"
+                                : "▣"}
+                          </span>
+                          <span class="popover-item-label">{c.title}</span>
+                          <span class="popover-item-meta">
+                            {isCollectionPage(c) ? "collection" : "layout"}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={props.onAddDocNode || props.onCreateSubPage}>
+                <div class="popover-divider" />
+                <div class="popover-label">Item / Page / Diagram</div>
+                <Show when={props.onCreateSubPage}>
+                  <div class="popover-list">
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => void embedNewSubPageAndScroll("Untitled Page")}
+                    >
+                      <span class="base-view-icon">+</span>
+                      <span class="popover-item-label">New sub-page link</span>
+                    </button>
+                  </div>
+                </Show>
+                <Show when={props.onAddDocNode}>
+                  <input
+                    class="input compact"
+                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                    placeholder="Embed existing item, page, or diagram…"
+                    value={embedNodeFilter()}
+                    onInput={(e) => setEmbedNodeFilter(e.currentTarget.value)}
+                  />
+                  <div class="popover-list" style="max-height: 170px; overflow-y: auto">
+                    <For each={embeddableItems().slice(0, 25)}>
+                      {(item) => (
+                        <button
+                          type="button"
+                          class="popover-item"
+                          onClick={() => void embedNodeAndScroll(item)}
+                        >
+                          <span class="base-view-icon">
+                            {pageIcon(item)}
+                          </span>
+                          <span class="popover-item-label">{item.title}</span>
+                          <span class="popover-item-meta">
+                            {isCanvasPageNode(item)
+                              ? "diagram"
+                              : typeof item.props.type === "string" && item.props.type
+                                ? String(item.props.type)
+                                : VIEW_LABELS[pageViewOf(item)]}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                    <Show when={embeddableItems().length === 0}>
+                      <div class="muted" style="padding: 6px 8px; font-size: 12px">
+                        No matching items
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={props.onAddDocColumns || props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
+                <div class="popover-divider" />
+                <div class="popover-label">Layout & Blocks</div>
+                <div class="popover-list">
+                  <Show when={props.onAddDocColumns}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => void embedColumnsAndScroll()}
+                    >
+                      <span class="base-view-icon">◫</span>
+                      <span class="popover-item-label">Side-by-side columns</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocSection}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => void embedSectionAndScroll("Section")}
+                    >
+                      <span class="base-view-icon">▾</span>
+                      <span class="popover-item-label">Collapsible section</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocButton}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => void embedButtonAndScroll()}
+                    >
+                      <span class="base-view-icon">▷</span>
+                      <span class="popover-item-label">Action button</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocCanvas}>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => void embedCanvasAndScroll()}
+                    >
+                      <span class="base-view-icon">◇</span>
+                      <span class="popover-item-label">Canvas diagram</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={props.onAddDocCollection && (props.availableModels?.length ?? 0) > 0}>
+                <div class="popover-divider" />
+                <div class="popover-label">Linked Model Base</div>
+                <div class="popover-list">
+                  <For each={props.availableModels ?? []}>
+                    {(m) => (
+                      <button
+                        type="button"
+                        class="popover-item"
+                        onClick={() =>
+                          void embedCollectionAndScroll({
+                            title: m.name,
+                            model: m.name,
+                            viewType: "table",
+                            scope: "global",
+                          })
+                        }
+                      >
+                        <span class="base-view-icon">❖</span>
+                        <span class="popover-item-label">{m.name}</span>
+                        <span class="popover-item-meta">linked</span>
+                      </button>
+                    )}
+                  </For>
                 </div>
               </Show>
             </div>
           </Show>
         </div>
-      );
-    }
-
-    if (isMultiSelectField(f)) {
-      const opts = multiSelectChoicesOf(f);
-      const colMap = choiceColorsOf(f);
-      const selected = () => parseMultiValue(raw);
-      return (
-        <div class="source-chip-list">
-          <For each={opts}>
-            {(opt) => {
-              const active = () => selected().includes(opt);
-              const color = notionColorForValue(opt, colMap);
-              return (
-                <button
-                  type="button"
-                  class={`npill npill-${color} clickable ${active() ? "multi-on" : "multi-off"}`}
-                  onClick={() => {
-                    const cur = selected();
-                    const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
-                    props.onUpdateProp(props.node, f.name, formatMultiValue(next, f.dcf_type));
-                  }}
-                >
-                  <span>{active() ? "✓" : "+"}</span>
-                  <span>{opt}</span>
-                </button>
-              );
-            }}
-          </For>
-        </div>
-      );
-    }
-
-    if (f.widget === "select") {
-      const colMap = choiceColorsOf(f);
-      const val = () => String(props.node.props[f.name] ?? f.default ?? "");
-      const color = () => notionColorForValue(val(), colMap);
-      const pickerOpen = () => openPropPicker() === f.name;
-      return (
-        <div class="popover-anchor prop-picker-anchor">
+      </Show>
+      <Show when={!isPeek() && !isCanvasPageNode(props.node)}>
+        <div class="popover-anchor note-mode-anchor">
           <button
             type="button"
-            class="prop-picker-trigger"
-            aria-expanded={pickerOpen() ? "true" : "false"}
+            class={
+              noteModeMenuOpen() || noteMode() !== "live"
+                ? "ghost-tool active"
+                : "ghost-tool"
+            }
+            title="Editor mode (Live preview, Source, Reading view · ⌘E)"
+            aria-expanded={noteModeMenuOpen() ? "true" : "false"}
             onClick={(e) => {
               e.stopPropagation();
-              setOpenPropPicker(pickerOpen() ? null : f.name);
+              setEmbedMenuOpen(false);
+              setNoteModeMenuOpen(!noteModeMenuOpen());
             }}
           >
-            <Show
-              when={val()}
-              fallback={<span class="prop-pill-empty">Empty</span>}
-            >
-              <span class={`npill npill-${color()} clickable prop-select-pill`}>
-                <span class={`status-mini-dot ndot-${color()}`} />
-                <span>{val()}</span>
-                <span class="prop-pill-caret">▾</span>
-              </span>
-            </Show>
+            {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"} ▾
           </button>
-          <Show when={pickerOpen()}>
+          <Show when={noteModeMenuOpen()}>
             <div
-              class="base-popover prop-picker-popover"
-              style="left: 0; top: calc(100% + 4px); min-width: 176px"
+              class="base-popover"
+              style="right: 0; top: calc(100% + 4px); min-width: 172px"
               onClick={(e) => e.stopPropagation()}
             >
-              <div class="popover-list" style="max-height: 240px; overflow-y: auto">
-                <For each={f.choices}>
-                  {(c) => {
-                    const cColor = notionColorForValue(c, colMap);
-                    const active = () => val() === c;
-                    return (
-                      <button
-                        type="button"
-                        class={active() ? "popover-item active" : "popover-item"}
-                        onClick={() => {
-                          props.onUpdateProp(props.node, f.name, c);
-                          setOpenPropPicker(null);
-                        }}
-                      >
-                        <span class={`npill npill-${cColor}`}>
-                          <span class={`status-mini-dot ndot-${cColor}`} />
-                          <span>{c}</span>
-                        </span>
-                        <Show when={active()}>
-                          <span class="popover-check">✓</span>
-                        </Show>
-                      </button>
-                    );
+              <div class="popover-list">
+                <button
+                  type="button"
+                  class={noteMode() === "live" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("live");
+                    setNoteModeMenuOpen(false);
                   }}
-                </For>
-                <Show when={val()}>
-                  <div class="popover-sep" />
-                  <button
-                    type="button"
-                    class="popover-item"
-                    onClick={() => {
-                      props.onUpdateProp(props.node, f.name, "");
-                      setOpenPropPicker(null);
-                    }}
-                  >
-                    <span class="base-view-icon">×</span>
-                    <span class="popover-item-label">Clear</span>
-                  </button>
-                </Show>
+                >
+                  <span class="base-view-icon">¶</span>
+                  <span class="popover-item-label">Live preview</span>
+                  <Show when={noteMode() === "live"}>
+                    <span class="popover-check">✓</span>
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  class={noteMode() === "source" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("source");
+                    setNoteModeMenuOpen(false);
+                  }}
+                >
+                  <span class="base-view-icon">≡</span>
+                  <span class="popover-item-label">Source</span>
+                  <Show when={noteMode() === "source"}>
+                    <span class="popover-check">✓</span>
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  class={noteMode() === "preview" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("preview");
+                    setNoteModeMenuOpen(false);
+                  }}
+                >
+                  <span class="base-view-icon">◎</span>
+                  <span class="popover-item-label">Reading view</span>
+                  <span class="popover-item-meta">⌘E</span>
+                </button>
               </div>
             </div>
           </Show>
         </div>
-      );
-    }
+      </Show>
+      </>
+    );
+  }
 
-    if (f.widget === "checkbox") {
-      return (
-        <label class="row" style="gap: 8px; cursor: pointer">
-          <input
-            type="checkbox"
-            checked={Boolean(raw)}
-            onChange={(e) => props.onUpdateProp(props.node, f.name, e.currentTarget.checked)}
-          />
-          <span class="muted">{raw ? "Checked" : "Unchecked"}</span>
-        </label>
-      );
-    }
-
-    if (f.widget === "date") {
-      return (
-        <DateRangeInput
-          value={String(raw ?? "")}
-          onChange={(nextVal) => props.onUpdateProp(props.node, f.name, nextVal)}
-        />
-      );
-    }
-
-    const inputType =
-      f.widget === "number"
-        ? "number"
-        : f.widget === "url"
-          ? "url"
-          : f.widget === "email"
-            ? "email"
-            : "text";
-
-    if (inputType === "text") {
-      return (
-        <WikilinkPropField
-          value={String(raw ?? "")}
-          placeholder={f.default || f.format || "Empty"}
-          allNodes={props.allNodes}
-          onOpenWikilink={props.onOpenWikilink}
-          onCommit={(val) => props.onUpdateProp(props.node, f.name, val)}
-        />
-      );
-    }
-
-    if (inputType === "url") {
-      const parsedUrl = parseHttpUrl(String(raw ?? ""));
-      return (
-        <div class="row" style="gap: 6px; width: 100%; min-width: 0">
-          <input
-            class="page-prop-input"
-            style="flex: 1; min-width: 0"
-            type="url"
-            value={String(raw ?? "")}
-            placeholder={f.default || f.format || "https://..."}
-            onBlur={(e) => {
-              const val = e.currentTarget.value.trim();
-              if (val === String(raw ?? "")) return;
-              props.onUpdateProp(props.node, f.name, val);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          <Show when={parsedUrl}>
-            {(u) => (
-              <a
-                class="chip-url-open page-prop-url-open"
-                href={u().href}
-                target="_blank"
-                rel="noreferrer"
-                title={`Open ${u().href}`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                ↗
-              </a>
-            )}
-          </Show>
-        </div>
-      );
-    }
-
+  function renderMenu() {
     return (
-      <input
-        class="page-prop-input"
-        type={inputType}
-        value={String(raw ?? "")}
-        placeholder={f.default || f.format || "Empty"}
-        onBlur={(e) => {
-          const val = e.currentTarget.value.trim();
-          if (val === String(raw ?? "")) return;
-          if (f.widget === "number") {
-            const num = Number(val);
-            if (!Number.isNaN(num)) props.onUpdateProp(props.node, f.name, num);
-          } else if (val !== "") {
-            props.onUpdateProp(props.node, f.name, val);
+      <PageMenu
+        page={() => ({ ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() })}
+        view={currentView()}
+        allNodes={props.allNodes}
+        allBlocks={props.allBlocks ?? []}
+        onRunReport={props.onRunReportById}
+        onBeforeAction={flushAllDrafts}
+        onChangeView={props.onChangeView ? changeView : undefined}
+        viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, displayBody())}
+        onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.node) : undefined}
+        onOpenSettings={props.onOpenNodeSettings ? () => props.onOpenNodeSettings?.(props.node) : undefined}
+        settingsCount={props.nodeWorkflowCount}
+        onOpenGraph={props.onOpenLocalGraph ? () => props.onOpenLocalGraph?.(props.node) : undefined}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onAttach={props.onUploadFile ? () => attachInputEl?.click() : undefined}
+        attachBusy={attUploading()}
+        isPinned={props.isPinned}
+        onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
+        fullWidth={isFullWidth()}
+        onSetFullWidth={isCanvasPageNode(props.node) ? undefined : setItemFullWidth}
+        editorMode={noteMode()}
+        onSetEditorMode={isCanvasPageNode(props.node) ? undefined : setNoteMode}
+        peekMode={mode() === "center" ? "center" : "side"}
+        onTogglePeekMode={
+          isPeek() && props.onChangeDisplayMode
+            ? () => props.onChangeDisplayMode?.(mode() === "center" ? "side" : "center")
+            : undefined
+        }
+        onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
+        onDelete={() => void props.onDelete(props.node)}
+        exportExtra={
+          isCanvasPageNode(props.node)
+            ? (close) => (
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => {
+                    close();
+                    downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(displayBody()));
+                  }}
+                >
+                  <span class="base-view-icon">❖</span>
+                  <span class="popover-item-label">Canvas (.canvas)</span>
+                </button>
+              )
+            : undefined
+        }
+      />
+    );
+  }
+
+  function renderHeader() {
+    return (
+      <PageHeader
+        node={props.node}
+        view={currentView()}
+        parent={parentContainer()}
+        onBack={() => {
+          flushAllDrafts();
+          props.onBack();
+        }}
+        titleValue={titleDraft() !== null ? titleDraft()! : props.node.title}
+        titlePlaceholder={
+          isCanvasPageNode(props.node) ? "Untitled diagram" : isEditingTemplate() ? "Template name..." : "Untitled"
+        }
+        titleRef={(el) => {
+          titleInputEl = el;
+          if (
+            !isCanvasPageNode(props.node) &&
+            (props.node.title.startsWith("Untitled") || props.node.title === "New Template") &&
+            !props.node.body_md.trim()
+          ) {
+            queueMicrotask(() => {
+              el.focus();
+              el.select();
+            });
           }
         }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.currentTarget.blur();
+        onTitleInput={(v) => setTitleDraft(v)}
+        onTitleBlur={() => {
+          if (titleCancelled) {
+            titleCancelled = false;
+            setTitleDraft(null);
+            return;
           }
+          flushTitle();
+        }}
+        onTitleKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            titleCancelled = true;
+            setTitleDraft(null);
+            e.currentTarget.blur();
+            setFocusedSlot(0);
+            return;
+          }
+          if (e.key === "Enter" || (e.key === "ArrowDown" && !isCanvasPageNode(props.node))) {
+            e.preventDefault();
+            flushTitle();
+            if (isCanvasPageNode(props.node)) e.currentTarget.blur();
+            else enterTextSegment(0, "start");
+          }
+        }}
+        titleFocused={focusedSlot() === 0}
+        titleSlot={0}
+        onTitleRowClick={() => setFocusedSlot(0)}
+        titleExtra={isCanvasPageNode(props.node) ? renderCanvasStats() : undefined}
+        onUpdateProp={props.onUpdateProp}
+        availableModels={props.availableModels}
+        onEditModel={props.onEditModel}
+        onUpdateModels={props.onUpdateModels}
+        onModelAttached={() => setPropsCollapsed(false)}
+        modelPickerTick={modelPickerTick()}
+        onChangeView={props.onChangeView && !isEditingTemplate() ? changeView : undefined}
+        viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, displayBody())}
+        isPinned={props.isPinned}
+        onTogglePin={props.onTogglePin && !isEditingTemplate() ? () => props.onTogglePin?.(props.node) : undefined}
+        barLeft={renderBarLeft()}
+        barRight={renderBarRight()}
+        menu={renderMenu()}
+        isPeek={isPeek()}
+        onExpandPeek={
+          props.onChangeDisplayMode
+            ? () => {
+                flushAllDrafts();
+                props.onChangeDisplayMode?.("full");
+              }
+            : undefined
+        }
+        onClosePeek={() => {
+          flushAllDrafts();
+          props.onBack();
         }}
       />
     );
   }
+
+  // The properties panel numbers its rows from 0; this page numbers them from 1, after the title.
+  const panelSlot = () => {
+    const s = focusedSlot();
+    return s >= 1 && s <= addPropSlotIdx() ? s - 1 : -1;
+  };
+
+  function renderProps() {
+    return (
+      <PagePropertiesPanel
+        node={props.node}
+        allNodes={props.allNodes}
+        formsByModel={props.formsByModel}
+        availableModels={props.availableModels}
+        collectionFields={props.collectionFields}
+        onUpdateProp={props.onUpdateProp}
+        onAddCollectionProperty={props.onAddCollectionProperty}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onOpenWikilink={props.onOpenWikilink}
+        collapsed={propsCollapsed()}
+        onSetCollapsed={setPropsCollapsed}
+        focusedSlot={panelSlot()}
+        onFocusSlot={(s) => setFocusedSlot(s < 0 ? -1 : s + 1)}
+        slotBase={1}
+        startAddTick={startAddTick()}
+        onExitUp={() => focusSlot(0)}
+        onExitDown={isCanvasPageNode(props.node) ? undefined : () => focusSlot(notesSlotIdx())}
+        paneActive={isPeek() ? true : props.paneActive}
+      />
+    );
+  }
+
 
   return (
     <Show
@@ -1701,7 +1671,7 @@ export function NodePageView(props: NodePageViewProps) {
                   <button
                     type="button"
                     class="ghost-tool"
-                    title="Move collection to another container or document"
+                    title="Move collection to another page or document"
                     onClick={() => props.onMoveBlock?.(blk())}
                   >
                     ⇄ Move
@@ -1781,797 +1751,26 @@ export function NodePageView(props: NodePageViewProps) {
         .filter(Boolean)
         .join(" ")}
     >
-      {/* Quiet Top Bar */}
-      <div class="node-page-toolbar">
-        <div class="row node-page-toolbar-left" style="gap: 6px">
-          <Show
-            when={!isPeek()}
-            fallback={
-              <Show when={props.onChangeDisplayMode}>
-                <button
-                  type="button"
-                  class="ghost-tool peek-expand-btn"
-                  title="Open temporarily in full page (⌘↵ / Ctrl+Enter)"
-                  aria-label="Open temporarily in full page"
-                  onClick={() => {
-                    flushTitle();
-                    if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                    props.onChangeDisplayMode?.("full");
-                  }}
-                >
-                  ⤢
-                </button>
-              </Show>
-            }
-          >
-            <button
-              type="button"
-              class="ghost-tool toolbar-truncate-btn"
-              onClick={() => {
-                flushTitle();
-                if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                props.onBack();
-              }}
-            >
-              ← Back{parentContainer() ? ` to ${parentContainer()!.title}` : ""}
-            </button>
-          </Show>
-          <Show when={siblingIndex() >= 0 && (props.siblingNodes?.length ?? 0) > 1 && props.onSelectSibling}>
-            <div class="item-sibling-nav" title="Previous / next item in collection ([ / ] or Alt+←/→)">
-              <button
-                type="button"
-                class="ghost-tool"
-                style="padding: 2px 6px"
-                title="Previous item ([)"
-                onClick={() => stepSibling(-1)}
-              >
-                ‹
-              </button>
-              <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums">
-                {siblingIndex() + 1} / {props.siblingNodes!.length}
-              </span>
-              <button
-                type="button"
-                class="ghost-tool"
-                style="padding: 2px 6px"
-                title="Next item (])"
-                onClick={() => stepSibling(1)}
-              >
-                ›
-              </button>
-            </div>
-          </Show>
-          <Show when={!isPeek()}>
-            <For each={props.node.models}>
-              {(m) => (
-                <span class="subtle-tag" style="gap: 4px">
-                  <button
-                    type="button"
-                    style="background: transparent; border: none; color: inherit; font: inherit; cursor: pointer; padding: 0"
-                    title={`Edit "${m}" model`}
-                    onClick={() => props.onEditModel?.(m)}
-                  >
-                    ❖ {m}
-                  </button>
-                  <Show when={props.onUpdateModels}>
-                    <button
-                      type="button"
-                      class="filter-x"
-                      title={`Detach "${m}" model`}
-                      onClick={() =>
-                        props.onUpdateModels?.(
-                          props.node,
-                          props.node.models.filter((x) => x !== m),
-                        )
-                      }
-                    >
-                      ×
-                    </button>
-                  </Show>
-                </span>
-              )}
-            </For>
-            <Show when={props.onUpdateModels && (props.availableModels?.length ?? 0) > 0}>
-              <div class="popover-anchor model-picker-anchor">
-                <button
-                  type="button"
-                  class="ghost-tool"
-                  style="font-size: 12px"
-                  onClick={() => setModelPickerOpen(!modelPickerOpen())}
-                >
-                  + Model
-                </button>
-                <Show when={modelPickerOpen()}>
-                  <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
-                    <div class="popover-label">Attach Model</div>
-                    <div class="popover-list">
-                      <For each={props.availableModels ?? []}>
-                        {(m) => {
-                          const attached = () => props.node.models.includes(m.name);
-                          return (
-                            <button
-                              type="button"
-                              class={attached() ? "popover-item active" : "popover-item"}
-                              onClick={() => {
-                                const next = attached()
-                                  ? props.node.models.filter((x) => x !== m.name)
-                                  : [...props.node.models, m.name];
-                                props.onUpdateModels?.(props.node, next);
-                                setPropsCollapsed(false);
-                                setModelPickerOpen(false);
-                              }}
-                            >
-                              <span class="base-view-icon">❖</span>
-                              <span class="popover-item-label">{m.name}</span>
-                              <Show when={attached()}>
-                                <span class="popover-check">✓</span>
-                              </Show>
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-          </Show>
-          <Show when={props.onMoveToCollection && !isEditingTemplate()}>
-            <button
-              type="button"
-              class="ghost-tool toolbar-truncate-btn"
-              title="Move or assign to a Collection / Base (Alt+M)"
-              onClick={() => {
-                flushTitle();
-                if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                props.onMoveToCollection?.(props.node);
-              }}
-            >
-              {props.collectionBadgeLabel
-                ? `⊞ ${props.collectionBadgeLabel}`
-                : "+ Collection"}
-            </button>
-          </Show>
-        </div>
-
-        <div class="row node-page-toolbar-right" style="gap: 6px">
-          <Show
-            when={
-              !isPeek() &&
-              (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) &&
-              !isEditingTemplate() &&
-              !isCanvasPageNode(props.node)
-            }
-          >
-            <div class="popover-anchor embed-menu-anchor">
-              <button
-                type="button"
-                class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}
-                title="Embed an inline collection, container, item, page, or diagram in this page"
-                onClick={() => setEmbedMenuOpen(!embedMenuOpen())}
-              >
-                + Embed
-              </button>
-              <Show when={embedMenuOpen()}>
-                <div
-                  class="base-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 240px; max-height: 70vh; overflow-y: auto"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <Show when={props.onAddDocCollection}>
-                    <div class="popover-label">Inline Collection</div>
-                    <div class="popover-list">
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => void embedCollectionAndScroll({ viewType: "table" })}
-                      >
-                        <span class="base-view-icon">⊞</span>
-                        <span class="popover-item-label">Table</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => void embedCollectionAndScroll({ viewType: "board" })}
-                      >
-                        <span class="base-view-icon">◫</span>
-                        <span class="popover-item-label">Board</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => void embedCollectionAndScroll({ viewType: "calendar" })}
-                      >
-                        <span class="base-view-icon">◷</span>
-                        <span class="popover-item-label">Calendar</span>
-                      </button>
-                    </div>
-                  </Show>
-                  <Show when={props.onAddDocContainer}>
-                    <div class="popover-divider" />
-                    <div class="popover-label">Container</div>
-                    <div class="popover-list">
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => void embedContainerAndScroll({ title: "New Container" })}
-                      >
-                        <span class="base-view-icon">+</span>
-                        <span class="popover-item-label">New sub-container</span>
-                      </button>
-                    </div>
-                    <Show when={props.allNodes.some((n) => isHub(n) && n.id !== props.node.id)}>
-                      <input
-                        class="input compact"
-                        style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                        placeholder="Embed existing container…"
-                        value={embedContainerFilter()}
-                        onInput={(e) => setEmbedContainerFilter(e.currentTarget.value)}
-                      />
-                      <div class="popover-list" style="max-height: 150px; overflow-y: auto">
-                        <For each={embeddableContainers().slice(0, 20)}>
-                          {(c) => (
-                            <button
-                              type="button"
-                              class="popover-item"
-                              onClick={() =>
-                                void embedContainerAndScroll({
-                                  containerId: c.id,
-                                  title: c.title,
-                                })
-                              }
-                            >
-                              <span class="base-view-icon">
-                                {typeof c.props.icon === "string" && c.props.icon.trim()
-                                  ? c.props.icon.trim()
-                                  : isCollectionPage(c)
-                                    ? "⊞"
-                                    : "▣"}
-                              </span>
-                              <span class="popover-item-label">{c.title}</span>
-                              <span class="popover-item-meta">
-                                {isCollectionPage(c) ? "collection" : "container"}
-                              </span>
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                  </Show>
-                  <Show when={props.onAddDocNode || props.onCreateSubPage}>
-                    <div class="popover-divider" />
-                    <div class="popover-label">Item / Page / Diagram</div>
-                    <Show when={props.onCreateSubPage}>
-                      <div class="popover-list">
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedNewSubPageAndScroll("Untitled Page")}
-                        >
-                          <span class="base-view-icon">+</span>
-                          <span class="popover-item-label">New sub-page link</span>
-                        </button>
-                      </div>
-                    </Show>
-                    <Show when={props.onAddDocNode}>
-                      <input
-                        class="input compact"
-                        style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                        placeholder="Embed existing item, page, or diagram…"
-                        value={embedNodeFilter()}
-                        onInput={(e) => setEmbedNodeFilter(e.currentTarget.value)}
-                      />
-                      <div class="popover-list" style="max-height: 170px; overflow-y: auto">
-                        <For each={embeddableItems().slice(0, 25)}>
-                          {(item) => (
-                            <button
-                              type="button"
-                              class="popover-item"
-                              onClick={() => void embedNodeAndScroll(item)}
-                            >
-                              <span class="base-view-icon">
-                                {pageIcon(item)}
-                              </span>
-                              <span class="popover-item-label">{item.title}</span>
-                              <span class="popover-item-meta">
-                                {isCanvasPageNode(item)
-                                  ? "diagram"
-                                  : typeof item.props.type === "string" && item.props.type
-                                    ? String(item.props.type)
-                                    : VIEW_LABELS[pageViewOf(item)]}
-                              </span>
-                            </button>
-                          )}
-                        </For>
-                        <Show when={embeddableItems().length === 0}>
-                          <div class="muted" style="padding: 6px 8px; font-size: 12px">
-                            No matching items
-                          </div>
-                        </Show>
-                      </div>
-                    </Show>
-                  </Show>
-                  <Show when={props.onAddDocColumns || props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
-                    <div class="popover-divider" />
-                    <div class="popover-label">Layout & Blocks</div>
-                    <div class="popover-list">
-                      <Show when={props.onAddDocColumns}>
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedColumnsAndScroll()}
-                        >
-                          <span class="base-view-icon">◫</span>
-                          <span class="popover-item-label">Side-by-side columns</span>
-                        </button>
-                      </Show>
-                      <Show when={props.onAddDocSection}>
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedSectionAndScroll("Section")}
-                        >
-                          <span class="base-view-icon">▾</span>
-                          <span class="popover-item-label">Collapsible section</span>
-                        </button>
-                      </Show>
-                      <Show when={props.onAddDocButton}>
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedButtonAndScroll()}
-                        >
-                          <span class="base-view-icon">▷</span>
-                          <span class="popover-item-label">Action button</span>
-                        </button>
-                      </Show>
-                      <Show when={props.onAddDocCanvas}>
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedCanvasAndScroll()}
-                        >
-                          <span class="base-view-icon">◇</span>
-                          <span class="popover-item-label">Canvas diagram</span>
-                        </button>
-                      </Show>
-                    </div>
-                  </Show>
-                  <Show when={props.onAddDocCollection && (props.availableModels?.length ?? 0) > 0}>
-                    <div class="popover-divider" />
-                    <div class="popover-label">Linked Model Base</div>
-                    <div class="popover-list">
-                      <For each={props.availableModels ?? []}>
-                        {(m) => (
-                          <button
-                            type="button"
-                            class="popover-item"
-                            onClick={() =>
-                              void embedCollectionAndScroll({
-                                title: m.name,
-                                model: m.name,
-                                viewType: "table",
-                                scope: "global",
-                              })
-                            }
-                          >
-                            <span class="base-view-icon">❖</span>
-                            <span class="popover-item-label">{m.name}</span>
-                            <span class="popover-item-meta">linked</span>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          </Show>
-          <Show when={props.onUploadFile && !isEditingTemplate()}>
-            <input
-              ref={(el) => {
-                attachInputEl = el;
-              }}
-              type="file"
-              multiple
-              style="display: none"
-              onChange={(e) => {
-                const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : [];
-                e.currentTarget.value = "";
-                if (files.length === 0) return;
-                void (async () => {
-                  for (const f of files) {
-                    await handleNodeFileUpload(f);
-                  }
-                })();
-              }}
-            />
-          </Show>
-          <Show when={!isPeek() && !isCanvasPageNode(props.node)}>
-            <div class="popover-anchor note-mode-anchor">
-              <button
-                type="button"
-                class={
-                  noteModeMenuOpen() || noteMode() !== "live"
-                    ? "ghost-tool active"
-                    : "ghost-tool"
-                }
-                title="Editor mode (Live preview, Source, Reading view · ⌘E)"
-                aria-expanded={noteModeMenuOpen() ? "true" : "false"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMoreMenuOpen(false);
-                  setEmbedMenuOpen(false);
-                  setNoteModeMenuOpen(!noteModeMenuOpen());
-                }}
-              >
-                {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"} ▾
-              </button>
-              <Show when={noteModeMenuOpen()}>
-                <div
-                  class="base-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 172px"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="popover-list">
-                    <button
-                      type="button"
-                      class={noteMode() === "live" ? "popover-item active" : "popover-item"}
-                      onClick={() => {
-                        setNoteMode("live");
-                        setNoteModeMenuOpen(false);
-                      }}
-                    >
-                      <span class="base-view-icon">¶</span>
-                      <span class="popover-item-label">Live preview</span>
-                      <Show when={noteMode() === "live"}>
-                        <span class="popover-check">✓</span>
-                      </Show>
-                    </button>
-                    <button
-                      type="button"
-                      class={noteMode() === "source" ? "popover-item active" : "popover-item"}
-                      onClick={() => {
-                        setNoteMode("source");
-                        setNoteModeMenuOpen(false);
-                      }}
-                    >
-                      <span class="base-view-icon">≡</span>
-                      <span class="popover-item-label">Source</span>
-                      <Show when={noteMode() === "source"}>
-                        <span class="popover-check">✓</span>
-                      </Show>
-                    </button>
-                    <button
-                      type="button"
-                      class={noteMode() === "preview" ? "popover-item active" : "popover-item"}
-                      onClick={() => {
-                        setNoteMode("preview");
-                        setNoteModeMenuOpen(false);
-                      }}
-                    >
-                      <span class="base-view-icon">◎</span>
-                      <span class="popover-item-label">Reading view</span>
-                      <span class="popover-item-meta">⌘E</span>
-                    </button>
-                  </div>
-                </div>
-              </Show>
-            </div>
-          </Show>
-          <Show when={!isPeek() && !isEditingTemplate() && props.onSwitchToLayout && !isCanvasPageNode(props.node)}>
-            <button
-              type="button"
-              class="ghost-tool"
-              title="Switch to Container / Layout view — drag-and-drop multi-column canvas (Alt+Shift+L)"
-              onClick={() => {
-                flushTitle();
-                if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                props.onSwitchToLayout?.(props.node);
-              }}
-            >
-              ⊞ Layout
-            </button>
-          </Show>
-          <Show when={props.onTogglePin && !isEditingTemplate()}>
-            <button
-              type="button"
-              class={props.isPinned ? "ghost-tool active" : "ghost-tool"}
-              title={props.isPinned ? "Unpin from Favorites" : "Pin to Favorites"}
-              onClick={() => props.onTogglePin?.(props.node)}
-            >
-              {props.isPinned ? "★" : "☆"}
-            </button>
-          </Show>
-          <div class="popover-anchor page-more-anchor">
-            <button
-              type="button"
-              class={moreMenuOpen() ? "ghost-tool active" : "ghost-tool"}
-              title="Page options, view settings, graph, history & export"
-              onClick={(e) => {
-                e.stopPropagation();
-                setEmbedMenuOpen(false);
-                setMoreMenuOpen(!moreMenuOpen());
-              }}
-            >
-              ⋯
-            </button>
-            <Show when={moreMenuOpen()}>
-              <div
-                class="base-popover page-more-popover"
-                style="right: 0; top: calc(100% + 4px); min-width: 235px; max-height: 76vh; overflow-y: auto"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <Show when={exportOpen()}>
-                  <PageExportMenu
-                    page={() => ({ ...props.node, title: titleDraft() ?? props.node.title, body_md: displayBody() })}
-                    rows={pageRows(props.node, props.allNodes)}
-                    reports={pageReports(props.node, props.allBlocks ?? [])}
-                    onRunReport={props.onRunReportById}
-                    onClose={() => {
-                      setExportOpen(false);
-                      setMoreMenuOpen(false);
-                    }}
-                    extra={
-                      <Show when={isCanvasPageNode(props.node)}>
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => {
-                            setExportOpen(false);
-                            setMoreMenuOpen(false);
-                            downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(displayBody()));
-                          }}
-                        >
-                          <span class="base-view-icon">❖</span>
-                          <span class="popover-item-label">Canvas (.canvas)</span>
-                        </button>
-                      </Show>
-                    }
-                  />
-                </Show>
-                <Show when={!exportOpen()}>
-                <Show when={!isEditingTemplate()}>
-                  <div class="popover-label">Page & Hub</div>
-                  <div class="popover-list">
-                    <Show when={props.onOpenNodeNewTab}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          flushTitle();
-                          if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                          props.onOpenNodeNewTab?.(props.node);
-                        }}
-                      >
-                        <span class="base-view-icon">↗</span>
-                        <span class="popover-item-label">Open in new tab</span>
-                        <span class="popover-item-meta">⌘⇧↵</span>
-                      </button>
-                    </Show>
-                    <Show when={props.onOpenNodeSettings}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          flushTitle();
-                          if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                          props.onOpenNodeSettings?.(props.node);
-                        }}
-                      >
-                        <span class="base-view-icon">⚙</span>
-                        <span class="popover-item-label">Hub Settings</span>
-                        <Show when={(props.nodeWorkflowCount ?? 0) > 0}>
-                          <span class="popover-item-meta">{props.nodeWorkflowCount}</span>
-                        </Show>
-                      </button>
-                    </Show>
-                    <Show when={props.onOpenLocalGraph}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          props.onOpenLocalGraph?.(props.node);
-                        }}
-                      >
-                        <span class="base-view-icon">◈</span>
-                        <span class="popover-item-label">Knowledge Graph</span>
-                        <span class="popover-item-meta">⌘⇧G</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        flushTitle();
-                        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        setHistoryOpen(true);
-                      }}
-                    >
-                      <span class="base-view-icon">◷</span>
-                      <span class="popover-item-label">Page History</span>
-                    </button>
-                    <Show when={props.onUploadFile}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          attachInputEl?.click();
-                        }}
-                      >
-                        <span class="base-view-icon">+</span>
-                        <span class="popover-item-label">
-                          {attUploading() ? "Uploading…" : "Attach image or file"}
-                        </span>
-                      </button>
-                    </Show>
-                  </div>
-
-                  <div class="popover-sep" />
-                  <div class="popover-label">View & Editor</div>
-                  <div class="popover-list">
-                    <Show when={!isCanvasPageNode(props.node)}>
-                      <div class="popover-mode-row">
-                        <span class="popover-mode-label">Editor</span>
-                        <div class="doc-mode-pills">
-                          <button
-                            type="button"
-                            class={noteMode() === "live" ? "ghost-pill active" : "ghost-pill"}
-                            onClick={() => setNoteMode("live")}
-                          >
-                            Live
-                          </button>
-                          <button
-                            type="button"
-                            class={noteMode() === "source" ? "ghost-pill active" : "ghost-pill"}
-                            onClick={() => setNoteMode("source")}
-                          >
-                            Source
-                          </button>
-                          <button
-                            type="button"
-                            class={noteMode() === "preview" ? "ghost-pill active" : "ghost-pill"}
-                            title="Reading view (⌘E)"
-                            onClick={() => setNoteMode("preview")}
-                          >
-                            Read
-                          </button>
-                        </div>
-                      </div>
-                    </Show>
-                    <Show when={isPeek() && props.onChangeDisplayMode}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          props.onChangeDisplayMode?.(mode() === "center" ? "side" : "center");
-                        }}
-                      >
-                        <span class="base-view-icon">{mode() === "center" ? "◧" : "◫"}</span>
-                        <span class="popover-item-label">
-                          {mode() === "center" ? "Switch to Side peek" : "Switch to Center card"}
-                        </span>
-                      </button>
-                    </Show>
-                    <Show when={isPeek() && props.onSwitchToLayout && !isCanvasPageNode(props.node)}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          flushTitle();
-                          if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                          props.onSwitchToLayout?.(props.node);
-                        }}
-                      >
-                        <span class="base-view-icon">⊞</span>
-                        <span class="popover-item-label">Switch to Layout view</span>
-                        <span class="popover-item-meta">Alt+Shift+L</span>
-                      </button>
-                    </Show>
-                    <Show when={!isCanvasPageNode(props.node)}>
-                      <div class="popover-mode-row">
-                        <span class="popover-mode-label">Width</span>
-                        <div class="doc-mode-pills">
-                          <button
-                            type="button"
-                            class={!isFullWidth() ? "ghost-pill active" : "ghost-pill"}
-                            title="Standard centered width (Shift+W)"
-                            onClick={() => {
-                              if (isFullWidth()) setItemFullWidth(false);
-                            }}
-                          >
-                            Standard
-                          </button>
-                          <button
-                            type="button"
-                            class={isFullWidth() ? "ghost-pill active" : "ghost-pill"}
-                            title="Full width layout (Shift+W)"
-                            onClick={() => {
-                              if (!isFullWidth()) setItemFullWidth(true);
-                            }}
-                          >
-                            Full
-                          </button>
-                        </div>
-                      </div>
-                    </Show>
-                  </div>
-
-                  <div class="popover-sep" />
-                  <div class="popover-label">Export & Template</div>
-                  <div class="popover-list">
-                    <button
-                      type="button"
-                      class="popover-item page-export-open"
-                      onClick={() => {
-                        flushTitle();
-                        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                        setExportOpen(true);
-                      }}
-                    >
-                      <span class="base-view-icon">⤓</span>
-                      <span class="popover-item-label">Export…</span>
-                    </button>
-                    <Show when={props.onSaveAsTemplate}>
-                      <button
-                        type="button"
-                        class="popover-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          flushTitle();
-                          if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                          props.onSaveAsTemplate?.(props.node);
-                        }}
-                      >
-                        <span class="base-view-icon">✦</span>
-                        <span class="popover-item-label">Save as template</span>
-                      </button>
-                    </Show>
-                  </div>
-                  <div class="popover-sep" />
-                </Show>
-                <div class="popover-list">
-                  <button
-                    type="button"
-                    class="popover-item danger-text"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void props.onDelete(props.node);
-                    }}
-                  >
-                    <span class="base-view-icon">×</span>
-                    <span class="popover-item-label">
-                      {isEditingTemplate() ? "Delete template" : "Delete page"}
-                    </span>
-                  </button>
-                </div>
-                </Show>
-              </div>
-            </Show>
-          </div>
-          <Show when={isPeek()}>
-            <button
-              type="button"
-              class="icon-btn"
-              title="Close (Esc)"
-              onClick={() => {
-                flushTitle();
-                if (bodyDraft() !== null) flushBody(bodyDraft()!);
-                props.onBack();
-              }}
-            >
-              ×
-            </button>
-          </Show>
-        </div>
-      </div>
+      <Show when={props.onUploadFile && !isEditingTemplate()}>
+        <input
+          ref={(el) => {
+            attachInputEl = el;
+          }}
+          type="file"
+          multiple
+          style="display: none"
+          onChange={(e) => {
+            const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : [];
+            e.currentTarget.value = "";
+            if (files.length === 0) return;
+            void (async () => {
+              for (const f of files) {
+                await handleNodeFileUpload(f);
+              }
+            })();
+          }}
+        />
+      </Show>
 
       {/* Notion-Style Editing Template Banner */}
       <Show when={isEditingTemplate()}>
@@ -2633,67 +1832,9 @@ export function NodePageView(props: NodePageViewProps) {
         when={!isCanvasPageNode(props.node)}
         fallback={
           <div class="cd-page-shell">
-            <div class="cd-page-header">
-              <div class="popover-anchor icon-picker-anchor">
-                <button
-                  type="button"
-                  class="cd-page-icon-btn"
-                  title="Set icon"
-                  onClick={() => setIconPickerOpen(!iconPickerOpen())}
-                >
-                  {currentIcon() || "❖"}
-                </button>
-                <Show when={iconPickerOpen()}>
-                  <div class="base-popover icon-picker-popover">
-                    <div class="popover-label">Choose Icon</div>
-                    <div class="icon-picker-grid">
-                      <For each={CURATED_ICONS}>
-                        {(ic) => (
-                          <button
-                            type="button"
-                            class="icon-pick-cell"
-                            onClick={() => {
-                              props.onUpdateProp(props.node, "icon", ic);
-                              setIconPickerOpen(false);
-                            }}
-                          >
-                            {ic}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-              </div>
-              <input
-                class="cd-page-title-input"
-                ref={(el) => {
-                  titleInputEl = el;
-                }}
-                value={titleDraft() !== null ? titleDraft()! : props.node.title}
-                placeholder="Untitled diagram"
-                onInput={(e) => setTitleDraft(e.currentTarget.value)}
-                onBlur={() => flushTitle()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === "Escape") {
-                    e.preventDefault();
-                    flushTitle();
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-              {(() => {
-                const stats = createMemo(() => {
-                  const d = parseCanvasDocument(displayBody());
-                  return { cards: d.nodes.length, edges: d.edges.length };
-                });
-                return (
-                  <span class="cd-page-stats">
-                    {stats().cards} {stats().cards === 1 ? "card" : "cards"} · {stats().edges}{" "}
-                    {stats().edges === 1 ? "link" : "links"}
-                  </span>
-                );
-              })()}
+            <div class="cd-page-top">
+              {renderHeader()}
+              {renderProps()}
             </div>
             <div class="cd-page-body">
               <Loading fallback={<div class="muted" style="padding: 24px">Loading diagram…</div>}>
@@ -2720,381 +1861,9 @@ export function NodePageView(props: NodePageViewProps) {
       {/* Spacious Centered (or Full-Width) Notion × Obsidian Page Body */}
       <div class="node-page-scroll">
         <div class={isFullWidth() ? "node-page-inner full-width" : "node-page-inner"}>
-          {/* Icon + Editable Page Title */}
-          <div
-            data-item-slot={0}
-            class={focusedSlot() === 0 ? "page-hero item-row-focused" : "page-hero"}
-            onClick={() => setFocusedSlot(0)}
-          >
-            <div class="popover-anchor icon-picker-anchor">
-              <button
-                type="button"
-                class={currentIcon() ? "page-icon-btn has-icon" : "page-icon-btn"}
-                title="Set icon"
-                onClick={() => setIconPickerOpen(!iconPickerOpen())}
-              >
-                {currentIcon() || (displayBody().trim() ? "¶" : "✦")}
-              </button>
-              <Show when={iconPickerOpen()}>
-                <div class="base-popover icon-picker-popover">
-                  <div class="popover-label">Choose Icon</div>
-                  <div class="icon-picker-grid">
-                    <For each={CURATED_ICONS}>
-                      {(ic) => (
-                        <button
-                          type="button"
-                          class="icon-pick-cell"
-                          onClick={() => {
-                            props.onUpdateProp(props.node, "icon", ic);
-                            setIconPickerOpen(false);
-                          }}
-                        >
-                          {ic}
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-            </div>
+          {renderHeader()}
 
-            <input
-              class="page-title-input"
-              ref={(el) => {
-                titleInputEl = el;
-                if (
-                  (props.node.title.startsWith("Untitled") || props.node.title === "New Template") &&
-                  !props.node.body_md.trim()
-                ) {
-                  queueMicrotask(() => {
-                    el.focus();
-                    el.select();
-                  });
-                }
-              }}
-              value={titleDraft() !== null ? titleDraft()! : props.node.title}
-              placeholder={isEditingTemplate() ? "Template name..." : "Untitled"}
-              onInput={(e) => setTitleDraft(e.currentTarget.value)}
-              onBlur={() => flushTitle()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === "ArrowDown") {
-                  e.preventDefault();
-                  flushTitle();
-                  enterTextSegment(0, "start");
-                }
-              }}
-            />
-          </div>
-
-          {/* Minimal Borderless Properties List (Notion / Linear style) */}
-          <div
-            class={[
-              "page-props-section",
-              !propsCollapsed() && (modelFields().length > 0 || customKeys().length > 0)
-                ? "has-props"
-                : "",
-              propsCollapsed() ? "props-collapsed" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            <Show when={!propsCollapsed() && (modelFields().length > 0 || customKeys().length > 0)}>
-              <div class="page-props-rows">
-                <For each={modelFields()}>
-                  {(f, idx) => {
-                    const slotIdx = () => idx() + 1;
-                    return (
-                      <div
-                        data-item-slot={slotIdx()}
-                        class={
-                          focusedSlot() === slotIdx()
-                            ? "page-prop-row item-row-focused"
-                            : "page-prop-row"
-                        }
-                        title={cleanFieldDoc(f)}
-                        onClick={() => setFocusedSlot(slotIdx())}
-                      >
-                        <div class="page-prop-key">
-                          <Show when={formulaExprOf(f) !== null}>
-                            <span class="computed-glyph">ƒ </span>
-                          </Show>
-                          <Show when={rollupSpecOf(f) !== null}>
-                            <span class="computed-glyph">Σ </span>
-                          </Show>
-                          <span>{f.name}</span>
-                        </div>
-                        <div class="page-prop-val">{renderFieldControl(f)}</div>
-                      </div>
-                    );
-                  }}
-                </For>
-
-                <For each={customKeys()}>
-                  {(k, idx) => {
-                    const slotIdx = () => modelFields().length + idx() + 1;
-                    return (
-                      <div
-                        data-item-slot={slotIdx()}
-                        class={
-                          focusedSlot() === slotIdx()
-                            ? "page-prop-row item-row-focused"
-                            : "page-prop-row"
-                        }
-                        onClick={() => setFocusedSlot(slotIdx())}
-                      >
-                        <div class="page-prop-key">{k}</div>
-                        <div class="page-prop-val row" style="gap: 4px">
-                          <div style="flex: 1; min-width: 0">
-                            <WikilinkPropField
-                              value={String(props.node.props[k] ?? "")}
-                              allNodes={props.allNodes}
-                              onOpenWikilink={props.onOpenWikilink}
-                              onCommit={(val) => props.onUpdateProp(props.node, k, val)}
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            class="icon-btn danger-hover page-prop-del"
-                            title={`Delete "${k}" property`}
-                            onClick={() => props.onUpdateProp(props.node, k, "")}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-
-            <Show when={!addingProp()}>
-              <div class="page-props-footer">
-                <button
-                  type="button"
-                  data-item-slot={addPropSlotIdx()}
-                  class={
-                    focusedSlot() === addPropSlotIdx() && !footerOnToggle()
-                      ? "page-add-prop-quiet item-row-focused"
-                      : "page-add-prop-quiet"
-                  }
-                  onClick={() => {
-                    setFocusedSlot(addPropSlotIdx());
-                    setPropsCollapsed(false);
-                    if (props.onAddCollectionProperty) setNewPropMode("typed");
-                    setAddingProp(true);
-                  }}
-                >
-                  + Add property
-                </button>
-                <Show when={modelFields().length + customKeys().length > 0}>
-                  <button
-                    type="button"
-                    // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
-                    data-item-slot={addPropSlotIdx()}
-                    class={
-                      focusedSlot() === addPropSlotIdx() && footerOnToggle()
-                        ? "page-add-prop-quiet page-props-toggle item-row-focused"
-                        : "page-add-prop-quiet page-props-toggle"
-                    }
-                    title="Show / hide properties (P)"
-                    onClick={() => setPropsCollapsed(!propsCollapsed())}
-                  >
-                    {propsCollapsed()
-                      ? `Show ${modelFields().length + customKeys().length} ${
-                          modelFields().length + customKeys().length === 1
-                            ? "property"
-                            : "properties"
-                        }`
-                      : "Hide"}
-                  </button>
-                </Show>
-              </div>
-            </Show>
-
-            <Show when={addingProp()}>
-              <div
-                class="page-prop-add-box"
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setAddingProp(false);
-                  }
-                }}
-              >
-                    <Show when={props.onAddCollectionProperty}>
-                      <div class="segmented" style="align-self: flex-start">
-                        <button
-                          type="button"
-                          class={newPropMode() === "typed" ? "active" : ""}
-                          onClick={() => setNewPropMode("typed")}
-                        >
-                          Collection Property
-                        </button>
-                        <button
-                          type="button"
-                          class={newPropMode() === "custom" ? "active" : ""}
-                          onClick={() => setNewPropMode("custom")}
-                        >
-                          Page Field
-                        </button>
-                      </div>
-                    </Show>
-
-                    <Show
-                      when={newPropMode() === "typed" && props.onAddCollectionProperty}
-                      fallback={
-                        <form class="page-prop-add-form" onSubmit={handleAddCustomProp}>
-                          <input
-                            class="input compact"
-                            style="width: 150px"
-                            ref={(el) => queueMicrotask(() => el.focus())}
-                            value={newPropKey()}
-                            onInput={(e) => setNewPropKey(e.currentTarget.value)}
-                            placeholder="property_name"
-                          />
-                          <input
-                            class="input compact"
-                            style="flex: 1"
-                            value={newPropVal()}
-                            onInput={(e) => setNewPropVal(e.currentTarget.value)}
-                            placeholder="value..."
-                          />
-                          <button type="submit" class="btn primary compact">
-                            Add
-                          </button>
-                          <button
-                            type="button"
-                            class="popover-ghost"
-                            onClick={() => setAddingProp(false)}
-                          >
-                            Cancel
-                          </button>
-                        </form>
-                      }
-                    >
-                      <form
-                        class="add-prop-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const clean = newPropKey().trim().replace(/,/g, "");
-                          if (!clean) return;
-                          const t = newPropType();
-                          const optRes =
-                            t === "select" || t === "multiselect"
-                              ? optionDraftsToResult(newPropOpts())
-                              : null;
-                          props.onAddCollectionProperty?.(props.node, {
-                            name: clean,
-                            type: t,
-                            ...(optRes
-                              ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
-                              : {}),
-                            ...(t === "relation" ? { relationTarget: newPropRel() || "any" } : {}),
-                            ...(newPropDef().trim() ? { defaultValue: newPropDef().trim() } : {}),
-                          });
-                          setNewPropKey("");
-                          setNewPropOpts([]);
-                          setNewPropDef("");
-                          setAddingProp(false);
-                        }}
-                      >
-                        <input
-                          class="input compact"
-                          ref={(el) => queueMicrotask(() => el.focus())}
-                          value={newPropKey()}
-                          onInput={(e) => setNewPropKey(e.currentTarget.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              const idx = CORE_PROPERTY_TYPES.findIndex(
-                                (pt) => pt.type === newPropType(),
-                              );
-                              const delta = e.key === "ArrowDown" ? 1 : -1;
-                              const next =
-                                CORE_PROPERTY_TYPES[
-                                  (idx + delta + CORE_PROPERTY_TYPES.length) %
-                                    CORE_PROPERTY_TYPES.length
-                                ];
-                              if (next) setNewPropType(next.type);
-                            }
-                          }}
-                          type="search"
-                          name="search"
-                          autocomplete="off"
-                          data-bwignore="true"
-                          data-1p-ignore="true"
-                          data-lpignore="true"
-                          data-protonpass-ignore="true"
-                          data-form-type="other"
-                          placeholder="e.g. Status, Priority (↑↓ type · ↵ add · Esc)"
-                        />
-                        <div class="prop-type-grid cols-3">
-                          <For each={CORE_PROPERTY_TYPES}>
-                            {(pt) => (
-                              <button
-                                type="button"
-                                class={
-                                  newPropType() === pt.type
-                                    ? "prop-type-btn active"
-                                    : "prop-type-btn"
-                                }
-                                onClick={() => setNewPropType(pt.type)}
-                              >
-                                <span class="prop-type-glyph">{pt.icon}</span>
-                                <span>{pt.label}</span>
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                        <Show when={newPropType() === "select" || newPropType() === "multiselect"}>
-                          <SelectOptionsEditor items={newPropOpts()} onChange={setNewPropOpts} />
-                        </Show>
-                        <Show when={newPropType() === "relation"}>
-                          <select
-                            class="input compact"
-                            value={newPropRel()}
-                            onChange={(e) => setNewPropRel(e.currentTarget.value)}
-                          >
-                            <option value="any">Link to: Any page / item</option>
-                            <option value="doc">Link to: Documents</option>
-                            <option value="container">Link to: Containers</option>
-                            <For each={props.availableModels ?? []}>
-                              {(m) => <option value={m.name}>Link to: ❖ {m.name}</option>}
-                            </For>
-                          </select>
-                        </Show>
-                        <DefaultValueEditor
-                          type={newPropType()}
-                          value={newPropDef()}
-                          options={newPropOpts()}
-                          relationTarget={newPropRel()}
-                          allNodes={props.allNodes}
-                          onChange={setNewPropDef}
-                        />
-                        <div class="row" style="justify-content: flex-end; gap: 6px">
-                          <button
-                            type="button"
-                            class="popover-ghost"
-                            onClick={() => setAddingProp(false)}
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="submit"
-                            class="btn primary compact"
-                            disabled={!newPropKey().trim()}
-                          >
-                            Add Property
-                          </button>
-                        </div>
-                      </form>
-                    </Show>
-                  </div>
-                </Show>
-          </div>
+          {renderProps()}
 
           {/* Attachments Strip (images & local files attached to this page) */}
           <Show when={attachments().length > 0 || attUploading()}>
@@ -3349,7 +2118,7 @@ export function NodePageView(props: NodePageViewProps) {
                   }
                   onEmbedContainer={
                     props.onAddDocContainer && !isEditingTemplate()
-                      ? () => embedContainerAndScroll({ title: "New Container" }, false)
+                      ? () => embedContainerAndScroll({ title: "New Page" }, false)
                       : undefined
                   }
                   onEmbedSubPage={

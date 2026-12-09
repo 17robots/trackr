@@ -84,7 +84,7 @@ export function renderReportInput(input: ReportRenderInput): ReportRenderOutput 
   const nodes = liveNodes(input.nodes, input.blocks);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const container = byId.get(report.containerId);
-  if (!container) return { ok: false, error: "the report's container no longer exists" };
+  if (!container) return { ok: false, error: "the report's page no longer exists" };
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(input.params ?? {})) {
     if (typeof v === "string" && v.trim() !== "") params[k] = v;

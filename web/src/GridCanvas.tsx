@@ -7,6 +7,7 @@ import {
   type CollectionFieldSpec,
   type CollectionItemTemplate,
   type ContainerBlock,
+  type Model,
   type ModelForm,
   type PageTemplate,
   type PropValue,
@@ -22,10 +23,8 @@ import { createCanvasKeyboard } from "./canvas/canvasKeyboard";
 import { createCanvasModel } from "./canvas/canvasModel";
 import { createCollectionBaseRenderer } from "./canvas/collectionBase";
 import { createCollectionBlockActions } from "./canvas/collectionBlocks";
-import { ContainerHeroHeader } from "./canvas/ContainerHeroHeader";
 import { createLayoutActions } from "./canvas/layoutActions";
 import { findBlockCoords } from "./canvas/layoutOps";
-import { NodePropertiesPanel } from "./canvas/NodePropertiesPanel";
 import { slashInsertItems as buildSlashInsertItems } from "./canvas/slashInsertItems";
 import { SlashInsertPopover, type SlashInsertItem } from "./canvas/SlashInsertPopover";
 import { SpaceIntroEditor } from "./canvas/SpaceIntroEditor";
@@ -35,7 +34,10 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
-import { isCollectionPage, isStandaloneHub, type PageView } from "./pageView";
+import { isCollectionPage, isRow, isStandaloneHub, viewSwitchBlocked, type PageView } from "./pageView";
+import { PageHeader } from "./PageHeader";
+import { PageMenu } from "./PageMenu";
+import { loadPropsCollapsed, PagePropertiesPanel, savePropsCollapsed } from "./PagePropertiesPanel";
 
 export interface GridCanvasProps {
   container: TrackrNode;
@@ -62,7 +64,12 @@ export interface GridCanvasProps {
   onToggleEditMode?: () => void;
   isPinned?: boolean;
   onTogglePin?: () => void;
-  onSwitchToPage?: () => void;
+  /** Switches this page to another view (the view picker). */
+  onChangeView?: (view: PageView) => void;
+  /** Automations and reports kept on this page, shown beside Page settings. */
+  settingsCount?: number;
+  availableModels?: Model[];
+  onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
   onSaveAsTemplate?: () => void;
   templateContextLabel?: string;
   isDefaultTemplate?: boolean;
@@ -186,22 +193,26 @@ export function GridCanvas(props: GridCanvasProps) {
   const [spaceIntroOpen, setSpaceIntroOpen] = createSignal(false);
   const [spaceBodyDraft, setSpaceBodyDraft] = createSignal<string | null>(null);
   const [spaceBodyMode, setSpaceBodyMode] = createSignal<ObsidianMode>("live");
-  const [propsCollapsed, setPropsCollapsed] = createSignal(
-    (() => {
-      try {
-        return localStorage.getItem("trackr_props_collapsed_v1") === "1";
-      } catch {
-        return false;
-      }
-    })(),
-  );
+  const [propsCollapsed, setPropsCollapsed] = createSignal(loadPropsCollapsed());
   const [focusedPropSlot, setFocusedPropSlot] = createSignal<number>(-1);
   // Keyboard highlight on the title input in the header (k past the top of the page).
   const [titleFocused, setTitleFocused] = createSignal(false);
   const [editTitleTick, setEditTitleTick] = createSignal(0);
-  const hasTitle = () => Boolean(canvasRootEl?.querySelector(".container-hero-title"));
+  const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
+  let titleInputEl: HTMLInputElement | undefined;
+  // Escape drops the draft. A plain flag, because the blur handler runs before a signal write lands.
+  let titleCancelled = false;
+  createEffect(
+    () => editTitleTick(),
+    (tick) => {
+      if (!tick) return;
+      titleInputEl?.focus();
+      titleInputEl?.select();
+    },
+  );
+  const hasTitle = () => Boolean(canvasRootEl?.querySelector(".page-header .page-title-input"));
   function focusTitle(): boolean {
-    const input = canvasRootEl?.querySelector(".container-hero-title");
+    const input = canvasRootEl?.querySelector(".page-header .page-title-input");
     if (!(input instanceof HTMLElement)) return false;
     setFocusedBlockId(null);
     setFocusedPropSlot(-1);
@@ -222,27 +233,29 @@ export function GridCanvas(props: GridCanvasProps) {
     setPropsCollapsed(next);
     // Hiding keeps a property highlight on the footer row (slot 0 once hidden).
     if (next && focusedPropSlot() >= 0) setFocusedPropSlot(0);
-    try {
-      localStorage.setItem("trackr_props_collapsed_v1", next ? "1" : "0");
-    } catch {
-      // ignore storage errors
-    }
+    savePropsCollapsed(next);
+  }
+  // The panel is always drawn, but an empty one on a page outside any collection
+  // stays out of the j/k path so j still starts at the page's blocks.
+  function propsInPath(): boolean {
+    const wrap = canvasRootEl?.querySelector(".page-props-section");
+    if (!(wrap instanceof HTMLElement)) return false;
+    return wrap.matches(".has-props, .props-collapsed") || isRow(props.container) || Boolean(props.onAddCollectionProperty);
   }
   function focusProperties(edge: "first" | "last" = "last"): boolean {
-    const wrap = canvasRootEl?.querySelector(".layout-props-wrap");
-    if (!(wrap instanceof HTMLElement)) return false;
+    if (!propsInPath()) return false;
     setFocusedBlockId(null);
     // Hidden properties stay hidden: their count is 0, so both edges land on the footer
     // row, where l reaches the Show button.
     queueMicrotask(() => {
-      const freshWrap = canvasRootEl?.querySelector(".layout-props-wrap");
-      const count = Number(freshWrap?.getAttribute("data-layout-prop-count") ?? "0");
+      const freshWrap = canvasRootEl?.querySelector(".page-props-section");
+      const count = Number(freshWrap?.getAttribute("data-prop-count") ?? "0");
       // The "+ Add property" row is slot `count`, the last one, as on doc pages.
       const targetSlot = edge === "first" ? 0 : count;
       setFocusedPropSlot(targetSlot);
       queueMicrotask(() => {
         freshWrap
-          ?.querySelector(`[data-layout-prop-slot="${targetSlot}"]`)
+          ?.querySelector(`[data-prop-slot="${targetSlot}"]`)
           ?.scrollIntoView({ block: "nearest" });
       });
     });
@@ -296,6 +309,7 @@ export function GridCanvas(props: GridCanvasProps) {
       setSpaceBodyMode("live");
       setFocusedPropSlot(-1);
       setTitleFocused(false);
+      setTitleDraft(null);
     },
   );
 
@@ -314,7 +328,7 @@ export function GridCanvas(props: GridCanvasProps) {
     if (slashInsertOpen() && (!t || !t.closest(".slash-insert-popover, .slash-trigger-chip"))) {
       setSlashInsertOpen(false);
     }
-    if (titleFocused() && !(t && t.closest(".container-hero-title"))) {
+    if (titleFocused() && !(t && t.closest(".page-header-hero"))) {
       setTitleFocused(false);
     }
   }
@@ -361,7 +375,7 @@ export function GridCanvas(props: GridCanvasProps) {
   // panel then keeps focus instead of dropping it, which used to let the next j/k
   // restart from the top of the page.
   const spaceIntroExitUp = () => {
-    if (canvasRootEl?.querySelector(".layout-props-wrap")) {
+    if (propsInPath()) {
       return () => {
         closeSpaceIntroIfEmpty();
         focusProperties("last");
@@ -629,7 +643,7 @@ export function GridCanvas(props: GridCanvasProps) {
     const next = list[idx + dir];
     if (next) return () => focusBlockById(next.id);
     if (dir === -1 && hasSpaceIntro()) return () => focusSpaceIntro("end");
-    if (dir === -1 && canvasRootEl?.querySelector(".layout-props-wrap")) {
+    if (dir === -1 && propsInPath()) {
       return () => {
         focusProperties("last");
       };
@@ -684,6 +698,7 @@ export function GridCanvas(props: GridCanvasProps) {
     hasSpaceIntro,
     focusSpaceIntro,
     focusProperties,
+    propsInPath,
     togglePropsCollapsed,
     focusedPropSlot,
     focusedBlockId,
@@ -723,30 +738,117 @@ export function GridCanvas(props: GridCanvasProps) {
     };
   });
 
-  function renderContainerHeader() {
+  const currentView = (): PageView => (isFullPageDb() ? "collection" : "layout");
+
+  function commitTitle() {
+    const d = titleCancelled ? null : titleDraft();
+    titleCancelled = false;
+    setTitleDraft(null);
+    if (d !== null && d.trim() && d.trim() !== props.container.title) {
+      props.onQuickRename(props.container, d.trim());
+    }
+  }
+
+  function renderHeader() {
     return (
-      <ContainerHeroHeader
-        container={props.container}
-        parentContainer={parentContainer()}
-        isFullPageDb={isFullPageDb()}
-        defaultFullWidth={props.defaultFullWidth}
-        editMode={props.editMode}
-        isPinned={props.isPinned}
-        onOpenNode={props.onOpenNode}
-        onQuickRename={props.onQuickRename}
-        onQuickPropChange={props.onQuickPropChange}
-        onOpenContainerSettings={props.onOpenContainerSettings}
-        onOpenLocalGraph={props.onOpenLocalGraph}
-        onToggleEditMode={props.onToggleEditMode}
-        onTogglePin={props.onTogglePin}
-        onSwitchToPage={props.onSwitchToPage}
-        onSaveAsTemplate={props.onSaveAsTemplate}
-        allNodes={props.allNodes}
-        allBlocks={props.allBlocks}
-        onRunReportById={props.onRunReportById}
+      <PageHeader
+        node={props.container}
+        view={currentView()}
+        parent={parentContainer()}
+        onBack={() => {
+          const parent = parentContainer();
+          if (parent) props.onOpenNode(parent);
+        }}
+        titleValue={titleDraft() !== null ? titleDraft()! : props.container.title}
+        titleRef={(el) => {
+          titleInputEl = el;
+        }}
+        onTitleInput={(v) => setTitleDraft(v)}
+        onTitleBlur={commitTitle}
+        onTitleKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+            setTitleFocused(true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            titleCancelled = true;
+            setTitleDraft(null);
+            e.currentTarget.blur();
+            setTitleFocused(true);
+          }
+        }}
         titleFocused={titleFocused()}
-        editTitleTick={editTitleTick()}
-        onTitleEditDone={() => setTitleFocused(true)}
+        onUpdateProp={props.onQuickPropChange}
+        availableModels={props.availableModels}
+        onEditModel={props.onEditModel ? (m) => props.onEditModel?.(m) : undefined}
+        onUpdateModels={props.onUpdateModels}
+        onModelAttached={() => {
+          if (propsCollapsed()) togglePropsCollapsed();
+        }}
+        onChangeView={props.onChangeView && !isTemplateNode(props.container) ? props.onChangeView : undefined}
+        viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
+        isPinned={props.isPinned}
+        onTogglePin={props.onTogglePin}
+        menu={
+          <PageMenu
+            page={() => ({ ...props.container, title: titleDraft() ?? props.container.title })}
+            view={currentView()}
+            allNodes={props.allNodes}
+            allBlocks={props.allBlocks}
+            onRunReport={props.onRunReportById}
+            onBeforeAction={commitTitle}
+            onChangeView={props.onChangeView}
+            viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
+            onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.container) : undefined}
+            onOpenSettings={props.onOpenContainerSettings}
+            settingsCount={props.settingsCount}
+            onOpenGraph={props.onOpenLocalGraph}
+            isPinned={props.isPinned}
+            onTogglePin={props.onTogglePin}
+            fullWidth={isFullWidth()}
+            onSetFullWidth={isFullPageDb() ? undefined : setWidthPref}
+            layoutLocked={props.editMode === false}
+            onToggleLayoutLock={isFullPageDb() ? undefined : props.onToggleEditMode}
+            onSaveAsTemplate={props.onSaveAsTemplate}
+            onDelete={props.onDeleteNode ? () => props.onDeleteNode?.(props.container) : undefined}
+          />
+        }
+      />
+    );
+  }
+
+  function setWidthPref(nextFull: boolean) {
+    if (isFullWidth() === nextFull) return;
+    const colDefault = props.defaultFullWidth === true;
+    props.onQuickPropChange(props.container, "full_width", nextFull === colDefault ? "" : nextFull);
+  }
+
+  function renderProps(layout: boolean) {
+    return (
+      <PagePropertiesPanel
+        node={props.container}
+        allNodes={props.allNodes}
+        formsByModel={props.formsByModel}
+        availableModels={props.availableModels}
+        collectionFields={props.collectionFields}
+        onUpdateProp={props.onQuickPropChange}
+        onAddCollectionProperty={props.onAddCollectionProperty}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onOpenWikilink={props.onOpenWikilink}
+        collapsed={propsCollapsed()}
+        onSetCollapsed={(next) => {
+          if (next !== propsCollapsed()) togglePropsCollapsed();
+        }}
+        focusedSlot={focusedPropSlot()}
+        onFocusSlot={(slot) => {
+          if (slot >= 0) setFocusedBlockId(null);
+          setFocusedPropSlot(slot);
+        }}
+        onExitDown={layout ? propertiesExitDown() : undefined}
+        onExitUp={layout ? titleExitUp() : undefined}
+        paneActive={props.paneActive}
       />
     );
   }
@@ -760,7 +862,8 @@ export function GridCanvas(props: GridCanvasProps) {
           when={!isFullPageDb()}
           fallback={
             <div class="notion-page-root full-width notion-fullpage-db">
-              {renderContainerHeader()}
+              {renderHeader()}
+              {renderProps(false)}
 
           {/* Optional inline Markdown notes on any Hub/Space (unified node parity with Docs) */}
           <Show when={props.onSaveContainerBody}>
@@ -879,30 +982,9 @@ export function GridCanvas(props: GridCanvasProps) {
             />
           </Show>
 
-          {renderContainerHeader()}
+          {renderHeader()}
 
-          {/* Properties strip for items, docs, and typed/collection nodes in Layout view */}
-          <NodePropertiesPanel
-            node={props.container}
-            allNodes={props.allNodes}
-            formsByModel={props.formsByModel}
-            collectionFields={props.collectionFields}
-            onUpdateProp={props.onQuickPropChange}
-            onAddCollectionProperty={props.onAddCollectionProperty}
-            onOpenNode={props.onOpenNode}
-            onOpenNodeNewTab={props.onOpenNodeNewTab}
-            onOpenWikilink={props.onOpenWikilink}
-            collapsed={propsCollapsed()}
-            onToggleCollapsed={togglePropsCollapsed}
-            focusedSlot={focusedPropSlot()}
-            onFocusSlot={(slot) => {
-              if (slot >= 0) setFocusedBlockId(null);
-              setFocusedPropSlot(slot);
-            }}
-            onExitDown={propertiesExitDown()}
-            onExitUp={titleExitUp()}
-            paneActive={props.paneActive}
-          />
+          {renderProps(true)}
 
           {/* Optional inline Markdown notes on any Hub/Space (unified node parity with Docs) */}
           <Show when={props.onSaveContainerBody}>
@@ -941,7 +1023,7 @@ export function GridCanvas(props: GridCanvasProps) {
             when={props.blocks.length > 0}
             fallback={
               <div class="notion-empty-hint">
-                Empty container — press / or add a collection, document, or container below.
+                Empty page — press / or add a collection, page, or page tile below.
               </div>
             }
           >

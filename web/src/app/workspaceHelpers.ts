@@ -126,7 +126,7 @@ export function computeTabDisplayInfo(
   if (t.containerTab === "settings") return { icon: "≡", title: cont?.title ?? "Settings" };
   return {
     icon: nodeIconOf(cont, isCollectionPage(cont) ? "⊞" : "▣"),
-    title: cont?.title ?? "Container",
+    title: cont?.title ?? "Page",
   };
 }
 
@@ -222,7 +222,7 @@ export function buildTabPickerCandidates(opts: {
       key: `node:${c.id}`,
       icon: nodeIconOf(c, isCollectionPage(c) ? "⊞" : "▣"),
       label: c.title,
-      meta: isCollectionPage(c) ? "Database" : "Container",
+      meta: isCollectionPage(c) ? "Database" : "Page",
       node: c,
     });
     if (++added >= contLimit) break;

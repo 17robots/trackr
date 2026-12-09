@@ -39,7 +39,7 @@ export function BlueprintModal(props: BlueprintModalProps) {
             <button
               type="button"
               class="btn compact"
-              title="Import one or more Markdown (.md) files into the active container"
+              title="Import one or more Markdown (.md) files into the active page"
               onClick={handleImportClick}
             >
               ↑ Import .md

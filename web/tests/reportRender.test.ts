@@ -122,11 +122,11 @@ describe("[R] report rendering for automations", () => {
     expect(reportFilename("", { filename: "hours.csv", ext: "csv" })).toBe("hours.csv");
   });
 
-  test("a deleted report or container is a clear error", () => {
+  test("a deleted report or page is a clear error", () => {
     expect(renderReportInput(input("markdown", { reportId: 99 }))).toEqual({ ok: false, error: "the report no longer exists" });
     const orphan = input("markdown");
     orphan.nodes = orphan.nodes.filter((n) => n.id !== 1);
-    expect(renderReportInput(orphan)).toEqual({ ok: false, error: "the report's container no longer exists" });
+    expect(renderReportInput(orphan)).toEqual({ ok: false, error: "the report's page no longer exists" });
   });
 
   test("scripts/render-report.ts prints one JSON result and runs without a DOM", () => {

@@ -182,8 +182,8 @@ export function createEditorAutocomplete(
         ? [
             embedItem(
               "embed_container",
-              "Container",
-              "Sub-container",
+              "Layout Page",
+              "Nested layout page",
               "▣",
               "container folder subpage space embed nested",
               () => props.onEmbedContainer?.(),
@@ -255,7 +255,7 @@ export function createEditorAutocomplete(
             {
               id: "embed_existing",
               category: "Blocks" as const,
-              label: "Embed Item / Container / Diagram",
+              label: "Embed Item / Page / Diagram",
               hint: "Pick existing",
               icon: "❖",
               keywords: "embed item page diagram container existing link transclude",

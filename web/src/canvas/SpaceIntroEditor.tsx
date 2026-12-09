@@ -39,7 +39,7 @@ export function SpaceIntroEditor(props: SpaceIntroEditorProps) {
           <button
             type="button"
             class="space-intro-add-btn"
-            title="Add Markdown notes directly on this hub (Shift+T)"
+            title="Add Markdown notes directly on this page (Shift+T)"
             onClick={() => props.onAddText()}
           >
             + Add page text
@@ -87,7 +87,7 @@ export function SpaceIntroEditor(props: SpaceIntroEditorProps) {
             }}
             onChange={(next) => props.onChange(next)}
             onSave={(next) => props.onSave(next)}
-            placeholder="Write notes, overview, or [[wikilinks]] directly on this hub…"
+            placeholder="Write notes, overview, or [[wikilinks]] directly on this page…"
           />
         </Loading>
       </div>

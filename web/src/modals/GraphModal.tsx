@@ -29,7 +29,7 @@ const TYPE_COLORS: Record<string, string> = {
   project: "#f43f5e",
   clipping: "#10b981",
   note: "#94a3b8",
-  space: "#cbd5e1",
+  layout: "#cbd5e1",
 };
 
 function colorForType(t: string): string {

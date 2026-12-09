@@ -82,7 +82,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           block: b,
           title: (cfg.title || "Collection").trim() || "Collection",
           containerId: b.container_id,
-          containerTitle: byId.get(b.container_id)?.title ?? "Hub",
+          containerTitle: byId.get(b.container_id)?.title ?? "Page",
           tag: (cfg.collection_tag || "").trim(),
           models: modelsRaw,
           itemKind: (cfg.item_kind || "").trim(),

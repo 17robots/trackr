@@ -40,8 +40,8 @@ export function slashInsertItems(
     {
       id: "container",
       icon: "▣",
-      label: "Container",
-      desc: "Nested container inside this one",
+      label: "Page Tile",
+      desc: "Tile showing a nested page inside this one",
       run: () => {
         ensureSectionExpanded(secId);
         props.onAddBlockKind("container", secId);

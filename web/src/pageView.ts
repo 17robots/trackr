@@ -146,3 +146,38 @@ export const VIEW_LABELS: Record<PageView, string> = {
   canvas: "Canvas",
   collection: "Collection",
 };
+
+/** A view's name in the view picker. */
+export const VIEW_NAMES: Record<PageView, string> = {
+  text: "Text",
+  layout: "Layout",
+  canvas: "Canvas",
+  collection: "Collection",
+};
+
+/** The views a page can switch between, in picker order. */
+export const PAGE_VIEWS: readonly PageView[] = ["text", "layout", "canvas", "collection"];
+
+/** Whether a canvas body holds any cards. */
+function canvasHasCards(body: string): boolean {
+  if (!body.trim()) return false;
+  try {
+    const parsed = JSON.parse(body) as { nodes?: unknown };
+    return Array.isArray(parsed?.nodes) && parsed.nodes.length > 0;
+  } catch {
+    // Text a canvas can't read would be dropped by the canvas, so keep it.
+    return true;
+  }
+}
+
+/**
+ * Why a page can't switch from one view to another, or null when it can. A
+ * canvas keeps its body as canvas data, so only an empty page becomes a
+ * canvas and only an empty canvas becomes anything else.
+ */
+export function viewSwitchBlocked(current: PageView, target: PageView, body: string): string | null {
+  if (current === target) return null;
+  if (target === "canvas" && body.trim()) return "Only an empty page can become a canvas";
+  if (current === "canvas" && canvasHasCards(body)) return "A canvas with cards keeps its view";
+  return null;
+}

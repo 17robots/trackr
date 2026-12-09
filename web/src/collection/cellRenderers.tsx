@@ -342,7 +342,7 @@ export function createCellRenderers(deps: CollectionActions) {
           ? poolNodes().find((x) => x.id === node.parent_id) ?? null
           : null;
       return (
-        <span class="compact-prop-badge" title={`container: ${parent?.title ?? "Root"}`}>
+        <span class="compact-prop-badge" title={`Parent page: ${parent?.title ?? "Root"}`}>
           ▣ {parent?.title ?? "Root"}
         </span>
       );
@@ -439,7 +439,7 @@ export function createCellRenderers(deps: CollectionActions) {
         <button
           type="button"
           class="editable-prop-chip"
-          title="Open source container"
+          title="Open parent page"
           onClick={(e) => {
             e.stopPropagation();
             if (parent) props.onOpenNode(parent);

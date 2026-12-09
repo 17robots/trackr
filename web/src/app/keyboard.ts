@@ -436,7 +436,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setPaletteOpen(false);
       setShortcutsOpen(false);
 
-      // 1. Toggle off if already editing block or viewing node Hub Settings
+      // 1. Toggle off if already editing block or viewing page settings
       if (editBlockModal()) {
         setEditBlockModal(null);
         return;
@@ -444,11 +444,12 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (splitTabId() && activePane() === "split") {
         const st = focusedTab();
         if (st) {
-          if (st.containerTab === "settings") {
-            patchTabById(st.id, { containerTab: "layout" });
+          const shownId = st.openNodeId ?? st.containerId;
+          if (nodeSettingsId() === shownId) {
+            setNodeSettingsId(null);
           } else {
             setSettingsSection("general");
-            patchTabById(st.id, { containerTab: "settings" });
+            setNodeSettingsId(shownId);
           }
         }
         return;
@@ -458,7 +459,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       }
 
-      // 2. Open Peek card or open Document/Item in Page view -> unified Hub Settings
+      // 2. Open Peek card or open Document/Item in Page view -> its page settings
       const targetPage =
         peekNode() ??
         (openNodeId() !== null
@@ -496,7 +497,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
             if (linked) {
               openContainer(linked);
               setSettingsSection("general");
-              setContainerTab("settings");
+              setNodeSettingsId(linked.id);
               return;
             }
           }
@@ -505,19 +506,17 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         }
       }
 
-      // 5. Fallback -> Active Node/Container Hub Settings (toggles back to layout if already open)
+      // 5. Fallback -> the page on screen opens its settings in place
       if (targetPage && isLayoutSurface(targetPage)) {
         setSettingsSection("general");
         setNodeSettingsId(targetPage.id);
         return;
       }
-      if (activeContainer()) {
-        if (containerTab() === "settings") {
-          setContainerTab("layout");
-        } else {
-          setSettingsSection("general");
-          setContainerTab("settings");
-        }
+      const cur = activeContainer();
+      if (cur) {
+        setContainerTab("layout");
+        setSettingsSection("general");
+        setNodeSettingsId(cur.id);
       }
       return;
     }
@@ -609,8 +608,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (isTypingTarget(e.target)) {
         // Let inline inputs / cell editors / quick-add / property-add inputs exit cleanly before closing Peek/Page/Expanded Collection
         const el = e.target as HTMLElement | null;
-        // The hub title input handles its own Escape so it can drop the draft instead of saving it.
-        if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar, .container-hero-title")) {
+        // A page's title and description handle their own Escape so they can drop the draft.
+        if (el && !el.closest(".base-wrap, .page-prop-add-box, .sidebar-filter-input, .editor-find-bar, .page-title-input, .page-desc-input")) {
           e.preventDefault();
           el.blur();
         }
@@ -639,9 +638,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (document.querySelector(".node-page-shell .item-row-focused[data-item-slot]")) {
         // The page clears its highlighted title or property row first (NodePageView).
         return;
-      } else if (document.querySelector(".container-hero-title.kbd-title-focused, .layout-props-wrap .item-row-focused")) {
+      } else if (document.querySelector(".notion-page-root .page-header-hero.item-row-focused, .notion-page-root .page-props-section .item-row-focused")) {
         // A layout page clears its highlighted title (canvasKeyboard) or property row
-        // (NodePropertiesPanel) first.
+        // (PagePropertiesPanel) first.
         return;
       } else if (openNodeId() !== null) setOpenNodeId(null);
       else if (expandedBlockId() !== null) {
@@ -875,8 +874,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       if (e.key === "2") {
         e.preventDefault();
+        setContainerTab("layout");
         setSettingsSection("models");
-        setContainerTab("settings");
+        setNodeSettingsId(activeContainer()!.id);
         return;
       }
       if (e.key === "3") {
@@ -886,7 +886,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       if (e.key === "4") {
         e.preventDefault();
-        setContainerTab("settings");
+        setContainerTab("layout");
+        setNodeSettingsId(activeContainer()!.id);
         return;
       }
     }

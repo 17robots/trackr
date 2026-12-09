@@ -189,7 +189,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
               >
                 <option value="any">Any page / item</option>
                 <option value="doc">Documents only</option>
-                <option value="container">Containers only</option>
+                <option value="container">Layout pages only</option>
                 <For each={props.availableModels ?? []}>
                   {(m) => <option value={m}>❖ {m}</option>}
                 </For>

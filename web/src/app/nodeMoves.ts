@@ -177,7 +177,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     if (targetParentId !== null) {
       const forbidden = descendantIdSet(container.id, rawNodes());
       if (forbidden.has(targetParentId)) {
-        showToast("Cannot move a container inside itself or one of its descendants");
+        showToast("Cannot move a page inside itself or one of its descendants");
         return;
       }
     }
@@ -405,7 +405,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     saveJsonIds("trackr.sidebarOrder.v1", filtered);
     persistWorkspaceSettings({ sidebarOrder: filtered });
     if (srcNode.parent_id === targetNode.parent_id) {
-      showToast("Reordered container");
+      showToast("Reordered page");
     }
   }
 

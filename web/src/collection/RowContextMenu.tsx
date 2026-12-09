@@ -128,7 +128,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
           onClick={() => setMoveOpen(!moveOpen())}
         >
           <span>→</span>
-          <span style="flex: 1">Move to container</span>
+          <span style="flex: 1">Move to page</span>
           <span class="muted">{moveOpen() ? "▾" : "▸"}</span>
         </button>
         <Show when={moveOpen()}>

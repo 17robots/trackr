@@ -193,7 +193,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
               type="button"
               style="flex: 1"
               class={currentItemSurface() === "grid" ? "ghost-pill active" : "ghost-pill"}
-              title="Open entries in Container / Layout canvas view by default"
+              title="Open entries in Layout view by default"
               onClick={() => setCollectionItemSurface("grid")}
             >
               ▣ Layout
@@ -535,7 +535,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
           }}
         >
           <span>×</span>
-          <span>Remove from container</span>
+          <span>Remove from page</span>
         </button>
       </Show>
     </div>

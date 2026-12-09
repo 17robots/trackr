@@ -172,7 +172,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </button>
           </div>
           <div class="muted" style="font-size: 11.5px; margin-top: 4px">
-            Applies universally across all Pages, Layout Hubs, and inline editors (<code>:w</code> saves).
+            Applies universally across all pages, layout pages, and inline editors (<code>:w</code> saves).
           </div>
         </div>
 

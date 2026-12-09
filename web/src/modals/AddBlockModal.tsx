@@ -47,9 +47,9 @@ export function AddBlockModal(props: {
     },
     container: {
       icon: "▣",
-      heading: "Add Container",
-      subtitle: "Direct container tile on this layout",
-      submitLabel: "Add Container",
+      heading: "Add Page Tile",
+      subtitle: "Tile that shows another page on this layout",
+      submitLabel: "Add Page Tile",
     },
     button: {
       icon: "▷",
@@ -60,7 +60,7 @@ export function AddBlockModal(props: {
     hoist: {
       icon: "⇪",
       heading: "Add Hoist",
-      subtitle: "Roll up items from nested containers",
+      subtitle: "Roll up items from nested pages",
       submitLabel: "Add Hoist",
     },
   };
@@ -115,7 +115,7 @@ export function AddBlockModal(props: {
         (sourceCollections().length > 0
           ? "Combined Collection"
           : itemKind() === "container"
-            ? "Containers"
+            ? "Pages"
             : mList.length > 0
               ? `${mList[0]}s`
               : "Collection");
@@ -200,10 +200,10 @@ export function AddBlockModal(props: {
       const picked = Number(existingContainerId() || 0);
       if (picked > 0) {
         const found = props.subContainers.find((c) => c.id === picked);
-        blockTitle = found?.title || blockTitle || "Container";
+        blockTitle = found?.title || blockTitle || "Page";
         cfg = { title: blockTitle, container_id: String(picked) };
       } else {
-        blockTitle = blockTitle || "New Container";
+        blockTitle = blockTitle || "New Page";
         cfg = { title: blockTitle };
       }
       w = 4;
@@ -269,13 +269,13 @@ export function AddBlockModal(props: {
 
         <Show when={kind() === "container" && props.subContainers.length > 0}>
           <div class="field">
-            <label><span>Container</span></label>
+            <label><span>Page</span></label>
             <select
               class="input"
               value={existingContainerId()}
               onChange={(e) => setExistingContainerId(e.currentTarget.value)}
             >
-              <option value="">Create a new container...</option>
+              <option value="">Create a new page...</option>
               <For each={props.subContainers}>
                 {(c) => <option value={String(c.id)}>Link existing: {c.title}</option>}
               </For>
@@ -285,7 +285,7 @@ export function AddBlockModal(props: {
 
         <Show when={kind() !== "button" && !(kind() === "container" && existingContainerId() !== "")}>
           <div class="field">
-            <label><span>{kind() === "container" ? "New Container Name" : "Title"}</span></label>
+            <label><span>{kind() === "container" ? "New Page Name" : "Title"}</span></label>
             <input
               class="input"
               ref={(el) => focusInput(el)}
@@ -482,10 +482,10 @@ export function AddBlockModal(props: {
             <div class="field">
               <label><span>Source Scope</span></label>
               <select class="input" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
-                <option value="local">Local (this container — starts empty)</option>
-                <option value="subtree">Subtree (nested containers)</option>
+                <option value="local">Local (this page — starts empty)</option>
+                <option value="subtree">Subtree (nested pages)</option>
                 <option value="global">Global (entire workspace)</option>
-                <option value="custom">Custom (tie in collections / containers)</option>
+                <option value="custom">Custom (tie in collections / pages)</option>
               </select>
             </div>
           </Show>
@@ -519,7 +519,7 @@ export function AddBlockModal(props: {
             </Show>
 
             <div class="field">
-              <label><span>Gather from Specific Containers</span><span>optional</span></label>
+              <label><span>Gather from Specific Pages</span><span>optional</span></label>
               <div class="source-chip-list">
                 <For each={props.allContainers}>
                   {(c) => (
@@ -541,7 +541,7 @@ export function AddBlockModal(props: {
                     checked={includeSubtrees()}
                     onChange={(e) => setIncludeSubtrees(e.currentTarget.checked)}
                   />
-                  <span>Also include nested containers</span>
+                  <span>Also include nested pages</span>
                 </label>
               </Show>
             </div>

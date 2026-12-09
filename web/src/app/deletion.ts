@@ -459,7 +459,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     } else if (deleted.kind === "container") {
       const cfg = parseFlatDcf(deleted.config_dcf);
       const linked = nodes().find((n) => n.id === Number(cfg.container_id || 0));
-      showToast(`Removed the tile for "${linked?.title ?? cfg.title ?? "container"}"`, true);
+      showToast(`Removed the tile for "${linked?.title ?? cfg.title ?? "page"}"`, true);
     }
 
     try {
@@ -542,8 +542,8 @@ export function createDeletionActions(deps: DeletionDeps) {
     const ownedCanvasBlocks = allBlocks().filter((b) => ids.has(b.container_id) && isCanvasBlock(b));
     if (liveChildCount > 0 || ownedCanvasBlocks.length > 0) {
       const ok = await askConfirm({
-        title: "Delete Container",
-        message: `Move container "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"}) to Trash?`,
+        title: "Delete page",
+        message: `Move page "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"}) to Trash?`,
         confirmLabel: "Move to Trash",
         danger: true,
       });

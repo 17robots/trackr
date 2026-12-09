@@ -185,8 +185,8 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
       let createdContainerId: number | null = null;
 
       if (destMode() === "new" || targetContainerId === null) {
-        const cTitle = newContainerTitle().trim() || p.rootName || "Imported Space";
-        step(`Creating space "${cTitle}"`);
+        const cTitle = newContainerTitle().trim() || p.rootName || "Imported Page";
+        step(`Creating page "${cTitle}"`);
         const created = await props.client.createNode(props.workspaceId, {
           title: cTitle,
           kind: "container",
@@ -488,7 +488,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                         disabled={importing()}
                         onChange={() => setDestMode("new")}
                       />
-                      <span>Create new space</span>
+                      <span>Create new page</span>
                     </label>
                     <Show when={props.currentContainer}>
                       <label class="row" style="gap: 5px; font-size: 12.5px; cursor: pointer">
@@ -508,7 +508,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                       class="input compact"
                       value={newContainerTitle()}
                       disabled={importing()}
-                      placeholder="New space name…"
+                      placeholder="New page name…"
                       onInput={(e) => setNewContainerTitle(e.currentTarget.value)}
                     />
                   </Show>

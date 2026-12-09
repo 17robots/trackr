@@ -193,7 +193,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
               ← Back to {props.container.title}
             </button>
             <span class="muted">/</span>
-            <strong style="font-size: 14px">Container Settings</strong>
+            <strong style="font-size: 14px">Page settings</strong>
           </div>
           <span class="subtle-tag">▣ {props.container.title}</span>
         </div>
@@ -223,9 +223,9 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
         <Show when={props.section === "general"}>
           <div class="csettings-stack">
             <div class="model-card">
-              <strong>Container Details</strong>
+              <strong>Page details</strong>
               <div class="field">
-                <label><span>Container Name</span></label>
+                <label><span>Page name</span></label>
                 <div class="row">
                   <input
                     class="input"
@@ -269,18 +269,18 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                   </button>
                 </div>
                 <button type="button" class="btn danger" onClick={() => void props.onDeleteContainer()}>
-                  Delete Container
+                  Delete page
                 </button>
               </div>
             </div>
 
             <div class="model-card">
               <div class="row" style="justify-content: space-between">
-                <strong>Container Layout Templates</strong>
+                <strong>Layout templates</strong>
                 <span class="pill">{props.templates.length} saved</span>
               </div>
               <div class="muted" style="font-size: 12.5px">
-                Save this container's entire layout ({props.canvasBlocks.length}{" "}
+                Save this page's entire layout ({props.canvasBlocks.length}{" "}
                 {props.canvasBlocks.length === 1 ? "block" : "blocks"}) as a reusable blueprint.
               </div>
               <div class="row">
@@ -335,7 +335,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
             <div class="row" style="justify-content: space-between; gap: 10px">
               <div class="muted" style="font-size: 13px">
                 DCF schemas scoped to <strong>{props.container.title}</strong> (isolated to this
-                hub so repeated workflows never collide) or shared workspace-wide.
+                page so repeated workflows never collide) or shared workspace-wide.
               </div>
               <button type="button" class="btn primary" onClick={props.onNewModel}>
                 + New Model
@@ -485,7 +485,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                       value={bulkTargetCol()}
                       onChange={(e) => setBulkTargetCol(e.currentTarget.value)}
                     >
-                      <option value="">Container root</option>
+                      <option value="">Page root</option>
                       <For each={localCollections()}>
                         {(c) => <option value={c.tag}>⊞ {c.title}</option>}
                       </For>
@@ -523,7 +523,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                   disabled={!bulkText().trim()}
                   onClick={() => void runBulkImport()}
                 >
-                  ⇥ Import into Container
+                  ⇥ Import into page
                 </button>
               </div>
             </div>

@@ -985,7 +985,7 @@ export function ModelEditorModal(props: {
             <Show when={props.scopeNode || scopeNodeId() !== null}>
               <select
                 class="model-extends-select"
-                title="Scope: isolated to a single Hub/Node subtree or shared workspace-wide"
+                title="Scope: isolated to a single page subtree or shared workspace-wide"
                 disabled={Boolean(props.initial)}
                 value={scopeNodeId() !== null ? String(scopeNodeId()) : ""}
                 onChange={(e) => {
@@ -1261,7 +1261,7 @@ export function ModelEditorModal(props: {
                                 >
                                   <option value="any">Any page / item</option>
                                   <option value="doc">Documents only</option>
-                                  <option value="container">Containers only</option>
+                                  <option value="container">Layout pages only</option>
                                   <For each={props.existingModels}>
                                     {(m) => <option value={m.name}>❖ {m.name}</option>}
                                   </For>

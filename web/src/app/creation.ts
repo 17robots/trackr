@@ -304,7 +304,7 @@ export function createCreationActions(deps: CreationDeps) {
       });
       setNodes((prev) => [...prev, created]);
       openContainer(created);
-      showToast(`Created container "${created.title}"`);
+      showToast(`Created page "${created.title}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -353,7 +353,7 @@ export function createCreationActions(deps: CreationDeps) {
       finalCfg = encodeFlatDcf(parsed);
     } else if (input.kind === "container" && !input.existingContainerId) {
       const subNode = await client().createNode(ws.id, {
-        title: input.title || "New Container",
+        title: input.title || "New Page",
         kind: "container",
         parent_id: cur.id,
       });

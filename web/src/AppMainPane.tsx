@@ -1,11 +1,10 @@
-// The main pane's content: the open page, layout canvas, model base view,
-// automations, container settings, graph or vault health, or an empty tab.
+// The main pane's content: the open page (text, layout, canvas or collection),
+// its settings, the model base view, automations, graph or vault health, or an empty tab.
 
 import { createMemo, lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
-import type { ContainerBlock, ModelForm, PropValue, SavedBaseView, TrackrClient, TrackrNode, Workspace } from "./api";
+import type { ContainerBlock, ModelForm, PropValue, SavedBaseView, TrackrNode, Workspace } from "./api";
 import type { ContainerModalState, CreateModalState, PeekState } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
-import type { NodesUpdate } from "./app/workspaceHelpers";
 import type { AutomationsPageProps } from "./AutomationsView";
 import { CollectionViews } from "./CollectionViews";
 import type { ContainerSettingsTab } from "./ContainerSettingsView";
@@ -15,7 +14,7 @@ import { EmptyTabView } from "./EmptyTabView";
 import { GridCanvas } from "./GridCanvas";
 import { ContainerSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
-import { isStandaloneHub } from "./pageView";
+import { isStandaloneHub, type PageView } from "./pageView";
 import { shallowArrayEqual } from "./reactive";
 import type { ContainerTab, WorkspaceTab } from "./workspacePrefs";
 
@@ -51,7 +50,7 @@ export interface AppMainPaneCtx {
   setPeekState: Setter<PeekState | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
-  handleSwitchSurface: (node: TrackrNode, target: "doc" | "grid") => Promise<void>;
+  handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   setSettingsSection: Setter<ContainerSettingsTab>;
   activeTab: () => WorkspaceTab | null;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -73,11 +72,6 @@ export interface AppMainPaneCtx {
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
   activeContainerId: () => number | null;
-  blocks: Accessor<ContainerBlock[]>;
-  client: () => TrackrClient;
-  setNodes: (next: NodesUpdate) => void;
-  showToast: (msg: string, canUndo?: boolean) => void;
-  deleteContainer: (target: TrackrNode) => Promise<void>;
   nonTemplateNodes: Accessor<TrackrNode[]>;
   closeGraphView: () => void;
   allBlocks: Accessor<ContainerBlock[]>;
@@ -92,13 +86,12 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
     nodeSettingsId, isLayoutSurface, sharedSettingsProps, setNodeSettingsId, setContainerTab,
     handleDeletePageNode, setOpenNodeId, setBrowseBaseModel, dueTodayNodes, handleQuickPropChange,
     sharedPageProps, splitTabId, activePane, setPeekState, nodesById, openWikilink,
-    handleSwitchSurface, setSettingsSection, activeTab, patchActiveTab, sharedCanvasProps,
+    handleSwitchView, setSettingsSection, activeTab, patchActiveTab, sharedCanvasProps,
     canvasBlocksForNode, expandedBlockId, setExpandedBlockId, openNodeFromCollection,
     slashMenuTrigger, browseBaseModel, globalBaseViews, setGlobalBaseViews, formsByModel,
     setCreateModal, handleQuickCreate, handleQuickRename, handleCopyNodes, handlePasteNodes,
-    itemClipboard, automationPageProps, activeContainerId, blocks, client, setNodes, showToast,
-    deleteContainer, nonTemplateNodes, closeGraphView, allBlocks, closeVaultHealthView,
-    openVaultHealthView,
+    itemClipboard, automationPageProps, activeContainerId, nonTemplateNodes, closeGraphView,
+    allBlocks, closeVaultHealthView, openVaultHealthView,
   } = props.ctx;
 
   return (
@@ -130,7 +123,7 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
           <div class="empty-state">
             <div>
               {connected()
-                ? "Create your first container using the Explorer or press C."
+                ? "Create your first page using the Explorer or press C."
                 : "Not connected to a Trackr server yet — start `trackr serve` or pick a vault in the bottom-left switcher."}
             </div>
             <Show when={connected()}>
@@ -144,7 +137,7 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
                   });
                 }}
               >
-                + New Container
+                + New page
               </button>
             </Show>
           </div>
@@ -172,7 +165,7 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
             <Show
               when={nodeSettingsId() !== displayedNode().id}
               fallback={
-                <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading hub settings...</span></div>}>
+                <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading page settings...</span></div>}>
                   <ContainerSettingsView
                     {...sharedSettingsProps(displayedNode)}
                     onBackToContainer={() => setNodeSettingsId(null)}
@@ -239,7 +232,7 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
                 }}
                 onOpenNode={openNode}
                 onOpenWikilink={(t, inNewTab) => void openWikilink(t, inNewTab)}
-                onSwitchToLayout={(n) => void handleSwitchSurface(n, "grid")}
+                onChangeView={(n, v) => void handleSwitchView(n, v)}
                 onOpenNodeSettings={(n) => {
                   setSettingsSection("models");
                   setNodeSettingsId(n.id);
@@ -261,7 +254,7 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
             <GridCanvas
               {...sharedCanvasProps(displayedNode)}
               blocks={canvasBlocksForNode(displayedNode().id)}
-              onSwitchToPage={() => void handleSwitchSurface(displayedNode(), "doc")}
+              onChangeView={(v) => void handleSwitchView(displayedNode(), v)}
               onDoneTemplate={() => {
                 const target = displayedNode();
                 if (openNodeId() === target.id) {
@@ -272,13 +265,8 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
                 }
               }}
               onOpenContainerSettings={() => {
-                const target = displayedNode();
                 setSettingsSection("general");
-                if (openedPageNode()) {
-                  setNodeSettingsId(target.id);
-                } else {
-                  setContainerTab("settings");
-                }
+                setNodeSettingsId(displayedNode().id);
               }}
               onOpenLocalGraph={() => openGraphView(displayedNode().id)}
               paneActive={splitTabId() ? activePane() === "primary" : true}
@@ -337,7 +325,8 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
                           class="ghost-tool"
                           onClick={() => {
                             setSettingsSection("models");
-                            setContainerTab("settings");
+                            setContainerTab("layout");
+                            setNodeSettingsId(cur().id);
                           }}
                         >
                           ← Models
@@ -394,32 +383,6 @@ export function AppMainPane(props: { ctx: AppMainPaneCtx }) {
           <Show when={containerTab() === "automations"}>
             <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading automations...</span></div>}>
             <AutomationsPage {...automationPageProps(activeContainerId)} />
-            </Loading>
-          </Show>
-
-          {/* TAB 4: CONTAINER SETTINGS HUB (General, Models, Import, Reports) */}
-          <Show when={containerTab() === "settings"}>
-            <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading settings...</span></div>}>
-            <ContainerSettingsView
-              {...sharedSettingsProps(cur)}
-              onBackToContainer={() => setContainerTab("layout")}
-              onOpenAutomations={() => setContainerTab("automations")}
-              canvasBlocks={blocks()}
-              onRenameContainer={async (nextTitle) => {
-                const ws = workspace();
-                if (!ws) return;
-                const updated = await client().updateNode(ws.id, cur().id, {
-                  title: nextTitle,
-                });
-                setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-                showToast(`Renamed to "${nextTitle}"`);
-              }}
-              onDeleteContainer={() => deleteContainer(cur())}
-              onBrowseModel={(mName) => {
-                setBrowseBaseModel(mName);
-                setContainerTab("base");
-              }}
-            />
             </Loading>
           </Show>
 

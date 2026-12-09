@@ -1220,6 +1220,34 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(res.tabs[2].containerId).toBe(10);
   });
 
+  test("loadSavedTabsState reopens an old settings tab as the page", async () => {
+    const { loadSavedTabsState } = await import("../src/workspacePrefs");
+    const store = new Map<string, string>();
+    const prev = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    try {
+      store.set("trackr.tabs.v1", JSON.stringify({
+        url: "http://localhost:1",
+        workspaceId: 1,
+        activeTabId: "t1",
+        splitTabId: null,
+        splitRatio: 50,
+        tabs: [
+          { id: "t1", containerId: 10, containerTab: "settings", expandedBlockId: null, openNodeId: null },
+          { id: "t2", containerId: 10, containerTab: "health", expandedBlockId: null, openNodeId: null },
+        ],
+      }));
+      const res = loadSavedTabsState("http://localhost:1", 1)!;
+      expect(res.tabs.map((t) => t.containerTab)).toEqual(["layout", "health"]);
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prev;
+    }
+  });
+
   test("createTabManager isolates split tab from primaryTabs and opens blank tab on last close", async () => {
     const { createTabManager } = await import("../src/app/useTabManager");
     createRoot((dispose) => {
@@ -2595,5 +2623,27 @@ describe("[C] import and export", () => {
     const computed = (_n: TrackrNode, c: string) => (c === "Double" ? 4 : undefined);
     expect(collectionToCsv(items, ["Hours", "Double"], computed)).toBe("Title,Hours,Double\nA,2,4");
     expect(JSON.parse(collectionToJson("C", items, ["Double"], computed)).items[0].props).toEqual({ Hours: 2, Double: 4 });
+  });
+});
+
+describe("Page view switching (pageView)", () => {
+  test("PAGE_VIEWS lists every view once with a name", async () => {
+    const { PAGE_VIEWS, VIEW_NAMES } = await import("../src/pageView");
+    expect([...PAGE_VIEWS]).toEqual(["text", "layout", "canvas", "collection"]);
+    expect(PAGE_VIEWS.map((v) => VIEW_NAMES[v])).toEqual(["Text", "Layout", "Canvas", "Collection"]);
+  });
+
+  test("viewSwitchBlocked only guards canvas content", async () => {
+    const { viewSwitchBlocked } = await import("../src/pageView");
+    expect(viewSwitchBlocked("text", "text", "body")).toBeNull();
+    expect(viewSwitchBlocked("text", "layout", "Some notes")).toBeNull();
+    expect(viewSwitchBlocked("layout", "collection", "")).toBeNull();
+    expect(viewSwitchBlocked("text", "canvas", "")).toBeNull();
+    expect(viewSwitchBlocked("text", "canvas", "  ")).toBeNull();
+    expect(viewSwitchBlocked("text", "canvas", "notes")).toBe("Only an empty page can become a canvas");
+    expect(viewSwitchBlocked("canvas", "text", '{"nodes":[],"edges":[]}')).toBeNull();
+    expect(viewSwitchBlocked("canvas", "text", "")).toBeNull();
+    expect(viewSwitchBlocked("canvas", "layout", '{"nodes":[{"id":"a"}],"edges":[]}')).toBe("A canvas with cards keeps its view");
+    expect(viewSwitchBlocked("canvas", "text", "{broken")).toBe("A canvas with cards keeps its view");
   });
 });

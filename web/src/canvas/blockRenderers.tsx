@@ -243,7 +243,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <button
               type="button"
               class="icon-btn danger-hover"
-              title="Remove section (keeps nested items on container)"
+              title="Remove section (keeps nested items on page)"
               onClick={() => props.onDeleteBlock(blockId)}
             >
               ×
@@ -475,7 +475,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
               >
                 <span class="notion-page-icon">{iconStr()}</span>
                 <span class="notion-page-title">
-                  {target()?.title || cfg().title || "Container"}
+                  {target()?.title || cfg().title || "Page"}
                 </span>
                 <Show when={childCount() > 0}>
                   <span class="notion-page-meta">
@@ -801,7 +801,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
               <button
                 type="button"
                 class="ghost-tool"
-                title="Move collection to another container or document"
+                title="Move collection to another page or document"
                 onClick={() => props.onMoveCollectionBlock?.(blk())}
               >
                 ⇄ Move

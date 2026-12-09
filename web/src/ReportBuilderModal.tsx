@@ -273,7 +273,7 @@ export function ReportStudioModal(props: {
           block: b,
           tag: (cfg.collection_tag || "").trim(),
           title: cfg.title || "Collection",
-          containerTitle: cont?.title ?? "Container",
+          containerTitle: cont?.title ?? "Page",
           isLocal: b.container_id === props.container.id,
         };
       })
@@ -1702,7 +1702,7 @@ export function ReportStudioModal(props: {
                                   <For each={availableCollections()}>
                                     {(c) => (
                                       <option value={String(c.block.id)}>
-                                        {c.title} {c.isLocal ? "(this container)" : `(${c.containerTitle})`}
+                                        {c.title} {c.isLocal ? "(this page)" : `(${c.containerTitle})`}
                                       </option>
                                     )}
                                   </For>

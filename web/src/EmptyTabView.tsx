@@ -32,7 +32,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onOpenQuickOpen()}
           >
-            <span class="empty-tab-action-label">Open a page, hub, or base</span>
+            <span class="empty-tab-action-label">Open a page or base</span>
             <span class="kbd">⌘O</span>
           </button>
           <Show when={props.onOpenQuickCapture}>
@@ -58,7 +58,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onNewContainer()}
           >
-            <span class="empty-tab-action-label">Create new layout hub</span>
+            <span class="empty-tab-action-label">Create new layout page</span>
             <span class="kbd">C</span>
           </button>
           <button
@@ -137,7 +137,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
 
         <Show when={props.rootContainers.length > 0}>
           <div class="empty-tab-section">
-            <div class="empty-tab-section-label">Pages & Hubs</div>
+            <div class="empty-tab-section-label">Pages</div>
             <div class="empty-tab-links">
               <For each={props.rootContainers.slice(0, 8)}>
                 {(c) => (

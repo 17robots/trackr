@@ -324,7 +324,7 @@ export function CommandPaletteModal(props: {
       const defaultGroup = isCanvasPageNode(n)
         ? "Canvas"
         : isLayoutNode(n)
-          ? "Layout Hubs"
+          ? "Layout pages"
           : "Pages";
       return {
         id: `node:${n.id}`,
@@ -380,9 +380,9 @@ export function CommandPaletteModal(props: {
           toEntry(
             n,
             scope === "all"
-              ? "Pages & Hubs"
+              ? "Pages"
               : scope === "layouts"
-                ? "Layout Hubs"
+                ? "Layout pages"
                 : scope === "canvas"
                   ? "Canvas"
                   : "Pages",
@@ -539,7 +539,7 @@ export function CommandPaletteModal(props: {
           id: `create:layout:${rawQ}`,
           group: "Create",
           icon: "▣",
-          label: `New Layout Hub "${rawQ}"`,
+          label: `New layout page "${rawQ}"`,
           run: () => props.onInstantNewContainer(rawQ),
         },
         ...(props.onInstantNewCanvas
@@ -577,7 +577,7 @@ export function CommandPaletteModal(props: {
         group: "Actions",
         icon: "⊞",
         label: props.activeNodeTitle
-          ? `Move "${props.activeNodeTitle}" to Collection / Hub…`
+          ? `Move "${props.activeNodeTitle}" to Collection / Page…`
           : "Move / Assign to Collection…",
         shortcut: "Alt+M",
         keywords: "move assign file collection base table hub container organize",
@@ -685,7 +685,7 @@ export function CommandPaletteModal(props: {
         id: "cmd:new-container",
         group: "Create",
         icon: "▣",
-        label: "New Layout Hub",
+        label: "New layout page",
         shortcut: "C",
         keywords: "folder workspace container hub layout",
         run: props.onNewContainer,
@@ -755,7 +755,7 @@ export function CommandPaletteModal(props: {
           id: "cmd:save-tpl",
           group: "Workspace",
           icon: "⊞",
-          label: "Save Hub as Template",
+          label: "Save page as template",
           keywords: "template blueprint container hub",
           run: props.onSaveAsTemplate,
         },
@@ -879,7 +879,7 @@ export function CommandPaletteModal(props: {
               icon: props.isLayoutView ? "¶" : "▣",
               label: props.isLayoutView
                 ? "Switch to Page View (Text-first Markdown)"
-                : "Switch to Layout View (Multi-column Hub)",
+                : "Switch to Layout View (Multi-column)",
               shortcut: "Alt+Shift+L",
               keywords: "container layout page switch convert view grid hub space",
               run: props.onToggleSurfaceView,
@@ -1008,7 +1008,7 @@ export function CommandPaletteModal(props: {
         id: `tpl:${tpl.id}`,
         group: "Templates",
         icon: "▣",
-        label: `New Hub from Template: ${tpl.name}`,
+        label: `New page from template: ${tpl.name}`,
         keywords: `template container hub ${tpl.name}`,
         run: () => props.onNewContainerFromTemplate(tpl),
       });
@@ -1177,7 +1177,7 @@ export function CommandPaletteModal(props: {
             }}
             placeholder={
               mode() === "open"
-                ? "Open page, hub, collection, or canvas… (fuzzy, in:, model:, #tag)"
+                ? "Open page, collection, or canvas… (fuzzy, in:, model:, #tag)"
                 : "Type a command… (Enter repeats last command)"
             }
           />
@@ -1228,7 +1228,7 @@ export function CommandPaletteModal(props: {
             fallback={
               <div class="muted" style="padding: 24px; text-align: center; font-size: 13px">
                 {mode() === "open"
-                  ? "No matching pages, hubs, collections, or canvases."
+                  ? "No matching pages, collections, or canvases."
                   : "No matching commands."}
               </div>
             }

@@ -834,13 +834,7 @@ tr.row-drag-over,
   max-width: 540px;
 }
 
-/* --- Back to Parent Container & Collapsible Sections --- */
-
-.container-back-row {
-  display: flex;
-  align-items: center;
-  margin-bottom: 6px;
-}
+/* --- Collapsible Sections --- */
 
 .canvas-section-card {
   border: none;
@@ -1097,10 +1091,9 @@ tr.row-drag-over,
   border-radius: 6px;
 }
 
-.page-hero.item-row-focused:not(:focus-within),
+.page-header-hero.item-row-focused:not(:focus-within),
 .page-prop-row.item-row-focused:not(:focus-within),
-.page-add-prop-quiet.item-row-focused:not(:focus-within),
-.container-hero-title.kbd-title-focused:not(:focus) {
+.page-add-prop-quiet.item-row-focused:not(:focus-within) {
   background: var(--accent-soft);
   border-radius: 6px;
   outline: 1px solid var(--accent-border);
@@ -3338,53 +3331,6 @@ tr.row-drag-over,
   --cd-edge-stroke: color-mix(in srgb, var(--text) 42%, transparent);
 }
 
-.cd-page-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--border-subtle, var(--border));
-  background: var(--bg);
-  flex-shrink: 0;
-}
-
-.cd-page-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-soft);
-  font-size: 15px;
-  cursor: pointer;
-}
-
-.cd-page-icon-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border);
-  color: var(--text);
-}
-
-.cd-page-title-input {
-  flex: 1 1 auto;
-  min-width: 120px;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 600;
-  outline: none;
-  padding: 2px 4px;
-  border-radius: 4px;
-}
-
-.cd-page-title-input:focus {
-  background: var(--surface-hover);
-}
-
 .cd-page-stats {
   font-size: 11.5px;
   color: var(--muted);
@@ -5151,7 +5097,7 @@ tr.row-drag-over,
     opacity: 0.78;
   }
 
-  .container-hero-desc {
+  .page-desc-input {
     opacity: 0.55;
   }
 

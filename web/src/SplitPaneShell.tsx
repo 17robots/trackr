@@ -41,7 +41,7 @@ export function SplitPaneShell<C extends TabPickerCandidate>(props: SplitPaneShe
             <button
               type="button"
               class={props.pickerOpen ? "split-pane-trigger active" : "split-pane-trigger"}
-              title="Switch split pane (open tabs, containers, collections & docs)"
+              title="Switch split pane (open tabs, pages, collections & docs)"
               onClick={() => props.onTogglePicker()}
             >
               <span class="muted" style="font-size: 12px; flex-shrink: 0">◫</span>

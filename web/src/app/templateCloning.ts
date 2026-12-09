@@ -188,7 +188,7 @@ export async function cloneNodeLayoutBlocks(opts: {
       const oldContId = Number(cfg.container_id || 0);
       const oldCont = oldContId > 0 ? byId.get(oldContId) : undefined;
       const newSub = await opts.client.createNode(opts.workspaceId, {
-        title: oldCont?.title || cfg.title || "Container",
+        title: oldCont?.title || cfg.title || "Page",
         kind: "container",
         parent_id: opts.targetNodeId,
         view_mode: oldCont?.view_mode,
@@ -291,7 +291,7 @@ export async function instantiateTemplateSpecsToContainer(opts: {
       cfg.node_id = String(docNode.id);
     } else if (spec.kind === "container") {
       const sub = await opts.client.createNode(opts.workspaceId, {
-        title: cfg.title || "Container",
+        title: cfg.title || "Page",
         kind: "container",
         parent_id: opts.targetNodeId,
       });

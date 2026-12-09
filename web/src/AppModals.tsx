@@ -109,7 +109,7 @@ export interface AppModalsCtx {
   setSettingsSection: Setter<ContainerSettingsTab>;
   setNodeSettingsId: Setter<number | null>;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  handleSwitchSurface: (node: TrackrNode, target: "doc" | "grid") => Promise<void>;
+  handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   containerModal: Accessor<ContainerModalState | null>;
@@ -306,7 +306,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   const {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    patchActiveTab, handleSwitchSurface, openGraphView, handleDeletePageNode, containerModal,
+    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, containerModal,
     models, templates, modalError, setContainerModal, submitContainerModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
@@ -346,6 +346,16 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesToContainer,
     handleDropNodesToUnfiled,
   } = props.ctx;
+
+  // Opens the in-place settings of the page this tab shows.
+  function openCurrentPageSettings(section: ContainerSettingsTab) {
+    const oid = openNodeId();
+    const target = (oid !== null ? nodesById().get(oid) : null) ?? activeContainer();
+    if (!target) return;
+    if (oid === null) setContainerTab("layout");
+    setSettingsSection(section);
+    setNodeSettingsId(target.id);
+  }
 
   return (
     <>
@@ -409,10 +419,13 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                   });
                 }
               }}
-              onSwitchToLayout={(n) => {
-                setPeekState(null);
-                openNode(n);
-                void handleSwitchSurface(n, "grid");
+              onChangeView={(n, v) => {
+                // Layout and collection pages don't open in a peek, so they open in full.
+                if (v === "layout" || v === "collection") {
+                  setPeekState(null);
+                  openNode(n);
+                }
+                void handleSwitchView(n, v);
               }}
               onOpenLocalGraph={(n) => {
                 setPeekState(null);
@@ -686,10 +699,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             setBrowseBaseModel(mName);
             setContainerTab("base");
           }}
-          onGoToModels={() => {
-            setSettingsSection("models");
-            setContainerTab("settings");
-          }}
+          onGoToModels={() => openCurrentPageSettings("models")}
           onOpenAutomations={() => setContainerTab("automations")}
           onRunAutomation={(a) => triggerAutomationById(a.id)}
           onOpenIntakeForm={openIntakeForm}
@@ -732,12 +742,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onNewReport={() => {
             // A blank report in the Studio of this container's Reports section.
             if (!activeContainer()) {
-              showToast("Open a container first: reports belong to one");
+              showToast("Open a page first: reports belong to one");
               return;
             }
             setStudioRequest("new");
-            setSettingsSection("reports");
-            setContainerTab("settings");
+            openCurrentPageSettings("reports");
           }}
           onAddBlockKind={(k) => {
             setContainerTab("layout");
@@ -854,7 +863,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               subtitle:
                 owned.length > 0
                   ? `${owned.length} ${owned.length === 1 ? "item" : "items"} will move with this collection.`
-                  : "Move this collection block to any container or document.",
+                  : "Move this collection block to any page or document.",
               currentParentId: t.block.container_id,
               excludedIds: excluded,
               allowRoot: false,
@@ -934,7 +943,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             onOpenSettings={(c) => {
               setSpaceMenu(null);
               openContainer(c);
-              setContainerTab("settings");
+              setSettingsSection("general");
+              setNodeSettingsId(c.id);
             }}
             onDelete={(c) => {
               setSpaceMenu(null);
@@ -1110,7 +1120,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 setStudioRequest(rm().output.id);
                 openContainer(rm().container);
                 setSettingsSection("reports");
-                setContainerTab("settings");
+                setNodeSettingsId(rm().container.id);
               }}
               onNotify={showToast}
             />

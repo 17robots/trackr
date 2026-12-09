@@ -119,7 +119,7 @@ export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hi
 };
 
 export const STEP_META: Record<StepKind, { label: string; icon: string; hint: string }> = {
-  create_item: { label: "Create an item", icon: "＋", hint: "Adds an item, page or container." },
+  create_item: { label: "Create an item", icon: "＋", hint: "Adds an item or a page." },
   update_item: { label: "Update an item", icon: "✎", hint: "Changes the item that started the run, or the one a step created." },
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
   import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates items." },
@@ -333,7 +333,7 @@ export function describeSchedule(t: AutomationTrigger): string {
 
 export function describeTrigger(t: AutomationTrigger, containerTitle: (id: number) => string | undefined): string {
   const where: string[] = [];
-  if (t.containerId) where.push(`in ${containerTitle(t.containerId) ?? "a container"}`);
+  if (t.containerId) where.push(`in ${containerTitle(t.containerId) ?? "a page"}`);
   if (t.collection) where.push(`in collection “${t.collection}”`);
   if (t.model) where.push(`with model ${t.model}`);
   const scope = where.length ? ` ${where.join(" ")}` : "";
@@ -499,7 +499,7 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
         const step: AutomationStep = {
           kind: "create_item",
           nodeKind: isContainer ? "container" : str("nodeKind") === "doc" ? "doc" : "item",
-          title: tpl("title") || (isContainer ? "New Container" : "New Item"),
+          title: tpl("title") || (isContainer ? "New Page" : "New Item"),
           body: tpl("body"),
           props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),
         };

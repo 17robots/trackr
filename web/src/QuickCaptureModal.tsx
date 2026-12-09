@@ -264,9 +264,9 @@ export function QuickCaptureModal(props: {
   };
 
   const parentBreadcrumb = (n: TrackrNode): string => {
-    if (n.parent_id === null) return isLayoutNode(n) ? "Layout Hub" : "Page";
+    if (n.parent_id === null) return isLayoutNode(n) ? "Layout Page" : "Page";
     const p = nodesById().get(n.parent_id);
-    return p ? p.title : isLayoutNode(n) ? "Layout Hub" : "Page";
+    return p ? p.title : isLayoutNode(n) ? "Layout Page" : "Page";
   };
 
   const filterDestOptions = (rawQ: string): DestOption[] => {
@@ -534,7 +534,7 @@ export function QuickCaptureModal(props: {
     const col = activeCollection();
     if (col) return `New entry in ${col.title}… (type @ for destination, #tag, !high)`;
     const mode = createKind();
-    if (mode === "layout") return "New layout hub title… (type @ to nest)";
+    if (mode === "layout") return "New layout page title… (type @ to nest)";
     if (mode === "canvas") return "New canvas diagram title… (type @ to nest)";
     return "New page title… (type @ for parent or base, #tag, today)";
   };
@@ -599,7 +599,7 @@ export function QuickCaptureModal(props: {
             <button
               type="button"
               class={destPickerOpen() ? "qc-dest-pill open" : "qc-dest-pill"}
-              title="Choose destination Base, Page, or Hub (Alt+L or type @)"
+              title="Choose destination Base or Page (Alt+L or type @)"
               onClick={() => (destPickerOpen() ? setDestPickerOpen(false) : openDestPicker())}
             >
               <Show
@@ -664,7 +664,7 @@ export function QuickCaptureModal(props: {
                       titleInputEl?.focus();
                     }
                   }}
-                  placeholder="Filter collections, pages, or hubs…"
+                  placeholder="Filter collections or pages…"
                 />
                 <div class="qc-dest-list">
                   <Show
@@ -1206,7 +1206,7 @@ export function QuickCaptureModal(props: {
                 : createMore()
                   ? "Create & Next ↵"
                   : createKind() === "layout"
-                    ? "Create Hub ↵"
+                    ? "Create Layout Page ↵"
                     : createKind() === "canvas"
                       ? "Create Canvas ↵"
                       : "Create Page ↵"}
@@ -1333,7 +1333,7 @@ export function MoveToCollectionModal(props: {
               setQuery(e.currentTarget.value);
               setActiveIdx(0);
             }}
-            placeholder={`Move "${props.node.title}" to Collection or Hub…`}
+            placeholder={`Move "${props.node.title}" to Collection or Page…`}
           />
           <span class="subtle-tag" style="flex-shrink: 0">Alt+M</span>
         </div>
@@ -1343,7 +1343,7 @@ export function MoveToCollectionModal(props: {
             when={options().length > 0}
             fallback={
               <div class="muted" style="padding: 20px; text-align: center; font-size: 13px">
-                No matching collections or hubs.
+                No matching collections or pages.
               </div>
             }
           >
@@ -1366,7 +1366,7 @@ export function MoveToCollectionModal(props: {
                   <span class="cmd-item-hint">
                     {opt.kind === "collection"
                       ? `${opt.col.containerTitle}${opt.col.models.length > 0 ? ` · ${opt.col.models[0]}` : ""}`
-                      : "Hub"}
+                      : "Page"}
                   </span>
                   <Show when={opt.isCurrent}>
                     <span class="subtle-tag">✓ Current</span>

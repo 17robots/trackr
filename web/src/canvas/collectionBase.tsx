@@ -91,8 +91,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
 
     const badgeText = () => {
       if (linkedCols().length > 0) return `${linkedCols().length} linked`;
-      if (explicitConts().length > 0) return `${explicitConts().length} containers`;
-      if (isContainerCollection()) return "containers";
+      if (explicitConts().length > 0) return `${explicitConts().length} pages`;
+      if (isContainerCollection()) return "pages";
       if (modelNames().length > 1) return modelNames().join(" + ");
       if (primaryModel()) return primaryModel();
       if (liveBlock().kind === "hoist" || cfg().scope === "subtree") return "subtree";
@@ -124,7 +124,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const canCollapse = () => !expanded && !isFullPageDb();
     const isCollapsed = () => canCollapse() && cfgOf(menuTarget()).collapsed === "true";
     const colDisplayTitle = () =>
-      cfg().title || (isLegacyContainers() ? "Containers" : liveBlock().kind);
+      cfg().title || (isLegacyContainers() ? "Pages" : liveBlock().kind);
 
     return (
       <Show
@@ -320,7 +320,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         addLabel={
           isContainerCollection()
-            ? "Container"
+            ? "Page"
             : cfg().model
               ? cfg().model
               : "Item"

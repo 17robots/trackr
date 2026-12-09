@@ -1,5 +1,5 @@
-// The split view's second pane: whatever its tab shows (a page, a layout,
-// container settings, the graph, vault health or an empty tab) plus its picker.
+// The split view's second pane: whatever its tab shows (a page in any view,
+// its settings, the graph, vault health or an empty tab) plus its picker.
 
 import { createMemo, Loading, Show, type Accessor, type Setter } from "solid-js";
 import type { ContainerBlock, PropValue, TrackrNode } from "./api";
@@ -10,7 +10,7 @@ import { EmptyTabView } from "./EmptyTabView";
 import { GridCanvas } from "./GridCanvas";
 import { ContainerSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView } from "./NodePageView";
-import { isStandaloneHub } from "./pageView";
+import { isStandaloneHub, type PageView } from "./pageView";
 import { shallowArrayEqual } from "./reactive";
 import { SplitPaneShell } from "./SplitPaneShell";
 import type { ContainerTab, WorkspaceTab } from "./workspacePrefs";
@@ -51,11 +51,13 @@ export interface AppSplitPaneCtx {
   setContainerTab: (next: ContainerTab) => void;
   isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
   sharedCanvasProps: ReturnType<typeof createPageProps>["sharedCanvasProps"];
-  handleSwitchSurface: (node: TrackrNode, target: "doc" | "grid") => Promise<void>;
+  handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   setSettingsSection: Setter<ContainerSettingsTab>;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   sharedPageProps: ReturnType<typeof createPageProps>["sharedPageProps"];
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
+  nodeSettingsId: Accessor<number | null>;
+  setNodeSettingsId: Setter<number | null>;
 }
 
 export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
@@ -66,8 +68,8 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
     swapSplitPanes, promoteSplitToMain, closeSplitPane, sharedEmptyTabProps, openNodeInNewTab,
     setTabs, rootContainers, nonTemplateNodes, openNode, allBlocks, handleQuickCreate,
     sharedSettingsProps, patchTabById, handleDeletePageNode, setBrowseBaseModel, setContainerTab,
-    isLayoutSurface, sharedCanvasProps, handleSwitchSurface, setSettingsSection, openGraphView,
-    sharedPageProps, openWikilink,
+    isLayoutSurface, sharedCanvasProps, handleSwitchView, setSettingsSection, openGraphView,
+    sharedPageProps, openWikilink, nodeSettingsId, setNodeSettingsId,
   } = props.ctx;
 
   return (
@@ -217,18 +219,19 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
                 }
               >
               <Show
-                when={sTab().containerTab !== "settings" || !sDisplayedNode()}
+                when={nodeSettingsId() === null || nodeSettingsId() !== sDisplayedNode()?.id}
                 fallback={
-                  <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading hub settings...</span></div>}>
+                  <Loading fallback={<div class="loading-state"><div class="loading-dot" /><span class="muted">Loading page settings...</span></div>}>
                     <ContainerSettingsView
                       {...sharedSettingsProps(() => sDisplayedNode()!)}
-                      onOpenAutomations={() => patchTabById(sTab().id, { containerTab: "automations" })}
-                      onBackToContainer={() =>
-                        patchTabById(sTab().id, { containerTab: "layout" })
-                      }
+                      onOpenAutomations={() => {
+                        setNodeSettingsId(null);
+                        patchTabById(sTab().id, { containerTab: "automations" });
+                      }}
+                      onBackToContainer={() => setNodeSettingsId(null)}
                       onDeleteContainer={async () => {
                         const target = sDisplayedNode()!;
-                        patchTabById(sTab().id, { containerTab: "layout" });
+                        setNodeSettingsId(null);
                         await handleDeletePageNode(target);
                       }}
                       onBrowseModel={(mName) => {
@@ -250,15 +253,15 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
                       <GridCanvas
                         {...sharedCanvasProps(sc)}
                         blocks={sBlocks()}
-                        onSwitchToPage={() => {
+                        onChangeView={(v) => {
                           setActivePane("split");
-                          void handleSwitchSurface(sc(), "doc");
+                          void handleSwitchView(sc(), v);
                         }}
                         onDoneTemplate={() => patchTabById(sTab().id, { openNodeId: null })}
                         onOpenContainerSettings={() => {
                           setActivePane("split");
                           setSettingsSection("general");
-                          patchTabById(sTab().id, { containerTab: "settings" });
+                          setNodeSettingsId(sc().id);
                         }}
                         onOpenLocalGraph={() => openGraphView(sc().id, { inSplit: true })}
                         paneActive={activePane() === "split"}
@@ -325,14 +328,14 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
                       }
                     }}
                     onOpenWikilink={(t, inNewTab) => void openWikilink(t, inNewTab)}
-                    onOpenNodeSettings={() => {
+                    onOpenNodeSettings={(n) => {
                       setActivePane("split");
                       setSettingsSection("general");
-                      patchTabById(sTab().id, { containerTab: "settings" });
+                      setNodeSettingsId(n.id);
                     }}
-                    onSwitchToLayout={(n) => {
+                    onChangeView={(n, v) => {
                       setActivePane("split");
-                      void handleSwitchSurface(n, "grid");
+                      void handleSwitchView(n, v);
                     }}
                     expandedDocBlockId={sTab().expandedBlockId ?? null}
                     onExpandDocBlock={(blk) =>

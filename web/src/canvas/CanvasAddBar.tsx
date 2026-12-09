@@ -76,7 +76,7 @@ export function CanvasAddBar(props: CanvasAddBarProps) {
                 ? "add-block-chip active"
                 : "add-block-chip slash-trigger-chip"
             }
-            title="Insert block — Collection, Section, Page, Diagram, Container, Button (/)"
+            title="Insert block — Collection, Section, Page, Diagram, Page Tile, Button (/)"
             onClick={(e) => {
               e.stopPropagation();
               setPageTplOpen(false);

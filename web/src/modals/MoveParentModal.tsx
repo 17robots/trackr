@@ -62,7 +62,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
         id: "root",
         targetParentId: null,
         title: "Top-level (Workspace root)",
-        subtitle: "Move out of nested container to the top of the sidebar",
+        subtitle: "Move out of nested page to the top of the sidebar",
         icon: "⌂",
         kindLabel: "Root",
         isCurrent: props.currentParentId === null,

@@ -379,7 +379,7 @@ export function Sidebar(props: SidebarProps) {
               </span>
               <span
                 class="tree-action"
-                title="Add container"
+                title="Add page"
                 onClick={(e) => {
                   e.stopPropagation();
                   props.onNewContainer(container.id, container.title);
@@ -720,11 +720,11 @@ export function Sidebar(props: SidebarProps) {
 
         <div class="sidebar-section">
           <div class="sidebar-heading">
-            <span>{filterTerm() ? "Matching Hubs" : "Pages & Hubs"}</span>
+            <span>{filterTerm() ? "Matching pages" : "Pages"}</span>
             <div class="row" style="gap: 2px">
               <button
                 class="icon-btn"
-                title="New Layout Hub (C)"
+                title="New layout page (C)"
                 onClick={() => props.onNewContainer(null, props.workspace?.name ?? "Workspace")}
               >
                 <IconPlus size={13} />
@@ -735,7 +735,7 @@ export function Sidebar(props: SidebarProps) {
             when={filteredRootContainers().length > 0}
             fallback={
               <div class="muted" style="padding: 4px 8px; font-size: 12px">
-                {filterTerm() ? "No matching hubs" : <>Click <strong>+</strong> to add a hub</>}
+                {filterTerm() ? "No matching pages" : <>Click <strong>+</strong> to add a page</>}
               </div>
             }
           >

@@ -59,7 +59,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         targetContainer = nodesById().get(opts.containerId) ?? null;
       }
       if (!targetContainer) {
-        const title = (opts?.title || "Sub-container").trim() || "Sub-container";
+        const title = (opts?.title || "Sub-page").trim() || "Sub-page";
         const created = await client().createNode(ws.id, {
           title,
           kind: "container",
@@ -84,7 +84,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         h: isCollectionPage(targetContainer) ? 6 : 2,
       });
       setAllBlocks((prev) => [...prev, created]);
-      showToast(`Embedded container "${targetContainer.title}"`);
+      showToast(`Embedded page "${targetContainer.title}"`);
       return created;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));

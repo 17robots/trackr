@@ -269,7 +269,7 @@ async function run() {
     await test("1. Single-binary UI loads cleanly with zero errors", async () => {
       const state = await cdp.eval(`(async () => {
         for (let i = 0; i < 40; i++) {
-          const title = document.querySelector('.container-hero-title')?.value;
+          const title = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value;
           if (title) return { title, tabs: document.querySelectorAll('.ws-tab').length };
           await new Promise(r => setTimeout(r, 100));
         }
@@ -280,26 +280,26 @@ async function run() {
       assert(cdp.errors.length === 0, `Unexpected browser errors: ${cdp.errors.join("; ")}`);
     });
 
-    await test("2. Container shortcuts (j focus, ⋯ menu click/Esc, Ctrl+, Settings Esc)", async () => {
+    await test("2. Layout page shortcuts (j focus, ⋯ menu click/Esc, Ctrl+, Settings Esc)", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
         await sleep(60);
         const jFocused = document.querySelectorAll('.kbd-focused').length;
 
-        document.querySelector('.container-more-anchor button')?.click();
+        document.querySelector('.page-menu-anchor button')?.click();
         await sleep(60);
-        const menuOpen = Boolean(document.querySelector('.container-more-anchor .base-popover'));
+        const menuOpen = Boolean(document.querySelector('.page-menu-popover'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(60);
-        const menuClosedEsc = !document.querySelector('.container-more-anchor .base-popover');
+        const menuClosedEsc = !document.querySelector('.page-menu-popover');
 
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(220);
         const blockSettingsOpen = Boolean(document.querySelector('.modal-backdrop'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
-        // Clear focused block so Ctrl+, opens Container Hub Settings
+        // Clear focused block so Ctrl+, opens Page settings
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(80);
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
@@ -311,7 +311,7 @@ async function run() {
         return { jFocused, menuOpen, menuClosedEsc, blockSettingsOpen, settingsOpen, settingsClosed };
       })()`);
       assert(res.jFocused > 0, "j did not focus container block");
-      assert(res.menuOpen && res.menuClosedEsc, `Container ⋯ menu failed: ${JSON.stringify(res)}`);
+      assert(res.menuOpen && res.menuClosedEsc, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
       assert(res.blockSettingsOpen, `Ctrl+, on focused block failed: ${JSON.stringify(res)}`);
       assert(res.settingsOpen && res.settingsClosed, `Ctrl+, / Esc failed: ${JSON.stringify(res)}`);
     });
@@ -362,26 +362,26 @@ async function run() {
       await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
-        document.querySelector('.page-more-anchor button')?.click();
+        document.querySelector('.page-menu-anchor button')?.click();
         await sleep(60);
-        const open = Boolean(document.querySelector('.page-more-popover'));
+        const open = Boolean(document.querySelector('.page-menu-popover'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(60);
-        const closed = !document.querySelector('.page-more-popover');
+        const closed = !document.querySelector('.page-menu-popover');
 
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
-        const nowLayout = Boolean(document.querySelector('.container-hero-title'));
-        const layoutTitle = document.querySelector('.container-hero-title')?.value || null;
+        const nowLayout = Boolean(document.querySelector('.page-header[data-view="layout"] .page-title-input'));
+        const layoutTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || null;
 
         // Plain Alt+l must NOT switch back to Page view (reserved for moving blocks right in Layout view)
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
         await sleep(160);
-        const stillLayoutAfterAltL = Boolean(document.querySelector('.container-hero-title'));
+        const stillLayoutAfterAltL = Boolean(document.querySelector('.page-header[data-view="layout"] .page-title-input'));
 
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
-        const backToPage = Boolean(document.querySelector('.page-title-input'));
+        const backToPage = Boolean(document.querySelector('.page-header[data-view="text"] .page-title-input'));
         return { open, closed, nowLayout, layoutTitle, stillLayoutAfterAltL, backToPage };
       })()`);
       assert(res.open && res.closed, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
@@ -803,16 +803,16 @@ async function run() {
         await sleep(320);
 
         // Full page should use compact single editor-mode dropdown button (not 3-button doc-mode-pills in toolbar)
-        const fullToolbarModePills = document.querySelectorAll('.node-page-toolbar .doc-mode-pills').length;
-        const fullCompactModeBtn = document.querySelector('.node-page-toolbar .note-mode-anchor button')?.textContent?.trim() || '';
+        const fullToolbarModePills = document.querySelectorAll('.page-header-bar .doc-mode-pills').length;
+        const fullCompactModeBtn = document.querySelector('.page-header-bar .note-mode-anchor button')?.textContent?.trim() || '';
 
         // Switch to Peek Card ('1')
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', bubbles: true, cancelable: true }));
         await sleep(280);
 
-        const peekToolbar = document.querySelector('.peek-panel .node-page-toolbar');
+        const peekToolbar = document.querySelector('.peek-panel .page-header-bar');
         const peekHeight = peekToolbar ? Math.round(peekToolbar.getBoundingClientRect().height) : 999;
-        const peekHasOldModePills = Boolean(document.querySelector('.peek-panel .node-page-toolbar .doc-mode-pills'));
+        const peekHasOldModePills = Boolean(document.querySelector('.peek-panel .page-header-bar .doc-mode-pills'));
         const peekExpandBtn = document.querySelector('.peek-panel .peek-expand-btn');
         const nativeSelectCount = document.querySelectorAll('.peek-panel .page-props-rows select').length;
         const pickerTrigger = document.querySelector('.peek-panel .page-props-rows .prop-picker-trigger');
@@ -840,10 +840,10 @@ async function run() {
         const expandedStored = localStorage.getItem('trackr.propsCollapsed.v1');
 
         // Toggle Width: Standard -> Full in Peek Card ⋯ menu and confirm panel widens + persists to Full Page
-        const moreBtn = document.querySelector('.peek-panel .page-more-anchor button');
+        const moreBtn = document.querySelector('.peek-panel .page-menu-anchor button');
         moreBtn?.click();
         await sleep(100);
-        const fullWidthPill = Array.from(document.querySelectorAll('.peek-panel .page-more-popover .ghost-pill')).find(b => b.textContent?.trim() === 'Full');
+        const fullWidthPill = Array.from(document.querySelectorAll('.peek-panel .page-menu-popover .ghost-pill')).find(b => b.textContent?.trim() === 'Full');
         fullWidthPill?.click();
         await sleep(160);
         const peekIsFullWidth = Boolean(document.querySelector('.peek-panel.full-width'));
@@ -1205,20 +1205,20 @@ async function run() {
         const clickedGamma1 = clickGammaOpen();
         await sleep(320);
         const openedInLayout = Boolean(document.querySelector('.notion-page-root')) && !document.querySelector('.peek-panel');
-        const layoutTitle = document.querySelector('.container-hero-title')?.value || document.querySelector('.container-hero-title')?.textContent?.trim() || '';
+        const layoutTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || document.querySelector('.page-header[data-view="layout"] .page-title-input')?.textContent?.trim() || '';
         const layoutInheritedFullWidth = Boolean(document.querySelector('.notion-page-root.full-width'));
         // Ensure Layout view keeps Gamma's properties visible (if collapsed from Test 12, press 'p' to expand!)
-        const hasLayoutPropsWrap = Boolean(document.querySelector('.layout-props-wrap'));
-        if (document.querySelector('.layout-props-wrap.props-collapsed')) {
+        const hasLayoutPropsWrap = Boolean(document.querySelector('.notion-page-root .page-props-section'));
+        if (document.querySelector('.notion-page-root .page-props-section.props-collapsed')) {
           document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true, cancelable: true }));
           await sleep(100);
         }
-        const layoutPropKeys = Array.from(document.querySelectorAll('.layout-props-wrap .page-prop-key')).map(el => el.textContent?.trim() || '');
+        const layoutPropKeys = Array.from(document.querySelectorAll('.notion-page-root .page-props-section .page-prop-key')).map(el => el.textContent?.trim() || '');
         const layoutShowsStatusProp = layoutPropKeys.includes('status');
         // Keyboard navigation into Layout view properties: k focuses the last properties row (+ Add property)
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true }));
         await sleep(100);
-        const layoutPropFocusedOnK = Boolean(document.querySelector('.layout-props-wrap .item-row-focused'));
+        const layoutPropFocusedOnK = Boolean(document.querySelector('.notion-page-root .page-props-section .item-row-focused'));
         // Compact intro editor must NOT render the 96px .obsidian-tail-pad gap
         const hasCompactTailGap = Boolean(document.querySelector('.space-intro-wrap .obsidian-tail-pad'));
 
@@ -1295,9 +1295,10 @@ async function run() {
           await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks/' + b.id, { method: 'DELETE' });
         }
         // Go back to E2E World, verify plain container hides empty props, collapse/expand table, and switch Default view back to Page
-        document.querySelector('.container-back-row button')?.click();
+        document.querySelector('.page-back-btn')?.click();
         await sleep(300);
-        const plainContainerHidesEmptyProps = !document.querySelector('.layout-props-wrap');
+        // The panel is always there now, so a page with no properties shows no rows.
+        const plainContainerHidesEmptyProps = !document.querySelector('.notion-page-root .page-props-section .page-prop-row');
         document.querySelector('.base-wrap .doc-col-fold-btn')?.click();
         await sleep(160);
         const collapsedInLayout = Boolean(document.querySelector('.layout-col-collapsed-bar')) && !document.querySelector('.base-wrap table');
@@ -1515,7 +1516,7 @@ async function run() {
         useBtn?.click();
         await sleep(600);
 
-        const newHeroTitle = document.querySelector('.container-hero-title')?.value || '';
+        const newHeroTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || '';
         const newHasLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
         const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
         const clonedBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
@@ -2633,8 +2634,8 @@ async function run() {
           return 'ok';
         })()`);
 
-      const r1 = await moveTo("D41 Target", "Hub");
-      assert(r1 === "ok", `Alt+M to a hub: ${r1}`);
+      const r1 = await moveTo("D41 Target", "Page");
+      assert(r1 === "ok", `Alt+M to a page: ${r1}`);
       const moved = await getNode(page.id);
       assert(moved.parent_id === target.id && !isTrashed(moved), `page should keep its id and move under D41 Target: ${JSON.stringify(moved)}`);
       const childAfter = await getNode(child.id);
@@ -2660,8 +2661,8 @@ async function run() {
         x: 0, y: 0, w: 12, h: 2,
       })) as any;
       await openPage(parent.id);
-      const picked = await blockMenuPick(tile.id, "Remove from container");
-      assert(picked === "ok", `Remove from container: ${picked}`);
+      const picked = await blockMenuPick(tile.id, "Remove from page");
+      assert(picked === "ok", `Remove from page: ${picked}`);
       assert(!(await blocksOf(parent.id)).some((b) => b.id === tile.id), "tile should be removed");
       const childAfter = await getNode(child.id);
       const leafAfter = await getNode(leaf.id);
@@ -2691,7 +2692,7 @@ async function run() {
         x: 0, y: 0, w: 12, h: 6,
       })) as any;
       await openPage(host.id);
-      const picked = await blockMenuPick(blk.id, "Remove from container");
+      const picked = await blockMenuPick(blk.id, "Remove from page");
       assert(picked === "ok", `Remove collection block: ${picked}`);
       assert(!(await blocksOf(host.id)).some((b) => b.id === blk.id), "collection block should be removed");
       const alpha = (await listNodes()).find((n) => n.title === "Alpha");
@@ -2749,7 +2750,8 @@ async function run() {
       await cdp.navigate(baseUrl);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        const titleIn = (sel) => document.querySelector(sel + ' .page-title-input')?.value ?? null;
+        // Only text pages count: closing the page leaves the pane on its layout page.
+        const titleIn = (sel) => document.querySelector(sel + ' .page-header[data-view="text"] .page-title-input')?.value ?? null;
         for (let i = 0; i < 60; i++) {
           if (titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')) break;
           await sleep(100);
@@ -3210,7 +3212,8 @@ async function run() {
       await cdp.navigate(baseUrl);
       const closed = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        const titleIn = (sel) => document.querySelector(sel + ' .page-title-input');
+        // Only text pages count: closing the page leaves the pane on its layout page.
+        const titleIn = (sel) => document.querySelector(sel + ' .page-header[data-view="text"] .page-title-input');
         for (let i = 0; i < 60 && !(titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')); i++) await sleep(100);
         await sleep(300);
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', altKey: true, bubbles: true, cancelable: true }));
@@ -3468,7 +3471,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("72. [R] Container Settings lists the container's automations and opens the full page", async () => {
+    await test("72. [R] Page settings lists the page's automations and opens the full page", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "R72 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       const other = (await post(`${wsPath}/nodes`, { title: "R72 Elsewhere", kind: "container", view_mode: "grid" })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "R72 Mine", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
@@ -3497,7 +3500,7 @@ async function run() {
         return { step: 'done', badge, rows, editor, page };
       })()`);
       assert(res.step === "done", `Settings flow failed: ${JSON.stringify(res)}`);
-      assert(res.badge === "1" && JSON.stringify(res.rows) === JSON.stringify(["R72 Mine"]), `Only this container's automations: ${JSON.stringify(res)}`);
+      assert(res.badge === "1" && JSON.stringify(res.rows) === JSON.stringify(["R72 Mine"]), `Only this page's automations: ${JSON.stringify(res)}`);
       assert(res.editor && res.page, `New automation and the full page should open: ${JSON.stringify(res)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -3686,9 +3689,9 @@ async function run() {
         const where = a.closest('.space-intro-wrap') ? 'intro' : 'page';
         return where + ':' + v.state.doc.lineAt(v.state.selection.main.head).number;
       }
-      if (document.querySelector('.container-hero-title.kbd-title-focused')) return a?.classList?.contains('container-hero-title') ? 'title-edit' : 'title';
-      const prop = document.querySelector('.layout-props-wrap .item-row-focused');
-      if (prop) return 'prop:' + prop.getAttribute('data-layout-prop-slot');
+      if (document.querySelector('.page-header-hero.item-row-focused')) return a?.classList?.contains('page-title-input') ? 'title-edit' : 'title';
+      const prop = document.querySelector('.notion-page-root .page-props-section .item-row-focused');
+      if (prop) return 'prop:' + prop.getAttribute('data-prop-slot');
       const row = document.querySelector('.base-wrap .row-focused');
       if (row && a?.closest?.('.base-wrap')) return 'row:' + (row.textContent || '').match(/J\\d+ \\w+ \\d/)?.[0];
       const blk = document.querySelector('[data-block-id].kbd-focused');
@@ -3997,7 +4000,7 @@ async function run() {
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "O", code: "KeyO", windowsVirtualKeyCode: 79, modifiers: 8 });
       await Bun.sleep(200);
       const modal = String(await cdp.eval(`document.querySelector('.modal')?.textContent?.trim().slice(0, 40) ?? ''`));
-      assert(modal.includes("Add Container"), `Shift+O should open Add Container: ${JSON.stringify(modal)}`);
+      assert(modal.includes("Add Page Tile"), `Shift+O should open Add Page Tile: ${JSON.stringify(modal)}`);
       await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await Bun.sleep(200);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -4006,7 +4009,7 @@ async function run() {
     await test("84. [R] k reaches a layout page's title; Enter or Shift+R renames, Escape cancels", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "R84 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
       await openPage(hub.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const key = async (k: string, shift = false) => {
         const code = k.length === 1 ? "Key" + k.toUpperCase() : k;
         const vk = k.length === 1 ? k.toUpperCase().charCodeAt(0) : k === "Enter" ? 13 : 27;
@@ -4020,12 +4023,12 @@ async function run() {
         await cdp.send("Input.insertText", { text });
         await Bun.sleep(120);
       };
-      const title = async () => String(await cdp.eval(`document.querySelector('.container-hero-title')?.value ?? ''`));
+      const title = async () => String(await cdp.eval(`document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value ?? ''`));
       const walk = [await key("j"), await key("k"), await key("k"), await key("j"), await key("k")];
       assert(JSON.stringify(walk) === JSON.stringify(["prop:0", "title", "title", "prop:0", "title"]), `k should stop on the title: ${JSON.stringify(walk)}`);
       // Enter edits; Escape drops the draft and keeps the highlight.
       const editing = await key("Enter");
-      await cdp.eval(`document.querySelector('.container-hero-title').select()`);
+      await cdp.eval(`document.querySelector('.page-header[data-view="layout"] .page-title-input').select()`);
       await type("Dropped");
       const cancelled = await key("Escape");
       assert(editing === "title-edit" && cancelled === "title" && (await title()) === "R84 Hub", `Escape should cancel the rename: ${editing} ${cancelled} ${await title()}`);
@@ -4097,7 +4100,7 @@ async function run() {
       const leaked: string[] = [];
       for (const k of ["n", "i", "c", "m", "a", "u", "1", "2", "4", "[", "]"]) {
         await openPage(item.id);
-        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
         const before = await nodeCount();
         await press(k);
         const state = String(await cdp.eval(pageState));
@@ -4106,10 +4109,10 @@ async function run() {
       }
       assert(leaked.length === 0, `Hub shortcuts should not act on a layout item page: ${JSON.stringify(leaked)}`);
       await openPage(item.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       await press("O");
       const added = String(await cdp.eval(pageState));
-      assert(added === "K86 Item +▣Add Container", `Shift+O should still add a block to the page: ${added}`);
+      assert(added === "K86 Item +▣Add Page Tile", `Shift+O should still add a block to the page: ${added}`);
       await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
 
       // A doc whose collection shows its pages as layouts opens over its hub (like the Schema
@@ -4120,9 +4123,9 @@ async function run() {
         x: 0, y: 10, w: 12, h: 6,
       });
       const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", kind: "doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
-      for (const [k, title] of [["O", "▣Add Container"], ["C", "⊞Add Collection"]] as const) {
+      for (const [k, title] of [["O", "▣Add Page Tile"], ["C", "⊞Add Collection"]] as const) {
         await openPage(doc.id);
-        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.container-hero-title'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
         const shown = String(await cdp.eval(pageState));
         await press(k);
         const state = String(await cdp.eval(pageState));
@@ -4137,7 +4140,7 @@ async function run() {
       const doc = (await post(`${wsPath}/nodes`, { title: "P87 Doc", kind: "doc", body_md: "Text", props: { _surface: "doc", status: "open" } })) as { id: number };
       const look = `(() => {
         const btn = document.querySelector('.page-props-toggle');
-        const hl = [...document.querySelectorAll('.item-row-focused, .kbd-title-focused')].map(e => e.classList.contains('page-props-toggle') ? 'toggle' : e.classList.contains('page-add-prop-quiet') ? 'add' : e.classList.contains('kbd-title-focused') || e.getAttribute('data-item-slot') === '0' ? 'title' : 'row').join('|') || 'none';
+        const hl = [...document.querySelectorAll('.item-row-focused')].map(e => e.classList.contains('page-props-toggle') ? 'toggle' : e.classList.contains('page-add-prop-quiet') ? 'add' : e.classList.contains('page-header-hero') ? 'title' : 'row').join('|') || 'none';
         return (btn?.textContent?.trim().startsWith('Show') ? 'hidden' : 'shown') + ':' + hl;
       })()`;
       const press = async (k: string) => {
@@ -4430,8 +4433,8 @@ async function run() {
         const names = [];
         HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
         const openExport = async () => {
-          for (let i = 0; i < 40 && !document.querySelector('.container-more-anchor button'); i++) await sleep(100);
-          document.querySelector('.container-more-anchor button').click();
+          for (let i = 0; i < 40 && !document.querySelector('.page-menu-anchor button'); i++) await sleep(100);
+          document.querySelector('.page-menu-anchor button').click();
           await sleep(150);
           document.querySelector('.page-export-open').click();
           await sleep(150);
@@ -4457,6 +4460,75 @@ async function run() {
       assert(res.names[0]?.endsWith(".csv") && res.csv.includes("X96 First") && res.csv.includes("status"), `CSV holds the page's rows: ${JSON.stringify(res)}`);
       assert(res.modal === "X96 Digest", `a report in the menu opens its run dialog: ${res.modal}`);
       await cdp.eval(`document.querySelector('.modal-backdrop')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("97. [Pages] Layout and text pages share one header and one ⋯ menu, and the view picker switches view", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "U97 Hub", kind: "container" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "U97 Note", kind: "doc", parent_id: hub.id, body_md: "Hello" })) as { id: number };
+      // Every part of the header, and the ⋯ items in the order they appear.
+      const readPage = async (view: string) => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="${view}"] .page-menu-anchor button'); i++) await sleep(100);
+        const header = document.querySelector('.page-header[data-view="${view}"]');
+        if (!header) return null;
+        const parts = ['.page-header-bar-left', '.page-header-bar-right', '.page-view-btn', '.page-pin-btn', '.page-menu-anchor', '.page-icon-btn', '.page-title-input', '.page-desc-input']
+          .filter((sel) => header.querySelector(sel));
+        header.querySelector('.page-menu-anchor button').click();
+        await sleep(150);
+        const items = Array.from(document.querySelectorAll('.page-menu-popover .popover-item')).map((b) =>
+          Array.from(b.classList).find((c) => c.startsWith('page-')) + (b.dataset.view ? ':' + b.dataset.view : ''));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await sleep(100);
+        return {
+          parts,
+          items,
+          title: header.querySelector('.page-title-input').value,
+          back: header.querySelector('.page-back-btn')?.textContent?.trim() ?? '',
+          menuClosed: !document.querySelector('.page-menu-popover'),
+        };
+      })()`) as Promise<{ parts: string[]; items: string[]; title: string; back: string; menuClosed: boolean } | null>;
+
+      await openPage(hub.id);
+      const layout = await readPage("layout");
+      await openPage(note.id);
+      const text = await readPage("text");
+      assert(layout && text, `both pages render the page header: ${JSON.stringify({ layout, text })}`);
+      assert(layout!.title === "U97 Hub" && text!.title === "U97 Note", `each header shows its title: ${JSON.stringify({ layout, text })}`);
+      assert(JSON.stringify(layout!.parts) === JSON.stringify(text!.parts) && layout!.parts.length === 8, `the same header parts: ${JSON.stringify({ layout: layout!.parts, text: text!.parts })}`);
+      assert(layout!.back === "" && text!.back.includes("U97 Hub"), `back to the parent only when there is one: ${JSON.stringify({ layout: layout!.back, text: text!.back })}`);
+      assert(layout!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
+      const order = [
+        "page-view-option:text", "page-view-option:layout", "page-view-option:canvas", "page-view-option:collection",
+        "page-menu-new-tab", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-pin",
+        "page-menu-lock", "page-export-open", "page-menu-template", "page-menu-delete",
+      ];
+      const shared = order.filter((c) => !["page-menu-history", "page-menu-attach", "page-menu-lock"].includes(c));
+      for (const [name, got] of [["layout", layout!.items], ["text", text!.items]] as const) {
+        assert(got.every((c) => order.includes(c)), `${name} ⋯ menu has only known items: ${JSON.stringify(got)}`);
+        assert(JSON.stringify(got) === JSON.stringify(order.filter((c) => got.includes(c))), `${name} ⋯ menu keeps the one order: ${JSON.stringify(got)}`);
+        assert(shared.every((c) => got.includes(c)), `${name} ⋯ menu has every shared item: ${JSON.stringify(got)}`);
+      }
+
+      // The header's view picker turns the text page into a layout page, and the ⋯ menu turns it back.
+      const switched = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        document.querySelector('.page-header .page-view-btn').click();
+        await sleep(150);
+        document.querySelector('.page-view-popover .page-view-option[data-view="layout"]').click();
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"]'); i++) await sleep(100);
+        const toLayout = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value ?? '';
+        const onLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
+        await sleep(200);
+        document.querySelector('.page-header .page-menu-anchor button').click();
+        await sleep(150);
+        document.querySelector('.page-menu-popover .page-view-option[data-view="text"]').click();
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"]'); i++) await sleep(100);
+        const toText = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value ?? '';
+        return { toLayout, onLayoutRoot, toText, hash: location.hash };
+      })()`) as { toLayout: string; onLayoutRoot: boolean; toText: string; hash: string };
+      assert(switched.toLayout === "U97 Note" && switched.onLayoutRoot, `the view picker shows the page as a layout: ${JSON.stringify(switched)}`);
+      assert(switched.toText === "U97 Note", `the ⋯ menu's view picker brings the text view back: ${JSON.stringify(switched)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

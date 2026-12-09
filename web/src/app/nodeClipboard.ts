@@ -301,7 +301,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       const targetSpace = nodes().find((n) => n.id === targetContainerId);
-      showToast(`Moved "${node.title}" to ${targetSpace?.title ?? "space"}`);
+      showToast(`Moved "${node.title}" to ${targetSpace?.title ?? "page"}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }

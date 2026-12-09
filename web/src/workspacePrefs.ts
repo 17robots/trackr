@@ -225,7 +225,8 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
       if (!t || typeof t.id !== "string" || !t.id || seenIds.has(t.id)) continue;
       if (typeof t.containerId !== "number") continue;
       seenIds.add(t.id);
-      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab)
+      // Settings is an overlay now, so an old saved settings tab reopens the page.
+      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab) && t.containerTab !== "settings"
         ? t.containerTab
         : "layout";
       cleanTabs.push({

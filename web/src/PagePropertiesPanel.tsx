@@ -18,24 +18,27 @@ import {
   type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
+  type Model,
   type ModelForm,
   type PropValue,
   type TrackrNode,
-} from "../api";
-import { parseHttpUrl } from "../collectionEngine";
-import { evaluateComputedField } from "../formulas";
-import { DateRangeInput } from "../InlineCellEditors";
+} from "./api";
+import { parseHttpUrl } from "./collectionEngine";
+import { evaluateComputedField } from "./formulas";
+import { DateRangeInput } from "./InlineCellEditors";
 import {
+  CORE_PROPERTY_TYPES,
+  DefaultValueEditor,
   optionDraftsToResult,
   SelectOptionsEditor,
   type OptionDraft,
-} from "../PropertyEditorParts";
-import { WikilinkPropField } from "../WikilinkText";
-import { isRow } from "../pageView";
+} from "./PropertyEditorParts";
+import { WikilinkPropField } from "./WikilinkText";
 
-const PROPS_COLLAPSED_STORAGE_KEY = "trackr_props_collapsed_v1";
+const PROPS_COLLAPSED_STORAGE_KEY = "trackr.propsCollapsed.v1";
 
-function loadPropsCollapsed(): boolean {
+/** Whether properties are hidden; one setting shared by every page. */
+export function loadPropsCollapsed(): boolean {
   try {
     return localStorage.getItem(PROPS_COLLAPSED_STORAGE_KEY) === "1";
   } catch {
@@ -43,20 +46,66 @@ function loadPropsCollapsed(): boolean {
   }
 }
 
-export interface NodePropertiesPanelProps {
+export function savePropsCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(PROPS_COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** The typed fields a page shows: its models' fields, then its collection's. */
+export function pageModelFields(
+  node: TrackrNode,
+  formsByModel: Record<string, ModelForm>,
+  collectionFields: CollectionFieldSpec[] | undefined,
+): FormField[] {
+  const seen = new Set<string>();
+  const out: FormField[] = [];
+  for (const m of node.models) {
+    for (const f of formsByModel[m]?.fields ?? []) {
+      if (!seen.has(f.name)) {
+        seen.add(f.name);
+        out.push(f);
+      }
+    }
+  }
+  for (const spec of collectionFields ?? []) {
+    if (!spec.name || seen.has(spec.name)) continue;
+    seen.add(spec.name);
+    out.push(collectionFieldToFormField(spec));
+  }
+  return out;
+}
+
+/** The page's own properties that no field describes. */
+export function pageCustomKeys(node: TrackrNode, fields: FormField[]): string[] {
+  const mkeys = new Set(fields.map((f) => f.name));
+  return Object.keys(node.props).filter(
+    (k) => !mkeys.has(k) && !isInternalPropKey(k) && node.props[k] !== "",
+  );
+}
+
+export interface PagePropertiesPanelProps {
   node: TrackrNode;
   allNodes: TrackrNode[];
   formsByModel: Record<string, ModelForm>;
+  availableModels?: Model[];
   collectionFields?: CollectionFieldSpec[];
   onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
-  collapsed?: boolean;
-  onToggleCollapsed?: () => void;
-  focusedSlot?: number;
-  onFocusSlot?: (slot: number) => void;
+  collapsed: boolean;
+  onSetCollapsed: (collapsed: boolean) => void;
+  /** Highlighted row: 0..count-1 are properties, count is the "+ Add property" row; -1 none. */
+  focusedSlot: number;
+  onFocusSlot: (slot: number) => void;
+  /** Rows also carry data-item-slot = slotBase + row, for pages that number title and text too. */
+  slotBase?: number;
+  /** Bumped to open the add-property box (Shift+A or +). */
+  startAddTick?: number;
   /** Leave the panel downward; omit when nothing is below, so the last row keeps focus. */
   onExitDown?: () => void;
   /** Leave the panel upward from the first row; omit to keep focus there. */
@@ -64,43 +113,68 @@ export interface NodePropertiesPanelProps {
   paneActive?: boolean;
 }
 
-export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
+/**
+ * The properties every page shows under its header: model and collection
+ * fields, the page's own properties, "+ Add property" and Hide / Show.
+ * j/k/h/l, Enter and Escape work on the highlighted row.
+ */
+export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   let rootEl: HTMLDivElement | undefined;
-  const [localCollapsed, setLocalCollapsed] = createSignal(loadPropsCollapsed());
   const [openPropPicker, setOpenPropPicker] = createSignal<string | null>(null);
   const [relPickerFilter, setRelPickerFilter] = createSignal("");
   const [addingProp, setAddingProp] = createSignal(false);
   const [newPropMode, setNewPropMode] = createSignal<"typed" | "custom">("custom");
   const [newPropKey, setNewPropKey] = createSignal("");
   const [newPropVal, setNewPropVal] = createSignal("");
-  const [newPropType, setNewPropType] = createSignal<CollectionFieldType>("select");
+  const [newPropType, setNewPropType] = createSignal<CollectionFieldType>("text");
   const [newPropOpts, setNewPropOpts] = createSignal<OptionDraft[]>([]);
   const [newPropRel, setNewPropRel] = createSignal("any");
   const [newPropDef, setNewPropDef] = createSignal("");
 
-  const isCollapsed = () =>
-    props.collapsed !== undefined ? props.collapsed : localCollapsed();
+  const isCollapsed = () => props.collapsed;
   // On the footer row, l moves the highlight from "+ Add property" to the Hide / Show button.
   const [footerOnToggle, setFooterOnToggle] = createSignal(false);
   createEffect(
-    () => props.focusedSlot ?? -1,
+    () => props.focusedSlot,
     (slot) => {
       if (slot < 0) setFooterOnToggle(false);
     },
   );
 
   const setCollapsed = (next: boolean) => {
-    if (props.onToggleCollapsed) {
-      if (isCollapsed() !== next) props.onToggleCollapsed();
-      return;
-    }
-    setLocalCollapsed(next);
-    try {
-      localStorage.setItem(PROPS_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
-    } catch {
-      // ignore storage errors
-    }
+    if (isCollapsed() !== next) props.onSetCollapsed(next);
   };
+
+  function startAdding() {
+    setCollapsed(false);
+    if (props.onAddCollectionProperty) setNewPropMode("typed");
+    setAddingProp(true);
+  }
+
+  let lastAddTick = props.startAddTick ?? 0;
+  createEffect(
+    () => props.startAddTick ?? 0,
+    (tick) => {
+      if (tick === lastAddTick) return;
+      lastAddTick = tick;
+      startAdding();
+    },
+  );
+
+  let lastNodeId = props.node.id;
+  createEffect(
+    () => props.node.id,
+    (id) => {
+      if (id === lastNodeId) return;
+      lastNodeId = id;
+      setAddingProp(false);
+      setOpenPropPicker(null);
+      setRelPickerFilter("");
+    },
+  );
+
+  const slotAttr = (local: number) =>
+    props.slotBase !== undefined ? props.slotBase + local : undefined;
 
   onSettled(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -119,10 +193,13 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
         setRelPickerFilter("");
         return;
       }
-      if (props.paneActive === false || !shouldShow()) return;
-      const slot = props.focusedSlot ?? -1;
+      const inPeek = Boolean(rootEl?.closest(".peek-panel"));
+      if (!inPeek && props.paneActive === false) return;
+      const slot = props.focusedSlot;
       if (slot < 0) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      if (document.querySelector(".modal-backdrop")) return;
+      // A page under an open peek leaves the keys to the peek.
+      if (!inPeek && document.querySelector(".peek-backdrop")) return;
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (
         t &&
@@ -142,7 +219,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        props.onFocusSlot?.(-1);
+        props.onFocusSlot(-1);
         return;
       }
       if (e.key === "ArrowDown" || (!e.shiftKey && low === "j")) {
@@ -150,14 +227,14 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
         e.stopPropagation();
         setFooterOnToggle(false);
         if (slot < maxSlot) {
-          props.onFocusSlot?.(slot + 1);
+          props.onFocusSlot(slot + 1);
           queueMicrotask(() => {
             rootEl
-              ?.querySelector(`[data-layout-prop-slot="${slot + 1}"]`)
+              ?.querySelector(`[data-prop-slot="${slot + 1}"]`)
               ?.scrollIntoView({ block: "nearest" });
           });
         } else if (props.onExitDown) {
-          props.onFocusSlot?.(-1);
+          props.onFocusSlot(-1);
           props.onExitDown();
         }
         return;
@@ -167,15 +244,15 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
         e.stopPropagation();
         setFooterOnToggle(false);
         if (slot === 0 && props.onExitUp) {
-          props.onFocusSlot?.(-1);
+          props.onFocusSlot(-1);
           props.onExitUp();
           return;
         }
         const next = Math.max(0, slot - 1);
-        props.onFocusSlot?.(next);
+        props.onFocusSlot(next);
         queueMicrotask(() => {
           rootEl
-            ?.querySelector(`[data-layout-prop-slot="${next}"]`)
+            ?.querySelector(`[data-prop-slot="${next}"]`)
             ?.scrollIntoView({ block: "nearest" });
         });
         return;
@@ -201,7 +278,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
           // Hide or show the properties and stay on the button.
           const collapse = !isCollapsed();
           setCollapsed(collapse);
-          props.onFocusSlot?.(collapse ? 0 : totalPropCount());
+          props.onFocusSlot(collapse ? 0 : totalPropCount());
           return;
         }
         activateFocusedSlot(slot);
@@ -216,40 +293,13 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
     };
   });
 
-  const modelFields = createMemo(() => {
-    const seen = new Set<string>();
-    const out: FormField[] = [];
-    for (const m of props.node.models) {
-      for (const f of props.formsByModel[m]?.fields ?? []) {
-        if (!seen.has(f.name)) {
-          seen.add(f.name);
-          out.push(f);
-        }
-      }
-    }
-    for (const spec of props.collectionFields ?? []) {
-      if (!spec.name || seen.has(spec.name)) continue;
-      seen.add(spec.name);
-      out.push(collectionFieldToFormField(spec));
-    }
-    return out;
-  });
+  const modelFields = createMemo(() =>
+    pageModelFields(props.node, props.formsByModel, props.collectionFields),
+  );
 
-  const customKeys = createMemo(() => {
-    const mkeys = new Set(modelFields().map((f) => f.name));
-    return Object.keys(props.node.props).filter(
-      (k) => !mkeys.has(k) && !isInternalPropKey(k) && props.node.props[k] !== "",
-    );
-  });
+  const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
 
   const totalPropCount = () => modelFields().length + customKeys().length;
-
-  // Standalone hubs/containers without collection ownership, models, or properties stay uncluttered.
-  const shouldShow = () =>
-    isRow(props.node) ||
-    Boolean(props.onAddCollectionProperty) ||
-    totalPropCount() > 0 ||
-    addingProp();
 
   function cycleFocusedProperty(slot: number, dir: -1 | 1): boolean {
     if (isCollapsed()) return false;
@@ -261,7 +311,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
       props.onUpdateProp(props.node, f.name, !Boolean(props.node.props[f.name]));
       return true;
     }
-    if (f.widget === "select" && f.choices.length > 0) {
+    if (f.widget === "select" && !isMultiSelectField(f) && f.choices.length > 0) {
       const cur = String(props.node.props[f.name] ?? f.default ?? "");
       const idx = f.choices.indexOf(cur);
       const nextIdx =
@@ -279,9 +329,7 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
   function activateFocusedSlot(slot: number) {
     const visibleCount = isCollapsed() ? 0 : totalPropCount();
     if (slot >= visibleCount) {
-      setCollapsed(false);
-      if (props.onAddCollectionProperty) setNewPropMode("typed");
-      setAddingProp(true);
+      startAdding();
       return;
     }
     const mFields = modelFields();
@@ -292,17 +340,24 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
         return;
       }
     }
-    const rowEl = rootEl?.querySelector(`[data-layout-prop-slot="${slot}"]`);
+    const rowEl = rootEl?.querySelector(`[data-prop-slot="${slot}"]`);
     if (rowEl instanceof HTMLElement) {
       const trigger = rowEl.querySelector(".prop-picker-trigger, .prop-picker-change-btn");
       if (trigger instanceof HTMLElement) {
         trigger.click();
         return;
       }
-      const focusable = rowEl.querySelector("input, select, textarea, .wikilink-prop-display");
+      const wikiView = rowEl.querySelector(".page-prop-wikilink-view");
+      if (wikiView instanceof HTMLElement) {
+        wikiView.click();
+        return;
+      }
+      const focusable = rowEl.querySelector("input, select, textarea, button");
       if (focusable instanceof HTMLElement) {
-        focusable.click();
         focusable.focus();
+        if (focusable instanceof HTMLInputElement && focusable.type !== "checkbox") {
+          focusable.select();
+        }
       }
     }
   }
@@ -681,270 +736,313 @@ export function NodePropertiesPanel(props: NodePropertiesPanelProps) {
     );
   }
 
+
+  const footerSlot = () => (isCollapsed() ? 0 : totalPropCount());
+
   return (
-    <Show when={shouldShow()}>
-      <div
-        ref={(el) => {
-          rootEl = el;
-        }}
-        data-layout-prop-count={isCollapsed() ? 0 : totalPropCount()}
-        class={[
-          "page-props-section",
-          "layout-props-wrap",
-          totalPropCount() > 0 && !isCollapsed() ? "has-props" : "",
-          isCollapsed() && totalPropCount() > 0 ? "props-collapsed" : "",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        <Show when={!isCollapsed() && totalPropCount() > 0}>
-          <div class="page-props-rows">
-            <For each={modelFields()}>
-              {(f, idx) => (
+    <div
+      ref={(el) => {
+        rootEl = el;
+      }}
+      data-prop-count={isCollapsed() ? 0 : totalPropCount()}
+      class={[
+        "page-props-section",
+        totalPropCount() > 0 && !isCollapsed() ? "has-props" : "",
+        isCollapsed() && totalPropCount() > 0 ? "props-collapsed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      <Show when={!isCollapsed() && totalPropCount() > 0}>
+        <div class="page-props-rows">
+          <For each={modelFields()}>
+            {(f, idx) => (
+              <div
+                data-prop-slot={idx()}
+                data-item-slot={slotAttr(idx())}
+                class={
+                  props.focusedSlot === idx()
+                    ? "page-prop-row item-row-focused"
+                    : "page-prop-row"
+                }
+                title={cleanFieldDoc(f)}
+                onClick={() => props.onFocusSlot(idx())}
+              >
+                <div class="page-prop-key">
+                  <Show when={formulaExprOf(f) !== null}>
+                    <span class="computed-glyph">ƒ </span>
+                  </Show>
+                  <Show when={rollupSpecOf(f) !== null}>
+                    <span class="computed-glyph">Σ </span>
+                  </Show>
+                  <span>{f.name}</span>
+                </div>
+                <div class="page-prop-val">{renderFieldControl(f)}</div>
+              </div>
+            )}
+          </For>
+
+          <For each={customKeys()}>
+            {(k, idx) => {
+              const slotIdx = () => modelFields().length + idx();
+              return (
                 <div
-                  data-layout-prop-slot={idx()}
+                  data-prop-slot={slotIdx()}
+                  data-item-slot={slotAttr(slotIdx())}
                   class={
-                    props.focusedSlot === idx()
+                    props.focusedSlot === slotIdx()
                       ? "page-prop-row item-row-focused"
                       : "page-prop-row"
                   }
-                  title={cleanFieldDoc(f)}
-                  onClick={() => props.onFocusSlot?.(idx())}
+                  onClick={() => props.onFocusSlot(slotIdx())}
                 >
-                  <div class="page-prop-key">
-                    <Show when={formulaExprOf(f) !== null}>
-                      <span class="computed-glyph">ƒ </span>
-                    </Show>
-                    <Show when={rollupSpecOf(f) !== null}>
-                      <span class="computed-glyph">Σ </span>
-                    </Show>
-                    <span>{f.name}</span>
-                  </div>
-                  <div class="page-prop-val">{renderFieldControl(f)}</div>
-                </div>
-              )}
-            </For>
-
-            <For each={customKeys()}>
-              {(k, idx) => {
-                const slotIdx = () => modelFields().length + idx();
-                return (
-                  <div
-                    data-layout-prop-slot={slotIdx()}
-                    class={
-                      props.focusedSlot === slotIdx()
-                        ? "page-prop-row item-row-focused"
-                        : "page-prop-row"
-                    }
-                    onClick={() => props.onFocusSlot?.(slotIdx())}
-                  >
-                    <div class="page-prop-key">{k}</div>
-                    <div class="page-prop-val row" style="gap: 4px">
-                      <div style="flex: 1; min-width: 0">
-                        <WikilinkPropField
-                          value={String(props.node.props[k] ?? "")}
-                          allNodes={props.allNodes}
-                          onOpenWikilink={props.onOpenWikilink}
-                          onCommit={(val) => props.onUpdateProp(props.node, k, val)}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        class="icon-btn danger-hover page-prop-del"
-                        title={`Delete "${k}" property`}
-                        onClick={() => props.onUpdateProp(props.node, k, "")}
-                      >
-                        ×
-                      </button>
+                  <div class="page-prop-key">{k}</div>
+                  <div class="page-prop-val row" style="gap: 4px">
+                    <div style="flex: 1; min-width: 0">
+                      <WikilinkPropField
+                        value={String(props.node.props[k] ?? "")}
+                        allNodes={props.allNodes}
+                        onOpenWikilink={props.onOpenWikilink}
+                        onCommit={(val) => props.onUpdateProp(props.node, k, val)}
+                      />
                     </div>
+                    <button
+                      type="button"
+                      class="icon-btn danger-hover page-prop-del"
+                      title={`Delete "${k}" property`}
+                      onClick={() => props.onUpdateProp(props.node, k, "")}
+                    >
+                      ×
+                    </button>
                   </div>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
 
-        <Show when={!addingProp()}>
-          <div class="page-props-footer">
-            <button
-              type="button"
-              data-layout-prop-slot={isCollapsed() ? 0 : totalPropCount()}
-              class={
-                props.focusedSlot === (isCollapsed() ? 0 : totalPropCount()) && !footerOnToggle()
-                  ? "page-add-prop-quiet item-row-focused"
-                  : "page-add-prop-quiet"
-              }
-              onClick={() => {
-                props.onFocusSlot?.(isCollapsed() ? 0 : totalPropCount());
-                setCollapsed(false);
-                if (props.onAddCollectionProperty) setNewPropMode("typed");
-                setAddingProp(true);
-              }}
-            >
-              + Add property
-            </button>
-            <Show when={totalPropCount() > 0}>
-              <button
-                type="button"
-                class={
-                  props.focusedSlot === (isCollapsed() ? 0 : totalPropCount()) && footerOnToggle()
-                    ? "page-add-prop-quiet page-props-toggle item-row-focused"
-                    : "page-add-prop-quiet page-props-toggle"
-                }
-                title="Show / hide properties (P)"
-                onClick={() => setCollapsed(!isCollapsed())}
-              >
-                {isCollapsed()
-                  ? `Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`
-                  : "Hide"}
-              </button>
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={addingProp()}>
-          <div
-            class="page-prop-add-box"
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setAddingProp(false);
-              }
+      <Show when={!addingProp()}>
+        <div class="page-props-footer">
+          <button
+            type="button"
+            data-prop-slot={footerSlot()}
+            data-item-slot={slotAttr(footerSlot())}
+            class={
+              props.focusedSlot === footerSlot() && !footerOnToggle()
+                ? "page-add-prop-quiet item-row-focused"
+                : "page-add-prop-quiet"
+            }
+            onClick={() => {
+              props.onFocusSlot(footerSlot());
+              startAdding();
             }}
           >
-            <Show when={props.onAddCollectionProperty}>
-              <div class="segmented" style="align-self: flex-start">
-                <button
-                  type="button"
-                  class={newPropMode() === "typed" ? "active" : ""}
-                  onClick={() => setNewPropMode("typed")}
-                >
-                  Collection Property
+            + Add property
+          </button>
+          <Show when={totalPropCount() > 0}>
+            <button
+              type="button"
+              // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
+              data-item-slot={slotAttr(footerSlot())}
+              class={
+                props.focusedSlot === footerSlot() && footerOnToggle()
+                  ? "page-add-prop-quiet page-props-toggle item-row-focused"
+                  : "page-add-prop-quiet page-props-toggle"
+              }
+              title="Show / hide properties (P)"
+              onClick={() => setCollapsed(!isCollapsed())}
+            >
+              {isCollapsed()
+                ? `Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`
+                : "Hide"}
+            </button>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={addingProp()}>
+        <div
+          class="page-prop-add-box"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setAddingProp(false);
+            }
+          }}
+        >
+          <Show when={props.onAddCollectionProperty}>
+            <div class="segmented" style="align-self: flex-start">
+              <button
+                type="button"
+                class={newPropMode() === "typed" ? "active" : ""}
+                onClick={() => setNewPropMode("typed")}
+              >
+                Collection Property
+              </button>
+              <button
+                type="button"
+                class={newPropMode() === "custom" ? "active" : ""}
+                onClick={() => setNewPropMode("custom")}
+              >
+                Page Field
+              </button>
+            </div>
+          </Show>
+
+          <Show
+            when={newPropMode() === "typed" && props.onAddCollectionProperty}
+            fallback={
+              <form class="page-prop-add-form" onSubmit={handleAddCustomProp}>
+                <input
+                  class="input compact"
+                  style="width: 150px"
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  value={newPropKey()}
+                  onInput={(e) => setNewPropKey(e.currentTarget.value)}
+                  placeholder="property_name"
+                />
+                <input
+                  class="input compact"
+                  style="flex: 1"
+                  value={newPropVal()}
+                  onInput={(e) => setNewPropVal(e.currentTarget.value)}
+                  placeholder="value..."
+                />
+                <button type="submit" class="btn primary compact">
+                  Add
                 </button>
                 <button
                   type="button"
-                  class={newPropMode() === "custom" ? "active" : ""}
-                  onClick={() => setNewPropMode("custom")}
+                  class="popover-ghost"
+                  onClick={() => setAddingProp(false)}
                 >
-                  Page Field
+                  Cancel
+                </button>
+              </form>
+            }
+          >
+            <form
+              class="add-prop-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = newPropKey().trim().replace(/,/g, "");
+                if (!clean) return;
+                const t = newPropType();
+                const optRes =
+                  t === "select" || t === "multiselect"
+                    ? optionDraftsToResult(newPropOpts())
+                    : null;
+                props.onAddCollectionProperty?.(props.node, {
+                  name: clean,
+                  type: t,
+                  ...(optRes
+                    ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
+                    : {}),
+                  ...(t === "relation" ? { relationTarget: newPropRel() || "any" } : {}),
+                  ...(newPropDef().trim() ? { defaultValue: newPropDef().trim() } : {}),
+                });
+                setNewPropKey("");
+                setNewPropOpts([]);
+                setNewPropDef("");
+                setAddingProp(false);
+              }}
+            >
+              <input
+                class="input compact"
+                ref={(el) => queueMicrotask(() => el.focus())}
+                value={newPropKey()}
+                onInput={(e) => setNewPropKey(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const idx = CORE_PROPERTY_TYPES.findIndex(
+                      (pt) => pt.type === newPropType(),
+                    );
+                    const delta = e.key === "ArrowDown" ? 1 : -1;
+                    const next =
+                      CORE_PROPERTY_TYPES[
+                        (idx + delta + CORE_PROPERTY_TYPES.length) %
+                          CORE_PROPERTY_TYPES.length
+                      ];
+                    if (next) setNewPropType(next.type);
+                  }
+                }}
+                type="search"
+                name="search"
+                autocomplete="off"
+                data-bwignore="true"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-protonpass-ignore="true"
+                data-form-type="other"
+                placeholder="e.g. Status, Priority (↑↓ type · ↵ add · Esc)"
+              />
+              <div class="prop-type-grid cols-3">
+                <For each={CORE_PROPERTY_TYPES}>
+                  {(pt) => (
+                    <button
+                      type="button"
+                      class={
+                        newPropType() === pt.type
+                          ? "prop-type-btn active"
+                          : "prop-type-btn"
+                      }
+                      onClick={() => setNewPropType(pt.type)}
+                    >
+                      <span class="prop-type-glyph">{pt.icon}</span>
+                      <span>{pt.label}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+              <Show when={newPropType() === "select" || newPropType() === "multiselect"}>
+                <SelectOptionsEditor items={newPropOpts()} onChange={setNewPropOpts} />
+              </Show>
+              <Show when={newPropType() === "relation"}>
+                <select
+                  class="input compact"
+                  value={newPropRel()}
+                  onChange={(e) => setNewPropRel(e.currentTarget.value)}
+                >
+                  <option value="any">Link to: Any page / item</option>
+                  <option value="doc">Link to: Text pages</option>
+                  <option value="container">Link to: Layout pages</option>
+                  <For each={props.availableModels ?? []}>
+                    {(m) => <option value={m.name}>Link to: ❖ {m.name}</option>}
+                  </For>
+                </select>
+              </Show>
+              <DefaultValueEditor
+                type={newPropType()}
+                value={newPropDef()}
+                options={newPropOpts()}
+                relationTarget={newPropRel()}
+                allNodes={props.allNodes}
+                onChange={setNewPropDef}
+              />
+              <div class="row" style="justify-content: flex-end; gap: 6px">
+                <button
+                  type="button"
+                  class="popover-ghost"
+                  onClick={() => setAddingProp(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="btn primary compact"
+                  disabled={!newPropKey().trim()}
+                >
+                  Add Property
                 </button>
               </div>
-            </Show>
-
-            <Show
-              when={newPropMode() === "typed" && props.onAddCollectionProperty}
-              fallback={
-                <form class="page-prop-add-form" onSubmit={handleAddCustomProp}>
-                  <input
-                    class="input compact"
-                    style="width: 150px"
-                    ref={(el) => queueMicrotask(() => el.focus())}
-                    value={newPropKey()}
-                    onInput={(e) => setNewPropKey(e.currentTarget.value)}
-                    placeholder="property_name"
-                  />
-                  <input
-                    class="input compact"
-                    style="flex: 1"
-                    value={newPropVal()}
-                    onInput={(e) => setNewPropVal(e.currentTarget.value)}
-                    placeholder="value..."
-                  />
-                  <button type="submit" class="btn primary compact">
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-ghost"
-                    onClick={() => setAddingProp(false)}
-                  >
-                    Cancel
-                  </button>
-                </form>
-              }
-            >
-              <form
-                class="add-prop-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const clean = newPropKey().trim().replace(/,/g, "");
-                  if (!clean) return;
-                  const t = newPropType();
-                  const optRes =
-                    t === "select" || t === "multiselect"
-                      ? optionDraftsToResult(newPropOpts())
-                      : null;
-                  props.onAddCollectionProperty?.(props.node, {
-                    name: clean,
-                    type: t,
-                    ...(optRes
-                      ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
-                      : {}),
-                    ...(t === "relation" ? { relationTarget: newPropRel() || "any" } : {}),
-                    ...(newPropDef().trim() ? { defaultValue: newPropDef().trim() } : {}),
-                  });
-                  setNewPropKey("");
-                  setNewPropOpts([]);
-                  setNewPropDef("");
-                  setAddingProp(false);
-                }}
-              >
-                <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <input
-                    class="input compact"
-                    style="flex: 1; min-width: 140px"
-                    ref={(el) => queueMicrotask(() => el.focus())}
-                    value={newPropKey()}
-                    onInput={(e) => setNewPropKey(e.currentTarget.value)}
-                    placeholder="Property name (e.g. Status, Priority, Owner)"
-                  />
-                  <select
-                    class="input compact"
-                    value={newPropType()}
-                    onChange={(e) => setNewPropType(e.currentTarget.value as CollectionFieldType)}
-                  >
-                    <option value="select">Select</option>
-                    <option value="multiselect">Multi-select</option>
-                    <option value="text">Text</option>
-                    <option value="number">Number</option>
-                    <option value="checkbox">Checkbox</option>
-                    <option value="date">Date</option>
-                    <option value="url">URL</option>
-                    <option value="relation">Relation</option>
-                  </select>
-                </div>
-                <Show when={newPropType() === "select" || newPropType() === "multiselect"}>
-                  <SelectOptionsEditor
-                    items={newPropOpts()}
-                    onChange={setNewPropOpts}
-                  />
-                </Show>
-                <Show when={newPropType() === "relation"}>
-                  <input
-                    class="input compact"
-                    value={newPropRel()}
-                    onInput={(e) => setNewPropRel(e.currentTarget.value)}
-                    placeholder="Target model or 'any'"
-                  />
-                </Show>
-                <div class="row" style="gap: 6px">
-                  <button type="submit" class="btn primary compact">
-                    Add Property
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-ghost"
-                    onClick={() => setAddingProp(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </Show>
+            </form>
+          </Show>
+        </div>
+      </Show>
+    </div>
   );
 }

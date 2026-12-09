@@ -87,7 +87,7 @@ export function buildWorkspaceGraph(allNodes: TrackrNode[]): WorkspaceGraph {
       id: n.id,
       title: n.title || "Untitled",
       kind: n.kind,
-      type: String(n.props.type ?? (isStandaloneHub(n) ? "space" : "")).trim().toLowerCase(),
+      type: String(n.props.type ?? (isStandaloneHub(n) ? "layout" : "")).trim().toLowerCase(),
       status: String(n.props.status ?? "").trim().toLowerCase(),
       parentId: n.parent_id,
       degree: 0,

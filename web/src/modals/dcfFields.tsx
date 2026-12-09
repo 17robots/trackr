@@ -155,13 +155,13 @@ export const CONTAINER_BLUEPRINTS: {
     label: "Blank",
     icon: "□",
     defaultTitle: "",
-    description: "Empty container canvas",
+    description: "Empty page",
   },
   {
     id: "project_hub",
-    label: "Project Hub",
+    label: "Project Page",
     icon: "▣",
-    defaultTitle: "Project Hub",
+    defaultTitle: "Project Page",
     description: "Tasks board + table, action button, and project brief note",
   },
   {

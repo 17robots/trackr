@@ -28,6 +28,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     hasSpaceIntro,
     focusSpaceIntro,
     focusProperties,
+    propsInPath,
     togglePropsCollapsed,
     focusedPropSlot,
     focusedBlockId,
@@ -277,7 +278,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
 
     // p -> Toggle properties section visibility when this layout node has properties
     if (!e.shiftKey && !e.altKey && low === "p" && !isFullPageDb()) {
-      if (canvasRoot()?.querySelector(".layout-props-wrap")) {
+      if (propsInPath()) {
         e.preventDefault();
         e.stopPropagation();
         togglePropsCollapsed();
@@ -337,7 +338,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     }
     lastGridGAt = 0;
 
-    // When a property row is focused, NodePropertiesPanel handles j/k/h/l/Enter/Esc
+    // When a property row is focused, PagePropertiesPanel handles j/k/h/l/Enter/Esc
     if (focusedPropSlot() >= 0) return;
 
     const list = orderedVisibleBlocks();
@@ -540,6 +541,7 @@ interface CanvasKeyboardDeps {
   hasSpaceIntro: () => boolean;
   focusSpaceIntro: (edge?: "start" | "end") => boolean;
   focusProperties: (edge?: "first" | "last") => boolean;
+  propsInPath: () => boolean;
   togglePropsCollapsed: () => void;
   focusedPropSlot: Accessor<number>;
   focusedBlockId: Accessor<number | null>;

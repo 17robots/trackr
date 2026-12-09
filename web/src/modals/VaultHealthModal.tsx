@@ -50,7 +50,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
           blockId: b.id,
           parentId: b.container_id,
           tag: cfg.collection_tag || "",
-          label: `${host?.title || "Space"} › ${cfg.title || "Collection"}`,
+          label: `${host?.title || "Page"} › ${cfg.title || "Collection"}`,
           defaultType,
           defaultWorld,
         };

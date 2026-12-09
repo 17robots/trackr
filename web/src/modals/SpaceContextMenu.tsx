@@ -67,7 +67,7 @@ export function SpaceContextMenu(props: SpaceContextMenuProps) {
         onClick={() => props.onNewChildContainer(props.container)}
       >
         <span>+</span>
-        <span>New container</span>
+        <span>New page</span>
       </button>
       <Show when={props.onMove}>
         <button
@@ -85,7 +85,7 @@ export function SpaceContextMenu(props: SpaceContextMenuProps) {
         onClick={() => props.onOpenSettings(props.container)}
       >
         <span>≡</span>
-        <span>Container settings</span>
+        <span>Page settings</span>
       </button>
       <div class="popover-divider" />
       <button
@@ -94,7 +94,7 @@ export function SpaceContextMenu(props: SpaceContextMenuProps) {
         onClick={() => props.onDelete(props.container)}
       >
         <span>×</span>
-        <span>Delete container</span>
+        <span>Delete page</span>
       </button>
     </div>
   );
