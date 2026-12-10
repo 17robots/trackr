@@ -54,6 +54,8 @@ import {
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import { createSyncStatus, syncPillState } from "./syncStatus";
+import { serverCall, serverOrigin, type ServerMeta } from "./servers";
+import type { AccountsTab } from "./modals/ServerAccountsModal";
 import {
   defaultVaultUrl,
   loadLastSession,
@@ -65,6 +67,7 @@ import {
 } from "./workspacePrefs";
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
+const ServerAccountsModal = lazy(() => import("./modals/ServerAccountsModal"), { export: "ServerAccountsModal" });
 
 export function App() {
   const { sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, scale, selectScale } =
@@ -125,6 +128,18 @@ export function App() {
     isBodyDirty: (key) => bodySaves.isDirty(key),
   });
   const syncStatus = createSyncStatus(activeUrl);
+  // The accounts window of the server this page came from (users, members).
+  const [accountsModal, setAccountsModal] = createSignal<{
+    origin: string;
+    vault: { name: string; title: string };
+    isAdmin: boolean;
+    tab: AccountsTab;
+  } | null>(null);
+  async function openAccounts(tab: AccountsTab, vault: { name: string; title: string }) {
+    const origin = serverOrigin(activeUrl());
+    const meta = await serverCall<ServerMeta>(origin, "GET", "/api/v1/meta").catch(() => null);
+    setAccountsModal({ origin, vault, isAdmin: !!meta?.user?.is_admin, tab });
+  }
 
   const {
     addExtraFieldToBlock,
@@ -439,7 +454,7 @@ export function App() {
   });
 
   const {
-    addAndConnectVault, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
+    addAndConnectVault, addServer, removeServer, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   } = createVaultConnectionActions({
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
@@ -746,6 +761,7 @@ export function App() {
         workspace={workspace()}
         serverWorkspaces={serverWorkspaces()}
         serverVersion={serverVersion()}
+        syncState={syncPillState(syncStatus())}
         childPages={childPages}
         nodeIconOf={nodeIconOf}
         isPinned={isPinned}
@@ -790,7 +806,23 @@ export function App() {
           setAppSettingsSection("vaults");
           setAppSettingsOpen(true);
         }}
+        onAddServer={addServer}
+        onRemoveServer={removeServer}
+        onOpenAccounts={(tab, vault) => void openAccounts(tab, vault)}
       />
+      <Show when={accountsModal()}>
+        {(m) => (
+          <Loading fallback={null}>
+            <ServerAccountsModal
+              origin={m().origin}
+              vault={m().vault}
+              isAdmin={m().isAdmin}
+              initialTab={m().tab}
+              onClose={() => setAccountsModal(null)}
+            />
+          </Loading>
+        )}
+      </Show>
 
       {/* RIGHT WORKSPACE: Single Slim Obsidian Tab Bar + Spacious Canvas */}
       <div class="workspace">
@@ -803,7 +835,6 @@ export function App() {
           breadcrumbs={breadcrumbs()}
           containerTab={containerTab()}
           saveStatus={effectiveSaveStatus()}
-          syncPill={syncPillState(syncStatus())}
           canReopenClosedTab={canReopenClosedTab()}
           tabDisplayInfo={tabDisplayInfo}
           getNewTabCandidates={(q) => buildPickerCandidates(q, false)}

@@ -27,7 +27,7 @@ function ago(unixSeconds: number, nowMs: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-/** What the tab bar pill says for a device's sync state; null when there is none. */
+/** What the sidebar footer says for a device's sync state; null when there is none. */
 export function syncPillState(st: SyncStatus | null, nowMs: number = Date.now()): SyncPillState | null {
   if (!st || st.role !== "device") return null;
   const waiting = st.pending === 1 ? "1 change waiting" : `${st.pending} changes waiting`;

@@ -1,0 +1,31 @@
+// The cross-origin rule for pages on origins the server doesn't trust.
+
+use "std/testing"
+
+fn test_foreign_origins_need_a_bearer_token() {
+  testing.expect(cors_allows_foreign("GET", "/api/v1/workspaces", true, "", true), "a call with a bearer token is allowed")
+  testing.expect(cors_allows_foreign("PATCH", "/api/v1/workspaces/1/nodes/3", true, "", true), "any method with a token")
+  testing.expect(!cors_allows_foreign("GET", "/api/v1/workspaces", false, "", true), "no token, no CORS")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/vaults", false, "", true), "no token, no CORS for writes either")
+  testing.expect(!cors_allows_foreign("GET", "/assets/index.js", true, "", true), "only the API, even with a token")
+  testing.expect(!cors_allows_foreign("GET", "/api/v2/x", true, "", true), "only /api/v1")
+}
+
+fn test_foreign_preflight_asks_for_authorization() {
+  testing.expect(cors_allows_foreign("OPTIONS", "/api/v1/vaults", false, "authorization", true), "a preflight for a bearer call passes")
+  testing.expect(cors_allows_foreign("OPTIONS", "/api/v1/vaults", false, "Content-Type, Authorization", true), "header names are a list in any case")
+  testing.expect(!cors_allows_foreign("OPTIONS", "/api/v1/vaults", false, "content-type", true), "a preflight without authorization fails")
+  testing.expect(!cors_allows_foreign("OPTIONS", "/api/v1/vaults", false, "", true), "a bare preflight fails")
+  testing.expect(!cors_allows_foreign("OPTIONS", "/api/v1/vaults", false, "x-authorization", true), "the name must match whole")
+}
+
+fn test_signed_out_switcher_routes() {
+  testing.expect(!cors_allows_foreign("GET", "/api/v1/meta", false, "", false), "a single vault's meta needs a token")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/auth/login", false, "", false), "and sign-in is only at a server's root")
+  testing.expect(cors_allows_foreign("GET", "/api/v1/meta", false, "", true), "meta shows who must sign in")
+  testing.expect(cors_allows_foreign("OPTIONS", "/api/v1/auth/login", false, "content-type", true), "the login preflight passes")
+  testing.expect(cors_allows_foreign("POST", "/api/v1/auth/login", false, "", true), "signing in needs no token")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/meta", false, "", true), "meta is read only")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/setup", false, "", true), "setup stays on the server's own page")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/auth/logout", false, "", true), "signing out needs the token")
+}

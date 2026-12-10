@@ -51,7 +51,7 @@ fn bearer_token(req: *const http.Request) str {
 
 fn request_token(req: *const http.Request) str {
   t := bearer_token(req)
-  if t.len > 0 { return t }
+  if t.len > 0 || foreign_origin { return t }
   return http.cookie(req, AuthCookie) catch ""
 }
 

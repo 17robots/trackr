@@ -11,6 +11,7 @@
 //   POST /api/v1/setup               {code, username, password}: the first admin
 //   POST /api/v1/auth/login          {username, password}: signs in (cookie and token)
 //   POST /api/v1/auth/logout
+//   POST /api/v1/auth/session        same origin, Bearer trs_...: sets that session's cookie
 //   GET  /api/v1/auth/me             the account and its vaults
 //   POST /api/v1/auth/password       {current, password}
 //   GET|POST|DELETE /api/v1/auth/keys    API keys for MCP (accounts allowed MCP)
@@ -18,6 +19,7 @@
 //   PATCH|DELETE /api/v1/users/ID    admins: permissions, remove
 //   POST /api/v1/users/ID/password   admins: set a password
 //   GET|PUT /api/v1/vaults/NAME/members      owners and admins: list, add {username, role}
+//                                            (role: owner, editor or viewer)
 //   DELETE /api/v1/vaults/NAME/members/ID
 
 use "core/bytes"
@@ -56,7 +58,7 @@ fn accounts_active(arena: *mem.Arena) bool {
 fn request_user(arena: *mem.Arena, req: *const http.Request) core.User {
   if accounts == nil { return core.User{} }
   t := bearer_token(req)
-  if t.len == 0 { t = http.cookie(req, SessionCookie) catch "" }
+  if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len == 0 { return core.User{} }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
@@ -103,6 +105,10 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
   sync.unlock(&accounts_lock)
   if role.len == 0 {
     try send_json(res, 403, "{\"error\":\"you are not a member of this vault\"}")
+    return false
+  }
+  if !core.role_allows(role, req.method, sub) {
+    try send_json(res, 403, "{\"error\":\"viewers can read this vault but not change it\"}")
     return false
   }
   return true
@@ -242,13 +248,47 @@ fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *m
 
 fn handle_account_logout(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
   t := bearer_token(req)
-  if t.len == 0 { t = http.cookie(req, SessionCookie) catch "" }
+  if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len > 0 {
     sync.lock(&accounts_lock)
     core.end_session(arena, accounts, t)
     sync.unlock(&accounts_lock)
   }
   try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Strict })
+}
+
+// The receiving end of the switcher's handoff: a page opened with
+// #trackr-token=... turns that session token into its own cookie, so its
+// images and downloads are signed in too. Same origin only, and only a
+// session token (an API key never becomes a browser session).
+fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !same_origin(req) {
+    try send_json(res, 403, "{\"error\":\"a session is adopted on the server's own page\"}")
+    return
+  }
+  t := bearer_token(req)
+  user := core.User{}
+  if bytes.starts_with(t, core.SessionPrefix) {
+    sync.lock(&accounts_lock)
+    user = core.token_user(arena, accounts, t) catch core.User{}
+    sync.unlock(&accounts_lock)
+  }
+  if user.id == 0 {
+    time.sleep(500 * time.Millisecond)
+    try send_json(res, 401, "{\"error\":\"that session has ended; sign in again\",\"login\":\"account\"}")
+    return
+  }
+  try send_session(res, arena, user, t)
+}
+
+// Whether req's Origin is this server itself (or it has none: not a browser).
+fn same_origin(req: *const http.Request) bool {
+  head := req.raw[..req.header_length]
+  origin := bytes.trim(http.header(head, "Origin") catch "")
+  if origin.len == 0 { return true }
+  host := bytes.trim(http.header(head, "Host") catch "")
+  authority := strip_scheme(origin)
+  return host.len > 0 && ascii_equal_ci(authority, host)
 }
 
 fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
@@ -450,7 +490,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
       return
     }
     core.set_member(arena, accounts, vault, who.id, role) catch {
-      try send_json(res, 400, "{\"error\":\"role is owner or editor\"}")
+      try send_json(res, 400, "{\"error\":\"role is owner, editor or viewer\"}")
       return
     }
   } else if rest.len > 1 && bytes.equal(req.method, "DELETE") {
@@ -495,6 +535,10 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/auth/logout") && bytes.equal(req.method, "POST") {
     try handle_account_logout(res, req, arena)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/session") && bytes.equal(req.method, "POST") {
+    try handle_adopt_session(res, req, arena)
     return true
   }
   signed_in := bytes.starts_with(path, "/api/v1/auth/") || bytes.starts_with(path, "/api/v1/users") ||

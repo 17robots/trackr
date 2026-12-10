@@ -287,10 +287,19 @@ pub fn revoke_api_key(arena: *mem.Arena, acc: *Accounts, user_id: i64, name: str
 // --- Vault members ---
 
 pub fn valid_role(role: str) bool {
-  return bytes.equal(role, "owner") || bytes.equal(role, "editor")
+  return bytes.equal(role, "owner") || bytes.equal(role, "editor") || bytes.equal(role, "viewer")
 }
 
-// user's role in vault: "owner", "editor", or "" for none.
+// Whether a member with role may make this call to a vault's API (path below
+// /v/NAME). Viewers read: GET and HEAD, and the query route, which only reads.
+pub fn role_allows(role: str, method: str, path: str) bool {
+  if bytes.equal(role, "owner") || bytes.equal(role, "editor") { return true }
+  if !bytes.equal(role, "viewer") { return false }
+  if bytes.equal(method, "GET") || bytes.equal(method, "HEAD") || bytes.equal(method, "OPTIONS") { return true }
+  return bytes.equal(method, "POST") && bytes.starts_with(path, "/api/v1/workspaces/") && bytes.ends_with(path, "/query")
+}
+
+// user's role in vault: "owner", "editor", "viewer", or "" for none.
 pub fn vault_role(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64) str {
   rows := orm.query_sql<RoleRow>(arena, &acc.db, "SELECT role FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id) catch []
   if rows.len == 0 { return "" }
@@ -315,6 +324,12 @@ pub fn remove_member(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64
 
 pub fn list_members(arena: *mem.Arena, acc: *Accounts, vault: str) []Member!io.IoErr {
   return try orm.query_sql<Member>(arena, &acc.db, "SELECT m.user_id, u.username, m.role FROM vault_members m JOIN users u ON u.id = m.user_id WHERE m.vault = {} ORDER BY u.username", vault)
+}
+
+pub fn member_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
+  rows := orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {}", vault) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].n
 }
 
 pub fn owner_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {

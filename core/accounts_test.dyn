@@ -83,6 +83,12 @@ fn test_accounts_sign_in_and_permissions() {
   testing.expect(owner_count(arena, acc, "work") == 1, "work has one owner")
   members := list_members(arena, acc, "work") catch []
   testing.expect(members.len == 2 && bytes.equal(members[0].username, "ana"), "members are listed by name")
+  testing.expect(member_count(arena, acc, "work") == 2 && member_count(arena, acc, "home") == 0, "member_count counts a vault's members")
+  set_member(arena, acc, "work", bo.id, "viewer") catch { testing.expect(false, "a viewer role is valid") }
+  testing.expect(bytes.equal(vault_role(arena, acc, "work", bo.id), "viewer"), "bo now views work")
+  bogus := true
+  set_member(arena, acc, "work", bo.id, "reader") catch { bogus = false }
+  testing.expect(!bogus, "roles are owner, editor or viewer")
   remove_member(arena, acc, "work", bo.id) catch {}
   testing.expect(vault_role(arena, acc, "work", bo.id).len == 0, "a removed member has no role")
   testing.expect(member_vaults(arena, acc, ana.id).len == 1, "ana is in one vault")
@@ -91,4 +97,16 @@ fn test_accounts_sign_in_and_permissions() {
   fs.remove(strings.format(arena, "{}/server.db-wal", dir)) catch {}
   fs.remove(strings.format(arena, "{}/server.db-shm", dir)) catch {}
   fs.remove_directory(dir) catch {}
+}
+
+fn test_viewers_only_read() {
+  testing.expect(role_allows("owner", "DELETE", "/api/v1/workspaces/1/nodes/4"), "owners change anything")
+  testing.expect(role_allows("editor", "PATCH", "/api/v1/workspaces/1/nodes/4"), "editors change pages")
+  testing.expect(role_allows("viewer", "GET", "/api/v1/workspaces/1/nodes"), "viewers read pages")
+  testing.expect(role_allows("viewer", "POST", "/api/v1/workspaces/1/query"), "viewers run read-only queries")
+  testing.expect(!role_allows("viewer", "POST", "/api/v1/workspaces/1/nodes"), "viewers don't create pages")
+  testing.expect(!role_allows("viewer", "PATCH", "/api/v1/workspaces/1/nodes/4"), "viewers don't edit pages")
+  testing.expect(!role_allows("viewer", "DELETE", "/api/v1/workspaces/1/nodes/4"), "viewers don't delete pages")
+  testing.expect(!role_allows("viewer", "POST", "/api/v1/sync/push"), "viewers don't push changes")
+  testing.expect(!role_allows("", "GET", "/api/v1/workspaces"), "no role reads nothing")
 }

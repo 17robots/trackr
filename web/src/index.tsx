@@ -2,6 +2,7 @@ import { render } from "@solidjs/web";
 import { App } from "./App";
 import { type LoginKind, LoginScreen } from "./LoginScreen";
 import "./styles.css";
+import { takeHandoff } from "./servers";
 import { pageVaultPrefix } from "./workspacePrefs";
 
 function markNoPasswordManager(el: Element) {
@@ -116,6 +117,26 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
   );
 }
 
+/**
+ * A page opened from another server's switcher carries a session token in
+ * its fragment (#trackr-token=...). Strip it from the address before anything
+ * else, then turn it into this server's session cookie, unless this browser
+ * is already signed in here: a crafted link must not swap an existing session.
+ */
+async function adoptHandoff() {
+  const handoff = takeHandoff(window.location.hash);
+  if (!handoff) return;
+  window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${handoff.rest}`);
+  if (!handoff.token) return;
+  try {
+    const meta = (await (await fetch("/api/v1/meta", { cache: "no-store" })).json()) as { user?: unknown };
+    if (meta.user) return;
+    await fetch("/api/v1/auth/session", { method: "POST", headers: { Authorization: `Bearer ${handoff.token}` } });
+  } catch {
+    // The sign-in form covers a handoff that didn't take.
+  }
+}
+
 /** Which login this server wants first, or null when the app may open. */
 async function needsLogin(): Promise<LoginKind | null> {
   try {
@@ -132,7 +153,9 @@ async function needsLogin(): Promise<LoginKind | null> {
 const root = document.getElementById("root");
 if (root) {
   suppressPasswordManagers(root);
-  void needsLogin().then((login) => {
-    render(() => (login ? <LoginScreen kind={login} /> : <App />), root);
-  });
+  void adoptHandoff()
+    .then(needsLogin)
+    .then((login) => {
+      render(() => (login ? <LoginScreen kind={login} /> : <App />), root);
+    });
 }

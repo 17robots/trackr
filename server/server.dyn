@@ -49,6 +49,9 @@ pub parent_pid: isize = 0
 // The Origin of the request this worker is handling, when it is allowed;
 // send_json reflects it in Access-Control-Allow-Origin.
 thread_local cors_origin: []const u8
+// Whether that Origin was let in only by the foreign-origin bearer rule. Such
+// a request is never signed in by a cookie, only by its own bearer token.
+thread_local foreign_origin: bool
 
 routes: [48]http.Route<ServerApp> = [
   http.get("/", handle_root),
@@ -1215,21 +1218,28 @@ fn ensure_daily_backup_today(app: *ServerApp) {
   }
 }
 
-// Sets cors_origin for req; false when it carries an Origin that is not allowed.
-fn accept_origin(req: *const http.Request) bool {
+// Sets cors_origin for req; false when it carries an Origin that is not
+// allowed. path: the API path, below any /v/NAME; server_root: it is a root
+// route of a folder-of-vaults server (core.cors_allows_foreign).
+fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
   cors_origin = ""
+  foreign_origin = false
   head := req.raw[..req.header_length]
   origin := bytes.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
   host := bytes.trim(http.header(head, "Host") catch "")
-  if !origin_allowed(origin, host) { return false }
+  if !origin_allowed(origin, host) {
+    asks := bytes.trim(http.header(head, "Access-Control-Request-Headers") catch "")
+    if !core.cors_allows_foreign(req.method, path, bearer_token(req).len > 0, asks, server_root) { return false }
+    foreign_origin = true
+  }
   cors_origin = origin
   return true
 }
 
 fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<ServerApp>) !io.IoErr {
   defer cors_origin = ""
-  if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+  if !accept_origin(req, req.path, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }
@@ -1244,7 +1254,7 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
 
 fn handle_too_large(res: *http.Response, req: *const http.Request) !io.IoErr {
   defer cors_origin = ""
-  _ = accept_origin(req)
+  _ = accept_origin(req, req.path, false)
   try send_json(res, 413, "{\"error\":\"request body too large (limit 16 MiB)\"}")
 }
 

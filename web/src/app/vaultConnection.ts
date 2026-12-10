@@ -14,6 +14,7 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../paletteHelpers";
+import { serverOrigin } from "../servers";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {
   loadSavedTabsState,
@@ -112,6 +113,18 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       setAppSettingsOpen(false);
     }
     void connectTo(url);
+  }
+
+  /** Adds a server to the switcher's list without leaving the open vault. */
+  function addServer(label: string, url: string) {
+    const norm = normalizeVaultUrl(url);
+    if (!norm) return;
+    saveVaults([...vaults().filter((v) => normalizeVaultUrl(v.url) !== norm), { label: label.trim() || norm, url: norm }]);
+  }
+
+  /** Drops every saved address on origin from the switcher's list. */
+  function removeServer(origin: string) {
+    saveVaults(vaults().filter((v) => serverOrigin(v.url) !== origin));
   }
 
   function renameVault(url: string, nextLabel: string) {
@@ -425,7 +438,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   }
 
   return {
-    addAndConnectVault, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
+    addAndConnectVault, addServer, removeServer, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   };
 }

@@ -6,6 +6,8 @@
 //   GET  /api/v1/meta     the server and its vaults
 //   GET  /api/v1/vaults   the vaults
 //   POST /api/v1/vaults   {"name": "Work"} creates DIR/work.trackr
+// Another origin may call these only with a bearer token (meta excepted);
+// see core.cors_allows_foreign.
 // and sends / to the first vault. The UI's files (/assets/...) are shared.
 
 use "core/bytes"
@@ -120,7 +122,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
   defer sync.unlock(&vault_host.lock)
   size: usize = 1024 + 6 * user.username.len
   for i in 0..vault_host.count {
-    size += 128 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len)
+    size += 256 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
@@ -143,10 +145,25 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]
     if active && (user.id == 0 || !can_see_vault(arena, user, slot.name)) { continue }
+    // A page on another origin sees vaults only with a token, even on an
+    // open local server: other websites can't list this computer's vaults.
+    if foreign_origin && user.id == 0 { continue }
+    // The account's role there ("" for an admin who isn't a member) and
+    // whether others share it; the switcher marks vaults with them.
+    role: str = ""
+    shared := false
+    if active {
+      sync.lock(&accounts_lock)
+      role = core.vault_role(arena, accounts, slot.name, user.id)
+      shared = core.member_count(arena, accounts, slot.name) > 1
+      sync.unlock(&accounts_lock)
+    }
     json.object_begin(&w)
     json.field(&w, "name", slot.name)
     json.field(&w, "title", slot.title)
     json.field(&w, "path", strings.format(arena, "/v/{}", slot.name))
+    json.field(&w, "role", role)
+    json.field(&w, "shared", shared)
     json.object_end(&w)
   }
   json.array_end(&w)
@@ -226,7 +243,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     slot := find_vault(rest[..end])
     if slot == nil {
       defer cors_origin = ""
-      _ = accept_origin(req)
+      _ = accept_origin(req, rest[end..], false)
       try send_json(res, 404, "{\"error\":\"no such vault\"}")
       return
     }
@@ -237,7 +254,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       return
     }
     if bytes.starts_with(sub, "/api/") {
-      if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+      if !accept_origin(req, sub, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
         cors_origin = ""
         try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
         return
@@ -258,7 +275,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   }
 
   defer cors_origin = ""
-  if !accept_origin(req) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+  if !accept_origin(req, path, true) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }

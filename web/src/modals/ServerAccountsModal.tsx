@@ -1,0 +1,311 @@
+// Accounts on the server this page came from: the admin's users table and a
+// vault owner's members list. Both only call the server's account routes
+// (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
+
+import { For, Show, createSignal, onSettled } from "solid-js";
+import { serverCall, type ServerUser } from "../servers";
+
+export type AccountsTab = "users" | "members";
+
+export interface ServerAccountsModalProps {
+  origin: string;
+  vault: { name: string; title: string };
+  isAdmin: boolean;
+  initialTab: AccountsTab;
+  onClose: () => void;
+}
+
+interface Member {
+  user_id: number;
+  username: string;
+  role: string;
+}
+
+const ROLES = ["owner", "editor", "viewer"] as const;
+type UserFlag = "is_admin" | "can_create_vaults" | "mcp_allowed" | "disabled";
+const FLAGS: { key: UserFlag; label: string; title: string }[] = [
+  { key: "is_admin", label: "Admin", title: "Manages accounts and sees every vault" },
+  { key: "can_create_vaults", label: "New vaults", title: "May create vaults" },
+  { key: "mcp_allowed", label: "MCP", title: "May make API keys for MCP and scripts" },
+  { key: "disabled", label: "Disabled", title: "Can't sign in" },
+];
+
+export function ServerAccountsModal(props: ServerAccountsModalProps) {
+  const canMembers = () => props.vault.name.length > 0;
+  const [tab, setTab] = createSignal<AccountsTab>(
+    props.initialTab === "users" && !props.isAdmin ? "members" : props.initialTab,
+  );
+  const [users, setUsers] = createSignal<ServerUser[]>([]);
+  const [members, setMembers] = createSignal<Member[]>([]);
+  const [error, setError] = createSignal("");
+  const [newUser, setNewUser] = createSignal("");
+  const [newPassword, setNewPassword] = createSignal("");
+  const [newCanCreate, setNewCanCreate] = createSignal(false);
+  const [resetId, setResetId] = createSignal<number | null>(null);
+  const [resetPassword, setResetPassword] = createSignal("");
+  const [memberName, setMemberName] = createSignal("");
+  const [memberRole, setMemberRole] = createSignal<string>("editor");
+  const [notice, setNotice] = createSignal("");
+
+  const call = <T,>(method: string, path: string, body?: unknown) => serverCall<T>(props.origin, method, path, { body });
+  const membersPath = () => `/api/v1/vaults/${encodeURIComponent(props.vault.name)}/members`;
+
+  /** Runs fn, showing its failure; true when it worked. */
+  async function attempt(fn: () => Promise<unknown>): Promise<boolean> {
+    setError("");
+    setNotice("");
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  }
+
+  const loadUsers = () =>
+    attempt(async () => {
+      if (!props.isAdmin) return;
+      setUsers((await call<{ users: ServerUser[] }>("GET", "/api/v1/users")).users);
+    });
+  const loadMembers = () =>
+    attempt(async () => {
+      if (!canMembers()) return;
+      setMembers((await call<{ members: Member[] }>("GET", membersPath())).members);
+    });
+
+  onSettled(() => {
+    void loadUsers();
+    void loadMembers();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      props.onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
+  const addUser = (e: Event) => {
+    e.preventDefault();
+    void attempt(async () => {
+      await call("POST", "/api/v1/users", {
+        username: newUser().trim(),
+        password: newPassword(),
+        can_create_vaults: newCanCreate(),
+      });
+      setNotice(`Added ${newUser().trim()}.`);
+      setNewUser("");
+      setNewPassword("");
+      setNewCanCreate(false);
+      await loadUsers();
+    });
+  };
+
+  // A refused change (the last admin) still reloads, so the box shows the truth.
+  const setFlag = async (u: ServerUser, key: UserFlag, on: boolean) => {
+    await attempt(() => call("PATCH", `/api/v1/users/${u.id}`, { [key]: on }));
+    const list = await call<{ users: ServerUser[] }>("GET", "/api/v1/users").catch(() => null);
+    if (list) setUsers(list.users);
+  };
+
+  const submitReset = (e: Event) => {
+    e.preventDefault();
+    const id = resetId();
+    if (id === null) return;
+    void attempt(async () => {
+      await call("POST", `/api/v1/users/${id}/password`, { password: resetPassword() });
+      setNotice("Password changed; that account is signed out everywhere.");
+      setResetId(null);
+      setResetPassword("");
+    });
+  };
+
+  const removeUser = (u: ServerUser) =>
+    attempt(async () => {
+      await call("DELETE", `/api/v1/users/${u.id}`);
+      await loadUsers();
+      await loadMembers();
+    });
+
+  const putMember = (username: string, role: string) =>
+    attempt(async () => {
+      setMembers((await call<{ members: Member[] }>("PUT", membersPath(), { username, role })).members);
+    });
+
+  const addMember = (e: Event) => {
+    e.preventDefault();
+    const name = memberName().trim();
+    if (!name) return;
+    void putMember(name, memberRole()).then((ok) => {
+      if (ok) setMemberName("");
+    });
+  };
+
+  const removeMember = (m: Member) =>
+    attempt(async () => {
+      setMembers((await call<{ members: Member[] }>("DELETE", `${membersPath()}/${m.user_id}`)).members);
+    });
+
+  return (
+    <div class="modal-backdrop" onClick={() => props.onClose()}>
+      <div class="modal accounts-modal" style="max-width: 680px" onClick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h3>Accounts</h3>
+            <div class="muted" style="margin-top: 2px; font-size: 12px">
+              {props.origin.replace(/^https?:\/\//, "")}
+            </div>
+          </div>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}>
+            ×
+          </button>
+        </div>
+
+        <div class="accounts-tabs">
+          <Show when={props.isAdmin}>
+            <button type="button" class={tab() === "users" ? "btn compact primary" : "btn compact"} data-tab="users" onClick={() => setTab("users")}>
+              Users
+            </button>
+          </Show>
+          <Show when={canMembers()}>
+            <button type="button" class={tab() === "members" ? "btn compact primary" : "btn compact"} data-tab="members" onClick={() => setTab("members")}>
+              Members of {props.vault.title}
+            </button>
+          </Show>
+        </div>
+
+        <Show when={tab() === "users" && props.isAdmin}>
+          <table class="data-table accounts-table">
+            <thead>
+              <tr>
+                <th>Username</th>
+                <For each={FLAGS}>{(f) => <th title={f.title}>{f.label}</th>}</For>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <For each={users()}>
+                {(u) => (
+                  <tr data-user={u.username}>
+                    <td class="accounts-name">{u.username}</td>
+                    <For each={FLAGS}>
+                      {(f) => (
+                        <td>
+                          <input
+                            type="checkbox"
+                            class={`accounts-flag flag-${f.key}`}
+                            checked={u[f.key]}
+                            title={f.title}
+                            onChange={(e) => void setFlag(u, f.key, e.currentTarget.checked)}
+                          />
+                        </td>
+                      )}
+                    </For>
+                    <td class="accounts-actions">
+                      <button type="button" class="vault-link accounts-reset" onClick={() => setResetId(resetId() === u.id ? null : u.id)}>
+                        Reset password
+                      </button>
+                      <button type="button" class="vault-link accounts-remove" onClick={() => void removeUser(u)}>
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+          <Show when={resetId() !== null}>
+            <form class="accounts-form" onSubmit={submitReset}>
+              <span class="muted">New password for {users().find((u) => u.id === resetId())?.username}</span>
+              <input
+                class="input compact accounts-reset-password"
+                type="password"
+                placeholder="8+ characters"
+                value={resetPassword()}
+                onInput={(e) => setResetPassword(e.currentTarget.value)}
+                autofocus
+              />
+              <button type="submit" class="btn compact primary">
+                Set
+              </button>
+            </form>
+          </Show>
+          <form class="accounts-form accounts-add-user" onSubmit={addUser}>
+            <input class="input compact accounts-new-name" placeholder="Username" value={newUser()} onInput={(e) => setNewUser(e.currentTarget.value)} />
+            <input
+              class="input compact accounts-new-password"
+              type="password"
+              placeholder="Password (8+ characters)"
+              value={newPassword()}
+              onInput={(e) => setNewPassword(e.currentTarget.value)}
+            />
+            <label class="accounts-check">
+              <input type="checkbox" checked={newCanCreate()} onChange={(e) => setNewCanCreate(e.currentTarget.checked)} />
+              New vaults
+            </label>
+            <button type="submit" class="btn compact primary" disabled={!newUser().trim() || !newPassword()}>
+              Add user
+            </button>
+          </form>
+        </Show>
+
+        <Show when={tab() === "members" && canMembers()}>
+          <table class="data-table accounts-table">
+            <thead>
+              <tr>
+                <th>Member</th>
+                <th>Role</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <For each={members()}>
+                {(m) => (
+                  <tr data-member={m.username}>
+                    <td class="accounts-name">{m.username}</td>
+                    <td>
+                      <select class="input compact accounts-role" value={m.role} onChange={(e) => void putMember(m.username, e.currentTarget.value)}>
+                        <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+                      </select>
+                    </td>
+                    <td class="accounts-actions">
+                      <button type="button" class="vault-link accounts-remove" onClick={() => void removeMember(m)}>
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+          <form class="accounts-form accounts-add-member" onSubmit={addMember}>
+            <input
+              class="input compact accounts-member-name"
+              placeholder="Username"
+              list="accounts-usernames"
+              value={memberName()}
+              onInput={(e) => setMemberName(e.currentTarget.value)}
+            />
+            <datalist id="accounts-usernames">
+              <For each={users().filter((u) => !members().some((m) => m.user_id === u.id))}>{(u) => <option value={u.username} />}</For>
+            </datalist>
+            <select class="input compact accounts-member-role" value={memberRole()} onChange={(e) => setMemberRole(e.currentTarget.value)}>
+              <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+            </select>
+            <button type="submit" class="btn compact primary" disabled={!memberName().trim()}>
+              Add member
+            </button>
+          </form>
+          <div class="muted" style="font-size: 11.5px">
+            Owners manage members; editors change pages; viewers only read.
+          </div>
+        </Show>
+
+        {notice() && <div class="accounts-notice muted">{notice()}</div>}
+        {error() && <div class="login-error accounts-error">{error()}</div>}
+      </div>
+    </div>
+  );
+}

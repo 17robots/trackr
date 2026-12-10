@@ -4021,9 +4021,9 @@ async function run() {
         await until("the device gets the merge", () => bodyOf(devUrl, doc.id), (b) => b === merged);
         await until("home gets the device's page", () => bodyOf(homeUrl, made.id), (b) => b === "hi");
 
-        // The device's tab bar shows its sync state.
+        // The device's sidebar footer shows its sync state after the server.
         await cdp.navigate(`${devUrl}/`);
-        const pill = () => cdp.eval(`document.querySelector('.sync-status-pill')?.textContent?.trim() ?? ''`) as Promise<string>;
+        const pill = () => cdp.eval(`document.querySelector('.vault-sync-state')?.textContent?.trim() ?? ''`) as Promise<string>;
         await until("the device shows it is synced", pill, (t) => t === "⇅ Synced");
 
         // Home goes away: edits wait on the device, then go through when it is back.
@@ -6096,6 +6096,223 @@ async function run() {
         await until("the menu offers sign out", () => cdp.eval(`document.querySelector('.vault-sign-out')?.textContent ?? ''`) as Promise<string>, (t) => t.includes("bob"));
         await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
         await until("signing out shows the form again", state, (s) => s.login);
+      } finally {
+        host.kill("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Switcher helpers: fill inputs the way typing does, read state safely
+    // across page loads, and save screenshots when E2E_SHOTS names a folder.
+    const fill = async (pairs: [string, string][]) => {
+      await cdp.eval(`(() => {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        for (const [sel, value] of ${JSON.stringify(pairs)}) {
+          const input = document.querySelector(sel);
+          set.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      })()`);
+      await Bun.sleep(150);
+    };
+    const safeEval = async <T,>(expr: string, fallback: T): Promise<T> => {
+      try {
+        return ((await cdp.eval(expr)) as T) ?? fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    const shot = async (name: string) => {
+      const dir = process.env.E2E_SHOTS;
+      if (!dir) return;
+      await Bun.sleep(250);
+      const r = await cdp.send("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(dir, `${name}.png`), Buffer.from(r.data, "base64"));
+    };
+    const addAccount = (dir: string, name: string, password: string, flags: string[]) => {
+      const r = spawnSync(BINARY_PATH, ["user", "add", dir, name, ...flags], { cwd: TRACKR_ROOT, encoding: "utf8", env: { ...process.env, TRACKR_PASSWORD: password } });
+      if (r.status !== 0) throw new Error(`trackr user add ${name} failed: ${r.stderr}`);
+    };
+    const vaultShown = () =>
+      safeEval(`({ href: location.href, vault: document.querySelector('.vault-name')?.textContent ?? '', login: !!document.querySelector('.login-card') })`, { href: "", vault: "", login: false });
+    const groupState = (origin: string) =>
+      safeEval(
+        `(() => {
+          const g = document.querySelector('.vault-server-group[data-server=${JSON.stringify(origin)}]');
+          if (!g) return null;
+          return {
+            label: g.querySelector('.vault-server-heading-label')?.textContent ?? '',
+            user: g.querySelector('.vault-server-user')?.textContent ?? '',
+            signIn: !!g.querySelector('.vault-sign-in'),
+            vaults: Array.from(g.querySelectorAll('.vault-row')).map((r) => r.dataset.vault + (r.classList.contains('active') ? '*' : '') + Array.from(r.querySelectorAll('.vault-mark')).map((m) => ':' + m.className.replace('vault-mark ', '')).join('')),
+            newVault: !!g.querySelector('.vault-new'),
+          };
+        })()`,
+        null as null | { label: string; user: string; signIn: boolean; vaults: string[]; newVault: boolean },
+      );
+    const clickIn = (origin: string, sel: string) =>
+      cdp.eval(`document.querySelector('.vault-server-group[data-server=${JSON.stringify(origin)}] ${sel}').click()`);
+
+    await test("136. [Switcher] Add a server, sign in there, switch to its vault with the token handed over in the fragment, and make a new vault", async () => {
+      const dirA = `/tmp/trackr-e2e-switch-a-${process.pid}`;
+      const dirB = `/tmp/trackr-e2e-switch-b-${process.pid}`;
+      for (const d of [dirA, dirB]) rmSync(d, { recursive: true, force: true });
+      const portA = serverPort + 1000;
+      const portB = serverPort + 1001;
+      const urlA = `http://127.0.0.1:${portA}`;
+      // Another host name, so the two servers' cookies stay apart as they would on two machines.
+      // (Both are on this computer, so neither marks its vaults online; unit tests cover that.)
+      const urlB = `http://localhost:${portB}`;
+      addAccount(dirB, "ann", "ann-password", ["--admin"]);
+      const hostA = spawn(BINARY_PATH, ["serve", "--vaults", dirA, "--port", String(portA)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const hostB = spawn(BINARY_PATH, ["serve", "--vaults", dirB, "--port", String(portB)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${urlA}/api/v1/meta`);
+        await waitForHttp(`${urlB}/api/v1/meta`);
+
+        // CORS for a page on an origin the server doesn't trust: bearer calls only.
+        const foreign = "https://elsewhere.example";
+        const plain = await fetch(`${urlB}/api/v1/vaults`, { headers: { Origin: foreign } });
+        assert(!plain.headers.get("access-control-allow-origin"), "no token, no CORS");
+        const badPreflight = await fetch(`${urlB}/v/personal/api/v1/workspaces`, { method: "OPTIONS", headers: { Origin: foreign, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "content-type" } });
+        assert(badPreflight.status === 403 && !badPreflight.headers.get("access-control-allow-origin"), `a preflight without authorization is refused: ${badPreflight.status}`);
+        const preflight = await fetch(`${urlB}/v/personal/api/v1/workspaces`, { method: "OPTIONS", headers: { Origin: foreign, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" } });
+        assert(preflight.status === 204 && preflight.headers.get("access-control-allow-origin") === foreign, `the preflight for a bearer call passes: ${preflight.status}`);
+        assert((preflight.headers.get("access-control-allow-headers") ?? "").includes("Authorization"), "the preflight allows Authorization");
+        const login = await fetch(`${urlB}/api/v1/auth/login`, { method: "POST", headers: { Origin: foreign, "Content-Type": "application/json" }, body: JSON.stringify({ username: "ann", password: "ann-password" }) });
+        assert(login.ok && login.headers.get("access-control-allow-origin") === foreign, "signing in works from another origin");
+        const annToken = ((await login.json()) as { token: string }).token;
+        const withToken = await fetch(`${urlB}/api/v1/vaults`, { headers: { Origin: foreign, Authorization: `Bearer ${annToken}` } });
+        assert(withToken.ok && withToken.headers.get("access-control-allow-origin") === foreign, "a bearer call is allowed");
+        for (const r of [plain, preflight, login, withToken]) {
+          assert(!r.headers.get("access-control-allow-credentials"), "credentials are never allowed");
+        }
+        const viaCookie = (await (await fetch(`${urlB}/api/v1/meta`, { headers: { Origin: foreign, Cookie: `trackr_session=${annToken}` } })).json()) as { user: unknown };
+        assert(viaCookie.user === null, "a foreign origin is never signed in by cookie");
+        const adoptForeign = await fetch(`${urlB}/api/v1/auth/session`, { method: "POST", headers: { Origin: foreign, Authorization: `Bearer ${annToken}` } });
+        assert(adoptForeign.status === 403, `only the server's own page adopts a session: ${adoptForeign.status}`);
+
+        // This computer: the local server's vaults.
+        await cdp.navigate(`${urlA}/v/personal/`);
+        await until("the local vault opens", vaultShown, (s) => s.vault === "Personal");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("this computer lists its vault", () => groupState(urlA), (g) => g?.label === "This computer" && g.vaults.join() === "personal*" && g.newVault);
+        await shot("switcher-1-this-computer");
+
+        // + Add server, then sign in there.
+        await cdp.eval(`document.querySelector('.vault-add-server').click()`);
+        await Bun.sleep(150);
+        await fill([[".vault-add-server-url", urlB]]);
+        await cdp.eval(`document.querySelector('.vault-add-server-form button[type=submit]').click()`);
+        await until("the new server asks to sign in", () => groupState(urlB), (g) => !!g && g.signIn && g.vaults.length === 0);
+        await clickIn(urlB, ".vault-sign-in");
+        await Bun.sleep(150);
+        await fill([[".vault-sign-in-user", "ann"], [".vault-sign-in-password", "wrong-password"]]);
+        await clickIn(urlB, ".vault-sign-in-form button[type=submit]");
+        await until("a wrong password shows inline", () => safeEval(`document.querySelector('.vault-server-group[data-server=${JSON.stringify(urlB)}] .login-error')?.textContent ?? ''`, ""), (t) => t.includes("wrong username or password"));
+        await fill([[".vault-sign-in-password", "ann-password"]]);
+        await shot("switcher-2-sign-in");
+        await clickIn(urlB, ".vault-sign-in-form button[type=submit]");
+        await until("signed in, the server lists its vaults", () => groupState(urlB), (g) => g?.user === "ann" && g.vaults.join() === "personal" && g.newVault);
+        await shot("switcher-3-two-servers");
+        const stored = await safeEval(`JSON.parse(localStorage.getItem('trackr.serverTokens.v1') || '{}')`, {} as Record<string, string>);
+        assert((stored[urlB] ?? "").startsWith("trs_"), `the token is kept by server URL: ${JSON.stringify(Object.keys(stored))}`);
+
+        // Switch to the other server's vault: the token rides in the fragment and is stripped.
+        await clickIn(urlB, ".vault-row[data-vault=personal]");
+        const landed = await until("the other server's vault opens", vaultShown, (s) => s.href.startsWith(urlB) && s.vault === "Personal" && !s.login);
+        assert(landed.href === `${urlB}/v/personal/`, `the token is gone from the address: ${landed.href}`);
+        const there = await safeEval(`fetch('/api/v1/meta').then((r) => r.json()).then((m) => m.user?.username ?? '')`, "");
+        assert(there === "ann", `the handoff signed this page in: ${there}`);
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("there, the server is its own group", () => groupState(urlB), (g) => g?.user === "ann" && g.vaults.join() === "personal*");
+        await shot("switcher-4-on-the-server");
+
+        // Back home, + New vault on the other server opens it there.
+        await cdp.navigate(`${urlA}/v/personal/`);
+        await until("back on this computer", vaultShown, (s) => s.vault === "Personal" && s.href.startsWith(urlA));
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("the other server is still signed in", () => groupState(urlB), (g) => g?.user === "ann" && g.newVault);
+        await clickIn(urlB, ".vault-new");
+        await Bun.sleep(150);
+        await fill([[".vault-new-name", "S136 Team"]]);
+        await shot("switcher-5-new-vault");
+        await clickIn(urlB, ".vault-new-form button[type=submit]");
+        const made = await until("the new vault opens on its server", vaultShown, (s) => s.href.startsWith(urlB) && s.vault === "S136 Team" && !s.login);
+        assert(made.href === `${urlB}/v/s136-team/`, `the new vault's address: ${made.href}`);
+        const listed = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string; role: string }[] };
+        assert(listed.vaults.some((v) => v.name === "s136-team" && v.role === "owner"), `ann owns the new vault: ${JSON.stringify(listed)}`);
+      } finally {
+        hostA.kill("SIGKILL");
+        hostB.kill("SIGKILL");
+        for (const d of [dirA, dirB]) rmSync(d, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("137. [Accounts] The admin's users table adds an account, the members list gives it a role, and the member then sees the vault", async () => {
+      const dir = `/tmp/trackr-e2e-admin-${process.pid}`;
+      rmSync(dir, { recursive: true, force: true });
+      const port = serverPort + 1002;
+      const url = `http://127.0.0.1:${port}`;
+      addAccount(dir, "ann", "ann-password", ["--admin"]);
+      const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const signInPage = async (username: string, password: string) => {
+        await until("the sign-in form shows", vaultShown, (s) => s.login);
+        await fill([[".login-username", username], [".login-password", password]]);
+        await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        await until(`${username} opens the vault`, vaultShown, (s) => !s.login && s.vault === "Personal");
+      };
+      const rows = (sel: string) => safeEval(`Array.from(document.querySelectorAll('${sel}')).map((r) => r.dataset.user ?? (r.dataset.member + ':' + r.querySelector('.accounts-role').value))`, [] as string[]);
+      try {
+        await waitForHttp(`${url}/api/v1/meta`);
+        await cdp.navigate(`${url}/v/personal/`);
+        await signInPage("ann", "ann-password");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("an admin gets Users… and Members…", () => safeEval(`[!!document.querySelector('.vault-users'), !!document.querySelector('.vault-members')]`, [false, false]), (v) => v[0] && v[1]);
+        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("the users table lists ann", () => rows(".accounts-table tr[data-user]"), (r) => r.join() === "ann");
+
+        await fill([[".accounts-new-name", "cy"], [".accounts-new-password", "cy-password"]]);
+        await cdp.eval(`document.querySelector('.accounts-add-user button[type=submit]').click()`);
+        await until("cy is added", () => rows(".accounts-table tr[data-user]"), (r) => r.join() === "ann,cy");
+        await cdp.eval(`document.querySelector('tr[data-user=cy] .flag-can_create_vaults').click()`);
+        await until("cy may now create vaults", async () => ((await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "cy", password: "cy-password" }) })).json()) as { user: { can_create_vaults: boolean } }).user.can_create_vaults, (v) => v === true);
+        await shot("accounts-1-users");
+
+        await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=members]').click()`);
+        await until("the members tab shows", () => safeEval(`!!document.querySelector('.accounts-add-member')`, false), (v) => v);
+        await fill([[".accounts-member-name", "cy"]]);
+        await cdp.eval(`(() => { const s = document.querySelector('.accounts-member-role'); s.value = 'viewer'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await Bun.sleep(150);
+        await cdp.eval(`document.querySelector('.accounts-add-member button[type=submit]').click()`);
+        await until("cy is a viewer of Personal", () => rows(".accounts-table tr[data-member]"), (r) => r.join() === "cy:viewer");
+        await shot("accounts-2-members");
+
+        // A viewer reads but can't change the vault.
+        const cy = ((await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "cy", password: "cy-password" }) })).json()) as { token: string }).token;
+        const asCy = { Authorization: `Bearer ${cy}`, "Content-Type": "application/json" };
+        assert((await fetch(`${url}/v/personal/api/v1/workspaces/1/nodes`, { headers: asCy })).ok, "a viewer reads");
+        const write = await fetch(`${url}/v/personal/api/v1/workspaces/1/nodes`, { method: "POST", headers: asCy, body: JSON.stringify({ title: "S137 nope" }) });
+        assert(write.status === 403, `a viewer can't write: ${write.status}`);
+
+        // The role select makes cy an editor.
+        await cdp.eval(`(() => { const s = document.querySelector('tr[data-member=cy] .accounts-role'); s.value = 'editor'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await until("cy is an editor", () => rows(".accounts-table tr[data-member]"), (r) => r.join() === "cy:editor");
+        const wrote = await fetch(`${url}/v/personal/api/v1/workspaces/1/nodes`, { method: "POST", headers: asCy, body: JSON.stringify({ title: "S137 by cy" }) });
+        assert(wrote.ok, `an editor writes: ${wrote.status}`);
+        await cdp.eval(`document.querySelector('.accounts-modal .icon-btn').click()`);
+
+        // Signed in as cy, the switcher shows the vault.
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("sign out shows", () => safeEval(`!!document.querySelector('.vault-sign-out')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await signInPage("cy", "cy-password");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("cy sees Personal, and no admin links", () => safeEval(`[document.querySelector('.vault-row[data-vault=personal]')?.textContent ?? '', !!document.querySelector('.vault-users'), !!document.querySelector('.vault-server-user')]`, ["", true, false] as [string, boolean, boolean]), (v) => v[0].includes("Personal") && !v[1] && v[2]);
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("signed out again", vaultShown, (s) => s.login);
       } finally {
         host.kill("SIGKILL");
         rmSync(dir, { recursive: true, force: true });

@@ -11,6 +11,8 @@ import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
 import { pageIcon } from "./pageView";
+import { serverLabel, serverOrigin } from "./servers";
+import type { SyncPillState } from "./syncStatus";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -33,6 +35,8 @@ export interface SidebarProps {
   workspace: Workspace | null;
   serverWorkspaces: Workspace[];
   serverVersion: string;
+  /** The open vault's sync state when it is a synced copy, else null. */
+  syncState: SyncPillState | null;
   /** A page's child pages in the tree (collection rows and templates left out). */
   childPages: (parentId: number) => TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
@@ -58,6 +62,9 @@ export interface SidebarProps {
   onCloseVault: () => void;
   onConnectTo: (url: string, wsId?: number) => void;
   onOpenVaultSettings: () => void;
+  onAddServer: (label: string, url: string) => void;
+  onRemoveServer: (origin: string) => void;
+  onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -567,19 +574,31 @@ export function Sidebar(props: SidebarProps) {
             connected={props.connected}
             workspace={props.workspace}
             serverWorkspaces={props.serverWorkspaces}
+            offlineCopy={props.syncState !== null}
             onClose={props.onCloseVault}
             onConnectTo={props.onConnectTo}
             onOpenVaultSettings={props.onOpenVaultSettings}
+            onAddServer={props.onAddServer}
+            onRemoveServer={props.onRemoveServer}
+            onOpenAccounts={props.onOpenAccounts}
           />
         </Show>
 
-        <button class="vault-trigger" onClick={() => props.onToggleVaultOpen()}>
+        <button
+          class="vault-trigger"
+          title={[props.activeUrl, props.serverVersion, props.syncState?.title].filter(Boolean).join("\n")}
+          onClick={() => props.onToggleVaultOpen()}
+        >
           <span class={props.connected ? "status-dot online" : "status-dot"} />
           <div class="vault-info">
             <div class="vault-name">{props.workspace?.name ?? "Disconnected"}</div>
+            {/* Server · sync state */}
             <div class="vault-url">
-              {props.activeUrl.replace(/^https?:\/\//, "")}
-              {props.serverVersion ? ` · ${props.serverVersion}` : ""}
+              <span class="vault-server-name">{serverLabel(serverOrigin(props.activeUrl))}</span>
+              {" · "}
+              <span class={`vault-sync-state tone-${props.syncState?.tone ?? (props.connected ? "quiet" : "error")}`}>
+                {props.syncState?.label ?? (props.connected ? "Saved" : "Offline")}
+              </span>
             </div>
           </div>
           <span class="muted">⇅</span>

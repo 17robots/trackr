@@ -1,0 +1,214 @@
+// Servers in the vault switcher: which server a vault URL belongs to, the
+// tokens this browser holds for other servers, and the handoff that signs a
+// page on another server in.
+//
+// Another server is another origin. The switcher calls it with its token in
+// the Authorization header and never with cookies (the server only lets a
+// foreign origin in with a bearer token). Switching to one of its vaults
+// opens that server's page with the token in the URL fragment, which the
+// page takes, strips from the address at once, and turns into its own
+// session cookie.
+
+import type { VaultConnection, Workspace } from "./api";
+import { normalizeVaultUrl } from "./workspacePrefs";
+
+export const SERVER_TOKENS_KEY = "trackr.serverTokens.v1";
+export const HANDOFF_KEY = "trackr-token";
+
+export interface ServerUser {
+  id: number;
+  username: string;
+  is_admin: boolean;
+  can_create_vaults: boolean;
+  mcp_allowed: boolean;
+  disabled: boolean;
+  created_at?: string;
+}
+
+export interface ServerVault {
+  name: string;
+  title: string;
+  path: string;
+  /** The account's role: owner, editor, viewer, or "" (an admin who isn't a member). */
+  role?: string;
+  /** More than one member. */
+  shared?: boolean;
+}
+
+/** GET /api/v1/meta: a vault server (mode "vaults") or a single vault. */
+export interface ServerMeta {
+  mode?: string;
+  version?: string;
+  accounts?: boolean;
+  setup_needed?: boolean;
+  user?: ServerUser | null;
+  vaults?: ServerVault[];
+  workspaces?: Workspace[];
+}
+
+/** The origin (scheme://host:port) a vault or server URL lives on, or "". */
+export function serverOrigin(url: string): string {
+  const norm = normalizeVaultUrl(url);
+  if (!norm) return "";
+  try {
+    return new URL(norm).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** Whether origin is this computer: 127.0.0.1, localhost or [::1]. */
+export function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+/** How the switcher names a server: "This computer" for a loopback one, else its host. */
+export function serverLabel(origin: string): string {
+  if (isLoopbackOrigin(origin)) return "This computer";
+  return origin.replace(/^https?:\/\//, "");
+}
+
+/**
+ * Whether a page on pageProtocol can't call origin: an https page may not
+ * fetch plain http (mixed content), except from this computer, which
+ * browsers treat as secure.
+ */
+export function blockedByMixedContent(pageProtocol: string, origin: string): boolean {
+  return pageProtocol === "https:" && origin.startsWith("http:") && !isLoopbackOrigin(origin);
+}
+
+/** The saved servers other than current, one per origin, in saved order. */
+export function otherServers(saved: VaultConnection[], currentOrigin: string): { label: string; origin: string }[] {
+  const seen = new Set<string>([currentOrigin]);
+  const out: { label: string; origin: string }[] = [];
+  for (const v of saved) {
+    const origin = serverOrigin(v.url);
+    if (!origin || seen.has(origin)) continue;
+    seen.add(origin);
+    out.push({ label: v.label, origin });
+  }
+  return out;
+}
+
+/** The page address of a vault on origin, carrying token in the fragment when given. */
+export function handoffUrl(origin: string, vaultPath: string, token = ""): string {
+  const path = `${vaultPath.replace(/\/+$/, "")}/`;
+  const base = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
+  return token ? `${base}#${HANDOFF_KEY}=${encodeURIComponent(token)}` : base;
+}
+
+/**
+ * The handed-over token in a location hash, and the hash left once it is
+ * removed (other fragment parts are kept); null when there is none.
+ */
+export function takeHandoff(hash: string): { token: string; rest: string } | null {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!raw) return null;
+  const parts = raw.split("&");
+  let token = "";
+  const kept: string[] = [];
+  for (const p of parts) {
+    if (p.startsWith(`${HANDOFF_KEY}=`)) {
+      try {
+        token = decodeURIComponent(p.slice(HANDOFF_KEY.length + 1));
+      } catch {
+        token = "";
+      }
+    } else if (p) {
+      kept.push(p);
+    }
+  }
+  if (!parts.some((p) => p.startsWith(`${HANDOFF_KEY}=`))) return null;
+  return { token, rest: kept.length > 0 ? `#${kept.join("&")}` : "" };
+}
+
+export function loadServerTokens(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SERVER_TOKENS_KEY) ?? "{}") as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === "string" && v) out[k] = v;
+      }
+      return out;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+/** Keeps (or with "" forgets) this browser's token for origin. */
+export function saveServerToken(origin: string, token: string) {
+  const all = loadServerTokens();
+  if (token) all[origin] = token;
+  else delete all[origin];
+  try {
+    localStorage.setItem(SERVER_TOKENS_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Whether an account (or an open local server) may make vaults on a server. */
+export function canCreateVaults(meta: ServerMeta | null | undefined): boolean {
+  if (!meta || meta.mode !== "vaults") return false;
+  if (!meta.accounts) return !meta.setup_needed;
+  return !!meta.user && (meta.user.is_admin || meta.user.can_create_vaults);
+}
+
+/** The markers a vault row shows. */
+export function vaultMarkers(
+  v: Pick<ServerVault, "shared">,
+  where: { thisComputer: boolean; offlineCopy: boolean },
+): { offline: boolean; online: boolean; shared: boolean } {
+  return { offline: where.offlineCopy, online: !where.thisComputer && !where.offlineCopy, shared: !!v.shared };
+}
+
+export class ServerCallError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Calls a server's root API. With a token it sends it as a bearer and no
+ * cookies (another server); without, the page's own cookies (this server).
+ */
+export async function serverCall<T>(
+  origin: string,
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    cache: "no-store",
+    credentials: opts.token ? "omit" : "same-origin",
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const msg = (parsed as { error?: string } | null)?.error || `HTTP ${res.status}`;
+    throw new ServerCallError(msg, res.status);
+  }
+  return parsed as T;
+}
