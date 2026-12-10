@@ -4,7 +4,6 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   encodeFlatDcf,
-  isCanvasBlock,
   parseFlatDcf,
   resolveDefaultProps,
   type ContainerBlock,
@@ -18,8 +17,8 @@ import { removeBlockFromBody } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage, isRow } from "../pageView";
-import { PAGE_TILE, pageTileTarget } from "../pageTile";
+import { isRow } from "../pageView";
+import { pageTileTarget } from "../pageTile";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -41,7 +40,6 @@ export interface NodeMoveDeps {
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   setSidebarOrderRaw: Setter<number[]>;
   persistWorkspaceSettings: (patch: { pinned?: number[] | undefined; defaultPageTemplate?: string; sidebarOrder?: number[] | undefined; vimMode?: boolean; }) => void;
-  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
@@ -49,13 +47,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings, isLayoutSurface,
+    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
   } = deps;
-
-  // Only layout pages show their child pages as tiles.
-  function isLayoutPage(n: TrackrNode | null | undefined): n is TrackrNode {
-    return !!n && isLayoutSurface(n) && !isCollectionPage(n);
-  }
 
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
     const ws = workspace();
@@ -79,7 +72,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       const nextProps: Record<string, PropValue> = {
         ...defaults,
         ...node.props,
-        _unfiled: "",
         _collection: col.tag ? col.tag : "",
       };
 
@@ -126,7 +118,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       const nextPropsForPatch: Record<string, PropValue | null> = {
         ...node.props,
         _collection: null,
-        _unfiled: "true",
       };
 
       const oldDocTiles = allBlocks().filter(
@@ -154,22 +145,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       );
       setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
-      if (isLayoutPage(target) && !isRow(finalNode)) {
-        const targetBlks = allBlocks().filter(
-          (b) => b.container_id === target.id && isCanvasBlock(b),
-        );
-        const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-        const docBlk = await client().upsertBlock(ws.id, target.id, {
-          kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf({ title: finalNode.title, node_id: String(finalNode.id) }),
-          x: 0,
-          y: nextY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks((prev) => [...prev, docBlk]);
-      }
-
       if (target) setExpanded((prev) => ({ ...prev, [target.id]: true }));
       showToast(
         target
@@ -181,7 +156,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  /** Moves a page under another page, taking its tile along. */
+  /** Moves a page under another page. */
   async function reparentPage(page: TrackrNode, targetParentId: number | null) {
     const ws = workspace();
     if (!ws || page.parent_id === targetParentId) return;
@@ -198,64 +173,17 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
-      // Move or clean up any tile of the page on the old parent's canvas
+      // The page's tiles stay with its old parent no longer.
       const oldTiles = allBlocks().filter((b) => pageTileTarget(b) === page.id);
+      for (const t of oldTiles) {
+        await client().deleteBlock(ws.id, t.container_id, t.id);
+      }
+      if (oldTiles.length > 0) {
+        const removedIds = new Set(oldTiles.map((b) => b.id));
+        setAllBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
+      }
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
-      const shouldPlaceTileOnTarget = isLayoutPage(targetNode);
-
-      if (oldTiles.length > 0) {
-        const [firstTile, ...restTiles] = oldTiles;
-        for (const extra of restTiles) {
-          await client().deleteBlock(ws.id, extra.container_id, extra.id);
-        }
-        const removedIds = new Set(restTiles.map((b) => b.id));
-        if (shouldPlaceTileOnTarget && targetParentId !== null) {
-          const targetBlks = allBlocks().filter(
-            (b) => b.container_id === targetParentId && isCanvasBlock(b),
-          );
-          const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-          const tileCfg = parseFlatDcf(firstTile.config_dcf);
-          delete tileCfg.section_id;
-          delete tileCfg.container_id;
-          tileCfg.node_id = String(page.id);
-          const movedTile = await client().upsertBlock(ws.id, targetParentId, {
-            id: firstTile.id,
-            kind: PAGE_TILE,
-            config_dcf: encodeFlatDcf(tileCfg),
-            x: 0,
-            y: nextY,
-            w: 12,
-            h: firstTile.h,
-          });
-          setAllBlocks((prev) =>
-            prev
-              .filter((b) => !removedIds.has(b.id))
-              .map((b) => (b.id === movedTile.id ? movedTile : b)),
-          );
-        } else {
-          await client().deleteBlock(ws.id, firstTile.container_id, firstTile.id);
-          removedIds.add(firstTile.id);
-          setAllBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
-        }
-      } else if (shouldPlaceTileOnTarget && targetParentId !== null) {
-        const targetBlks = allBlocks().filter(
-          (b) => b.container_id === targetParentId && isCanvasBlock(b),
-        );
-        const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-        const createdTile = await client().upsertBlock(ws.id, targetParentId, {
-          kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf({
-            title: page.title,
-            node_id: String(page.id),
-          }),
-          x: 0,
-          y: nextY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks((prev) => [...prev, createdTile]);
-      }
 
       if (targetParentId !== null) {
         setExpanded((prev) => ({ ...prev, [targetParentId]: true }));

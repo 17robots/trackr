@@ -68,9 +68,6 @@ export interface PageMenuProps {
   onSetFullWidth?: (full: boolean) => void;
   editorMode?: ObsidianMode;
   onSetEditorMode?: (mode: ObsidianMode) => void;
-  /** Layout pages only: whether blocks are locked in place. */
-  layoutLocked?: boolean;
-  onToggleLayoutLock?: () => void;
   /** Peeks only: the current peek shape and how to switch it. */
   peekMode?: "center" | "side";
   onTogglePeekMode?: () => void;
@@ -212,7 +209,7 @@ export function PageMenu(props: PageMenuProps) {
               </div>
             </Show>
 
-            <Show when={props.onSetFullWidth || props.onSetEditorMode || props.onToggleLayoutLock || props.onTogglePeekMode}>
+            <Show when={props.onSetFullWidth || props.onSetEditorMode || props.onTogglePeekMode}>
               <div class="popover-sep" />
               <div class="popover-label">Display</div>
               <div class="popover-list">
@@ -271,17 +268,6 @@ export function PageMenu(props: PageMenuProps) {
                       </button>
                     </div>
                   </div>
-                </Show>
-                <Show when={props.onToggleLayoutLock}>
-                  {item(
-                    "page-menu-lock",
-                    "⊞",
-                    "Lock layout",
-                    run(() => props.onToggleLayoutLock?.()),
-                    <Show when={props.layoutLocked}>
-                      <span class="popover-check">✓</span>
-                    </Show>,
-                  )}
                 </Show>
                 <Show when={props.onTogglePeekMode}>
                   {item(

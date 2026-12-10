@@ -28,7 +28,7 @@ import {
   PagePropertiesPanel,
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
-import { peekBlockItem, peekCanvasSummary, peekCollectionRows, peekLayoutItems } from "./pagePeekPreview";
+import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "./pagePeekPreview";
 import { viewSwitchBlocked, type PageView } from "./pageView";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
@@ -72,7 +72,7 @@ export interface PagePeekProps {
   onOpenNodeSettings?: (node: TrackrNode) => void;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
-  onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
+  onNewChildPage?: (parent: TrackrNode) => Promise<TrackrNode | null>;
   /** Opens the full page in the current tab, passing on a key to act on there. */
   onOpenFull: (edit?: PeekEditKey) => void;
   onChangeMode: (mode: "center" | "side") => void;
@@ -181,12 +181,12 @@ export function PagePeek(props: PagePeekProps) {
     const host = node();
     const made = await props.onNewChildPage?.(host);
     if (!made) return;
-    if (!made.tiled && props.view === "text") {
-      const link = `[[${made.page.title}]]`;
+    if (props.view === "text") {
+      const link = `[[${made.title}]]`;
       const cur = host.body_md;
       props.onUpdateBody(host, cur.trim() ? `${cur.trimEnd()}\n\n${link}\n` : `${link}\n`);
     }
-    props.onOpenNode(made.page);
+    props.onOpenNode(made);
   }
 
   // The page keys (pageKeys.ts) as a peek does them: the body is edited on the full
@@ -341,7 +341,6 @@ export function PagePeek(props: PagePeekProps) {
   const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
 
   const textBody = createMemo(() => normalizeBlockMarkers(node().body_md, topLevelOf(props.docBlocks ?? [])));
-  const layoutItems = createMemo(() => peekLayoutItems(pageBlocks(), props.allNodes, props.allBlocks ?? []));
   const collectionRows = createMemo(() =>
     peekCollectionRows(node(), pageBlocks(), props.allNodes, props.allBlocks ?? [], props.formsByModel),
   );
@@ -547,21 +546,6 @@ export function PagePeek(props: PagePeekProps) {
                     onToggleCalloutFold={() => {}}
                   />
                 </Loading>
-              </Match>
-              <Match when={props.view === "layout"}>
-                <Show when={layoutItems().length > 0} fallback={<div class="page-peek-empty">No blocks yet</div>}>
-                  <ul class="page-peek-list">
-                    <For each={layoutItems()}>
-                      {(it) => (
-                        <li class={it.depth ? "page-peek-item nested" : "page-peek-item"}>
-                          <span class="page-peek-item-icon">{it.icon}</span>
-                          <span class="page-peek-item-title">{it.title}</span>
-                          <span class="page-peek-item-meta">{it.meta}</span>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </Show>
               </Match>
               <Match when={props.view === "collection"}>
                 <Show when={collectionRows().rows.length > 0} fallback={<div class="page-peek-empty">No rows yet</div>}>

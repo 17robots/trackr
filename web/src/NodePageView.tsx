@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, lazy, Loading, merge, onCleanup, onSettled, Show } from "solid-js";
 import {
   isComputedField,
   isTemplateNode,
@@ -10,8 +10,10 @@ import {
   type ModelForm,
   type PageTemplate,
   type PropValue,
+  type SavedBaseView,
   type TrackrNode,
 } from "./api";
+import { CollectionViews } from "./CollectionViews";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
 import {
   downloadCanvasFile,
@@ -20,11 +22,13 @@ import {
   parseCanvasDocument,
   splitCanvasBody,
 } from "./canvasDiagram";
-import { viewSwitchBlocked, type PageView } from "./pageView";
+import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { createDraftOwner, createPageBody } from "./PageBody";
-import type { BlockHandlers } from "./canvas/blockSurface";
+import { createBlockSurface, type BlockArrangement, type BlockHandlers, type BlockSurfaceProps } from "./canvas/blockSurface";
+import { createCanvasModel } from "./canvas/canvasModel";
+import { shallowArrayEqual } from "./reactive";
 import {
   loadPropsCollapsed,
   pageCustomKeys,
@@ -122,11 +126,15 @@ export interface NodePageViewProps {
   nodeWorkflowCount?: number;
   /** The handlers the page's blocks use. */
   blockHandlers?: BlockHandlers;
+  /** Opens a row of the page's collection (in a peek or in full). */
+  onOpenCollectionNode?: BlockSurfaceProps["onOpenCollectionNode"];
+  /** Saves the views of a collection page that has no collection block yet as its block. */
+  onMaterializeAutoBase?: (views: SavedBaseView[], activeViewId: string) => void;
   onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
-  /** Makes a child page (n); tiled when the page shows as a layout and got a tile for it. */
-  onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
+  /** Makes a child page (n). */
+  onNewChildPage?: (parent: TrackrNode) => Promise<TrackrNode | null>;
 }
 
 /** How far one j/k scrolls the page in reading view. */
@@ -167,6 +175,7 @@ export function NodePageView(props: NodePageViewProps) {
     get slot() { return notesSlotIdx(); },
     get onClickTag() { return props.onClickTag; },
     get onOpenNode() { return props.onOpenNode; },
+    get onOpenCollectionNode() { return props.onOpenCollectionNode; },
     get onOpenNodeNewTab() { return props.onOpenNodeNewTab; },
     get onOpenWikilink() { return props.onOpenWikilink; },
     get onUpdateTitle() { return props.onUpdateTitle; },
@@ -201,9 +210,10 @@ export function NodePageView(props: NodePageViewProps) {
         focusSlot(Math.max(0, notesSlotIdx() - 1));
       }
     },
-    // A canvas page's diagram is below its text.
+    // A canvas page's diagram is below its text, a collection page's rows.
     get onExitDown() {
-      return isCanvasPageNode(props.node) ? () => void focusDiagram() : undefined;
+      if (isCanvasPageNode(props.node)) return () => void focusDiagram();
+      return isCollectionPage(props.node) ? () => focusCollectionEdge("start") : undefined;
     },
     onFocusBody: () => setFocusedSlot(notesSlotIdx()),
     onRestored: () => setTitleDraft(null),
@@ -443,6 +453,25 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
+    // A collection page's rows take the keys, and run the page keys while no row is
+    // focused (collection/triageKeys.ts); a highlighted title keeps Enter to edit it
+    // and lets go on any other key.
+    if (isCollectionPage(props.node)) {
+      if (focusedSlot() !== 0) return;
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+      if (e.key === "Enter") {
+        titleInputEl?.focus();
+        titleInputEl?.select();
+        return;
+      }
+      setFocusedSlot(-1);
+      return;
+    }
+
     // Escape on a highlighted title or property row clears the highlight (app/keyboard.ts
     // waits while a row is highlighted).
     if (e.key === "Escape" && focusedSlot() >= 0 && focusedSlot() < notesSlotIdx()) {
@@ -573,7 +602,7 @@ export function NodePageView(props: NodePageViewProps) {
         titleInputEl?.select();
       },
       deletePage: () => void props.onDelete(props.node),
-      newChildPage: props.onNewChildPage ? () => void newChildPage() : undefined,
+      newChildPage: isCollectionPage(props.node) || props.onNewChildPage ? () => void newChildPage() : undefined,
       openParent: () => {
         flushDrafts();
         props.onBack();
@@ -587,21 +616,24 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   // n: a child page. A text or canvas page links to it at the end of its text, so it
-  // is found where it was made; a page shown as a layout gets a tile for it instead.
+  // is found where it was made. A collection page's new child is a row, named in
+  // place on its New line.
   async function newChildPage() {
+    if (isCollectionPage(props.node)) {
+      collectionRoot()?.dispatchEvent(new CustomEvent("trackr:collection-add", { detail: { mode: "quick" } }));
+      return;
+    }
     flushDrafts();
     const parent = props.node;
     const made = await props.onNewChildPage?.(parent);
     if (!made) return;
-    if (!made.tiled && parent.id === props.node.id) {
-      body.appendLine(`[[${made.page.title}]]`);
-    }
-    props.onOpenNode(made.page);
+    if (parent.id === props.node.id) body.appendLine(`[[${made.title}]]`);
+    props.onOpenNode(made);
   }
   onSettled(() => {
     // Alt+N (app/keyboard.ts): the page on screen makes the child page, as with n.
     const onNewChildRequest = (e: Event) => {
-      if (e.defaultPrevented || !props.onNewChildPage) return;
+      if (e.defaultPrevented || (!props.onNewChildPage && !isCollectionPage(props.node))) return;
       if (props.paneActive === false || document.querySelector(".peek-backdrop")) return;
       e.preventDefault();
       void newChildPage();
@@ -615,6 +647,7 @@ export function NodePageView(props: NodePageViewProps) {
   });
 
   const isFullWidth = () => {
+    if (isCollectionPage(props.node)) return true;
     const raw = props.node.props.full_width;
     if (raw === true || raw === "true") return true;
     if (raw === false || raw === "false") return false;
@@ -661,7 +694,145 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   // The view this screen shows the page in.
-  const currentView = (): PageView => (isCanvasPageNode(props.node) ? "canvas" : "text");
+  const currentView = (): PageView =>
+    isCanvasPageNode(props.node) ? "canvas" : isCollectionPage(props.node) ? "collection" : "text";
+
+  // --- A collection page's rows: its collection block, drawn full page ---
+
+  const collectionModel = createCanvasModel({
+    get blocks() { return props.docBlocks ?? []; },
+    get allBlocks() { return props.allBlocks ?? []; },
+    get allNodes() { return props.allNodes; },
+  });
+  // A collection page arranges nothing: its one block fills the page.
+  const noArrangement: BlockArrangement = {
+    place: () => null,
+    dropOnBlock: () => {},
+    moveVertical: () => {},
+    moveHorizontal: () => {},
+    makeFullWidth: () => {},
+    equalizeRow: () => {},
+    moveToSection: () => {},
+    remove: (blockId) => props.blockHandlers?.onDeleteBlock(blockId),
+  };
+  const collectionSurface = props.blockHandlers
+    ? createBlockSurface({
+        props: merge(props.blockHandlers, {
+          get page() { return props.node; },
+          get blocks() { return props.docBlocks ?? []; },
+          editMode: true,
+          get paneActive() { return props.paneActive; },
+          onExpandBlock: (id: number | null) => {
+            const blk = id === null ? null : (props.docBlocks ?? []).find((b) => b.id === id);
+            props.onExpandDocBlock?.(blk ?? null);
+          },
+          onOpenNode: (n: TrackrNode) => props.onOpenNode(n),
+          get onOpenCollectionNode() { return props.onOpenCollectionNode; },
+        }) as BlockSurfaceProps,
+        model: collectionModel,
+        arrangement: noArrangement,
+        isBlockFocused: () => false,
+        setFocusedBlockId: () => {},
+        isFullPageDb: () => true,
+        expandedBlock: () => expandedDocBlock(),
+        // k past the first row goes up into the page text.
+        blockExit: (_id, dir) => (dir === -1 ? () => enterTextSegment("end") : undefined),
+        pageKeys: () => pageKeyActions(),
+      })
+    : null;
+  const primaryDbBlock = createMemo(
+    () => (props.docBlocks ?? []).find((b) => b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") ?? null,
+  );
+  const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
+  const autoBaseNodes = createMemo(
+    () => props.allNodes.filter((n) => n.parent_id === props.node.id && !isTemplateNode(n)),
+    { equals: shallowArrayEqual },
+  );
+  const autoBaseModel = createMemo(() => {
+    for (const n of autoBaseNodes()) {
+      const m = n.models[0];
+      if (m && props.formsByModel[m]) return m;
+    }
+    return "";
+  });
+  const autoBaseViews: SavedBaseView[] = [
+    { id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+  ];
+
+  function collectionRoot(): HTMLElement | null {
+    const el = pageRootEl?.querySelector(".notion-db-block.fullpage .base-wrap");
+    return el instanceof HTMLElement ? el : null;
+  }
+
+  /** Gives the rows the keys, at their first or last row. */
+  function focusCollectionEdge(edge: "start" | "end") {
+    setFocusedSlot(-1);
+    collectionRoot()?.dispatchEvent(new CustomEvent("trackr:collection-focus-edge", { detail: { edge } }));
+  }
+
+  function renderCollection() {
+    const h = props.blockHandlers;
+    return (
+      <Show
+        when={primaryDbBlockId()}
+        fallback={
+          <Show when={h}>
+            <div class="notion-db-block fullpage">
+              <CollectionViews
+                nodes={autoBaseNodes()}
+                allNodes={props.allNodes}
+                views={autoBaseViews}
+                activeViewId="default"
+                onChangeViews={(nextViews, nextActiveId) => props.onMaterializeAutoBase?.(nextViews, nextActiveId)}
+                modelForm={autoBaseModel() ? props.formsByModel[autoBaseModel()] : undefined}
+                formsByModel={props.formsByModel}
+                addLabel={autoBaseModel() || "Page"}
+                onAddNew={(extraProps) =>
+                  h!.onCreateChild({ kind: "item", model: autoBaseModel() || undefined, initialProps: extraProps })
+                }
+                onQuickCreate={(title, initialProps, extra) =>
+                  h!.onQuickCreate({
+                    title,
+                    kind: "item",
+                    model: autoBaseModel() || undefined,
+                    models: extra?.models?.length
+                      ? [...new Set([...(autoBaseModel() ? [autoBaseModel()] : []), ...extra.models])]
+                      : undefined,
+                    body_md: extra?.body_md,
+                    props: initialProps,
+                  })
+                }
+                onQuickRename={h!.onQuickRename}
+                onDeleteNode={h!.onDeleteNode}
+                onCopyNodes={h!.onCopyNodes}
+                onPasteNodes={
+                  h!.onPasteNodes
+                    ? (overrideProps) =>
+                        h!.onPasteNodes!({ parentId: props.node.id, model: autoBaseModel() || undefined, overrideProps })
+                    : undefined
+                }
+                copiedItemCount={h!.copiedItemCount}
+                onOpenNode={props.onOpenNode}
+                onOpenWikilink={props.onOpenWikilink}
+                onQuickPropChange={h!.onQuickPropChange}
+                keyboardActive={props.paneActive !== false}
+                pageKeys={pageKeyActions}
+              />
+            </div>
+          </Show>
+        }
+      >
+        {(dbId) => {
+          const initialDb = (props.docBlocks ?? []).find((b) => b.id === dbId()) ?? primaryDbBlock();
+          return (
+            <Show when={initialDb && collectionSurface}>
+              <div class="notion-db-block fullpage">{collectionSurface!.renderCollectionBase(initialDb!, false)}</div>
+            </Show>
+          );
+        }}
+      </Show>
+    );
+  }
 
   function changeView(view: PageView) {
     flushDrafts();
@@ -762,7 +933,7 @@ export function NodePageView(props: NodePageViewProps) {
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         fullWidth={isFullWidth()}
-        onSetFullWidth={isCanvasPageNode(props.node) ? undefined : setItemFullWidth}
+        onSetFullWidth={isCanvasPageNode(props.node) || isCollectionPage(props.node) ? undefined : setItemFullWidth}
         editorMode={noteMode()}
         onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
@@ -885,8 +1056,8 @@ export function NodePageView(props: NodePageViewProps) {
         onFocusSlot={(s) => setFocusedSlot(s < 0 ? -1 : s + 1)}
         slotBase={1}
         startAddTick={startAddTick()}
-        onExitUp={() => focusSlot(0)}
-        onExitDown={() => focusSlot(notesSlotIdx())}
+        onExitUp={isCollectionPage(props.node) ? undefined : () => focusSlot(0)}
+        onExitDown={isCollectionPage(props.node) ? undefined : () => focusSlot(notesSlotIdx())}
         paneActive={props.paneActive}
       />
     );
@@ -895,7 +1066,11 @@ export function NodePageView(props: NodePageViewProps) {
   return (
     <Show
       when={!expandedDocBlock() || !props.blockHandlers}
-      fallback={body.renderExpandedBlock(() => expandedDocBlock()!.id)}
+      fallback={
+        isCollectionPage(props.node) && collectionSurface
+          ? collectionSurface.renderExpandedBlock(() => expandedDocBlock()!.id)
+          : body.renderExpandedBlock(() => expandedDocBlock()!.id)
+      }
     >
     <div
       ref={(el) => {
@@ -1000,14 +1175,31 @@ export function NodePageView(props: NodePageViewProps) {
         }
       >
       <div class="node-page-scroll">
-        <div class={isFullWidth() ? "node-page-inner full-width" : "node-page-inner"}>
+        <div
+          class={[
+            "node-page-inner",
+            isFullWidth() ? "full-width" : "",
+            isCollectionPage(props.node) ? "notion-fullpage-db" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          onFocusIn={(e) => {
+            // Stepping into the rows lets go of the title highlight.
+            if (e.target instanceof HTMLElement && e.target.closest(".base-wrap")) setFocusedSlot(-1);
+          }}
+        >
           {renderHeader()}
           {renderProps()}
           <body.View />
+          <Show when={isCollectionPage(props.node)}>
+            {renderCollection()}
+            <body.Links />
+          </Show>
         </div>
       </div>
       </Show>
 
+      {collectionSurface && isCollectionPage(props.node) ? <collectionSurface.Menu /> : null}
       <body.Overlays />
     </div>
     </Show>

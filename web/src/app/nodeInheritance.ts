@@ -7,8 +7,7 @@ import {
   type ContainerBlock,
   type TrackrNode,
 } from "../api";
-import { isCanvasPageNode } from "../canvasDiagram";
-import { collectionRowView, explicitView, listsInUntaggedCollection, type PageView } from "../pageView";
+import { collectionRowView, listsInUntaggedCollection, type PageView } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
 /**
@@ -89,19 +88,6 @@ export function collectionRowViewForNode(
     if (v) return v;
   }
   return null;
-}
-
-export function isLayoutSurfaceForNode(
-  node: TrackrNode,
-  allBlocks: ContainerBlock[],
-  sourceBlockId?: number,
-): boolean {
-  if (isCanvasPageNode(node)) return false;
-  const v = explicitView(node);
-  if (v) return v === "layout" || v === "collection";
-  const rowView = collectionRowViewForNode(node, allBlocks, sourceBlockId);
-  if (rowView) return rowView === "layout" || rowView === "collection";
-  return node.kind === "container";
 }
 
 export function collectionDefaultFullWidthForNode(

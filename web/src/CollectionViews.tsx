@@ -160,7 +160,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     }
     return state.navRows().map((n) => n.id);
   };
-  const handleTriageKeyDown = createTriageKeyHandler(ctx);
+  const { handleTriageKeyDown, enterRows } = createTriageKeyHandler(ctx);
   const {
     refs,
     collapsedGroups,
@@ -228,12 +228,10 @@ export function CollectionViews(rawProps: CollectionProps) {
       const detail = (ev as CustomEvent<{ edge?: "start" | "end" }>).detail;
       const edge = detail?.edge ?? "start";
       const rows = navRows();
-      if (rows.length > 0) {
-        const target = edge === "end" ? rows[rows.length - 1] : rows[0];
-        focusItemId(target.id, 0);
-      } else {
-        refocusCollection();
-      }
+      // From the top, step in the way j does, so views with their own highlight light it too.
+      if (edge === "start") enterRows();
+      else if (rows.length > 0) focusItemId(rows[rows.length - 1].id, 0);
+      if (!refs.root?.contains(document.activeElement)) refocusCollection();
     };
     // Layout canvas routes n / a / i / Shift+N on a keyboard-focused collection block here
     const onAddRequest = (ev: Event) => {

@@ -4,7 +4,7 @@ A fast, local-first, page-based workspace engine written in **Dyn** (`dyn-orm` +
 
 ## Architecture
 
-- **`core/`** — Pure Dyn library engine (zero HTTP, zero UI). Owns Workspaces, Models (DCF schema seam), unified Pages (each drawn as a text, layout, canvas or collection view), typed + ad-hoc Properties, Local & Global Collection queries, snap-to-grid page Blocks, and `events_log`.
+- **`core/`** — Pure Dyn library engine (zero HTTP, zero UI). Owns Workspaces, Models (DCF schema seam), unified Pages (each drawn as a text, canvas or collection view; a page's Markdown body places its Blocks in rows of up to four columns with `:::trackr-row 6:12,13 6:14:::` lines), typed + ad-hoc Properties, Local & Global Collection queries, and `events_log`.
 - **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` so any client (desktop, browser, mobile, CLI) can connect to a local or self-hosted vault.
 - **`cli/` + `main.dyn`** — Single native `trackr` binary talking directly to `core/` or launching `server/`.
 - **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.

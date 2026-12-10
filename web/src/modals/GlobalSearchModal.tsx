@@ -146,7 +146,6 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   [
                     ["all", "All"],
                     ["text", "Text"],
-                    ["layout", "Layout"],
                     ["canvas", "Canvas"],
                     ["collection", "Collection"],
                   ] as const

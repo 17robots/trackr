@@ -1,0 +1,121 @@
+// Tests for block rows in page bodies: layout pages folded into text pages,
+// text pages given the blocks their body doesn't name, and promoted
+// collection blocks leaving their tile in the host's body.
+
+use "core/bytes"
+use "heap/mem"
+use "heap/strings"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn add_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str, x: i64, y: i64, w: i64, h: i64) i64 {
+  b := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws_id, container_id: page_id, kind: kind, config_dcf: cfg, x: x, y: y, w: w, h: h }, "test") catch {
+    testing.expect(false, "upsert_block failed")
+    return 0
+  }
+  return b.id
+}
+
+fn test_layout_grid_becomes_rows_in_a_text_page() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Board" }) catch { break Node{} }
+
+  // Two rows: a 6/6 row, then a full-width row holding a stack of two.
+  a := add_block(arena, eng, ws.id, page.id, "page", "title = A\nnode_id = 1", 0, 0, 6, 0)
+  b := add_block(arena, eng, ws.id, page.id, "collection", "title = B", 1, 0, 6, 0)
+  d := add_block(arena, eng, ws.id, page.id, "button", "label = D", 0, 1, 12, 1)
+  c := add_block(arena, eng, ws.id, page.id, "page", "title = C\nnode_id = 2", 0, 1, 12, 0)
+  // A report is kept on the page but never drawn in its body.
+  _ = add_block(arena, eng, ws.id, page.id, "report", "title = R", 0, 0, 0, 0)
+
+  // A layout page, with a marker left from when it was a text page; the
+  // layout showed its grid, not that marker.
+  body := strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n", c)
+  _ = orm.exec_sql(arena, &eng.db, "UPDATE nodes SET view_mode = 'layout', body_md = {} WHERE id = {}", body, page.id) catch 0
+
+  fold_layout_pages(arena, eng) catch { testing.expect(false, "the sweep failed") }
+
+  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  want := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-row 12:{},{}:::\n", a, b, c, d)
+  testing.expect(bytes.equal(got.view_mode, "text"), "the layout page becomes a text page")
+  testing.expect(bytes.equal(got.body_md, want), "its grid rows follow its text, in order")
+
+  // A second open finds nothing left to fold.
+  fold_layout_pages(arena, eng) catch { testing.expect(false, "the second sweep failed") }
+  again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  testing.expect(bytes.equal(again.body_md, want) && bytes.equal(again.view_mode, "text"), "the sweep runs once")
+}
+
+fn test_text_page_gets_the_blocks_its_body_misses() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
+  a := add_block(arena, eng, ws.id, page.id, "collection", "title = A", 0, 0, 12, 0)
+  sec := add_block(arena, eng, ws.id, page.id, "section", "title = S", 0, 1, 12, 0)
+  _ = add_block(arena, eng, ws.id, page.id, "page", strings.format(arena, "title = Inside\nsection_id = {}", sec), 0, 2, 12, 0)
+  e := add_block(arena, eng, ws.id, page.id, "page", "title = E", 0, 3, 12, 0)
+  body := strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nBottom", a)
+  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+
+  // A canvas keeps its diagram in its body, so its blocks are left alone.
+  canvas := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+  _ = add_block(arena, eng, ws.id, canvas.id, "page", "title = X", 0, 0, 12, 0)
+
+  fold_layout_pages(arena, eng) catch { testing.expect(false, "the sweep failed") }
+
+  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  want := strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nBottom\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", a, sec, e)
+  testing.expect(bytes.equal(got.body_md, want), "the unnamed blocks follow the text; the section's own block stays inside it")
+  testing.expect(got.view_mode.len == 0, "a text page keeps its view")
+  drawn := get_node(arena, eng, ws.id, canvas.id) catch { break Node{} }
+  testing.expect(bytes.equal(drawn.body_md, "{}"), "a canvas body is not touched")
+}
+
+fn test_promoted_block_leaves_its_tile_in_the_body() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  other := add_block(arena, eng, ws.id, host.id, "page", "title = Other", 1, 0, 6, 0)
+  blk := add_block(arena, eng, ws.id, host.id, "collection", "title = Days\nscope = local\ncollection_tag = days", 0, 0, 6, 0)
+  body := strings.format(arena, "Hi\n\n:::trackr-row 6:{} 6:{}:::\n", blk, other)
+  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: host.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+
+  page := promote_collection_block(arena, eng, ws.id, blk, "test") catch { break Node{} }
+  testing.expect(page.id > 0, "the block becomes a page")
+  tile: i64 = 0
+  for b in list_blocks(arena, eng, ws.id, host.id) catch [] {
+    if bytes.equal(b.kind, "page") && b.id != other { tile = b.id }
+  }
+  got := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
+  want := strings.format(arena, "Hi\n\n:::trackr-row 6:{} 6:{}:::\n", tile, other)
+  testing.expect(tile > 0 && bytes.equal(got.body_md, want), "the tile takes the block's place in its row")
+
+  // A block the body never named leaves its tile at the end.
+  loose := add_block(arena, eng, ws.id, host.id, "collection", "title = Loose\nscope = local\ncollection_tag = loose", 0, 4, 12, 0)
+  _ = promote_collection_block(arena, eng, ws.id, loose, "test") catch { break Node{} }
+  last: i64 = 0
+  for b in list_blocks(arena, eng, ws.id, host.id) catch [] {
+    if bytes.equal(b.kind, "page") && b.id > last { last = b.id }
+  }
+  after := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
+  testing.expect(bytes.equal(after.body_md, strings.format(arena, "{}\n:::trackr-embed {}:::\n", want, last)), "an unnamed block's tile goes at the end")
+}

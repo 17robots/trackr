@@ -112,7 +112,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     try {
       const cleanProps: Record<string, PropValue> = { ...opts.props };
       delete cleanProps._collection;
-      delete cleanProps._unfiled;
       delete cleanProps._page_template;
       delete cleanProps._collection_template;
 
@@ -179,7 +178,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     const destParentId = targetCol ? targetCol.containerId : opts.containerId;
     const isCanvas = !targetCol && opts.createKind === "canvas";
     const isCollection = !targetCol && opts.createKind === "collection";
-    const isLayout = !targetCol && !isCollection && (opts.createKind === "layout" || opts.kind === "container");
     const desiredKind: "item" | "doc" | "container" = targetCol
       ? targetCol.itemKind === "doc"
         ? "doc"
@@ -188,7 +186,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           : opts.kind === "container"
             ? "doc"
             : opts.kind
-      : isLayout || isCollection
+      : isCollection
         ? "container"
         : "doc";
 
@@ -239,18 +237,16 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     const finalModels = defTplModels.length > 0 ? defTplModels : modelsToAttach;
     const viewMode: PageView | null = isCanvas
       ? "canvas"
-      : isLayout
-        ? "layout"
-        : isCollection
-          ? "collection"
-          : (defTplView ??
-            (targetCol
-              ? newRowView(
-                  { parent_id: destParentId, kind: desiredKind, models: finalModels, props: mergedProps },
-                  allBlocks(),
-                  targetCol.block.id,
-                )
-              : null));
+      : isCollection
+        ? "collection"
+        : (defTplView ??
+          (targetCol
+            ? newRowView(
+                { parent_id: destParentId, kind: desiredKind, models: finalModels, props: mergedProps },
+                allBlocks(),
+                targetCol.block.id,
+              )
+            : null));
     let created = await client().createNode(ws.id, {
       title: opts.title,
       kind: desiredKind,

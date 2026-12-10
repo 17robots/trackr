@@ -58,7 +58,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onNewContainer()}
           >
-            <span class="empty-tab-action-label">Create new layout page</span>
+            <span class="empty-tab-action-label">New page, choosing its view</span>
             <span class="kbd">C</span>
           </button>
           <button

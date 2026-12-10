@@ -218,21 +218,3 @@ export function buildTabPickerCandidates(opts: {
 
   return out;
 }
-
-/**
- * The layout page that new blocks and tiles go to from a page: the page itself
- * when it shows as a layout, else the nearest layout page above it, since
- * text and canvas pages have no grid of their own.
- */
-export function layoutHostFor(
-  page: TrackrNode | null,
-  byId: Map<number, TrackrNode>,
-  isLayout: (n: TrackrNode) => boolean,
-): TrackrNode | null {
-  let cur = page;
-  for (let guard = 0; cur && guard < 64; guard++) {
-    if (isLayout(cur)) return cur;
-    cur = cur.parent_id !== null ? (byId.get(cur.parent_id) ?? null) : null;
-  }
-  return null;
-}

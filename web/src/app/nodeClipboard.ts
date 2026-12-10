@@ -210,7 +210,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       }
       Object.assign(props, opts.overrideProps ?? {});
       props._collection = opts.collectionTag ? opts.collectionTag : null;
-      props._unfiled = null;
       const parentChanged = before.parent_id !== targetParentId;
       const patch: NodePatch = { props };
       if (parentChanged) patch.parent_id = targetParentId;

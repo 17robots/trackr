@@ -190,9 +190,8 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         step(`Creating page "${cTitle}"`);
         const created = await props.client.createNode(props.workspaceId, {
           title: cTitle,
-          kind: "container",
+          kind: "doc",
           parent_id: null,
-          view_mode: "layout",
         });
         targetPageId = created.id;
         createdPageId = created.id;

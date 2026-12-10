@@ -5,7 +5,6 @@ import {
   type ContainerBlock,
   type TrackrNode,
 } from "../api";
-import { groupIntoLayout } from "../gridLayout";
 
 /** The blocks not inside one of the given sections; a section draws its own blocks. */
 export function topLevelOf(
@@ -17,8 +16,8 @@ export function topLevelOf(
 }
 
 // Derived, read-only state for a page's blocks: lookup maps, parsed block
-// configs, section membership and the layout grid a layout page renders and
-// navigates. The memos are created in their original order.
+// configs and section membership. The memos are created in their original
+// order.
 export function createCanvasModel(props: {
   blocks: ContainerBlock[];
   allBlocks: ContainerBlock[];
@@ -87,46 +86,6 @@ export function createCanvasModel(props: {
     return blocksBySectionMap().get(sectionId) ?? [];
   }
 
-  const layoutRows = createMemo(() => groupIntoLayout(topLevelBlocks()));
-  const rowLeadIds = createMemo(() =>
-    layoutRows().map((row) => {
-      let minId = Infinity;
-      for (const col of row) {
-        for (const b of col) {
-          if (b.id < minId) minId = b.id;
-        }
-      }
-      return minId;
-    }),
-  );
-
-  const visibleGridRows = createMemo((): ContainerBlock[][][] =>
-    layoutRows().map((row) =>
-      row.map((col) => {
-        const expandedCol: ContainerBlock[] = [];
-        for (const b of col) {
-          expandedCol.push(b);
-          if (b.kind === "section" && cfgOf(b).collapsed !== "true") {
-            for (const ch of blocksInSection(b.id)) {
-              expandedCol.push(ch);
-            }
-          }
-        }
-        return expandedCol;
-      }),
-    ),
-  );
-
-  const orderedVisibleBlocks = createMemo((): ContainerBlock[] => {
-    const out: ContainerBlock[] = [];
-    for (const row of visibleGridRows()) {
-      for (const col of row) {
-        for (const b of col) out.push(b);
-      }
-    }
-    return out;
-  });
-
   return {
     nodesByIdMap,
     blocksByIdMap,
@@ -135,10 +94,6 @@ export function createCanvasModel(props: {
     sectionIdSet,
     blocksInSection,
     topLevelBlocks,
-    layoutRows,
-    rowLeadIds,
-    visibleGridRows,
-    orderedVisibleBlocks,
   };
 }
 

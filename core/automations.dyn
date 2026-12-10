@@ -852,7 +852,6 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   if title.len == 0 { title = "New item" }
   body := tpl(r, json.get<str>(step, "body") catch "")
   view := normalize_view(json.get<str>(step, "view") catch "")
-  if view.len == 0 { view = legacy_kind_view(json.get<str>(step, "nodeKind") catch "") }
   props := array.make_borrowing<PropInput>(r.arena)
   for p in rendered_props(r, step) {
     if p.val_text.len > 0 { array.push(&props, p) }

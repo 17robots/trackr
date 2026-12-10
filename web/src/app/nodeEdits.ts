@@ -1,5 +1,5 @@
 // Editing a page in place: title renames that rewrite [[links]], property and
-// view changes with undo, switching between page and layout view, and promoting
+// view changes with undo, and promoting
 // checklist lines or collection fields.
 
 import type { Accessor, Setter } from "solid-js";
@@ -42,12 +42,10 @@ export interface NodeEditDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   setNodeSettingsId: Setter<number | null>;
   setExpandedBlockId: (next: number | null) => void;
-  collectionRowViewForNode: (node: TrackrNode | null | undefined, sourceBlockId?: number) => PageView | null;
   setExpanded: Setter<Record<number, boolean>>;
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   focusedTab: () => WorkspaceTab | null;
   peekNode: () => TrackrNode | null;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
   markLocalMutation: () => void;
   pushHistory: (entry: HistoryEntry) => void;
   bodySaves: BodySaveQueue<TrackrNode>;
@@ -59,8 +57,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   const {
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
-    nodesById, setNodeSettingsId, setExpandedBlockId, collectionRowViewForNode, setExpanded,
-    patchFocusedPaneTab, focusedTab, peekNode, isLayoutSurface, markLocalMutation,
+    nodesById, setNodeSettingsId, setExpandedBlockId, setExpanded,
+    patchFocusedPaneTab, focusedTab, peekNode, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
   } = deps;
 
@@ -229,56 +227,20 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     return null;
   }
 
-  async function handleSwitchSurface(node: TrackrNode, target: "doc" | "grid") {
-    // Canvas and full-page collection pages keep their own view.
-    if (isCanvasPageNode(node) || isCollectionPage(node)) return;
-    setNodeSettingsId(null);
-    setExpandedBlockId(null);
-    // A row that matches its collection's row view keeps the default; any
-    // other page states its view.
-    const rowView = collectionRowViewForNode(node);
-    const targetView: PageView = target === "grid" ? "layout" : "text";
-    const savedSurface = rowView === targetView ? "" : target;
-    if (target === "grid") {
-      if (savedSurface === "grid") {
-        const parentContId = nearestTreeParentId(node);
-        if (parentContId !== null) {
-          setExpanded((prev) => ({ ...prev, [parentContId]: true }));
-        }
-      }
-      // A peeked page switches in place; the peek's preview follows its view.
-      if (peekNode()?.id !== node.id) showInFocusedPane(node);
-    }
-    showToast(
-      target === "grid"
-        ? `Switched "${node.title}" → Layout view (Alt+Shift+L)`
-        : `Switched "${node.title}" → Page view (Alt+Shift+L)`,
-    );
-    await handleViewChange(node, savedSurface === "grid" ? "layout" : savedSurface === "doc" ? "text" : "");
-  }
-
   /** The view a page shows in now. */
   function shownView(node: TrackrNode): PageView {
     if (isCanvasPageNode(node)) return "canvas";
     if (isCollectionPage(node)) return "collection";
-    return isLayoutSurface(node) ? "layout" : "text";
+    return "text";
   }
 
-  /**
-   * Switches a page to any view from the view picker. Text and layout go
-   * through handleSwitchSurface; canvas and collection set the view directly,
-   * and the tab follows the page like it does for layout.
-   */
+  /** Switches a page to any view from the view picker; the tab follows the page. */
   async function handleSwitchView(node: TrackrNode, target: PageView) {
     const current = shownView(node);
     if (current === target) return;
     const blocked = viewSwitchBlocked(current, target, node.body_md);
     if (blocked) {
       showToast(blocked);
-      return;
-    }
-    if ((current === "text" || current === "layout") && (target === "text" || target === "layout")) {
-      await handleSwitchSurface(node, target === "layout" ? "grid" : "doc");
       return;
     }
     setNodeSettingsId(null);
@@ -296,14 +258,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     if (peekNode()?.id !== node.id) showInFocusedPane(node);
     showToast(`Switched "${node.title}" → ${VIEW_NAMES[target]} view`);
     await handleViewChange(fresh, target);
-  }
-
-  function toggleCurrentNodeSurface() {
-    const ft = focusedTab();
-    const target = peekNode() ?? (ft ? (nodesById().get(ft.containerId) ?? null) : null);
-    if (!target || isCanvasPageNode(target)) return;
-    const nextSurface: "doc" | "grid" = isLayoutSurface(target) ? "doc" : "grid";
-    void handleSwitchSurface(target, nextSurface);
   }
 
   /** Sets a page's view ("" = the default where it lives), with undo. */
@@ -508,6 +462,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
 
   return {
     updateNodeClearProps, handlePromoteCollectionToModel, handlePromoteChecklistLine,
-    handleSwitchSurface, handleSwitchView, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
+    handleSwitchView, handleQuickPropChange, handleQuickRename,
   };
 }

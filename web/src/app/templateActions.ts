@@ -22,8 +22,7 @@ import { templateContextLabelForNode as resolveTemplateContextLabel } from "./no
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
-import { isCollectionPage, explicitView, templateView } from "../pageView";
-import { PAGE_TILE } from "../pageTile";
+import { explicitView, templateView } from "../pageView";
 
 // Page, layout and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
@@ -41,9 +40,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     openNode,
     openNodeFromCollection,
     commitBlock,
-    isLayoutSurface,
-    canvasBlocksForNode,
-    activeLayoutHostNode,
+    currentPage,
     owningCollectionsForNode,
     defaultPageTemplateId,
     setDefaultPageTemplate,
@@ -119,7 +116,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       delete baseProps._trashed_at;
       delete baseProps._surface;
       delete baseProps.page_view;
-      const tplView = explicitView(node) ?? (isLayoutSurface(node) ? "layout" : "");
+      const tplView = explicitView(node) ?? "";
 
       const tplProps: Record<string, PropValue> = ownerCol
         ? {
@@ -183,10 +180,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  // A page from a page template under parent (top level when null); a layout parent gets a tile for it.
+  // A page from a page template under parent (top level when null).
   async function handleCreateDocFromTemplate(
     tpl: PageTemplate,
-    parent: TrackrNode | null = activeLayoutHostNode(),
+    parent: TrackrNode | null = currentPage(),
     titleOverride?: string,
   ) {
     const ws = workspace();
@@ -232,38 +229,12 @@ export function createTemplateActions(deps: TemplateActionDeps) {
           }
         }
       }
-      if (cur && isLayoutSurface(cur) && !isCollectionPage(cur)) {
-        const curBlocks = canvasBlocksForNode(cur.id);
-        const nextRowY = curBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-        const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf({ title: created.title, node_id: String(created.id) }),
-          x: 0,
-          y: nextRowY,
-          w: 12,
-          h: 2,
-        });
-        extraBlocks.push(docBlock);
-      }
       setNodes((prev) => [...prev, created, ...extraNodes]);
       if (extraBlocks.length > 0) {
         setAllBlocks((prev) => [...prev, ...extraBlocks]);
       }
       openNode(created);
       showToast(`Created page from "${tpl.name}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function handleDeletePageTemplate(tpl: PageTemplate) {
-    const ws = workspace();
-    if (!ws || tpl.builtin || !tpl.nodeId) return;
-    try {
-      await client().deleteNode(ws.id, tpl.nodeId);
-      setNodes((prev) => prev.filter((n) => n.id !== tpl.nodeId));
-      if (defaultPageTemplateId() === tpl.id) setDefaultPageTemplate(null);
-      showToast(`Deleted template "${tpl.name}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -451,53 +422,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleNewPageTemplate() {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const created = await client().createNode(ws.id, {
-        title: "New Template",
-        kind: "doc",
-        parent_id: null,
-        body_md: "",
-        props: { _page_template: "true" },
-      });
-      setNodes((prev) => [...prev, created]);
-      openNode(created);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function handleEditPageTemplate(tpl: PageTemplate) {
-    if (tpl.nodeId) {
-      const existing = nodes().find((n) => n.id === tpl.nodeId);
-      if (existing) {
-        openNode(existing);
-        return;
-      }
-    }
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const created = await client().createNode(ws.id, {
-        title: tpl.name,
-        kind: "doc",
-        parent_id: null,
-        body_md: tpl.body_md,
-        props: {
-          _page_template: "true",
-          ...(tpl.icon ? { icon: tpl.icon } : {}),
-        },
-      });
-      setNodes((prev) => [...prev, created]);
-      openNode(created);
-      showToast(`Opened editable copy of "${tpl.name}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   async function handleUseTemplateNode(tplNode: TrackrNode) {
     const tplBlkId = collectionTemplateBlockId(tplNode);
     if (tplBlkId !== null) {
@@ -543,13 +467,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     handleToggleDefaultTemplateNode,
     handleSavePageAsTemplate,
     handleCreateDocFromTemplate,
-    handleDeletePageTemplate,
     handleCreateItemFromTemplate,
     handleNewCollectionTemplate,
     handleEditCollectionTemplate,
     handleDeleteCollectionTemplate,
-    handleNewPageTemplate,
-    handleEditPageTemplate,
     handleUseTemplateNode,
     handleSaveCollectionTemplates,
   };
@@ -567,9 +488,7 @@ interface TemplateActionDeps {
   openNode: (n: TrackrNode) => void;
   openNodeFromCollection: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
-  activeLayoutHostNode: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
   defaultPageTemplateId: Accessor<string>;
   setDefaultPageTemplate: (tplId: string | null) => void;

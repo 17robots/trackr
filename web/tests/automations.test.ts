@@ -111,7 +111,8 @@ describe("[B] automation upgrade (automations/model)", () => {
     });
     const draft = planLegacyMigration([v1]).automations[0].draft as AutomationDraft;
     expect(draft.steps.map((s) => s.kind)).toEqual(["notify", "create_item", "create_item", "create_item", "notify"]);
-    expect(draft.steps[1]).toMatchObject({ view: "layout", title: "Project {{input.name}}" });
+    expect(draft.steps[1]).toMatchObject({ title: "Project {{input.name}}" });
+    expect(draft.steps[1].view).toBeUndefined();
     expect(draft.steps[1].containerStep).toBeUndefined();
     expect(draft.steps[2]).toMatchObject({ title: "Kickoff for {{steps.2.title}}", containerStep: 2 });
     expect(draft.steps[3]).toMatchObject({ containerId: 42 });

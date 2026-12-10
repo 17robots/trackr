@@ -22,18 +22,16 @@ export interface RowOps {
   equalize: () => void;
 }
 
-// Block rows and their drag and drop, for layout pages and text pages alike: the
-// drag and drop-hint state, the gutter grip, a row's columns with their drop
-// targets (block edges, column tails) and the dividers that resize them, and the
-// full-width drop gaps between a layout's rows. Node drags from collections onto
-// blocks and gaps are handled here too.
+// Block rows and their drag and drop on a text page: the drag and drop-hint
+// state, the gutter grip, and a row's columns with their drop targets (block
+// edges, column tails) and the dividers that resize them. Node drags from
+// collections onto blocks are handled here too.
 export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
   const { props, blocksByIdMap, isBlockFocused, setFocusedBlockId, renderBlockInner } = deps;
 
   const [draggingBlockId, setDraggingBlockId] = createSignal<number | null>(null);
   const [dropHint, setDropHint] = createSignal<{ targetId: number; zone: DropZone } | null>(null);
   const [nodeDropBlockId, setNodeDropBlockId] = createSignal<number | null>(null);
-  const [gapHint, setGapHint] = createSignal<number | null>(null);
   // The column whose empty tail a drag is over, by its first block.
   const [colTailHint, setColTailHint] = createSignal<number | null>(null);
 
@@ -44,7 +42,6 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
   function clearDragState() {
     setDraggingBlockId(null);
     setDropHint(null);
-    setGapHint(null);
     setColTailHint(null);
   }
 
@@ -123,47 +120,6 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  /** A full-width drop strip between rows; `key` tells the strips apart. */
-  function renderRowGap(key: () => number, onBlockDrop: (srcId: number) => void) {
-    return (
-      <div
-        class={
-          draggingBlockId() !== null || activeNodeDrag() !== null
-            ? gapHint() === key()
-              ? "notion-row-gap active hovered"
-              : "notion-row-gap active"
-            : "notion-row-gap"
-        }
-        onDragOver={(e) => {
-          if (draggingBlockId() === null && activeNodeDrag() === null) return;
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-          setDropHint(null);
-          setColTailHint(null);
-          if (gapHint() !== key()) setGapHint(key());
-        }}
-        onDragLeave={() => {
-          if (gapHint() === key()) setGapHint(null);
-        }}
-        onDrop={(e) => {
-          const draggedIds = readDraggedNodeIds(e);
-          if (draggedIds.length > 0 && draggingBlockId() === null && props.onDropNodesOnPage) {
-            e.preventDefault();
-            setGapHint(null);
-            clearNodeDrag();
-            props.onDropNodesOnPage(draggedIds, props.page.id);
-            return;
-          }
-          const srcId = draggingBlockId();
-          if (srcId === null) return;
-          e.preventDefault();
-          clearDragState();
-          onBlockDrop(srcId);
-        }}
-      />
-    );
-  }
-
   // Node drags (rows picked up in a collection) onto a collection block or a page tile.
   function nodeDropTarget(blockId: number): ContainerBlock | null {
     const nd = activeNodeDrag();
@@ -208,7 +164,6 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                     e.preventDefault();
                     e.stopPropagation();
                     setDropHint(null);
-                    setGapHint(null);
                     if (colTailHint() !== colKey) setColTailHint(colKey);
                   }}
                   onDragLeave={(e) => {
@@ -251,7 +206,6 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                               e.preventDefault();
                               e.stopPropagation();
                               if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                              setGapHint(null);
                               setColTailHint(null);
                               const rect = e.currentTarget.getBoundingClientRect();
                               const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
@@ -328,7 +282,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  return { draggingBlockId, clearDragState, renderGutterGrip, renderRow, renderRowGap };
+  return { draggingBlockId, clearDragState, renderGutterGrip, renderRow };
 }
 
 interface CanvasDragDropDeps {

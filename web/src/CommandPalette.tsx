@@ -3,7 +3,7 @@ import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode
 import type { AddBlockKind } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
-import { pageViewOf } from "./pageView";
+import { showsAsCollection } from "./pageView";
 import {
   fuzzyMatch,
   loadRecentCommandIds,
@@ -14,7 +14,7 @@ import {
 export { fuzzyMatch, loadRecentCommandIds, orderCommandsWithMru, recordRecentCommandId };
 
 export type PaletteMode = "open" | "commands";
-type QuickOpenFilter = "all" | "pages" | "layouts" | "collections" | "canvas";
+type QuickOpenFilter = "all" | "pages" | "collections" | "canvas";
 
 interface PaletteCollectionItem {
   block: ContainerBlock;
@@ -43,15 +43,9 @@ interface PaletteEntry {
   runSplit?: () => void;
 }
 
-// Layout and collection pages list together as "Layout pages".
-function showsAsLayout(n: TrackrNode): boolean {
-  const v = pageViewOf(n);
-  return v === "layout" || v === "collection";
-}
-
 function nodeIcon(n: TrackrNode): string {
   if (isCanvasPageNode(n)) return "❖";
-  if (showsAsLayout(n)) return "▣";
+  if (showsAsCollection(n)) return "⊞";
   return n.body_md?.trim() ? "¶" : "○";
 }
 
@@ -97,7 +91,6 @@ function renderHighlightedLabel(label: string, indices?: number[]) {
 const QUICK_OPEN_FILTERS: { id: QuickOpenFilter; label: string; icon: string }[] = [
   { id: "all", label: "All", icon: "◈" },
   { id: "pages", label: "Pages", icon: "¶" },
-  { id: "layouts", label: "Layouts", icon: "▣" },
   { id: "collections", label: "Collections", icon: "⊞" },
   { id: "canvas", label: "Canvas", icon: "❖" },
 ];
@@ -114,7 +107,6 @@ export function CommandPaletteModal(props: {
   templates: ContainerTemplate[];
   pageTemplates?: PageTemplate[];
   hasActivePage: boolean;
-  editLayout: boolean;
   sidebarCollapsed: boolean;
   themes: { id: string; label: string }[];
   activeTheme: string;
@@ -136,8 +128,6 @@ export function CommandPaletteModal(props: {
   onOpenIntakeForm: (a: Automation) => void;
   onInstantNewDoc: (title?: string) => void;
   onInstantNewCanvas?: (title?: string) => void;
-  /** Opens the New page form on the layout view with this title. */
-  onNewLayoutPage: (title: string) => void;
   onInstantNewItem: (title?: string) => void;
   /** New child page of the page on screen (N), or a top-level page. */
   onNewChildPage: () => void;
@@ -152,7 +142,6 @@ export function CommandPaletteModal(props: {
   onNewModel: (initialName?: string) => void;
   onNewAutomation: () => void;
   onAddBlockKind: (kind: AddBlockKind) => void;
-  onToggleEditLayout: () => void;
   onToggleSidebar: () => void;
   onOpenShortcuts: () => void;
   onOpenSettings?: () => void;
@@ -172,8 +161,6 @@ export function CommandPaletteModal(props: {
   onMoveActiveNode?: () => void;
   vimMode?: boolean;
   onToggleVimMode?: () => void;
-  isLayoutView?: boolean;
-  onToggleSurfaceView?: () => void;
   onOpenGlobalSearch?: () => void;
   onOpenGraph?: () => void;
   onOpenVaultHealth?: () => void;
@@ -248,19 +235,18 @@ export function CommandPaletteModal(props: {
   const filterCounts = createMemo(() => {
     const nodes = visibleNodes();
     let pages = 0;
-    let layouts = 0;
+    let collectionPages = 0;
     let canvas = 0;
     for (const n of nodes) {
       if (isCanvasPageNode(n)) canvas++;
-      else if (showsAsLayout(n)) layouts++;
+      else if (showsAsCollection(n)) collectionPages++;
       else pages++;
     }
     const collections = (props.collections ?? []).length;
     return {
       all: nodes.length + collections,
       pages,
-      layouts,
-      collections,
+      collections: collections + collectionPages,
       canvas,
     };
   });
@@ -277,10 +263,9 @@ export function CommandPaletteModal(props: {
 
     const matchesScopeNode = (n: TrackrNode): boolean => {
       if (scope === "all") return true;
-      if (scope === "collections") return false;
       if (scope === "canvas") return isCanvasPageNode(n);
-      if (scope === "layouts") return !isCanvasPageNode(n) && showsAsLayout(n);
-      return !isCanvasPageNode(n) && !showsAsLayout(n);
+      if (scope === "collections") return showsAsCollection(n);
+      return !isCanvasPageNode(n) && !showsAsCollection(n);
     };
 
     const allowCollections = scope === "all" || scope === "collections";
@@ -337,8 +322,8 @@ export function CommandPaletteModal(props: {
       const nodeModels = n.models ?? [];
       const defaultGroup = isCanvasPageNode(n)
         ? "Canvas"
-        : showsAsLayout(n)
-          ? "Layout pages"
+        : showsAsCollection(n)
+          ? "Collection pages"
           : "Pages";
       return {
         id: `node:${n.id}`,
@@ -395,8 +380,8 @@ export function CommandPaletteModal(props: {
             n,
             scope === "all"
               ? "Pages"
-              : scope === "layouts"
-                ? "Layout pages"
+              : scope === "collections"
+                ? "Collection pages"
                 : scope === "canvas"
                   ? "Canvas"
                   : "Pages",
@@ -480,11 +465,11 @@ export function CommandPaletteModal(props: {
     for (const n of nodesList) {
       if (!matchesScopeNode(n)) continue;
       if (isFilter) {
-        const matchLayout = "layout".startsWith(isFilter) && showsAsLayout(n);
+        const matchCollection = "collection".startsWith(isFilter) && showsAsCollection(n);
         const matchCanvas = "canvas".startsWith(isFilter) && isCanvasPageNode(n);
-        const matchPage = ("page".startsWith(isFilter) || "text".startsWith(isFilter)) && !showsAsLayout(n) && !isCanvasPageNode(n);
+        const matchPage = ("page".startsWith(isFilter) || "text".startsWith(isFilter)) && !showsAsCollection(n) && !isCanvasPageNode(n);
         const matchPinned = "pinned".startsWith(isFilter) && pinnedSet.has(n.id);
-        if (!matchLayout && !matchCanvas && !matchPage && !matchPinned) continue;
+        if (!matchCollection && !matchCanvas && !matchPage && !matchPinned) continue;
       }
       const e = toEntry(n);
       if (inFilter && !(e.parentName && e.parentName.includes(inFilter))) continue;
@@ -547,13 +532,6 @@ export function CommandPaletteModal(props: {
           icon: "¶",
           label: `New Page "${rawQ}"`,
           run: () => props.onInstantNewDoc(rawQ),
-        },
-        {
-          id: `create:layout:${rawQ}`,
-          group: "Create",
-          icon: "▣",
-          label: `New layout page "${rawQ}"`,
-          run: () => props.onNewLayoutPage(rawQ),
         },
         ...(props.onInstantNewCanvas
           ? [
@@ -698,7 +676,7 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "+",
         label: "New page…",
-        keywords: "page text layout canvas collection database folder create",
+        keywords: "page text canvas collection database folder create",
         run: props.onNewPage,
       },
       {
@@ -765,14 +743,6 @@ export function CommandPaletteModal(props: {
       );
       cmds.push(
         {
-          id: "cmd:layout",
-          group: "Workspace",
-          icon: "✎",
-          label: props.editLayout ? "Lock Layout" : "Unlock Layout",
-          keywords: "layout lock edit grid",
-          run: props.onToggleEditLayout,
-        },
-        {
           id: "cmd:open-automations",
           group: "Workspace",
           icon: "▷",
@@ -786,7 +756,7 @@ export function CommandPaletteModal(props: {
           group: "Workspace",
           icon: "⊞",
           label: "Save page as template",
-          keywords: "template blueprint layout",
+          keywords: "template blueprint",
           run: props.onSaveAsTemplate,
         },
       );
@@ -929,21 +899,6 @@ export function CommandPaletteModal(props: {
               hint: props.vimMode ? "ON" : "OFF",
               keywords: "vim vi modal editing keybindings editor",
               run: props.onToggleVimMode,
-            },
-          ]
-        : []),
-      ...(props.onToggleSurfaceView
-        ? [
-            {
-              id: "cmd:toggle-surface",
-              group: "Workspace",
-              icon: props.isLayoutView ? "¶" : "▣",
-              label: props.isLayoutView
-                ? "Switch to Page View (Text-first Markdown)"
-                : "Switch to Layout View (Multi-column)",
-              shortcut: "Alt+Shift+L",
-              keywords: "layout page switch convert view grid",
-              run: props.onToggleSurfaceView,
             },
           ]
         : []),

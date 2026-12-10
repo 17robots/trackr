@@ -31,7 +31,8 @@ const SERVER_INSTRUCTIONS = [
   "- Use trackr_search for full-text lookup across titles, bodies, and properties, and trackr_get_node (by id or title) to inspect full body, backlinks, attachments, and embedded collections.",
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
-  "- Every page has a view: text, layout, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
+  "- Every page has a view: text, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
+  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). Keep these lines when you rewrite a body.",
   "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
 ].join("\n");
 
@@ -65,11 +66,9 @@ function kindFilterHasChildren(kind: unknown): boolean | undefined {
   return undefined;
 }
 
-// The view a page shows: its own, else the older kind's (container was a
-// layout page), else text.
+// The view a page shows: its own, else text.
 function viewOf(n: TrackrNode): string {
-  if (n.view_mode) return n.view_mode;
-  return n.kind === "container" ? "layout" : "text";
+  return n.view_mode || "text";
 }
 
 interface ContainerBlock {
@@ -287,7 +286,7 @@ const TOOLS = [
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
-        view: { type: "string", enum: ["text", "layout", "canvas", "collection"] },
+        view: { type: "string", enum: ["text", "canvas", "collection"] },
         has_children: { type: "boolean" },
         parent_id: { type: "integer" },
         model: { type: "string" },
@@ -315,13 +314,13 @@ const TOOLS = [
   {
     name: "trackr_create_node",
     description:
-      "Create a page in Trackr. view picks what it shows: text (default), layout, canvas or collection. Optionally pass collection_block_id to add it as a row of a specific collection.",
+      "Create a page in Trackr. view picks what it shows: text (default), canvas or collection. Optionally pass collection_block_id to add it as a row of a specific collection.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
         title: { type: "string" },
-        view: { type: "string", enum: ["text", "layout", "canvas", "collection"] },
+        view: { type: "string", enum: ["text", "canvas", "collection"] },
         parent_id: { type: "integer", description: "Parent page ID." },
         body_md: { type: "string", default: "" },
         models: { type: "array", items: { type: "string" } },
@@ -832,6 +831,16 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
           }),
         },
       );
+      // The host's body places its blocks: the new one goes on its own row at the end.
+      const host = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`).catch(() => null);
+      if (host && host.view_mode !== "canvas") {
+        const marker = `:::trackr-embed ${block.id}:::`;
+        const kept = host.body_md.replace(/\n+$/, "");
+        await apiRequest(`/api/v1/workspaces/${wsId}/nodes/${hostId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ body_md: kept ? `${kept}\n\n${marker}\n` : `${marker}\n` }),
+        });
+      }
       return {
         block,
         collection_tag: cfg.collection_tag ?? null,

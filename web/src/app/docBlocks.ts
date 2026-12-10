@@ -63,9 +63,8 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         const title = (opts?.title || "Sub-page").trim() || "Sub-page";
         const created = await client().createNode(ws.id, {
           title,
-          kind: "container",
+          kind: "doc",
           parent_id: hostNode.id,
-          view_mode: "layout",
         });
         targetPage = created;
         setRawNodes((prev) => [...prev, created]);

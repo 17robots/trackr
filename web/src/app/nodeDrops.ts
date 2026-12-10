@@ -16,8 +16,8 @@ import type { NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage } from "../pageView";
 import { PAGE_TILE, pageTileTarget } from "../pageTile";
 
-// Drag-and-drop moves of pages and items between collections, containers,
-// host pages and Unfiled. Extracted from App.tsx; App passes its state in.
+// Drag-and-drop moves of pages and items between collections, sections and
+// host pages. Extracted from App.tsx; App passes its state in.
 export function createNodeDropActions(deps: NodeDropDeps) {
   const {
     workspace,
@@ -66,7 +66,6 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         const nextProps: Record<string, PropValue | null> = {
           ...defaults,
           ...node.props,
-          _unfiled: null,
           _collection: targetTag ? targetTag : null,
         };
 
@@ -94,7 +93,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         if (!isGlobal && node.parent_id !== targetBlock.container_id) {
           patch.parent_id = targetBlock.container_id;
         }
-        const clearedKeys = targetTag ? ["_unfiled"] : ["_unfiled", "_collection"];
+        const clearedKeys = targetTag ? [] : ["_collection"];
         const updated = await updateNodeClearProps(ws.id, node.id, patch, clearedKeys);
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         movedCount += 1;
@@ -133,6 +132,11 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         return;
       }
     }
+    // A page takes the rows into its text; a section holds them as tiles.
+    if (!opts?.sectionId) {
+      await handleDropNodesToHostPage(nodeIds, targetPage);
+      return;
+    }
 
     let movedCount = 0;
     let lastTitle = "";
@@ -145,7 +149,6 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         const nextProps: Record<string, PropValue | null> = {
           ...node.props,
           _collection: null,
-          _unfiled: null,
         };
 
         // Remove any old doc tiles on other containers
@@ -168,11 +171,11 @@ export function createNodeDropActions(deps: NodeDropDeps) {
             parent_id: targetPage.id,
             props: nextProps,
           },
-          ["_collection", "_unfiled"],
+          ["_collection"],
         );
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
-        // Place a page tile on the layout page (or inside the section it was dropped on)
+        // A tile for it inside the section it was dropped on.
         const targetBlks = allBlocks().filter(
           (b) => b.container_id === targetPage.id && isCanvasBlock(b),
         );
@@ -181,7 +184,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           title: updated.title,
           node_id: String(updated.id),
         };
-        if (opts?.sectionId) tileCfg.section_id = String(opts.sectionId);
+        tileCfg.section_id = String(opts.sectionId);
         const docBlk = await client().upsertBlock(ws.id, targetPage.id, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(tileCfg),
@@ -225,7 +228,6 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         const nextProps: Record<string, PropValue | null> = {
           ...node.props,
           _collection: null,
-          _unfiled: null,
         };
 
         const updated = await updateNodeClearProps(
@@ -235,7 +237,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
             parent_id: hostNode.id,
             props: nextProps,
           },
-          ["_collection", "_unfiled"],
+          ["_collection"],
         );
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
@@ -258,63 +260,10 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     return createdBlockIds;
   }
 
-  async function handleDropNodesToUnfiled(nodeIds: number[]) {
-    const ws = workspace();
-    if (!ws || nodeIds.length === 0) return;
-    let movedCount = 0;
-    let lastTitle = "";
-    try {
-      markLocalMutation();
-      for (const id of nodeIds) {
-        const node = nodesById().get(id);
-        if (!node) continue;
-
-        const nextProps: Record<string, PropValue | null> = {
-          ...node.props,
-          _collection: null,
-          _unfiled: "true",
-        };
-
-        const oldDocTiles = allBlocks().filter(
-          (b) =>
-            pageTileTarget(b) === node.id,
-        );
-        for (const dt of oldDocTiles) {
-          await client().deleteBlock(ws.id, dt.container_id, dt.id);
-        }
-        if (oldDocTiles.length > 0) {
-          const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
-        }
-
-        const updated = await updateNodeClearProps(
-          ws.id,
-          node.id,
-          { props: nextProps },
-          ["_collection"],
-        );
-        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-        movedCount += 1;
-        lastTitle = updated.title;
-      }
-      if (movedCount > 0) {
-        showToast(
-          movedCount === 1
-            ? `Moved "${lastTitle}" out to Unfiled`
-            : `Moved ${movedCount} pages out to Unfiled`,
-        );
-      }
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-
   return {
     handleDropNodesToCollectionBlock,
     handleDropNodesOnPage,
     handleDropNodesToHostPage,
-    handleDropNodesToUnfiled,
   };
 }
 

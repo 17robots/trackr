@@ -1261,7 +1261,7 @@ export function ModelEditorModal(props: {
                                 >
                                   <option value="any">Any page</option>
                                   <option value="doc">Documents only</option>
-                                  <option value="container">Layout pages only</option>
+                                  <option value="container">Pages that are not rows</option>
                                   <For each={props.existingModels}>
                                     {(m) => <option value={m.name}>❖ {m.name}</option>}
                                   </For>

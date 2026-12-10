@@ -124,7 +124,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     const colTag = (c.collection_tag || "").trim();
     return props.onPasteNodes({
       parentId: colBlk.container_id,
-      view: isContCol ? "layout" : undefined,
+      view: isContCol ? "collection" : undefined,
       model: isContCol ? undefined : primaryModel || undefined,
       collectionTag: !isContCol && colTag ? colTag : undefined,
       defaultProps: resolveDefaultProps(merged),

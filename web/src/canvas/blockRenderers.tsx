@@ -23,8 +23,8 @@ const CanvasDiagramView = lazy(() => import("../CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
 
-// The one renderer for every block kind, on layout pages and in the rows of a
-// text page: section, columns, button, collection and page tile, and the
+// The one renderer for every block kind, in the rows of a text page and on a
+// collection page: section, columns, button, collection and page tile, and the
 // expanded single-block view, with the per-block drafts and editor modes they
 // keep.
 export function createBlockRenderers(deps: BlockRendererDeps) {

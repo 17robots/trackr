@@ -1,0 +1,410 @@
+// Block rows in a page's body.
+//
+// A page's body places its blocks. A line `:::trackr-row W:ID,ID W:ID:::` is
+// a row of 1 to 4 columns, each W wide out of 12 and holding a stack of
+// blocks top to bottom; `:::trackr-embed ID:::` is a row of one full-width
+// block. This reads and writes them the way the web client does (see
+// web/src/docEmbeds.ts), so a body written here is the body the editor shows.
+//
+// Layout pages drew their blocks in a grid instead. The sweep at open
+// (fold_layout_pages) writes each one's grid into its body as rows and makes
+// it a text page.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/container/array"
+use "heap/container/map"
+use "heap/mem"
+use "heap/strings"
+use sorting "core/sort"
+use orm "../deps/dyn_orm/orm"
+
+const MaxRowColumns: usize = 4
+const EmbedPrefix: str = ":::trackr-embed"
+const RowPrefix: str = ":::trackr-row"
+const MarkerEnd: str = ":::"
+
+struct RowColumn {
+  w: i64,
+  ids: []i64,
+}
+
+// A body line: whether it is a block marker, and its columns as written.
+struct BlockLine {
+  marker: bool,
+  cols: []RowColumn,
+}
+
+fn all_digits(text: str) bool {
+  if text.len == 0 { return false }
+  for c in text {
+    if !bytes.ascii_is_digit(c) { return false }
+  }
+  return true
+}
+
+fn is_word_byte(c: u8) bool {
+  return bytes.ascii_is_alnum(c) || c == '_'
+}
+
+// The row a marker line holds, as written (no id checks).
+fn parse_block_line(arena: *mem.Arena, text: str) BlockLine {
+  t := bytes.trim(text)
+  if bytes.starts_with(t, EmbedPrefix) && bytes.ends_with(t, MarkerEnd) && t.len >= EmbedPrefix.len + MarkerEnd.len + 2 {
+    mid := t[EmbedPrefix.len..t.len - MarkerEnd.len]
+    lead: usize = 0
+    for lead < mid.len && bytes.ascii_is_whitespace(mid[lead]) { lead += 1 }
+    digits := mid[lead..]
+    if lead > 0 && all_digits(digits) {
+      id := parse.value<i64>(digits) catch 0
+      ids := mem.push_array<i64>(arena, 1)
+      ids[0] = id
+      cols := mem.push_array<RowColumn>(arena, 1)
+      cols[0] = RowColumn{ w: 12, ids: ids }
+      return BlockLine{ marker: true, cols: cols }
+    }
+    return BlockLine{}
+  }
+  if !bytes.starts_with(t, RowPrefix) || !bytes.ends_with(t, MarkerEnd) || t.len < RowPrefix.len + MarkerEnd.len {
+    return BlockLine{}
+  }
+  if is_word_byte(t[RowPrefix.len]) { return BlockLine{} }
+  mid := t[RowPrefix.len..t.len - MarkerEnd.len]
+  cols := array.make_borrowing<RowColumn>(arena)
+  toks := bytes.fields(mid)
+  for bytes.next_field(&toks) {
+    tok := toks.item
+    w_raw: str = ""
+    id_part := tok
+    colon := bytes.find_byte(tok, ':') catch tok.len
+    if colon < tok.len {
+      w_raw = tok[..colon]
+      id_part = tok[colon + 1..]
+    }
+    ids := array.make_in<i64>(arena)
+    parts := strings.split(arena, id_part, ",")
+    for p in parts {
+      s := bytes.trim(p)
+      if !all_digits(s) { continue }
+      id := parse.value<i64>(s) catch 0
+      if id > 0 { array.push(&ids, id) }
+    }
+    w: i64 = 0
+    if all_digits(w_raw) { w = parse.value<i64>(w_raw) catch 0 }
+    array.push(&cols, RowColumn{ w: w, ids: ids.items })
+  }
+  return BlockLine{ marker: true, cols: cols.items }
+}
+
+fn is_block_marker_line(arena: *mem.Arena, text: str) bool {
+  return parse_block_line(arena, text).marker
+}
+
+// Equal column widths out of 12 for a row of `count` columns.
+fn even_width(count: usize) i64 {
+  if count <= 1 { return 12 }
+  if count == 2 { return 6 }
+  if count == 3 { return 4 }
+  return 3
+}
+
+// Widths as written when they are 1..12 and add up to 12, else even ones.
+fn settle_widths(cols: []RowColumn) {
+  ok := cols.len > 1
+  sum: i64 = 0
+  for c in cols {
+    if c.w < 1 || c.w > 12 { ok = false }
+    sum += c.w
+  }
+  if ok && sum == 12 { return }
+  w := even_width(cols.len)
+  for i in 0..cols.len { cols[i].w = w }
+}
+
+// A row as it reads: unknown and already seen ids dropped (`seen` gains the
+// kept ones), empty columns dropped, columns past the fourth stacked into the
+// fourth, widths settled. Empty when nothing is left.
+fn sanitize_row(arena: *mem.Arena, raw: []const RowColumn, valid: *const map.Map<i64, bool>, seen: *map.Map<i64, bool>) []RowColumn {
+  cols := array.make_borrowing<RowColumn>(arena)
+  for c in raw {
+    ids := array.make_in<i64>(arena)
+    for id in c.ids {
+      if !map.contains(valid, id) || map.contains(seen, id) { continue }
+      map.insert(seen, id, true)
+      array.push(&ids, id)
+    }
+    if ids.items.len > 0 { array.push(&cols, RowColumn{ w: c.w, ids: ids.items }) }
+  }
+  out := cols.items
+  if out.len > MaxRowColumns {
+    last := array.make_in<i64>(arena)
+    for i in MaxRowColumns - 1..out.len {
+      for id in out[i].ids { array.push(&last, id) }
+    }
+    out = out[..MaxRowColumns]
+    out[MaxRowColumns - 1].ids = last.items
+    for i in 0..out.len { out[i].w = 0 }
+  }
+  if out.len > 0 { settle_widths(out) }
+  return out
+}
+
+// The marker line for a row; a single full-width block keeps the embed form.
+fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
+  if cols.len == 1 && cols[0].ids.len == 1 && cols[0].w == 12 {
+    return strings.format(arena, "{} {}{}", EmbedPrefix, cols[0].ids[0], MarkerEnd)
+  }
+  b := strings.make_builder(arena, 64)
+  strings.push(&b, RowPrefix)
+  for c in cols {
+    strings.push_format(&b, " {}:", c.w)
+    for i in 0..c.ids.len {
+      if i > 0 { strings.push_byte(&b, ',') }
+      strings.push_format(&b, "{}", c.ids[i])
+    }
+  }
+  strings.push(&b, MarkerEnd)
+  return strings.bytes(&b)
+}
+
+fn grid_less(a: ContainerBlock, b: ContainerBlock) bool {
+  if a.y != b.y { return a.y < b.y }
+  if a.x != b.x { return a.x < b.x }
+  if a.h != b.h { return a.h < b.h }
+  return a.id < b.id
+}
+
+// Rows for blocks the body doesn't name: their old grid rows (by y, columns by
+// x, each column's stack by h then id, widths from its first block's w).
+fn rows_from_grid(arena: *mem.Arena, blocks: []const ContainerBlock) [][]RowColumn {
+  sorted := mem.push_array<ContainerBlock>(arena, blocks.len)
+  for i in 0..blocks.len { sorted[i] = blocks[i] }
+  sorting.sort_by(sorted, grid_less)
+  all := map.make_in<i64, bool>(arena)
+  for b in sorted { map.insert(&all, b.id, true) }
+  seen := map.make_in<i64, bool>(arena)
+  rows := array.make_borrowing<[]RowColumn>(arena)
+  i: usize = 0
+  for i < sorted.len {
+    y := sorted[i].y
+    raw := array.make_borrowing<RowColumn>(arena)
+    for i < sorted.len && sorted[i].y == y {
+      x := sorted[i].x
+      w := sorted[i].w
+      if w < 0 { w = 0 }
+      ids := array.make_in<i64>(arena)
+      for i < sorted.len && sorted[i].y == y && sorted[i].x == x {
+        array.push(&ids, sorted[i].id)
+        i += 1
+      }
+      array.push(&raw, RowColumn{ w: w, ids: ids.items })
+    }
+    clean := sanitize_row(arena, raw.items, &all, &seen)
+    if clean.len > 0 { array.push(&rows, clean) }
+  }
+  return rows.items
+}
+
+// The blocks a page's body places: every kind a page draws in its rows, less
+// the blocks inside one of its sections, which the section draws.
+fn body_blocks(arena: *mem.Arena, blocks: []const ContainerBlock) []ContainerBlock {
+  sections := map.make_in<i64, bool>(arena)
+  for b in blocks {
+    if bytes.equal(b.kind, "section") { map.insert(&sections, b.id, true) }
+  }
+  out := array.make_borrowing<ContainerBlock>(arena)
+  for b in blocks {
+    if !is_body_block_kind(b.kind) { continue }
+    if !bytes.equal(b.kind, "section") {
+      sid := config_int(b.config_dcf, "section_id")
+      if sid > 0 && map.contains(&sections, sid) { continue }
+    }
+    array.push(&out, b)
+  }
+  return out.items
+}
+
+fn is_body_block_kind(kind: str) bool {
+  kinds: [11]str = ["collection", "hoist", "containers", "page", "doc", "node", "container", "embed", "section", "columns", "button"]
+  for k in kinds {
+    if bytes.equal(kind, k) { return true }
+  }
+  return false
+}
+
+// An integer config value (`key = 12` or `key = "12"`), or 0.
+fn config_int(config_dcf: str, key: str) i64 {
+  rest := config_dcf
+  for rest.len > 0 {
+    end := bytes.find_byte(rest, '\n') catch rest.len
+    line := bytes.trim(rest[..end])
+    if end < rest.len {
+      rest = rest[end + 1..]
+    } else {
+      rest = rest[rest.len..]
+    }
+    if !bytes.starts_with(line, key) { continue }
+    after := bytes.trim(line[key.len..])
+    if after.len == 0 || after[0] != '=' { continue }
+    v := bytes.trim(after[1..])
+    if v.len >= 2 && v[0] == '"' && v[v.len - 1] == '"' { v = v[1..v.len - 1] }
+    if !all_digits(v) { return 0 }
+    return parse.value<i64>(v) catch 0
+  }
+  return 0
+}
+
+fn trim_trailing_newlines(text: str) str {
+  end := text.len
+  for end > 0 && text[end - 1] == '\n' { end -= 1 }
+  return text[..end]
+}
+
+// The body without its block marker lines, as a layout page showed its text:
+// runs of blank lines squeezed to one and the ends trimmed.
+fn strip_block_markers(arena: *mem.Arena, body: str) str {
+  kept := array.make_borrowing<str>(arena)
+  for line in strings.split(arena, body, "\n") {
+    if !is_block_marker_line(arena, line) { array.push(&kept, line) }
+  }
+  joined := strings.join(arena, kept.items, "\n")
+  b := strings.make_builder(arena, joined.len)
+  run: usize = 0
+  for c in joined {
+    if c == '\n' {
+      run += 1
+      if run > 2 { continue }
+    } else {
+      run = 0
+    }
+    strings.push_byte(&b, c)
+  }
+  return bytes.trim(strings.bytes(&b))
+}
+
+struct NormalizedBody {
+  text: str,
+  missing: usize,
+}
+
+// The body as the editor shows it: every marker line written the clean way
+// (lines left with no known block dropped), and the blocks the body doesn't
+// name appended as rows from their old grid. A trailing marker gets a blank
+// line below it, so there is always somewhere to type after the last block.
+fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const ContainerBlock) NormalizedBody {
+  valid := map.make_in<i64, bool>(arena)
+  for b in blocks { map.insert(&valid, b.id, true) }
+  seen := map.make_in<i64, bool>(arena)
+  kept := array.make_borrowing<str>(arena)
+  for line in strings.split(arena, body, "\n") {
+    parsed := parse_block_line(arena, line)
+    if !parsed.marker {
+      array.push(&kept, line)
+      continue
+    }
+    row := sanitize_row(arena, parsed.cols, &valid, &seen)
+    if row.len > 0 { array.push(&kept, format_block_row(arena, row)) }
+  }
+  out := strings.join(arena, kept.items, "\n")
+  missing := array.make_borrowing<ContainerBlock>(arena)
+  for b in blocks {
+    if !map.contains(&seen, b.id) { array.push(&missing, b) }
+  }
+  if missing.items.len > 0 {
+    trimmed := trim_trailing_newlines(out)
+    lines := array.make_borrowing<str>(arena)
+    for row in rows_from_grid(arena, missing.items) { array.push(&lines, format_block_row(arena, row)) }
+    markers := strings.join(arena, lines.items, "\n\n")
+    if trimmed.len > 0 {
+      out = strings.format(arena, "{}\n\n{}\n", trimmed, markers)
+    } else {
+      out = strings.format(arena, "{}\n", markers)
+    }
+  } else if blocks.len > 0 {
+    last_nl := bytes.find_last_byte(out, '\n') catch out.len
+    last_line := out
+    if last_nl < out.len { last_line = out[last_nl + 1..] }
+    if is_block_marker_line(arena, last_line) { out = strings.format(arena, "{}\n", out) }
+  }
+  return NormalizedBody{ text: out, missing: missing.items.len }
+}
+
+// The body with block `from` swapped for block `to` in its marker, or `to` on
+// its own row at the end when no marker names `from`.
+fn swap_block_marker(arena: *mem.Arena, body: str, from: i64, to: i64) str {
+  lines := strings.split(arena, body, "\n")
+  found := false
+  for i in 0..lines.len {
+    parsed := parse_block_line(arena, lines[i])
+    if !parsed.marker { continue }
+    hit := false
+    for c in parsed.cols {
+      for j in 0..c.ids.len {
+        if c.ids[j] == from {
+          c.ids[j] = to
+          hit = true
+        }
+      }
+    }
+    if hit {
+      lines[i] = format_block_row(arena, parsed.cols)
+      found = true
+    }
+  }
+  if found { return strings.join(arena, lines, "\n") }
+  trimmed := trim_trailing_newlines(body)
+  marker := strings.format(arena, "{} {}{}", EmbedPrefix, to, MarkerEnd)
+  if trimmed.len == 0 { return strings.format(arena, "{}\n", marker) }
+  return strings.format(arena, "{}\n\n{}\n", trimmed, marker)
+}
+
+struct FoldPage {
+  id: i64,
+  workspace_id: i64,
+  view_mode: str,
+  body_md: str,
+}
+
+// Writes every layout page's grid into its body as rows after its text and
+// makes it a text page; a text page whose body doesn't name all its blocks
+// gets the rest appended the same way. The text of a layout page is what it
+// showed: its body without the markers left from when it was a text page.
+// Runs when a vault opens on its home copy; a synced device gets the result
+// by sync.
+pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  pages := try orm.query_sql<FoldPage>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, view_mode, body_md FROM nodes WHERE view_mode = 'layout' OR (view_mode NOT IN ('canvas', 'collection') AND id IN (SELECT container_id FROM container_blocks)) ORDER BY id",
+  )
+  if pages.len == 0 { return }
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for p in pages {
+    layout := bytes.equal(p.view_mode, "layout")
+    blocks := body_blocks(arena, try list_blocks(arena, eng, p.workspace_id, p.id))
+    source := p.body_md
+    if layout {
+      has_marker := false
+      for line in strings.split(arena, source, "\n") {
+        if is_block_marker_line(arena, line) { has_marker = true }
+      }
+      if has_marker { source = strip_block_markers(arena, source) }
+    }
+    next := normalize_body_rows(arena, source, blocks)
+    if !layout && next.missing == 0 { continue }
+    view := p.view_mode
+    if layout { view = "text" }
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE nodes SET body_md = {}, view_mode = {} WHERE id = {}",
+      next.text,
+      view,
+      p.id,
+    )
+  }
+  try orm.commit(arena, &tx)
+}

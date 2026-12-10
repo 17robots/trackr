@@ -131,7 +131,6 @@ export interface AppModalsCtx {
   addBlockKind: Accessor<AddBlockKind | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
-  activeLayoutHostNode: Accessor<TrackrNode | null>;
   treePages: Accessor<TrackrNode[]>;
   workspaceCollections: (excludeBlockId?: number) => { block: ContainerBlock; containerTitle: string; title: string; }[];
   automations: Accessor<Automation[]>;
@@ -173,8 +172,6 @@ export interface AppModalsCtx {
   vimMode: Accessor<boolean>;
   toggleVimMode: () => void;
   focusedTab: () => WorkspaceTab | null;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
-  toggleCurrentNodeSurface: () => void;
   openVaultHealthView: (opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   trashedNodes: Accessor<TrackrNode[]>;
   orphanedNodesList: Accessor<TrackrNode[]>;
@@ -187,7 +184,6 @@ export interface AppModalsCtx {
   tabs: Accessor<WorkspaceTab[]>;
   pageTemplates: () => PageTemplate[];
   currentPage: Accessor<TrackrNode | null>;
-  editLayout: Accessor<boolean>;
   sidebarCollapsed: Accessor<boolean>;
   theme: Accessor<ThemeId>;
   scale: Accessor<ScaleId>;
@@ -201,8 +197,8 @@ export interface AppModalsCtx {
   setContainerTab: (next: ContainerTab) => void;
   triggerAutomationById: (id: number) => void;
   openIntakeForm: (a: Automation) => void;
-  instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
-  instantCreateCanvasDiagram: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
+  instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   instantiateTemplateIntoPage: (containerId: number, templateId: number) => Promise<void>;
@@ -211,7 +207,6 @@ export interface AppModalsCtx {
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
   setStudioRequest: Setter<number | "new" | null>;
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
-  setEditLayout: Setter<boolean>;
   setSidebarCollapsed: (next: boolean) => void;
   setShortcutsOpen: Setter<boolean>;
   setAppSettingsSection: Setter<"general" | "vaults">;
@@ -298,7 +293,6 @@ export interface AppModalsCtx {
   setExtractDockHover: Setter<string | null>;
   handleDropNodesToHostPage: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
   handleDropNodesOnPage: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number; }) => Promise<void>;
-  handleDropNodesToUnfiled: (nodeIds: number[]) => Promise<void>;
 }
 
 export function AppModals(props: { ctx: AppModalsCtx }) {
@@ -308,7 +302,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
     models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
-    addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, treePages,
+    addBlockKind, addBlockHostId, nodesById, treePages,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
@@ -316,16 +310,16 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
-    paletteInitialQuery, vimMode, toggleVimMode, focusedTab, isLayoutSurface,
-    toggleCurrentNodeSurface, openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
+    paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
+    openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
     instantiateTemplateIntoPage, handleCreateDocFromTemplate,
     saveCurrentPageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
-    setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
+    setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
@@ -343,14 +337,13 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
-    handleDropNodesToUnfiled,
   } = props.ctx;
 
   // How the peeked page would show in full, which its preview follows.
-  const peekView = (n: TrackrNode, sourceBlockId?: number): PageView => {
+  const peekView = (n: TrackrNode): PageView => {
     if (isCanvasPageNode(n)) return "canvas";
     if (isCollectionPage(n)) return "collection";
-    return isLayoutSurface(n, sourceBlockId) ? "layout" : "text";
+    return "text";
   };
 
   // Every page a page can move under: not itself, its own child pages or a template.
@@ -404,7 +397,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 () => peekState()!.sourceBlockId,
                 () => peekState()!.rowOrder,
               )}
-              view={peekView(peekNode()!, peekState()!.sourceBlockId)}
+              view={peekView(peekNode()!)}
               mode={peekState()!.mode}
               onChangeMode={handleChangePeekMode}
               onOpenFull={(edit) => {
@@ -451,8 +444,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(cm) => (
           <NewPageModal
             parentLabel={cm().parentId === null ? null : cm().parentLabel}
-            initialView={cm().initialView}
-            initialTitle={cm().initialTitle}
             fromTemplate={cm().fromTemplate}
             models={models()}
             templates={templates()}
@@ -514,7 +505,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             models={models()}
             subPages={(() => {
               const hostId = addBlockHostId();
-              const host = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
+              const host = (hostId !== null ? nodesById().get(hostId) : null) ?? currentPage();
               return host ? treePages().filter((n) => n.parent_id === host.id) : [];
             })()}
             sourcePages={treePages()}
@@ -644,12 +635,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           initialQuery={paletteInitialQuery()}
           vimMode={vimMode()}
           onToggleVimMode={toggleVimMode}
-          isLayoutView={(() => {
-            const ft = focusedTab();
-            const target = ft ? (nodesById().get(ft.containerId) ?? null) : null;
-            return target ? isLayoutSurface(target) : true;
-          })()}
-          onToggleSurfaceView={toggleCurrentNodeSurface}
           onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
           onOpenGraph={() => {
             const ft = focusedTab();
@@ -674,7 +659,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           templates={templates()}
           pageTemplates={pageTemplates()}
           hasActivePage={currentPage() !== null}
-          editLayout={editLayout()}
           sidebarCollapsed={sidebarCollapsed()}
           themes={THEMES}
           activeTheme={theme()}
@@ -706,11 +690,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenIntakeForm={openIntakeForm}
           onInstantNewDoc={(title) => void instantCreateDoc(title)}
           onInstantNewCanvas={(title) => void instantCreateCanvasDiagram(title)}
-          onNewLayoutPage={(title) => {
-            setModalError("");
-            const cur = currentPage();
-            setNewPageModal({ parentId: cur?.id ?? null, parentLabel: cur?.title ?? "", initialView: "layout", initialTitle: title });
-          }}
           onInstantNewItem={(title) => void instantCreateItem(title)}
           onNewChildPage={newChildPageOnScreen}
           onNewPage={() => {
@@ -764,10 +743,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             // The page on screen takes the block; a canvas page has no text or grid for one.
             const cur = currentPage();
             openAddBlock(k, cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {});
-          }}
-          onToggleEditLayout={() => {
-            setContainerTab("layout");
-            setEditLayout(!editLayout());
           }}
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1157,8 +1132,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(drag) => (
           <div class="drag-extract-dock">
             <span class="drag-extract-label">Moving {drag().label}:</span>
-            {/* A text page takes the rows into its text; a layout page as its own pages. */}
-            <Show when={currentPage() && !isLayoutSurface(currentPage()!) ? currentPage() : null}>
+            {/* A text page takes the rows into its text; a collection page as its rows. */}
+            <Show when={currentPage() && !isCollectionPage(currentPage()!) ? currentPage() : null}>
               {(page) => (
                 <div
                   class={
@@ -1187,7 +1162,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 </div>
               )}
             </Show>
-            <Show when={currentPage() && isLayoutSurface(currentPage()!) ? currentPage() : null}>
+            <Show when={currentPage() && isCollectionPage(currentPage()!) ? currentPage() : null}>
               {(cont) => (
                 <div
                   class={
@@ -1216,31 +1191,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 </div>
               )}
             </Show>
-            <div
-              class={
-                extractDockHover() === "unfiled"
-                  ? "drag-extract-zone active"
-                  : "drag-extract-zone"
-              }
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                setExtractDockHover("unfiled");
-              }}
-              onDragLeave={() => {
-                if (extractDockHover() === "unfiled") setExtractDockHover(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const ids = readDraggedNodeIds(e);
-                setExtractDockHover(null);
-                clearNodeDrag();
-                if (ids.length > 0) void handleDropNodesToUnfiled(ids);
-              }}
-            >
-              <span>◌</span>
-              <span>Unfiled</span>
-            </div>
             <div
               class={
                 extractDockHover() === "pick"

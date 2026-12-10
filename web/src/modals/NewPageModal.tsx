@@ -11,9 +11,8 @@ import { CONTAINER_BLUEPRINTS, focusInput } from "./dcfFields";
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
   view: PageView;
-  /** Text: a page template to start from. */
+  /** Text: a page template, a saved block template, or else a starter blueprint. */
   pageTemplateId?: string;
-  /** Layout: a saved layout template, or else a starter blueprint. */
   templateId?: number;
   blueprintId?: string;
   /** Collection: a model, a starter preset and how its rows open. */
@@ -23,14 +22,12 @@ export interface NewPageChoice {
 }
 
 /**
- * The one New page form: a title and a view (text, layout, canvas or
- * collection), with the starting points each view has.
+ * The one New page form: a title and a view (text, canvas or collection),
+ * with the starting points each view has.
  */
 export function NewPageModal(props: {
   /** The page the new page goes under; null at the top level. */
   parentLabel: string | null;
-  initialView?: PageView;
-  initialTitle?: string;
   /** Open with the first template picked (New page from template). */
   fromTemplate?: boolean;
   models?: Model[];
@@ -41,18 +38,17 @@ export function NewPageModal(props: {
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
 }) {
   const firstPageTpl = () => (props.pageTemplates ?? [])[0];
-  const firstLayoutTpl = () => (props.templates ?? [])[0];
-  const startView = (): PageView => {
-    if (props.initialView) return props.initialView;
-    if (props.fromTemplate && !firstPageTpl() && firstLayoutTpl()) return "layout";
-    return "text";
+  const firstBlockTpl = () => (props.templates ?? [])[0];
+  // One select holds both kinds of template: "page:<id>" or "blocks:<id>".
+  const firstTemplate = (): string => {
+    if (!props.fromTemplate) return "";
+    if (firstPageTpl()) return `page:${firstPageTpl()!.id}`;
+    if (firstBlockTpl()) return `blocks:${firstBlockTpl()!.id}`;
+    return "";
   };
-  const [title, setTitle] = createSignal(props.initialTitle ?? "");
-  const [view, setView] = createSignal<PageView>(startView());
-  const [pageTemplateId, setPageTemplateId] = createSignal(props.fromTemplate ? (firstPageTpl()?.id ?? "") : "");
-  const [templateId, setTemplateId] = createSignal(
-    props.fromTemplate && !firstPageTpl() && firstLayoutTpl() ? String(firstLayoutTpl()!.id) : "",
-  );
+  const [title, setTitle] = createSignal("");
+  const [view, setView] = createSignal<PageView>("text");
+  const [template, setTemplate] = createSignal(firstTemplate());
   const [blueprintId, setBlueprintId] = createSignal("blank");
   const [dbModel, setDbModel] = createSignal("");
   const [presetId, setPresetId] = createSignal("blank");
@@ -70,15 +66,18 @@ export function NewPageModal(props: {
         presetId: presetId() !== "blank" ? presetId() : undefined,
         openIn: openIn(),
       });
-    } else if (v === "layout") {
-      const tid = templateId() ? Number(templateId()) : undefined;
+    } else if (v === "text") {
+      const t = template();
+      const pageTemplateId = t.startsWith("page:") ? t.slice(5) : undefined;
+      const templateId = t.startsWith("blocks:") ? Number(t.slice(7)) : undefined;
       await props.onSubmit(name, {
         view: v,
-        templateId: tid,
-        blueprintId: !tid && blueprintId() !== "blank" ? blueprintId() : undefined,
+        pageTemplateId,
+        templateId,
+        blueprintId: !t && blueprintId() !== "blank" ? blueprintId() : undefined,
       });
     } else {
-      await props.onSubmit(name, { view: v, pageTemplateId: v === "text" ? pageTemplateId() || undefined : undefined });
+      await props.onSubmit(name, { view: v });
     }
   }
 
@@ -124,23 +123,60 @@ export function NewPageModal(props: {
             </For>
           </div>
         </div>
-        <Show when={view() === "text" && (props.pageTemplates ?? []).length > 0}>
+        <Show when={view() === "text"}>
           <div class="field">
             <label>
-              <span>Start from template</span>
-              <span>optional</span>
+              <span>Starter blueprint</span>
+              <span>blocks, views &amp; buttons</span>
             </label>
-            <select
-              class="input new-page-template"
-              value={pageTemplateId()}
-              onChange={(e) => setPageTemplateId(e.currentTarget.value)}
-            >
-              <option value="">Blank page</option>
-              <For each={props.pageTemplates ?? []}>
-                {(tpl) => <option value={tpl.id}>{tpl.icon || "¶"} {tpl.name}</option>}
+            <div class="preset-grid">
+              <For each={CONTAINER_BLUEPRINTS}>
+                {(bp) => (
+                  <button
+                    type="button"
+                    class={blueprintId() === bp.id ? "preset-pill active" : "preset-pill"}
+                    title={bp.description}
+                    onClick={() => {
+                      setBlueprintId(bp.id);
+                      if (bp.id !== "blank") setTemplate("");
+                      if (!title().trim() && bp.defaultTitle) setTitle(bp.defaultTitle);
+                    }}
+                  >
+                    <span>{bp.icon}</span>
+                    <span>{bp.label}</span>
+                  </button>
+                )}
               </For>
-            </select>
+            </div>
           </div>
+          <Show when={(props.pageTemplates ?? []).length + (props.templates ?? []).length > 0}>
+            <div class="field">
+              <label>
+                <span>Start from template</span>
+                <span>optional</span>
+              </label>
+              <select
+                class="input new-page-template"
+                value={template()}
+                onChange={(e) => {
+                  setTemplate(e.currentTarget.value);
+                  if (e.currentTarget.value) setBlueprintId("blank");
+                }}
+              >
+                <option value="">Blank page</option>
+                <For each={props.pageTemplates ?? []}>
+                  {(tpl) => <option value={`page:${tpl.id}`}>{tpl.icon || "¶"} {tpl.name}</option>}
+                </For>
+                <For each={props.templates ?? []}>
+                  {(tpl) => (
+                    <option value={`blocks:${tpl.id}`}>
+                      ▣ {tpl.name} ({tpl.blocks.length} {tpl.blocks.length === 1 ? "block" : "blocks"})
+                    </option>
+                  )}
+                </For>
+              </select>
+            </div>
+          </Show>
         </Show>
         <Show when={view() === "collection"}>
           <div class="field">
@@ -193,55 +229,6 @@ export function NewPageModal(props: {
               <select class="input" value={dbModel()} onChange={(e) => setDbModel(e.currentTarget.value)}>
                 <option value="">No model (ad-hoc properties)</option>
                 <For each={props.models ?? []}>{(m) => <option value={m.name}>❖ {m.name}</option>}</For>
-              </select>
-            </div>
-          </Show>
-        </Show>
-        <Show when={view() === "layout"}>
-          <div class="field">
-            <label>
-              <span>Starter blueprint</span>
-              <span>blocks, views &amp; buttons</span>
-            </label>
-            <div class="preset-grid">
-              <For each={CONTAINER_BLUEPRINTS}>
-                {(bp) => (
-                  <button
-                    type="button"
-                    class={blueprintId() === bp.id ? "preset-pill active" : "preset-pill"}
-                    title={bp.description}
-                    onClick={() => {
-                      setBlueprintId(bp.id);
-                      if (bp.id !== "blank") setTemplateId("");
-                      if (!title().trim() && bp.defaultTitle) setTitle(bp.defaultTitle);
-                    }}
-                  >
-                    <span>{bp.icon}</span>
-                    <span>{bp.label}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-          <Show when={(props.templates ?? []).length > 0}>
-            <div class="field">
-              <label>
-                <span>Start from template</span>
-                <span>optional</span>
-              </label>
-              <select
-                class="input new-page-template"
-                value={templateId()}
-                onChange={(e) => setTemplateId(e.currentTarget.value)}
-              >
-                <option value="">Blank layout</option>
-                <For each={props.templates ?? []}>
-                  {(tpl) => (
-                    <option value={String(tpl.id)}>
-                      ▣ {tpl.name} ({tpl.blocks.length} {tpl.blocks.length === 1 ? "block" : "blocks"})
-                    </option>
-                  )}
-                </For>
               </select>
             </div>
           </Show>

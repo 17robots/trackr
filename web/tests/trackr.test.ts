@@ -26,7 +26,7 @@ import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, today
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import { pageKeyAction, siblingStep } from "../src/pageKeys";
-import { peekCanvasSummary, peekCollectionRows, peekLayoutItems } from "../src/pagePeekPreview";
+import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "../src/pagePeekPreview";
 import { uniqueTitle } from "../src/app/workspaceHelpers";
 import { isPageTile, normalizePageTile, pageTileTarget, pageTileTargetId } from "../src/pageTile";
 import {
@@ -72,14 +72,7 @@ import {
   UNASSIGNED_GROUP,
 } from "../src/collectionEngine";
 import { followWikilink } from "../src/markdownHelpers";
-import { groupIntoLayout, normalizeLayout } from "../src/gridLayout";
-import {
-  changedBlocks,
-  findBlockCoords,
-  planBlockDrop,
-  planColTailDrop,
-  planRowGapDrop,
-} from "../src/canvas/layoutOps";
+import { groupIntoLayout } from "../src/gridLayout";
 import { collectionCreateOpts, collectionItemTemplates } from "../src/canvas/collectionBlocks";
 import {
   cleanQuickAddProps,
@@ -332,18 +325,14 @@ describe("CSV & Markdown vault transfer", () => {
 });
 
 describe("Extracted gridLayout & collectionEngine modules", () => {
-  test("groupIntoLayout & normalizeLayout pack rows and rebalance 12-col widths", () => {
+  test("groupIntoLayout packs blocks into rows by y and columns by x", () => {
     const b1 = makeBlock({ id: 1, kind: "collection", x: 0, y: 0, w: 8, h: 0 });
     const b2 = makeBlock({ id: 2, kind: "doc", x: 1, y: 0, w: 8, h: 0 });
     const b3 = makeBlock({ id: 3, kind: "button", x: 0, y: 5, w: 6, h: 0 });
     const rows = groupIntoLayout([b3, b2, b1]);
     expect(rows.length).toBe(2);
-    expect(rows[0].length).toBe(2);
-    const norm = normalizeLayout(rows);
-    expect(norm.find((b) => b.id === 1)?.w).toBe(6);
-    expect(norm.find((b) => b.id === 2)?.w).toBe(6);
-    expect(norm.find((b) => b.id === 3)?.w).toBe(12);
-    expect(norm.find((b) => b.id === 3)?.y).toBe(1);
+    expect(rows[0].map((col) => col.map((b) => b.id))).toEqual([[1], [2]]);
+    expect(rows[1].map((col) => col.map((b) => b.id))).toEqual([[3]]);
   });
 
   test("matchesFilters & boardGrouping filter and group items cleanly", () => {
@@ -1283,19 +1272,6 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(moved[1]).toBe(tabs[1]);
   });
 
-  test("layoutHostFor is the page itself when it is a layout, else the nearest layout above", async () => {
-    const { layoutHostFor } = await import("../src/app/workspaceHelpers");
-    const mk = (id: number, parent_id: number | null, layout: boolean) =>
-      ({ id, parent_id, title: String(id), kind: layout ? "container" : "doc", props: {}, models: [], body_md: "" }) as unknown as import("../src/api").TrackrNode;
-    const nodes = [mk(1, null, true), mk(2, 1, false), mk(3, 2, false), mk(4, null, false)];
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const isLayout = (n: import("../src/api").TrackrNode) => n.kind === "container";
-    expect(layoutHostFor(byId.get(1)!, byId, isLayout)?.id).toBe(1);
-    expect(layoutHostFor(byId.get(3)!, byId, isLayout)?.id).toBe(1);
-    expect(layoutHostFor(byId.get(4)!, byId, isLayout)).toBeNull();
-    expect(layoutHostFor(null, byId, isLayout)).toBeNull();
-  });
-
   test("loadSavedTabsState reopens an old settings tab as the page", async () => {
     const { loadSavedTabsState } = await import("../src/workspacePrefs");
     const store = new Map<string, string>();
@@ -1585,7 +1561,6 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       collectionDefaultFullWidthForNode,
       collectionRowViewForNode,
       effectiveFullWidthForNode,
-      isLayoutSurfaceForNode,
     } = await import("../src/app/nodeInheritance");
     const colBlock: ContainerBlock = {
       id: 50,
@@ -1595,7 +1570,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       config_dcf: encodeFlatDcf({
         title: "Hubs",
         collection_tag: "hubs",
-        item_surface: "grid",
+        item_surface: "collection",
         item_width: "full",
       }),
       x: 0,
@@ -1611,11 +1586,9 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       title: "Beta",
       props: { _collection: "hubs", _surface: "doc", full_width: false },
     });
-    expect(collectionRowViewForNode(inherited, [colBlock])).toBe("layout");
-    expect(isLayoutSurfaceForNode(inherited, [colBlock])).toBe(true);
+    expect(collectionRowViewForNode(inherited, [colBlock])).toBe("collection");
     expect(collectionDefaultFullWidthForNode(inherited, [colBlock])).toBe(true);
     expect(effectiveFullWidthForNode(inherited, [colBlock])).toBe(true);
-    expect(isLayoutSurfaceForNode(overriddenPage, [colBlock])).toBe(false);
     expect(effectiveFullWidthForNode(overriddenPage, [colBlock])).toBe(false);
   });
 
@@ -1696,15 +1669,13 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     collectionExpanded: false,
     fullPageDatabase: false,
     pageSurface: false,
-    layoutSurface: false,
   };
 
   test("resolveShortcutScope picks the most specific surface first", () => {
     expect(resolveShortcutScope(none)).toBe("none");
-    expect(resolveShortcutScope({ ...none, layoutSurface: true })).toBe("layout");
-    expect(resolveShortcutScope({ ...none, pageSurface: true, layoutSurface: true })).toBe("page");
+    expect(resolveShortcutScope({ ...none, pageSurface: true })).toBe("page");
     expect(resolveShortcutScope({ ...none, focusInCollection: true, pageSurface: true })).toBe("collection");
-    expect(resolveShortcutScope({ ...none, focusInCollection: true, layoutSurface: true })).toBe("collection");
+    expect(resolveShortcutScope({ ...none, fullPageDatabase: true, pageSurface: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, fullPageDatabase: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, collectionExpanded: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, typing: true, focusInCollection: true })).toBe("blocked");
@@ -1714,11 +1685,7 @@ describe("Single-key shortcut routing (shortcuts)", () => {
 
   test("componentOwnsKey: every page owns its page keys and leaves the block keys to the app", () => {
     for (const k of ["n", "i", "a", "c", "m", "[", "]", "1", "s", "u", "R", "T", "A", "j"]) {
-      expect(componentOwnsKey("layout", k)).toBe(true);
       expect(componentOwnsKey("page", k)).toBe(true);
-    }
-    for (const k of ["C", "D", "B", "O", "H", "/"]) {
-      expect(componentOwnsKey("layout", k)).toBe(false);
     }
     for (const k of ["C", "D", "B", "O", "H"]) {
       expect(componentOwnsKey("page", k)).toBe(false);
@@ -1953,10 +1920,10 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
     );
   });
 
-  test("resolveTransclusionData excerpts a note, a heading section or a layout page", () => {
+  test("resolveTransclusionData excerpts a note, a heading section or a collection page", () => {
     const nodes = [
       makeNode({ id: 2, title: "Recipe", kind: "doc", body_md: "# Pie\n\nApples\n%% hidden %%\n## Crust\nFlour" }),
-      makeNode({ id: 3, title: "Box", kind: "container" }),
+      makeNode({ id: 3, title: "Box", kind: "container", view_mode: "collection" }),
       makeNode({ id: 4, title: "Kid", parent_id: 3 }),
       makeNode({ id: 5, title: "Gone", parent_id: 3, props: { _trashed: true } }),
     ];
@@ -1970,7 +1937,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
     expect(section.excerptLines).toContain("Flour");
     expect(section.excerptLines).not.toContain("Apples");
     expect(resolveTransclusionData("Box", "Box", nodes).excerptLines).toEqual([
-      "▣ Layout · 1 page",
+      "⊞ Collection · 1 page",
       "• [[Kid]]",
     ]);
     expect(resolveTransclusionData("Nope", "Alias", nodes)).toEqual({
@@ -1981,75 +1948,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
   });
 });
 
-describe("Layout canvas helpers (canvas/layoutOps, canvas/collectionBlocks)", () => {
-  // Row 0: [1] full width. Row 1: [2, 3 stacked] | [4].
-  const layoutBlocks = () => [
-    makeBlock({ id: 1, kind: "doc", x: 0, y: 0, w: 12, h: 0 }),
-    makeBlock({ id: 2, kind: "doc", x: 0, y: 1, w: 6, h: 0 }),
-    makeBlock({ id: 3, kind: "doc", x: 0, y: 1, w: 6, h: 1 }),
-    makeBlock({ id: 4, kind: "doc", x: 1, y: 1, w: 6, h: 0 }),
-  ];
-  const pos = (out: ContainerBlock[] | null, id: number) => {
-    const b = out?.find((x) => x.id === id);
-    return b ? [b.x, b.y, b.w, b.h] : null;
-  };
-
-  test("findBlockCoords locates row, column and stack index", () => {
-    const rows = groupIntoLayout(layoutBlocks());
-    expect(findBlockCoords(rows, 3)).toEqual({ rowIdx: 1, colIdx: 0, stackIdx: 1 });
-    expect(findBlockCoords(rows, 4)).toEqual({ rowIdx: 1, colIdx: 1, stackIdx: 0 });
-    expect(findBlockCoords(rows, 99)).toBeNull();
-  });
-
-  test("planBlockDrop splits a row on a side drop and stacks on an above/below drop", () => {
-    const blocks = layoutBlocks();
-    const rows = groupIntoLayout(blocks);
-    const side = planBlockDrop(rows, blocks, 4, 1, "right");
-    expect(pos(side, 1)).toEqual([0, 0, 6, 0]);
-    expect(pos(side, 4)).toEqual([1, 0, 6, 0]);
-    expect(pos(side, 2)).toEqual([0, 1, 12, 0]);
-    const stacked = planBlockDrop(rows, blocks, 1, 4, "above");
-    expect(pos(stacked, 1)).toEqual([1, 0, 6, 0]);
-    expect(pos(stacked, 4)).toEqual([1, 0, 6, 1]);
-    expect(planBlockDrop(rows, blocks, 2, 2, "left")).toBeNull();
-    // The input rows are not mutated.
-    expect(rows[1][0].map((b) => b.id)).toEqual([2, 3]);
-  });
-
-  test("planRowGapDrop and planColTailDrop move a block to a new row or a column tail", () => {
-    const blocks = layoutBlocks();
-    const rows = groupIntoLayout(blocks);
-    const gap = planRowGapDrop(rows, blocks, 3, 0);
-    expect(pos(gap, 3)).toEqual([0, 0, 12, 0]);
-    expect(pos(gap, 1)).toEqual([0, 1, 12, 0]);
-    const tail = planColTailDrop(rows, blocks, 1, 1, 1);
-    expect(pos(tail, 1)).toEqual([1, 0, 6, 1]);
-    expect(planColTailDrop(rows, blocks, 1, 5, 0)).toBeNull();
-  });
-
-  test("removing a sectioned block via a row-gap drop clears its section_id", () => {
-    const blocks = [
-      ...layoutBlocks(),
-      makeBlock({ id: 9, kind: "doc", config_dcf: encodeFlatDcf({ section_id: "7" }) }),
-    ];
-    const rows = groupIntoLayout(layoutBlocks());
-    const out = planRowGapDrop(rows, blocks, 9, 1);
-    const moved = out?.find((b) => b.id === 9);
-    expect(moved?.y).toBe(1);
-    expect(parseFlatDcf(moved!.config_dcf).section_id).toBeUndefined();
-  });
-
-  test("changedBlocks keeps only moved, resized, reconfigured or new blocks", () => {
-    const prev = layoutBlocks();
-    const next = [
-      prev[0],
-      { ...prev[1], w: 4 },
-      { ...prev[2], config_dcf: "collapsed: true" },
-      makeBlock({ id: 5, kind: "doc" }),
-    ];
-    expect(changedBlocks(prev, next).map((b) => b.id)).toEqual([2, 3, 5]);
-  });
-
+describe("Collection block helpers (canvas/collectionBlocks)", () => {
   test("collectionItemTemplates lists bound template nodes before config templates", () => {
     const col = makeBlock({ id: 40, kind: "collection" });
     const cfg = {
@@ -2273,7 +2172,7 @@ describe("Automations model (automations/model)", () => {
     expect(parseAutomationBlock(block(2, "automation", { automation_json: JSON.stringify({ name: "Old" }) }))).toBeNull();
   });
 
-  test("a create step's older nodeKind reads as a view and saves as one", () => {
+  test("a create step's older nodeKind is dropped when the step is read", () => {
     const steps = [
       { kind: "create_item", title: "Project", nodeKind: "container" },
       { kind: "create_item", title: "Note", nodeKind: "doc" },
@@ -2281,7 +2180,7 @@ describe("Automations model (automations/model)", () => {
     ];
     const json = JSON.stringify({ version: 2, name: "Nest", trigger: { kind: "manual" }, steps });
     const parsed = parseAutomationBlock(block(3, "automation", { automation_json: json }));
-    expect(parsed?.steps.map((s) => [s.view, "nodeKind" in s])).toEqual([["layout", false], [undefined, false], ["canvas", false]]);
+    expect(parsed?.steps.map((s) => [s.view, "nodeKind" in s])).toEqual([[undefined, false], [undefined, false], ["canvas", false]]);
   });
 
   test("trigger descriptions read as sentences", () => {
@@ -2789,28 +2688,26 @@ describe("[C] import and export", () => {
 describe("Page view switching (pageView)", () => {
   test("PAGE_VIEWS lists every view once with a name", async () => {
     const { PAGE_VIEWS, VIEW_NAMES } = await import("../src/pageView");
-    expect([...PAGE_VIEWS]).toEqual(["text", "layout", "canvas", "collection"]);
-    expect(PAGE_VIEWS.map((v) => VIEW_NAMES[v])).toEqual(["Text", "Layout", "Canvas", "Collection"]);
+    expect([...PAGE_VIEWS]).toEqual(["text", "canvas", "collection"]);
+    expect(PAGE_VIEWS.map((v) => VIEW_NAMES[v])).toEqual(["Text", "Canvas", "Collection"]);
   });
 
-  test("isLayoutOrCollection, listsInUntaggedCollection and collectionRowView use views, not roles", async () => {
-    const { collectionRowView, isLayoutOrCollection, listsInUntaggedCollection } = await import("../src/pageView");
+  test("showsAsCollection, listsInUntaggedCollection and collectionRowView use views, not roles", async () => {
+    const { collectionRowView, showsAsCollection, listsInUntaggedCollection } = await import("../src/pageView");
     const text = makeNode({ id: 1, title: "Text", view_mode: "text" });
-    const layout = makeNode({ id: 2, title: "Layout", view_mode: "layout" });
     const list = makeNode({ id: 3, title: "List", view_mode: "collection" });
-    const layoutRow = makeNode({ id: 4, title: "Row", view_mode: "layout", props: { _collection: "tasks" } });
+    const row = makeNode({ id: 4, title: "Row", view_mode: "text", props: { _collection: "tasks" } });
     const oldContainer = makeNode({ id: 5, title: "Old", kind: "container", view_mode: "" });
-    expect([text, layout, list, layoutRow, oldContainer].map(isLayoutOrCollection)).toEqual([false, true, true, true, true]);
-    // An untagged collection lists rows and text pages; a layout or collection child shows its own body.
-    expect([text, layout, list, layoutRow, oldContainer].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, false, true, false]);
-    // The older item_kind "container" asks for exactly those layout and collection pages.
-    expect([text, layout, list].map((n) => listsInUntaggedCollection(n, "container"))).toEqual([false, true, true]);
-    // item_surface holds a view; older blocks saved grid/doc, or only item_kind.
-    expect(collectionRowView({ item_surface: "layout" })).toBe("layout");
-    expect(collectionRowView({ item_surface: "grid" })).toBe("layout");
+    expect([text, list, row, oldContainer].map(showsAsCollection)).toEqual([false, true, false, false]);
+    // An untagged collection lists rows and text pages; a collection child shows its own rows.
+    expect([text, list, row, oldContainer].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, true, true]);
+    // The older item_kind "container" asks for exactly the collection pages.
+    expect([text, list].map((n) => listsInUntaggedCollection(n, "container"))).toEqual([false, true]);
+    // item_surface holds a view; older blocks saved grid/doc, both text now.
+    expect(collectionRowView({ item_surface: "collection" })).toBe("collection");
+    expect(collectionRowView({ item_surface: "grid" })).toBe("text");
     expect(collectionRowView({ item_surface: "doc" })).toBe("text");
-    expect(collectionRowView({ item_kind: "container" })).toBe("layout");
-    expect(collectionRowView({ item_surface: "text", item_kind: "container" })).toBe("text");
+    expect(collectionRowView({ item_surface: "layout" })).toBeNull();
     expect(collectionRowView({})).toBeNull();
   });
 
@@ -2818,24 +2715,25 @@ describe("Page view switching (pageView)", () => {
     const { relationCandidates } = await import("../src/api");
     const nodes = [
       makeNode({ id: 1, title: "Text", view_mode: "text" }),
-      makeNode({ id: 2, title: "Layout", view_mode: "layout" }),
+      makeNode({ id: 2, title: "List", view_mode: "collection" }),
+      makeNode({ id: 3, title: "Row", props: { _collection: "tasks" } }),
     ];
-    expect(relationCandidates(nodes, "page").map((n) => n.id)).toEqual([1, 2]);
-    expect(relationCandidates(nodes, "container").map((n) => n.id)).toEqual([2]);
-    expect(relationCandidates(nodes, "doc").map((n) => n.id)).toEqual([1]);
+    expect(relationCandidates(nodes, "page").map((n) => n.id)).toEqual([1, 2, 3]);
+    expect(relationCandidates(nodes, "container").map((n) => n.id)).toEqual([1, 2]);
+    expect(relationCandidates(nodes, "doc").map((n) => n.id)).toEqual([1, 3]);
   });
 
   test("viewSwitchBlocked only guards canvas content", async () => {
     const { viewSwitchBlocked } = await import("../src/pageView");
     expect(viewSwitchBlocked("text", "text", "body")).toBeNull();
-    expect(viewSwitchBlocked("text", "layout", "Some notes")).toBeNull();
-    expect(viewSwitchBlocked("layout", "collection", "")).toBeNull();
+    expect(viewSwitchBlocked("text", "collection", "Some notes")).toBeNull();
+    expect(viewSwitchBlocked("collection", "text", "")).toBeNull();
     expect(viewSwitchBlocked("text", "canvas", "")).toBeNull();
     expect(viewSwitchBlocked("text", "canvas", "  ")).toBeNull();
     expect(viewSwitchBlocked("text", "canvas", "notes")).toBe("Only an empty page can become a canvas");
     expect(viewSwitchBlocked("canvas", "text", '{"nodes":[],"edges":[]}')).toBeNull();
     expect(viewSwitchBlocked("canvas", "text", "")).toBeNull();
-    expect(viewSwitchBlocked("canvas", "layout", '{"nodes":[{"id":"a"}],"edges":[]}')).toBe("A canvas with cards keeps its view");
+    expect(viewSwitchBlocked("canvas", "collection", '{"nodes":[{"id":"a"}],"edges":[]}')).toBe("A canvas with cards keeps its view");
     expect(viewSwitchBlocked("canvas", "text", "{broken")).toBe("A canvas with cards keeps its view");
   });
 });
@@ -2849,28 +2747,6 @@ describe("uniqueTitle", () => {
 });
 
 describe("Peek previews (pagePeekPreview)", () => {
-  test("peekLayoutItems lists blocks top to bottom with section contents nested and row counts", () => {
-    const nodes = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
-      makeNode({ id: 2, title: "Plan", kind: "doc", view_mode: "" }),
-      makeNode({ id: 3, title: "Row 1", props: { _collection: "t" } }),
-      makeNode({ id: 4, title: "Row 2", props: { _collection: "t" } }),
-    ];
-    const blocks = [
-      makeBlock({ id: 10, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "Tasks", collection_tag: "t" }) }),
-      makeBlock({ id: 11, kind: "section", y: 0, config_dcf: encodeFlatDcf({ title: "Top" }) }),
-      makeBlock({ id: 12, kind: "doc", y: 5, config_dcf: encodeFlatDcf({ node_id: "2", section_id: "11" }) }),
-      makeBlock({ id: 13, kind: "button", y: 3, config_dcf: encodeFlatDcf({ label: "Go" }) }),
-    ];
-    const items = peekLayoutItems(blocks, nodes, blocks);
-    expect(items.map((i) => [i.title, i.depth, i.meta])).toEqual([
-      ["Top", 0, ""],
-      ["Plan", 1, "Page"],
-      ["Tasks", 0, "2 rows"],
-      ["Go", 0, "Button"],
-    ]);
-  });
-
   test("peekCollectionRows follows the view's sort, caps the rows and keeps fields with values", () => {
     const nodes = [
       makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
@@ -2898,7 +2774,7 @@ describe("Peek previews (pagePeekPreview)", () => {
     const nodes = [
       makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
       makeNode({ id: 2, title: "B", parent_id: 1 }),
-      makeNode({ id: 3, title: "A", parent_id: 1, view_mode: "layout" }),
+      makeNode({ id: 3, title: "A", parent_id: 1, view_mode: "canvas" }),
       makeNode({ id: 4, title: "Gone", parent_id: 1, props: { _trashed: "true" } }),
     ];
     const res = peekCollectionRows(nodes[0], [], nodes, [], {});
@@ -2945,9 +2821,9 @@ describe("Page tiles (pageTile)", () => {
 
   test("the peek lists every tile spelling the same way, and a tiled page leaves its host's collection", () => {
     const nodes = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "layout" }),
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
       makeNode({ id: 2, title: "Plan", parent_id: 1 }),
-      makeNode({ id: 3, title: "Board", parent_id: 1, view_mode: "layout" }),
+      makeNode({ id: 3, title: "Board", parent_id: 1, view_mode: "canvas" }),
       makeNode({ id: 4, title: "Loose", parent_id: 1 }),
     ];
     const blocks = [
@@ -2955,9 +2831,9 @@ describe("Page tiles (pageTile)", () => {
       makeBlock({ id: 11, kind: "page", y: 1, config_dcf: encodeFlatDcf({ node_id: "2" }) }),
       makeBlock({ id: 12, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "All" }) }),
     ];
-    const items = peekLayoutItems(blocks, nodes, blocks);
+    const items = blocks.map((b) => peekBlockItem(b, nodes, blocks));
     expect(items.map((i) => [i.title, i.meta])).toEqual([
-      ["Board", "Layout"],
+      ["Board", "Canvas"],
       ["Plan", "Page"],
       ["All", "1 row"],
     ]);

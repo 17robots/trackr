@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "./api";
-import { IconCheck, IconPlus, IconSearch, IconSidebar } from "./Icons";
+import { IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { createKeySelector } from "./reactive";
 import type { SyncPillState } from "./syncStatus";
@@ -15,11 +15,7 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   sidebarCollapsed: boolean;
   newTabPickerOpen: boolean;
   breadcrumbs: TrackrNode[];
-  /** Whether the tab's page shows as a layout (it has a layout to lock). */
-  pageIsLayout: boolean;
   containerTab: ContainerTab;
-  expandedBlockId: number | null;
-  editLayout: boolean;
   saveStatus?: SaveStatus;
   /** A synced device's sync state; absent on home and unsynced vaults. */
   syncPill?: SyncPillState | null;
@@ -42,7 +38,6 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   onSelectNewTabCandidate: (cand: C) => void;
   onSelectNewTabSplit: (cand: C) => void;
   onOpenBreadcrumb: (crumb: TrackrNode, newTab: boolean) => void;
-  onToggleEditLayout: () => void;
   onOpenQuickOpen: () => void;
 }
 
@@ -363,25 +358,6 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
               )}
             </For>
           </div>
-        </Show>
-
-        <Show
-          when={
-            !props.editLayout &&
-            props.pageIsLayout &&
-            props.containerTab === "layout" &&
-            props.expandedBlockId === null
-          }
-        >
-          <button
-            type="button"
-            class="tabbar-pill active"
-            title="Layout locked — click or press E to unlock"
-            onClick={() => props.onToggleEditLayout()}
-          >
-            <IconCheck size={13} />
-            <span>Locked</span>
-          </button>
         </Show>
 
         <button

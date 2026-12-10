@@ -52,7 +52,6 @@ export interface ModalSubmitDeps {
   workspace: Accessor<Workspace | null>;
   pageTemplates: () => PageTemplate[];
   createFromPageTemplate: (tpl: PageTemplate, parent: TrackrNode | null, title: string) => Promise<void>;
-  tileOnLayoutParent: (parent: TrackrNode, page: TrackrNode) => Promise<boolean>;
 }
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
@@ -61,7 +60,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     instantiateTemplateIntoPage, models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
-    createFromPageTemplate, tileOnLayoutParent,
+    createFromPageTemplate,
   } = deps;
 
   async function submitNewPageModal(cm: Accessor<NewPageModalState>, title: string, opts: NewPageChoice) {
@@ -71,35 +70,24 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     const parentId = cm().parentId;
     const parent = parentId !== null ? (nodes().find((n) => n.id === parentId) ?? null) : null;
     try {
-      if (opts.view === "text" || opts.view === "canvas") {
-        const tpl = opts.view === "text" && opts.pageTemplateId
-          ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
-          : undefined;
-        if (tpl) {
-          await createFromPageTemplate(tpl, parent, title);
-        } else {
-          const canvas = opts.view === "canvas";
-          const created = await client().createNode(ws.id, {
-            title,
-            kind: "doc",
-            parent_id: parentId,
-            body_md: canvas ? emptyCanvasJson() : "",
-            ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
-          });
-          setNodes((prev) => [...prev, created]);
-          if (parent) await tileOnLayoutParent(parent, created);
-          openNode(created);
-        }
+      const tpl = opts.view === "text" && opts.pageTemplateId
+        ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
+        : undefined;
+      if (tpl) {
+        await createFromPageTemplate(tpl, parent, title);
         if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
         setNewPageModal(null);
         return;
       }
       const isDb = opts.view === "collection";
+      const canvas = opts.view === "canvas";
       const created = await client().createNode(ws.id, {
         title,
-        kind: "container",
-        parent_id: cm().parentId,
-        view_mode: isDb ? "collection" : "layout",
+        kind: isDb ? "container" : "doc",
+        parent_id: parentId,
+        body_md: canvas ? emptyCanvasJson() : "",
+        ...(isDb ? { view_mode: "collection" } : {}),
+        ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
       });
       setNodes((prev) => [...prev, created]);
 
@@ -282,10 +270,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       if (addedBlocks.length > 0) {
         setAllBlocks((prev) => [...prev, ...addedBlocks]);
       }
-      if (parent) {
-        await tileOnLayoutParent(parent, created);
-        setExpanded((prev) => ({ ...prev, [parent.id]: true }));
-      }
+      if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
       setNewPageModal(null);
       openNode(created);
     } catch (e) {

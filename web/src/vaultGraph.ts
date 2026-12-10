@@ -1,5 +1,5 @@
 import { isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
-import { isLayoutOrCollection } from "./pageView";
+import { showsAsCollection } from "./pageView";
 
 export interface GraphVertex {
   id: number;
@@ -87,7 +87,7 @@ export function buildWorkspaceGraph(allNodes: TrackrNode[]): WorkspaceGraph {
       id: n.id,
       title: n.title || "Untitled",
       kind: n.kind,
-      type: String(n.props.type ?? (isLayoutOrCollection(n) ? "layout" : "")).trim().toLowerCase(),
+      type: String(n.props.type ?? (showsAsCollection(n) ? "collection" : "")).trim().toLowerCase(),
       status: String(n.props.status ?? "").trim().toLowerCase(),
       parentId: n.parent_id,
       degree: 0,
@@ -224,9 +224,9 @@ export function analyzeVaultHealth(allNodes: TrackrNode[]): VaultHealthReport {
   const statusCounts = { canon: 0, draft: 0, stub: 0, other: 0 };
   const typeCounts: Record<string, number> = {};
 
-  // Articles are the text and canvas pages; layouts and collections hold them.
+  // Articles are the text and canvas pages; collections hold them.
   for (const n of active) {
-    if (!isLayoutOrCollection(n)) {
+    if (!showsAsCollection(n)) {
       const st = String(n.props.status ?? "").trim().toLowerCase();
       if (st === "canon") statusCounts.canon += 1;
       else if (st === "draft") statusCounts.draft += 1;
@@ -264,11 +264,11 @@ export function analyzeVaultHealth(allNodes: TrackrNode[]): VaultHealthReport {
     .sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
 
   const orphans = active
-    .filter((n) => !isLayoutOrCollection(n) && (graph.byId.get(n.id)?.degree ?? 0) === 0)
+    .filter((n) => !showsAsCollection(n) && (graph.byId.get(n.id)?.degree ?? 0) === 0)
     .sort((a, b) => a.title.localeCompare(b.title));
 
   return {
-    totalArticles: active.filter((n) => !isLayoutOrCollection(n)).length,
+    totalArticles: active.filter((n) => !showsAsCollection(n)).length,
     unresolvedLinks,
     orphans,
     statusCounts,

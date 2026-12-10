@@ -199,7 +199,14 @@ export function createEmbedSlots(
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            focusAroundEmbed(blockId, "above");
+            // With no text above the row, Escape lets go instead of leaving the text.
+            if ((slotLine(blockId) ?? 1) > 1) {
+              focusAroundEmbed(blockId, "above");
+            } else {
+              intentionalEmbedExit = true;
+              activeEmbedFocusTarget = null;
+              el!.blur();
+            }
             return;
           }
         }
@@ -413,6 +420,8 @@ export function createEmbedSlots(
         cmView.dispatch({ selection: { anchor: prevLine.to }, scrollIntoView: true });
         cmView.focus();
       } else {
+        // The page above takes the highlight, so the row lets go of focus first.
+        embedDomCache.get(blockId)?.blur();
         props.onExitUp?.();
       }
     } else {

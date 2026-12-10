@@ -280,7 +280,7 @@ export async function instantiateTemplateSpecsToPage(opts: {
 
     // A tile saved as a copy (no page id) makes a new page each use; one saved
     // with a page id keeps linking to it. Older templates saved "container"
-    // tiles of layout pages.
+    // tiles.
     const tile = isPageTile(spec);
     if (tile && pageTileTargetId(cfg) === 0) {
       const page = await opts.client.createNode(opts.workspaceId, {

@@ -64,7 +64,7 @@ export interface AutomationStep {
   model?: string;
   /** create_item: the new page's view; unset takes the default where it lands. */
   view?: PageView;
-  /** create_item: the older spelling of view, read once (container meant layout). */
+  /** create_item: an older field that saving drops. */
   nodeKind?: string;
   // create_item / update_item
   title?: string;
@@ -190,12 +190,12 @@ export function parseAutomationBlock(block: ContainerBlock): Automation | null {
   }
 }
 
-/** A step with the older nodeKind turned into a view, so it saves as view. */
+/** A step without the older nodeKind, which pages no longer read. */
 function withStepView(s: AutomationStep): AutomationStep {
   if (s.nodeKind === undefined) return s;
-  const { nodeKind, ...rest } = s;
-  if (rest.view || nodeKind !== "container") return rest;
-  return { ...rest, view: "layout" };
+  const rest = { ...s };
+  delete rest.nodeKind;
+  return rest;
 }
 
 export function encodeAutomationConfig(def: AutomationDraft): string {
@@ -510,7 +510,6 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
         if (isContainer && num("templateId")) notes.push("its layout template is no longer applied");
         const step: AutomationStep = {
           kind: "create_item",
-          ...(isContainer ? { view: "layout" as const } : {}),
           title: tpl("title") || "New Page",
           body: tpl("body"),
           props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),

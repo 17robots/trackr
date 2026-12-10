@@ -25,7 +25,6 @@ export {
 // The views Quick Capture can make, in picker order.
 const CAPTURE_VIEWS: { kind: CaptureCreateKind; view: PageView }[] = [
   { kind: "page", view: "text" },
-  { kind: "layout", view: "layout" },
   { kind: "canvas", view: "canvas" },
   { kind: "collection", view: "collection" },
 ];
@@ -498,7 +497,7 @@ export function QuickCaptureModal(props: {
 
       const mode = createKind();
       const nodeKind: "item" | "doc" | "container" =
-        mode === "layout" || mode === "collection" ? "container" : mode === "item" ? "item" : "doc";
+        mode === "collection" ? "container" : mode === "item" ? "item" : "doc";
 
       const created = await props.onCapture({
         title: p.title,
@@ -535,7 +534,6 @@ export function QuickCaptureModal(props: {
     const col = activeCollection();
     if (col) return `New entry in ${col.title}… (type @ for destination, #tag, !high)`;
     const mode = createKind();
-    if (mode === "layout") return "New layout page title… (type @ to nest)";
     if (mode === "collection") return "New collection page title… (type @ to nest)";
     if (mode === "canvas") return "New canvas diagram title… (type @ to nest)";
     return "New page title… (type @ for parent or base, #tag, today)";

@@ -647,11 +647,8 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "title is required"))
     return
   }
-  // "kind" is an older spelling of the view: "container" asks for layout.
-  kind_str := json.get<str>(doc, "kind") catch ""
   body_md := json.get<str>(doc, "body_md") catch ""
   view_mode := json.get<str>(doc, "view_mode") catch ""
-  if core.normalize_view(view_mode).len == 0 { view_mode = core.legacy_kind_view(kind_str) }
 
   parent_id := orm.none<i64>()
   parent_val := json.object_get(doc, "parent_id")

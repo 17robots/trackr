@@ -1,6 +1,6 @@
-// Creating pages, canvases, items, containers and layout blocks: the instant
-// New Page / Canvas / Item commands, quick create from collections, the Add
-// Block modal, quick-insert presets, and turning an auto base into a real block.
+// Creating pages, canvases, items and blocks: the instant New Page / Canvas /
+// Item commands, quick create from collections, the Add Block modal,
+// quick-insert presets, and turning an auto base into a real block.
 
 import type { Accessor, Setter } from "solid-js";
 import {
@@ -21,12 +21,10 @@ import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, NewPageModalState, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage } from "../pageView";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 
 export interface CreationDeps {
-  activeLayoutHostNode: Accessor<TrackrNode | null>;
   workspace: Accessor<Workspace | null>;
   setModalError: Setter<string>;
   setNewPageModal: Setter<NewPageModalState | null>;
@@ -51,45 +49,23 @@ export interface CreationDeps {
   setAddBlockKind: Setter<AddBlockKind | null>;
   takeOptimisticId: () => number;
   markLocalMutation: () => void;
-  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createCreationActions(deps: CreationDeps) {
   const {
-    activeLayoutHostNode, workspace, setModalError, setNewPageModal, canvasBlocksForNode, client,
+    workspace, setModalError, setNewPageModal, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation, isLayoutSurface,
+    takeOptimisticId, markLocalMutation,
   } = deps;
 
   /**
-   * Puts a tile for page on parent when parent is a layout page, the only kind of
-   * page with a grid to hold one. True when it did.
-   */
-  async function tileOnLayoutParent(parent: TrackrNode, page: TrackrNode): Promise<boolean> {
-    const ws = workspace();
-    if (!ws || !isLayoutSurface(parent) || isCollectionPage(parent)) return false;
-    const nextRowY = canvasBlocksForNode(parent.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-    const tile = await client().upsertBlock(ws.id, parent.id, {
-      kind: PAGE_TILE,
-      config_dcf: encodeFlatDcf({ title: page.title, node_id: String(page.id) }),
-      x: 0,
-      y: nextRowY,
-      w: 12,
-      h: 2,
-    });
-    setAllBlocks((prev) => [...prev, tile]);
-    return true;
-  }
-
-  /**
    * n: a new text page under parent (top level when null), from the default page
-   * template, with a title no other page has so a link to it finds it. A layout
-   * parent gets a tile for it (tiled); the caller opens it, and a text parent
-   * links to it in its own text.
+   * template, with a title no other page has so a link to it finds it. The
+   * caller opens it, and a text parent links to it in its own text.
    */
-  async function createChildPage(parent: TrackrNode | null): Promise<{ page: TrackrNode; tiled: boolean } | null> {
+  async function createChildPage(parent: TrackrNode | null): Promise<TrackrNode | null> {
     const ws = workspace();
     if (!ws) return null;
     const defTplId = defaultPageTemplateId();
@@ -106,9 +82,8 @@ export function createCreationActions(deps: CreationDeps) {
         props: initProps,
       });
       setNodes((prev) => [...prev, page]);
-      const tiled = parent !== null && (await tileOnLayoutParent(parent, page));
       showToast(`Created "${title}"`);
-      return { page, tiled };
+      return page;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
@@ -116,14 +91,14 @@ export function createCreationActions(deps: CreationDeps) {
   }
 
   // n from outside the page (Alt+N, the palette): the page on screen makes the child
-  // page, so a text page links to it (NodePageView and GridCanvas listen for
+  // page, so a text page links to it (NodePageView listens for
   // trackr:new-child-page); with no page on screen, a new top-level page.
   function newChildPageOnScreen() {
     const ev = new CustomEvent("trackr:new-child-page", { cancelable: true });
     window.dispatchEvent(ev);
     if (ev.defaultPrevented) return;
     void createChildPage(null).then((made) => {
-      if (made) openNode(made.page);
+      if (made) openNode(made);
     });
   }
 
@@ -137,7 +112,7 @@ export function createCreationActions(deps: CreationDeps) {
       | "section"
       | "container",
     sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
+    host: TrackrNode | null = currentPage(),
   ) {
     const ws = workspace();
     const cur = host;
@@ -231,7 +206,7 @@ export function createCreationActions(deps: CreationDeps) {
   async function handleMaterializeAutoBase(
     nextViews: SavedBaseView[],
     nextActiveId: string,
-    host: TrackrNode | null = activeLayoutHostNode(),
+    host: TrackrNode | null = currentPage(),
   ) {
     const ws = workspace();
     const cur = host;
@@ -259,14 +234,11 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  async function instantCreateDoc(
-    title?: string,
-    sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
+  // A new page (or canvas) under host, opened at once; the sidebar lists it
+  // under its parent.
+  async function instantCreateDoc(title?: string, host: TrackrNode | null = currentPage()) {
     const ws = workspace();
-    const cur = host;
-    if (!ws || !cur) return;
+    if (!ws) return;
     const defTplId = defaultPageTemplateId();
     const defTpl = defTplId ? (pageTemplates().find((t) => t.id === defTplId) ?? null) : null;
     const docTitle = title?.trim() || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
@@ -276,54 +248,27 @@ export function createCreationActions(deps: CreationDeps) {
       const docNode = await client().createNode(ws.id, {
         title: docTitle,
         kind: "doc",
-        parent_id: cur.id,
+        parent_id: host?.id ?? null,
         body_md: defTpl?.body_md ?? "",
         props: initProps,
       });
-
-      // Place it as a page tile on the current layout page (or inside the focused section).
-      const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-      const docCfg: Record<string, string> = {
-        title: docTitle,
-        node_id: String(docNode.id),
-      };
-      if (sectionId) docCfg.section_id = String(sectionId);
-      const docBlock = await client().upsertBlock(ws.id, cur.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf(docCfg),
-        x: 0,
-        y: nextRowY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks((prev) => [...prev, docBlock]);
       setNodes((prev) => [...prev, docNode]);
-
-      patchActiveTab({
-        containerId: docNode.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-      });
+      patchActiveTab({ containerId: docNode.id, containerTab: "layout", expandedBlockId: null });
       showToast(`Created "${docTitle}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
 
-  async function instantCreateCanvasDiagram(
-    title?: string,
-    sectionId?: number,
-    host: TrackrNode | null = activeLayoutHostNode(),
-  ) {
+  async function instantCreateCanvasDiagram(title?: string, host: TrackrNode | null = currentPage()) {
     const ws = workspace();
-    const cur = host;
     if (!ws) return;
     const diagramTitle = title?.trim() || `Untitled Diagram`;
     try {
       const docNode = await client().createNode(ws.id, {
         title: diagramTitle,
         kind: "doc",
-        parent_id: cur ? cur.id : null,
+        parent_id: host?.id ?? null,
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
         props: {
@@ -331,31 +276,8 @@ export function createCreationActions(deps: CreationDeps) {
           icon: "❖",
         },
       });
-
-      if (cur) {
-        const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-        const docCfg: Record<string, string> = {
-          title: diagramTitle,
-          node_id: String(docNode.id),
-        };
-        if (sectionId) docCfg.section_id = String(sectionId);
-        const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf(docCfg),
-          x: 0,
-          y: nextRowY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks((prev) => [...prev, docBlock]);
-      }
       setNodes((prev) => [...prev, docNode]);
-
-      patchActiveTab({
-        containerId: docNode.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-      });
+      patchActiveTab({ containerId: docNode.id, containerTab: "layout", expandedBlockId: null });
       showToast(`Created diagram "${diagramTitle}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -384,11 +306,10 @@ export function createCreationActions(deps: CreationDeps) {
     w: number;
     h: number;
     existingPageId?: number;
-    view?: "text" | "layout";
   }) {
     const ws = workspace();
     const hostId = addBlockHostId();
-    const cur = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
+    const cur = (hostId !== null ? nodesById().get(hostId) : null) ?? currentPage();
     if (!ws || !cur) return;
 
     let finalCfg = input.config_dcf;
@@ -399,7 +320,6 @@ export function createCreationActions(deps: CreationDeps) {
         kind: "page",
         parent_id: cur.id,
         body_md: "",
-        ...(input.view === "layout" ? { view_mode: "layout" } : {}),
       });
       setNodes((prev) => [...prev, page]);
       const parsed = parseFlatDcf(finalCfg);
@@ -427,7 +347,7 @@ export function createCreationActions(deps: CreationDeps) {
     setAllBlocks((prev) => [...prev, created]);
     setAddBlockKind(null);
     // A text page puts the new block in its text, at the cursor or at the end (PageBody).
-    if (!isLayoutSurface(cur) && !isCanvasPageNode(cur)) {
+    if (!isCanvasPageNode(cur)) {
       window.dispatchEvent(new CustomEvent(PAGE_BLOCK_ADDED, { detail: { hostId: cur.id, blockId: created.id } }));
     }
   }
@@ -517,5 +437,5 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  return { createChildPage, newChildPageOnScreen, tileOnLayoutParent, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
+  return { createChildPage, newChildPageOnScreen, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
 }

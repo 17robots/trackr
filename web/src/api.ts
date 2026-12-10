@@ -1,6 +1,6 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
-import { collectionRowView, isLayoutOrCollection, listsInUntaggedCollection } from "./pageView";
+import { collectionRowView, isRow, listsInUntaggedCollection } from "./pageView";
 import { isPageTile, normalizePageTile, pageTileTargetId } from "./pageTile";
 
 export interface Workspace {
@@ -1164,8 +1164,8 @@ export function resolveCollectionNodes(
   const byParent = getNodesByParentMap(allNodes);
 
   if (block.kind === "containers") {
-    // The older "containers" block lists the host's layout and collection pages.
-    const out = (byParent.get(block.container_id) ?? []).filter((n) => isLayoutOrCollection(n));
+    // The older "containers" block lists the host's own pages (not its rows).
+    const out = (byParent.get(block.container_id) ?? []).filter((n) => !isRow(n));
     blockCache?.set(cacheKey, out);
     return out;
   }
@@ -1487,9 +1487,9 @@ export function relationCandidates(
   return allNodes.filter((n) => {
     if (excludeId !== undefined && n.id === excludeId) return false;
     if (target === "any" || target === "page") return true;
-    // Older targets: container picked layout and collection pages, doc and
-    // item the pages a plain collection would list.
-    if (target === "container") return isLayoutOrCollection(n);
+    // Older targets: container picked pages that are not rows, doc and item
+    // the pages a plain collection would list.
+    if (target === "container") return !isRow(n);
     if (target === "doc" || target === "item") return listsInUntaggedCollection(n);
     return n.models.includes(target);
   });
@@ -1925,7 +1925,7 @@ export class TrackrClient {
     wsId: number,
     input: {
       title: string;
-      /** Every node is a page; "container" is an older way to ask for the layout view. */
+      /** Every node is a page; the kinds are older names the server still takes. */
       kind: "page" | "container" | "doc" | "item";
       parent_id?: number | null;
       body_md?: string;

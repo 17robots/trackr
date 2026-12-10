@@ -186,8 +186,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
   home := core.create_node(arena, eng, core.CreateNode{
     workspace_id: ws_id,
     title: "Home",
-    body_md: "# Welcome to Trackr\n\nDrag block headers to move, drag corners to resize, or switch tabs above to manage Models, Items, and Container Settings.",
-    view_mode: "layout",
+    body_md: "# Welcome to Trackr\n\nDrag a block beside another to put them in a row, or between paragraphs to move it in the text.",
     actor: "cli",
   }) catch core.Node{}
 
@@ -196,7 +195,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Notes",
-      body_md: "# Welcome to Trackr\n\nWrite Markdown like **Obsidian** — toggle preview with the eye icon or `Cmd+E`.\n\n- [x] Scaffold Trackr on Dyn + DCF 0.6\n- [ ] Click **Edit Layout** to move, resize, or add blocks\n- [ ] Try filtering and switching views in **All Tasks**",
+      body_md: "# Welcome to Trackr\n\nWrite Markdown like **Obsidian** — toggle preview with the eye icon or `Cmd+E`.\n\n- [x] Scaffold Trackr on Dyn + DCF 0.6\n- [ ] Drag a block's edge onto another to make rows and columns\n- [ ] Try filtering and switching views in **All Tasks**",
       actor: "cli",
     }) catch core.Node{}
 
@@ -204,7 +203,6 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Projects",
-      view_mode: "layout",
       actor: "cli",
     }) catch core.Node{}
 
@@ -218,7 +216,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       sub_cfg = strings.format(arena, "title = Projects\nnode_id = {}", projects_sub.id)
     }
 
-    _ = core.upsert_block(arena, eng, core.UpsertBlock{
+    notes_tile := core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
       kind: "page",
@@ -228,7 +226,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       w: 8,
       h: 5,
     }, "cli") catch core.ContainerBlock{}
-    _ = core.upsert_block(arena, eng, core.UpsertBlock{
+    button := core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
       kind: "button",
@@ -238,7 +236,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       w: 4,
       h: 2,
     }, "cli") catch core.ContainerBlock{}
-    _ = core.upsert_block(arena, eng, core.UpsertBlock{
+    projects_tile := core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
       kind: "page",
@@ -248,7 +246,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       w: 4,
       h: 3,
     }, "cli") catch core.ContainerBlock{}
-    _ = core.upsert_block(arena, eng, core.UpsertBlock{
+    tasks := core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
       kind: "collection",
@@ -258,6 +256,18 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       w: 12,
       h: 6,
     }, "cli") catch core.ContainerBlock{}
+    // The body places the blocks: the Notes tile beside the button and the
+    // Projects tile, then the task list across the page.
+    rows := strings.format(
+      arena,
+      "{}\n\n:::trackr-row 8:{} 4:{},{}:::\n\n:::trackr-embed {}:::\n",
+      home.body_md,
+      notes_tile.id,
+      button.id,
+      projects_tile.id,
+      tasks.id,
+    )
+    _ = core.update_node(arena, eng, core.UpdateNode{ workspace_id: ws_id, id: home.id, body_md: orm.some<str>(rows), actor: "cli" }) catch core.Node{}
   }
 }
 
@@ -571,11 +581,10 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
   if bytes.equal(sub, "add") {
     title := flag_value(rest, "--title", "")
     if title.len == 0 {
-      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|layout|canvas|collection] [--parent ID] [--model NAME] [--prop K=V]")
+      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--model NAME] [--prop K=V]")
       return 2
     }
     view_f := flag_value(rest, "--view", "")
-    if core.normalize_view(view_f).len == 0 { view_f = core.legacy_kind_view(flag_value(rest, "--kind", "")) }
     body_f := flag_value(rest, "--body", "")
     parent_f := flag_value(rest, "--parent", "")
     model_f := flag_value(rest, "--model", "")

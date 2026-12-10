@@ -865,5 +865,5 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     }
   }
 
-  return handleTriageKeyDown;
+  return { handleTriageKeyDown, enterRows };
 }

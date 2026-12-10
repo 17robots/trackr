@@ -1,9 +1,9 @@
 // A page's body: its Markdown text in the page editor, with the attachments
 // strip, the checklist bar, the history and the embed menu. Every page draws
 // this same body. A text page shows its blocks in rows at their marker lines.
-// A layout page has its blocks in the grid below, a collection page its rows
-// and a canvas page its diagram, so their body shows the prose only and keeps
-// the markers (and a canvas page's diagram) in place when it saves.
+// A collection page has its rows below and a canvas page its diagram, so their
+// body shows the prose only and keeps the markers (and a canvas page's
+// diagram) in place when it saves.
 
 import { createEffect, createMemo, createSignal, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -56,7 +56,7 @@ import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
 import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
-import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
+import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
@@ -80,8 +80,7 @@ export function checklistStatsOf(md: string): { done: number; total: number } {
   return { done, total };
 }
 
-// The block creators the text's menus use; a layout page passes them too, to add
-// blocks to its grid.
+// The block creators the text's menus use.
 type BodyBlockHandlers = Partial<Pick<
   NodePageViewProps,
   | "onAddDocCollection"
@@ -97,8 +96,6 @@ type BodyBlockHandlers = Partial<Pick<
 
 export interface PageBodyProps extends BodyBlockHandlers {
   node: TrackrNode;
-  /** The page shows as a layout or a collection: its blocks live below, so the body is prose only. */
-  layout?: boolean;
   allNodes: TrackrNode[];
   allBlocks?: ContainerBlock[];
   formsByModel: Record<string, ModelForm>;
@@ -121,6 +118,8 @@ export interface PageBodyProps extends BodyBlockHandlers {
   slot?: number;
   onClickTag?: (tag: string) => void;
   onOpenNode: (node: TrackrNode) => void;
+  /** Opens a collection's row the way the collection says (peek, side or full page). */
+  onOpenCollectionNode?: BlockSurfaceProps["onOpenCollectionNode"];
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onUpdateTitle: (node: TrackrNode, title: string) => void;
@@ -182,8 +181,9 @@ export function createDraftOwner(
 export function createPageBody(props: PageBodyProps) {
   // A canvas page's body also holds its diagram, which the canvas edits.
   const canvas = createMemo(() => isCanvasPageNode(props.node));
-  // The page's blocks show somewhere else, so the editor shows the prose only.
-  const proseOnly = createMemo(() => props.layout === true || canvas());
+  // A collection page's rows and a canvas page's diagram show below the text, so the
+  // editor shows the prose only.
+  const proseOnly = createMemo(() => canvas() || isCollectionPage(props.node));
   const isTemplate = () => isTemplateNode(props.node);
   // Text page: the whole body as typed. Other pages: the prose as typed.
   const [draft, setDraft] = createSignal<string | null>(null);
@@ -429,7 +429,7 @@ export function createPageBody(props: PageBodyProps) {
 
   function insertNewEmbed(created: ContainerBlock | null, intoEditor: boolean): number | null {
     if (!created) return null;
-    // A layout page puts the block in its grid, so the text gets no marker.
+    // A page with prose only has no rows to put the block in.
     if (proseOnly()) return null;
     if (intoEditor) {
       queueMicrotask(() => {
@@ -626,6 +626,7 @@ export function createPageBody(props: PageBodyProps) {
           get paneActive() { return props.paneActive; },
           onExpandBlock: (id: number | null) => props.onExpandBlock?.(id),
           onOpenNode: (n: TrackrNode) => props.onOpenNode(n),
+          get onOpenCollectionNode() { return props.onOpenCollectionNode; },
         }) as BlockSurfaceProps,
         model,
         arrangement,
@@ -724,7 +725,7 @@ export function createPageBody(props: PageBodyProps) {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || !bodyEl) return;
     if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
-    const page = bodyEl.closest(".node-page-shell, .notion-page-root");
+    const page = bodyEl.closest(".node-page-shell");
     if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
     addAt = null;
     setRowSel(null);
@@ -992,9 +993,6 @@ export function createPageBody(props: PageBodyProps) {
               onEmbedCollection={
                 props.onAddDocCollection && canEmbed() ? (viewType) => embedCollection({ viewType }, false) : undefined
               }
-              onEmbedPage={
-                props.onAddDocContainer && canEmbed() ? () => embedPage({ title: "New Page" }, false) : undefined
-              }
               onEmbedSubPage={
                 props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
               }
@@ -1156,7 +1154,7 @@ export function createPageBody(props: PageBodyProps) {
     );
   }
 
-  /** The header's "+ Embed" menu (text pages; a layout page adds blocks to its grid). */
+  /** The header's "+ Embed" menu (text pages). */
   function EmbedMenu(): JSX.Element {
     return (
       <Show
@@ -1279,7 +1277,7 @@ export function createPageBody(props: PageBodyProps) {
               </Show>
               <Show when={props.onAddDocColumns || props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
                 <div class="popover-divider" />
-                <div class="popover-label">Layout & Blocks</div>
+                <div class="popover-label">Blocks</div>
                 <div class="popover-list">
                   <Show when={props.onAddDocColumns}>
                     <button type="button" class="popover-item" onClick={() => void embedColumns()}>

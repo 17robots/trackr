@@ -23,8 +23,8 @@ import { createCollectionBlockActions } from "./collectionBlocks";
 
 // The one place a page's blocks are drawn: the block renderers, their card and
 // context menu, the rows with their drag and drop, and the expanded block. A
-// layout page arranges its blocks in its grid and a text page in the rows of
-// its text; each passes its own BlockArrangement.
+// text page arranges its blocks in the rows of its text; a collection page has
+// one block and passes an arrangement that does nothing.
 
 /** What drawing a page's blocks needs from the app. */
 export interface BlockSurfaceProps {
@@ -290,7 +290,6 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     renderBlockInner,
     renderExpandedBlock,
     renderRow: rows.renderRow,
-    renderRowGap: rows.renderRowGap,
     draggingBlockId: rows.draggingBlockId,
     Menu,
   };

@@ -375,8 +375,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       },
     });
 
+    // The value may have changed since setup; the sync below compares against what the view holds.
+    const initialDoc = props.value;
+    lastEmittedValue = initialDoc;
     const state = EditorState.create({
-      doc: props.value,
+      doc: initialDoc,
       extensions: [
         history(),
         markdown(),
@@ -613,6 +616,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       } else if (edge === "end") {
         focusAtBottomOfEditor();
       } else {
+        // A page that opens with a row of blocks lands on the row, not on its marker line.
+        const validIds = props.embedBlockIds ?? [];
+        const lead = props.mode === "live" && !vimInsert ? markerLead(cmView.state.doc.line(1).text, (id) => validIds.includes(id)) : null;
+        if (lead !== null) {
+          enterEmbedSlot(lead, "start");
+          return;
+        }
         cmView.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
         cmView.focus();
       }

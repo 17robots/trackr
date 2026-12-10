@@ -75,6 +75,8 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   }
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
+  // Layout pages first, so a promoted block's tile takes its grid row's place.
+  try fold_layout_pages(arena, eng)
   try promote_page_collections(arena, eng)
   return eng
 }
@@ -196,11 +198,11 @@ pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: 
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE slug = {}",
     slug,
   )
-  // Seed a clean blank Home container so the new workspace is immediately ready
+  // Seed a blank Home page so the new workspace is immediately ready
   _ = try orm.exec_sql(
     arena,
     &eng.db,
-    "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, 'page', 'Home', '', 'layout', {})",
+    "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, 'page', 'Home', '', 'text', {})",
     try next_id(arena, eng, "nodes"),
     ws.id,
     now,
@@ -360,12 +362,13 @@ pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, sin
 
 // --- Nodes (Containers, Docs, Items) ---
 
-// A page's view: "text", "layout", "canvas" or "collection", or "" for the
-// default where it lives. Older spellings are mapped: "grid" (the old
-// default) to "" and "database" to "collection".
+// A page's view: "text", "canvas" or "collection", or "" for the default
+// where it lives. Older spellings are mapped: "grid" (the old default) to ""
+// and "database" to "collection"; any other, the retired "layout" among them,
+// means the default.
 pub fn normalize_view(view: str) str {
   v := bytes.trim(view)
-  if bytes.equal(v, "text") || bytes.equal(v, "layout") || bytes.equal(v, "canvas") || bytes.equal(v, "collection") { return v }
+  if bytes.equal(v, "text") || bytes.equal(v, "canvas") || bytes.equal(v, "collection") { return v }
   if bytes.equal(v, "database") { return "collection" }
   return ""
 }
@@ -393,8 +396,7 @@ fn split_legacy_view(arena: *mem.Arena, props: []const PropInput) LegacyView {
       if !out.set || !bytes.equal(out.view, "canvas") {
         out.set = true
         out.view = ""
-        if bytes.equal(v, "grid") { out.view = "layout" }
-        if bytes.equal(v, "doc") { out.view = "text" }
+        if bytes.equal(v, "grid") || bytes.equal(v, "doc") { out.view = "text" }
       }
       continue
     }

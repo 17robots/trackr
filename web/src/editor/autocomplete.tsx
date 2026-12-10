@@ -21,7 +21,6 @@ export function createEditorAutocomplete(
     | "pageTemplates"
     | "onUploadFile"
     | "onEmbedCollection"
-    | "onEmbedPage"
     | "onEmbedSubPage"
     | "onEmbedColumns"
     | "onEmbedSection"
@@ -175,18 +174,6 @@ export function createEditorAutocomplete(
               "⊞",
               "collection base database table board calendar embed",
               () => props.onEmbedCollection?.("table"),
-            ),
-          ]
-        : []),
-      ...(props.onEmbedPage
-        ? [
-            embedItem(
-              "embed_container",
-              "Layout Page",
-              "Nested layout page",
-              "▣",
-              "container folder subpage space embed nested",
-              () => props.onEmbedPage?.(),
             ),
           ]
         : []),

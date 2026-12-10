@@ -1,22 +1,20 @@
 // A page's view: how a node shows when opened.
-//   text        a Markdown page
-//   layout      a grid of blocks
+//   text        a Markdown page, its blocks in rows between the paragraphs
 //   canvas      a free-form canvas
 //   collection  a full-page collection
 // The server keeps it in view_mode. Empty means the default for where the
-// page lives: its collection's row view, else layout for the older
-// "container" kind and text for everything else.
+// page lives: its collection's row view, else text.
 
 import type { PropValue, TrackrNode } from "./api";
 import { splitCanvasBody } from "./canvasBody";
 
-export type PageView = "text" | "layout" | "canvas" | "collection";
+export type PageView = "text" | "canvas" | "collection";
 
 type ViewSource = { view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
 
 function asView(v: unknown): PageView | null {
   const s = String(v ?? "").trim();
-  if (s === "text" || s === "layout" || s === "canvas" || s === "collection") return s;
+  if (s === "text" || s === "canvas" || s === "collection") return s;
   if (s === "database") return "collection";
   return null;
 }
@@ -34,8 +32,7 @@ export function explicitView(n: ViewSource): PageView | null {
   if (!p) return null;
   if (p.page_view === "canvas" || p.source_format === "obsidian_canvas") return "canvas";
   const surface = String(p._surface ?? "").trim();
-  if (surface === "grid") return "layout";
-  if (surface === "doc") return "text";
+  if (surface === "grid" || surface === "doc") return "text";
   return null;
 }
 
@@ -54,8 +51,7 @@ export function isCollectionPage(n: Pick<TrackrNode, "view_mode"> | null | undef
 
 /** The legacy item_surface of a collection's rows ("grid"/"doc") as a view. */
 export function surfaceToView(s: unknown): PageView | null {
-  if (s === "grid") return "layout";
-  if (s === "doc") return "text";
+  if (s === "grid" || s === "doc") return "text";
   return asView(s);
 }
 
@@ -69,32 +65,29 @@ export function isRow(n: RoleSource): boolean {
 
 /** The view a page shows with when nothing else decides it. */
 export function pageViewOf(n: RoleSource): PageView {
-  return explicitView(n) ?? (n?.kind === "container" ? "layout" : "text");
+  return explicitView(n) ?? "text";
 }
 
-/** Whether a page's body is a grid of blocks or a list of rows rather than text. */
-export function isLayoutOrCollection(n: RoleSource): boolean {
-  if (!n) return false;
-  const v = pageViewOf(n);
-  return v === "layout" || v === "collection";
+/** Whether a page shows as a full-page collection, by its own view or its default. */
+export function showsAsCollection(n: RoleSource): boolean {
+  return Boolean(n) && pageViewOf(n) === "collection";
 }
 
 /**
  * Whether a collection without a tag lists this child of its host. Rows
- * always do; a child that is itself a layout or a collection shows its own
- * blocks or rows, so it is left out unless the collection asks for those
- * (the older item_kind "container"), or makes its new rows collections
- * (rowView, its default row view), which then list as its rows.
+ * always do; a child that is itself a collection shows its own rows, so it is
+ * left out unless the collection asks for those (the older item_kind
+ * "container"), or makes its new rows collections (rowView, its default row
+ * view), which then list as its rows.
  */
 export function listsInUntaggedCollection(n: RoleSource, itemKind?: string, rowView?: PageView | null): boolean {
-  if (itemKind === "container") return isLayoutOrCollection(n);
+  if (itemKind === "container") return showsAsCollection(n);
   if (rowView === "collection" && explicitView(n) === "collection") return true;
-  return isRow(n) || !isLayoutOrCollection(n);
+  return isRow(n) || !showsAsCollection(n);
 }
 
 const VIEW_ICONS: Record<PageView, string> = {
   text: "¶",
-  layout: "▣",
   canvas: "❖",
   collection: "⊞",
 };
@@ -113,13 +106,11 @@ export function viewIcon(view: PageView): string {
 
 /**
  * The view a collection's new rows take: item_surface holds a view (older
- * blocks saved "grid" or "doc" there), else the older item_kind "container"
- * meant layout rows. Null leaves the row on the default.
+ * blocks saved "grid" or "doc" there, both text now). Null leaves the row on
+ * the default.
  */
-export function collectionRowView(cfg: { item_surface?: string; item_kind?: string }): PageView | null {
-  const v = surfaceToView(cfg.item_surface);
-  if (v) return v;
-  return cfg.item_kind === "container" ? "layout" : null;
+export function collectionRowView(cfg: { item_surface?: string }): PageView | null {
+  return surfaceToView(cfg.item_surface);
 }
 
 /**
@@ -148,7 +139,6 @@ export function viewCellText(n: TrackrNode, all: readonly TrackrNode[]): string 
 
 export const VIEW_LABELS: Record<PageView, string> = {
   text: "Page",
-  layout: "Layout",
   canvas: "Canvas",
   collection: "Collection",
 };
@@ -156,13 +146,12 @@ export const VIEW_LABELS: Record<PageView, string> = {
 /** A view's name in the view picker. */
 export const VIEW_NAMES: Record<PageView, string> = {
   text: "Text",
-  layout: "Layout",
   canvas: "Canvas",
   collection: "Collection",
 };
 
 /** The views a page can switch between, in picker order. */
-export const PAGE_VIEWS: readonly PageView[] = ["text", "layout", "canvas", "collection"];
+export const PAGE_VIEWS: readonly PageView[] = ["text", "canvas", "collection"];
 
 /** Whether a canvas body holds any cards. */
 function canvasHasCards(body: string): boolean {

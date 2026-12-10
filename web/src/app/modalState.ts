@@ -19,9 +19,6 @@ export type AddBlockKind = "collection" | "page" | "button" | "hoist";
 export interface NewPageModalState {
   parentId: number | null;
   parentLabel: string;
-  initialView?: PageView;
-  /** The title typed so far (the palette's New layout page "…"). */
-  initialTitle?: string;
   /** Open with the first template picked (New page from template). */
   fromTemplate?: boolean;
 }

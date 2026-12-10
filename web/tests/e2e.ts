@@ -171,10 +171,6 @@ async function run() {
     const wsPath = `/api/v1/workspaces/${fixture.wsId}`;
     const listNodes = async () => ((await api("GET", `${wsPath}/nodes`)) as { nodes: any[] }).nodes;
 
-    // Page vs Layout surface of a node ("doc" | "grid"), persisted like Alt+Shift+L does.
-    const setSurface = async (nodeId: number, surface: "doc" | "grid") => {
-      await api("PATCH", `${wsPath}/nodes/${nodeId}`, { props: { _surface: surface } });
-    };
     // Merge keys into a block's flat DCF config (null removes a key).
     const patchBlockConfig = async (containerId: number, blockId: number, patch: Record<string, string | null>) => {
       const res = (await api("GET", `${wsPath}/containers/${containerId}/blocks`)) as any;
@@ -190,7 +186,7 @@ async function run() {
     };
 
     // Two Articles templates shared by the template tests, seeded once:
-    // "World Hub" (Layout template with a local "Peoples" collection and a union
+    // "World Hub" (a template with a local "Peoples" collection and a union
     // "World Overview" over it) and "Character Sheet" (plain item template).
     let worldTemplates: { worldHubId: number; characterSheetId: number; peoplesBlkId: number } | null = null;
     const ensureWorldTemplates = async () => {
@@ -201,7 +197,6 @@ async function run() {
         parent_id: fixture.pageId,
         props: {
           _collection_template: String(fixture.colBlockId),
-          _surface: "grid",
           full_width: true,
           status: "draft",
         },
@@ -270,7 +265,7 @@ async function run() {
     await test("1. Single-binary UI loads cleanly with zero errors", async () => {
       const state = await cdp.eval(`(async () => {
         for (let i = 0; i < 40; i++) {
-          const title = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value;
+          const title = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value;
           if (title) return { title, tabs: document.querySelectorAll('.ws-tab').length };
           await new Promise(r => setTimeout(r, 100));
         }
@@ -281,13 +276,9 @@ async function run() {
       assert(cdp.errors.length === 0, `Unexpected browser errors: ${cdp.errors.join("; ")}`);
     });
 
-    await test("2. Layout page shortcuts (j focus, ⋯ menu click/Esc, Ctrl+, Settings Esc)", async () => {
+    await test("2. Hub page shortcuts (⋯ menu click/Esc, Ctrl+, Settings Esc)", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
-        await sleep(60);
-        const jFocused = document.querySelectorAll('.kbd-focused').length;
-
         document.querySelector('.page-menu-anchor button')?.click();
         await sleep(60);
         const menuOpen = Boolean(document.querySelector('.page-menu-popover'));
@@ -295,25 +286,16 @@ async function run() {
         await sleep(60);
         const menuClosedEsc = !document.querySelector('.page-menu-popover');
 
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
-        await sleep(220);
-        const blockSettingsOpen = Boolean(document.querySelector('.modal-backdrop'));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        await sleep(100);
-        // Clear focused block so Ctrl+, opens Page settings
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        await sleep(80);
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
         const settingsOpen = Boolean(document.querySelector('.csettings-shell'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(120);
         const settingsClosed = !document.querySelector('.csettings-shell');
-        return { jFocused, menuOpen, menuClosedEsc, blockSettingsOpen, settingsOpen, settingsClosed };
+        return { menuOpen, menuClosedEsc, settingsOpen, settingsClosed };
       })()`);
-      assert(res.jFocused > 0, "j did not focus container block");
       assert(res.menuOpen && res.menuClosedEsc, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
-      assert(res.blockSettingsOpen, `Ctrl+, on focused block failed: ${JSON.stringify(res)}`);
       assert(res.settingsOpen && res.settingsClosed, `Ctrl+, / Esc failed: ${JSON.stringify(res)}`);
     });
 
@@ -359,7 +341,7 @@ async function run() {
       assert(res.r1 !== res.r2 && res.r2.includes("Gamma"), `j/k row stepping failed: ${JSON.stringify(res)}`);
     });
 
-    await test("4. Page ⋯ menu opens & closes on Esc; Alt+Shift+L toggles Page ↔ Layout (Alt+l stays free for block move)", async () => {
+    await test("4. Page ⋯ menu opens & closes on Esc; Alt+Shift+L no longer switches the view", async () => {
       await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -372,24 +354,11 @@ async function run() {
 
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(260);
-        const nowLayout = Boolean(document.querySelector('.page-header[data-view="layout"] .page-title-input'));
-        const layoutTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || null;
-
-        // Plain Alt+l must NOT switch back to Page view (reserved for moving blocks right in Layout view)
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
-        await sleep(160);
-        const stillLayoutAfterAltL = Boolean(document.querySelector('.page-header[data-view="layout"] .page-title-input'));
-
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(260);
-        const backToPage = Boolean(document.querySelector('.page-header[data-view="text"] .page-title-input'));
-        return { open, closed, nowLayout, layoutTitle, stillLayoutAfterAltL, backToPage };
+        const stillText = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value || null;
+        return { open, closed, stillText };
       })()`);
       assert(res.open && res.closed, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
-      assert(
-        res.nowLayout && res.layoutTitle === "E2E World" && res.stillLayoutAfterAltL && res.backToPage,
-        `Alt+Shift+L / Alt+l separation failed: ${JSON.stringify(res)}`,
-      );
+      assert(res.stillText === "E2E World", `Alt+Shift+L changed the view: ${JSON.stringify(res)}`);
     });
 
     await test("5. Tab lifecycle (Alt+T blank tab, Alt+[/] switch, Alt+W closes to blank tab)", async () => {
@@ -598,11 +567,11 @@ async function run() {
         `Expected last command at top of Ctrl+P, got ${JSON.stringify(res)}`,
       );
       assert(
-        res.filterCount === 5 && res.firstFuzzyLabel === "E2E World" && res.hasHighlight,
+        res.filterCount === 4 && res.firstFuzzyLabel === "E2E World" && res.hasHighlight,
         `Revamped Ctrl+O failed: ${JSON.stringify(res)}`,
       );
       assert(
-        res.viewTabs === 4 && res.hasSaveTplBtn && res.activeTplName === "E2E Scene Template",
+        res.viewTabs === 3 && res.hasSaveTplBtn && res.activeTplName === "E2E Scene Template",
         `Revamped Ctrl+J & template save failed: ${JSON.stringify(res)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -993,7 +962,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("13. Layout page text (i): the body is always there, Esc leaves it in place, and opening a new line survives autosave without reverting", async () => {
+    await test("13. Hub page text (i): the body is always there, Esc leaves it in place, and opening a new line survives autosave without reverting", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Navigate to E2E Hub container
@@ -1009,21 +978,21 @@ async function run() {
         await sleep(320);
 
         // The text editor is always there, with its placeholder, before anything is typed.
-        const shownBeforeI = Boolean(document.querySelector('.notion-page-root .page-body-layout .cm-editor'));
-        const placeholder = document.querySelector('.notion-page-root .page-body-layout .cm-placeholder')?.textContent || '';
+        const shownBeforeI = Boolean(document.querySelector('.node-page-shell .page-body .cm-editor'));
+        const placeholder = document.querySelector('.node-page-shell .page-body .cm-placeholder')?.textContent || '';
         const noAddButton = !Array.from(document.querySelectorAll('button')).some(b => /Add page text/.test(b.textContent || ''));
         // i puts the cursor in it in Insert mode; Esc back to Normal, then Esc again leaves it.
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
         await sleep(220);
-        const openedByI = Boolean(document.activeElement?.closest('.page-body-layout'));
-        for (let i = 0; i < 2 && document.activeElement?.closest('.page-body-layout'); i++) {
+        const openedByI = Boolean(document.activeElement?.closest('.page-body'));
+        for (let i = 0; i < 2 && document.activeElement?.closest('.page-body'); i++) {
           const escTarget = document.activeElement || document.body;
           escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
           await sleep(180);
         }
-        const leftOnEsc = !document.activeElement?.closest('.page-body-layout');
-        const stillShownAfterEsc = Boolean(document.querySelector('.notion-page-root .page-body-layout .cm-editor'));
+        const leftOnEsc = !document.activeElement?.closest('.page-body');
+        const stillShownAfterEsc = Boolean(document.querySelector('.node-page-shell .page-body .cm-editor'));
 
         // Re-open with i, straight into Insert mode
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -1032,8 +1001,8 @@ async function run() {
         return { shownBeforeI, placeholder, noAddButton, openedByI, leftOnEsc, stillShownAfterEsc };
       })()`);
       assert(
-        res.shownBeforeI && res.placeholder.startsWith("Start writing") && res.noAddButton,
-        `A layout page should always show its text editor with a placeholder: ${JSON.stringify(res)}`,
+        res.shownBeforeI && res.noAddButton,
+        `A hub page should always show its text editor: ${JSON.stringify(res)}`,
       );
       assert(
         res.openedByI && res.leftOnEsc && res.stillShownAfterEsc,
@@ -1043,17 +1012,17 @@ async function run() {
       // Real CDP keyboard input: type text, press Enter to open a new line
       await cdp.send("Input.insertText", { text: "Overview" });
       await Bun.sleep(40);
-      const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.page-body-layout .cm-fat-cursor'))`);
+      const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.page-body .cm-fat-cursor'))`);
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await Bun.sleep(100);
-      const fatRightAfterEnter = await cdp.eval(`Boolean(document.querySelector('.page-body-layout .cm-fat-cursor'))`);
+      const fatRightAfterEnter = await cdp.eval(`Boolean(document.querySelector('.page-body .cm-fat-cursor'))`);
       // Wait past 600ms autosave debounce and verify the opened newline is NOT undone AND Vim stays in INSERT mode!
       await Bun.sleep(800);
       const afterSave = await cdp.eval(`(() => ({
-        stillOpenAfterAutosave: Boolean(document.activeElement?.closest('.page-body-layout')),
-        lineCountAfterAutosave: document.querySelectorAll('.page-body-layout .cm-line').length,
-        fatAfterAutosave: Boolean(document.querySelector('.page-body-layout .cm-fat-cursor')),
+        stillOpenAfterAutosave: Boolean(document.activeElement?.closest('.page-body')),
+        lineCountAfterAutosave: document.querySelectorAll('.page-body .cm-line').length,
+        fatAfterAutosave: Boolean(document.querySelector('.page-body .cm-fat-cursor')),
       }))()`);
       assert(
         afterSave.stillOpenAfterAutosave && afterSave.lineCountAfterAutosave >= 2,
@@ -1067,12 +1036,11 @@ async function run() {
     });
 
     await test("14. Inline '/' collection filter opens top match on Enter, Peek Card auto-focuses, and internal columns stay hidden", async () => {
-      // Articles lives on E2E World; Layout view opens items in a Peek Card
-      await setSurface(fixture.pageId, "grid");
+      // Articles lives in E2E World's text and opens its items in a Peek Card
       await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
-        // Open E2E World -> Layout view (has Articles collection with Alpha, Beta, Gamma)
+        // Open E2E World (its Articles collection holds Alpha, Beta, Gamma)
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(160);
         const inp = document.querySelector('.cmd-input');
@@ -1083,10 +1051,6 @@ async function run() {
           inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         }
         await sleep(320);
-        if (!document.querySelector('.base-wrap')) {
-          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-          await sleep(300);
-        }
 
         // Verify no internal _* or page_view column headers leaked into table
         const headers = Array.from(document.querySelectorAll('.base-wrap table thead th')).map(th => th.textContent?.trim().toLowerCase() || '');
@@ -1113,7 +1077,7 @@ async function run() {
         const peekTitle = peekEl?.querySelector('.page-title-input')?.value || '';
         const focusInsidePeek = Boolean(peekEl && peekEl.contains(document.activeElement));
 
-        return { headerCount: headers.length, hasLeakedCol, hasSearchInp: Boolean(searchInp), filteredRows, hasPeek: Boolean(peekEl), peekTitle, focusInsidePeek };
+        return { headerCount: headers.length, hasLeakedCol, hasSearchInp: Boolean(searchInp), filteredRows, hasPeek: Boolean(peekEl), peekTitle, focusInsidePeek, hash: location.hash, active: document.activeElement?.className || '' };
       })()`);
       assert(res.headerCount > 0 && !res.hasLeakedCol, `Leaked internal column header in collection table: ${JSON.stringify(res)}`);
       assert(
@@ -1168,193 +1132,8 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("15. Collection Default view (Text | Layout): rows inherit Layout view, Alt+Shift+L overrides & clears cleanly", async () => {
-      // E2E World in Layout view, Articles items set to full width (Page width: Full)
-      await setSurface(fixture.pageId, "grid");
-      await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_width: "full" });
-      await openPage(fixture.pageId);
-      const res = await cdp.eval(`(async () => {
-        const sleep = ms => new Promise(r => setTimeout(r, ms));
-        // Ensure we are on E2E World in Layout view where the collection block lives
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
-        await sleep(160);
-        const inp = document.querySelector('.cmd-input');
-        if (inp instanceof HTMLInputElement) {
-          inp.value = 'E2E World';
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          await sleep(100);
-          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        }
-        await sleep(280);
-        if (!document.querySelector('.base-wrap .block-dots-btn')) {
-          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-          await sleep(280);
-        }
-        // Open collection ⋯ menu -> click "▣ Layout" in the third .doc-mode-pills ("Default view")
-        document.querySelector('.base-wrap .block-dots-btn')?.click();
-        await sleep(140);
-        const pillGroups = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
-        const surfaceGroup = pillGroups[2];
-        const layoutBtn = surfaceGroup
-          ? Array.from(surfaceGroup.querySelectorAll('button')).find(b => b.textContent?.includes('Layout'))
-          : null;
-        layoutBtn?.click();
-        await sleep(200);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        await sleep(100);
-
-        // Open Gamma from the collection table -> a peek previewing it as a layout page; Enter opens the full layout page
-        const clickGammaOpen = () => {
-          const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
-          const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
-          const openBtn = gammaRow?.querySelector('.table-open-pill');
-          if (openBtn instanceof HTMLElement) { openBtn.click(); return true; }
-          return false;
-        };
-        const clickedGamma1 = clickGammaOpen();
-        await sleep(320);
-        const peekedAsLayout = Boolean(document.querySelector('.peek-panel .page-peek[data-view="layout"]'));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-        await sleep(320);
-        const openedInLayout = peekedAsLayout && Boolean(document.querySelector('.notion-page-root')) && !document.querySelector('.peek-panel');
-        const layoutTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || document.querySelector('.page-header[data-view="layout"] .page-title-input')?.textContent?.trim() || '';
-        const layoutInheritedFullWidth = Boolean(document.querySelector('.notion-page-root.full-width'));
-        // Ensure Layout view keeps Gamma's properties visible (if collapsed from Test 12, press 'p' to expand!)
-        const hasLayoutPropsWrap = Boolean(document.querySelector('.notion-page-root .page-props-section'));
-        if (document.querySelector('.notion-page-root .page-props-section.props-collapsed')) {
-          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true, cancelable: true }));
-          await sleep(100);
-        }
-        const layoutPropKeys = Array.from(document.querySelectorAll('.notion-page-root .page-props-section .page-prop-key')).map(el => el.textContent?.trim() || '');
-        const layoutShowsStatusProp = layoutPropKeys.includes('status');
-        // Keyboard navigation into Layout view properties: k focuses the last properties row (+ Add property)
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true }));
-        await sleep(100);
-        const layoutPropFocusedOnK = Boolean(document.querySelector('.notion-page-root .page-props-section .item-row-focused'));
-        // The layout page's text must NOT render the 96px .obsidian-tail-pad gap above the grid
-        const hasCompactTailGap = Boolean(document.querySelector('.page-body-layout .obsidian-tail-pad'));
-
-        // Press Alt+Shift+L -> overrides just Gamma to Page view
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(280);
-        const overriddenToPage = Boolean(document.querySelector('.node-page-inner')) && !document.querySelector('.notion-page-root');
-
-        // Press Alt+Shift+L again -> returns Gamma to Layout view and clears per-item override
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(280);
-        const backToLayout = Boolean(document.querySelector('.notion-page-root'));
-
-        // Regression test: rearranging blocks on a Layout-view item (openNodeId) MUST keep them on THAT item, NEVER move them to activeContainer!
-        const metaR = await (await fetch('/api/v1/meta')).json();
-        const wid = metaR.workspaces[0].id;
-        const allNodesR = (await (await fetch('/api/v1/workspaces/' + wid + '/nodes')).json()).nodes || [];
-        const gammaNodeId = Number(allNodesR.find(n => n.title === 'Gamma')?.id || 0);
-        if (gammaNodeId > 0) {
-          await fetch('/api/v1/workspaces/' + wid + '/containers/' + gammaNodeId + '/blocks', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kind: 'section', config_dcf: 'title = SecA', x: 0, y: 0, w: 12, h: 2 }),
-          });
-          await fetch('/api/v1/workspaces/' + wid + '/containers/' + gammaNodeId + '/blocks', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kind: 'section', config_dcf: 'title = SecB', x: 0, y: 1, w: 12, h: 2 }),
-          });
-          location.reload();
-        }
-        return {
-          clickedLayoutDefault: Boolean(layoutBtn),
-          clickedGamma1,
-          openedInLayout,
-          layoutTitle,
-          layoutInheritedFullWidth,
-          hasLayoutPropsWrap,
-          layoutPropKeys,
-          layoutShowsStatusProp,
-          layoutPropFocusedOnK,
-          hasCompactTailGap,
-          overriddenToPage,
-          backToLayout,
-          gammaNodeId,
-        };
-      })()`);
-      assert(
-        res.clickedLayoutDefault &&
-          res.openedInLayout &&
-          res.layoutTitle === "Gamma" &&
-          res.layoutInheritedFullWidth &&
-          res.hasLayoutPropsWrap &&
-          res.layoutShowsStatusProp &&
-          res.layoutPropFocusedOnK &&
-          !res.hasCompactTailGap &&
-          res.overriddenToPage &&
-          res.backToLayout &&
-          res.gammaNodeId > 0,
-        `Collection Default view (Text | Layout) failed: ${JSON.stringify(res)}`,
-      );
-      // Wait for reload on Gamma, rearrange SecA down via j -> Alt+j (triggers commitBlocks!), and assert SecA & SecB stay on Gamma!
-      await Bun.sleep(900);
-      const rearrangeRes = await cdp.eval(`(async () => {
-        const sleep = ms => new Promise(r => setTimeout(r, ms));
-        // Focus first block (SecA) and press Alt+j to swap with SecB via commitBlocks
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', bubbles: true, cancelable: true }));
-        await sleep(120);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', altKey: true, bubbles: true, cancelable: true }));
-        await sleep(320);
-        const metaR = await (await fetch('/api/v1/meta')).json();
-        const wid = metaR.workspaces[0].id;
-        const gammaBlocks = (await (await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks')).json()).blocks || [];
-        // Delete test sections cleanly so Gamma stays clean
-        for (const b of gammaBlocks) {
-          await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks/' + b.id, { method: 'DELETE' });
-        }
-        // Go back to E2E World, verify a page with no properties hides them, collapse/expand table, and switch Default view back to Text
-        document.querySelector('.page-back-btn')?.click();
-        await sleep(300);
-        // The panel is always there now, so a page with no properties shows no rows.
-        const plainContainerHidesEmptyProps = !document.querySelector('.notion-page-root .page-props-section .page-prop-row');
-        document.querySelector('.base-wrap .doc-col-fold-btn')?.click();
-        await sleep(160);
-        const collapsedInLayout = Boolean(document.querySelector('.layout-col-collapsed-bar')) && !document.querySelector('.base-wrap table');
-        document.querySelector('.layout-col-collapsed-bar .doc-embedded-collapsed-main')?.click();
-        await sleep(160);
-        const expandedInLayout = !document.querySelector('.layout-col-collapsed-bar') && Boolean(document.querySelector('.base-wrap table'));
-        document.querySelector('.base-wrap .block-dots-btn')?.click();
-        await sleep(140);
-        const pillGroups2 = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
-        const pageBtn = pillGroups2[2]
-          ? Array.from(pillGroups2[2].querySelectorAll('button')).find(b => b.textContent?.includes('Text'))
-          : null;
-        pageBtn?.click();
-        await sleep(200);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        await sleep(100);
-        const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
-        const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
-        gammaRow?.querySelector('.table-open-pill')?.click();
-        await sleep(280);
-        const backToInheritedPage = Boolean(document.querySelector('.peek-panel .page-peek[data-view="text"]'));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        return {
-          gammaBlockCountAfterRearrange: gammaBlocks.length,
-          plainContainerHidesEmptyProps,
-          collapsedInLayout,
-          expandedInLayout,
-          backToInheritedPage,
-        };
-      })()`);
-      assert(
-        rearrangeRes.gammaBlockCountAfterRearrange === 2 &&
-          rearrangeRes.plainContainerHidesEmptyProps &&
-          rearrangeRes.collapsedInLayout &&
-          rearrangeRes.expandedInLayout &&
-          rearrangeRes.backToInheritedPage,
-        `Layout-view commitBlocks ownership / collapse / Page revert failed: ${JSON.stringify(rearrangeRes)}`,
-      );
-      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
-    });
-
     await test("16. True 1-key i in a peek opens the page in Vim Insert mode, a/o there too + Alt+h/l Table column reorder & Shift+W toggle", async () => {
-      // E2E World in Layout view; Articles items open in Peek Cards (Default view: Page)
-      await setSurface(fixture.pageId, "grid");
+      // E2E World's Articles items open in Peek Cards (Default view: Page)
       await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_surface: null });
       await openPage(fixture.pageId);
       // Ensure the E2E collection has at least 2 property columns (status + priority) so Alt+h/l visibly reorders columns
@@ -1499,15 +1278,14 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("17. Layout template with saved sub-collections clones fresh tags & remaps union refs", async () => {
-      // Layout template "World Hub" on Articles with 2 saved sub-collections:
+    await test("17. A template with saved sub-collections clones fresh tags & remaps union refs", async () => {
+      // Template "World Hub" on Articles with 2 saved sub-collections:
       // 1) local `Peoples` (`collection_tag = tpl_peoples`)
       // 2) union `World Overview` (`source_collections = "<peoplesBlkId>"`)
       const { worldHubId } = await ensureWorldTemplates();
       const tplNode = { id: worldHubId };
 
       // Fresh load on E2E World (Page view) so the client has the template node and its blocks
-      await setSurface(fixture.pageId, "doc");
       await openPage(fixture.pageId);
       const uiRes = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -1517,7 +1295,7 @@ async function run() {
         caret?.click();
         await sleep(200);
 
-        // Click Edit (✎) on "World Hub" template -> should open in Layout view with Layout Template banner
+        // Click Edit (✎) on "World Hub" template -> opens the template page with its banner
         const editBtn = Array.from(document.querySelectorAll('.tpl-menu-popover button')).find(
           (el) => (el.getAttribute('title') || '').includes('World Hub') && (el.getAttribute('title') || '').startsWith('Edit ')
         );
@@ -1529,19 +1307,15 @@ async function run() {
           (el) => el.textContent?.trim() || ''
         );
 
-        // Click "Use template" button in the Layout Template banner: the new page shows in a peek
-        // whose preview lists its cloned blocks; Enter opens it in full
+        // Click "Use template" in the banner: the new page shows in a peek; Enter opens it in full
         const useBtn = document.querySelector('.template-edit-banner .btn.primary');
         useBtn?.click();
         await sleep(600);
-        const peekBlockTitles = Array.from(document.querySelectorAll('.peek-panel .page-peek[data-view="layout"] .page-peek-item-title')).map(
-          (el) => el.textContent?.trim() || ''
-        );
+        const peeked = Boolean(document.querySelector('.peek-panel'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
         await sleep(500);
 
-        const newHeroTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || '';
-        const newHasLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
+        const newHeroTitle = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value || '';
         const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
         const clonedBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
           (el) => el.textContent?.trim() || ''
@@ -1550,32 +1324,29 @@ async function run() {
         return {
           bannerText,
           tplBlockTitles,
-          peekBlockTitles,
+          peeked,
           newHeroTitle,
-          newHasLayoutRoot,
           newHasBanner,
           clonedBlockTitles,
         };
       })()`);
 
       assert(
-        uiRes.bannerText.includes("Layout Template"),
-        `Expected Layout Template banner, got: ${JSON.stringify(uiRes)}`,
+        uiRes.bannerText.includes("Editing template"),
+        `Expected the template banner, got: ${JSON.stringify(uiRes)}`,
       );
       assert(
         uiRes.tplBlockTitles.some((t: string) => t.includes("Peoples")) &&
           uiRes.tplBlockTitles.some((t: string) => t.includes("World Overview")),
-        `Template layout should show saved sub-collections: ${JSON.stringify(uiRes)}`,
+        `Template should show saved sub-collections: ${JSON.stringify(uiRes)}`,
       );
       assert(
-        uiRes.peekBlockTitles.includes("Peoples") &&
-          uiRes.peekBlockTitles.includes("World Overview") &&
-          uiRes.newHasLayoutRoot &&
+        uiRes.peeked &&
           !uiRes.newHasBanner &&
           uiRes.newHeroTitle === "World Hub" &&
           uiRes.clonedBlockTitles.some((t: string) => t.includes("Peoples")) &&
           uiRes.clonedBlockTitles.some((t: string) => t.includes("World Overview")),
-        `Instantiated Layout template item missing layout or sub-collections: ${JSON.stringify(uiRes)}`,
+        `Instantiated template item missing its sub-collections: ${JSON.stringify(uiRes)}`,
       );
 
       // Verify backend state: the newly instantiated item owns 2 cloned blocks with fresh collection_tag & remapped source_collections
@@ -1622,11 +1393,10 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("18. Default template + Shift+N modal pre-fills properties, switches templates & clones layout blocks", async () => {
+    await test("18. Default template + Shift+N modal pre-fills properties, switches templates & clones the template's blocks", async () => {
       // Templates "World Hub" and "Character Sheet" on Articles; no default yet
       await ensureWorldTemplates();
       await patchBlockConfig(fixture.pageId, fixture.colBlockId, { default_template_id: null });
-      await setSurface(fixture.pageId, "doc");
       await openPage(fixture.pageId);
 
       const res = await cdp.eval(`(async () => {
@@ -1741,7 +1511,7 @@ async function run() {
       );
       assert(res.modalClosed, `Shift+N modal should close after Create`);
 
-      // Verify backend: "Aethelgard" has overridden status="published", view_mode="layout", and 2 cloned sub-collection blocks!
+      // Verify backend: "Aethelgard" has overridden status="published", is a text page, and has 2 cloned sub-collection blocks!
       const nodesResp = (await (
         await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
       ).json()) as { nodes: any[] };
@@ -1749,7 +1519,7 @@ async function run() {
       assert(created, `Expected created item "Aethelgard"`);
       assert(
         created.props?.status === "published" &&
-          created.view_mode === "layout" &&
+          (created.view_mode === "text" || created.view_mode === "") &&
           created.props?._collection === "e2e_col",
         `Aethelgard props mismatch: ${JSON.stringify(created.props)}`,
       );
@@ -1760,7 +1530,7 @@ async function run() {
       const itemBlocks = (blocksResp.blocks || []).filter((b) => b.container_id === created.id);
       assert(
         itemBlocks.length === 2,
-        `Expected 2 cloned layout blocks on Aethelgard created via Shift+N, got ${itemBlocks.length}`,
+        `Expected 2 cloned blocks on Aethelgard created via Shift+N, got ${itemBlocks.length}`,
       );
       const parsed = itemBlocks.map((b) => ({ block: b, cfg: parseFlatDcf(String(b.config_dcf || "")) }));
       const peoples = parsed.find((x) => x.cfg.title === "Peoples");
@@ -1771,7 +1541,7 @@ async function run() {
           peoples.cfg.collection_tag &&
           peoples.cfg.collection_tag !== "tpl_peoples" &&
           overview.cfg.source_collections === String(peoples.block.id),
-        `Cloned layout blocks from Shift+N failed isolation/remapping: ${JSON.stringify(parsed)}`,
+        `Cloned blocks from Shift+N failed isolation/remapping: ${JSON.stringify(parsed)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -1782,14 +1552,14 @@ async function run() {
         kind: "container",
         view_mode: "grid",
       })) as { id: number };
-      const tasksBlk = (await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
+      await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\n',
         x: 0,
         y: 0,
         w: 12,
         h: 6,
-      })) as { id: number };
+      });
       await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Probe One",
         kind: "item",
@@ -1875,12 +1645,7 @@ async function run() {
         await qo();`;
       const results = [] as any[];
       results.push(await scenario(
-        "layout block j-focused",
-        `${baseUrl}/#node/${hub.id}`,
-        `document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));`,
-      ));
-      results.push(await scenario(
-        "layout collection row clicked",
+        "hub collection row clicked",
         `${baseUrl}/#node/${hub.id}`,
         `document.querySelector('.base-wrap tbody tr')?.click();`,
       ));
@@ -1904,75 +1669,6 @@ async function run() {
         );
       }
 
-      // Shift+N on a keyboard-focused collection block opens that collection's Create modal
-      await cdp.navigate("about:blank");
-      await cdp.navigate(`${baseUrl}/#node/${hub.id}`);
-      const shiftN = await cdp.eval(`(async () => {
-        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        for (let i = 0; i < 50; i++) {
-          if (document.querySelector('.base-wrap')) break;
-          await sleep(100);
-        }
-        await sleep(900);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
-        await sleep(150);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(400);
-        const heading = document.querySelector('.modal h3')?.textContent?.trim() || '';
-        document.querySelector('.modal .icon-btn')?.click();
-        await sleep(150);
-        return { heading, hash: location.hash };
-      })()`);
-      assert(
-        shiftN.heading.includes("Tasks") && shiftN.hash === `#node/${hub.id}`,
-        `Shift+N on focused collection block should open its Create modal: ${JSON.stringify(shiftN)}`,
-      );
-
-      // Shift+N on a collapsed collection block with a default template opens the
-      // same Create form (default pre-selected) instead of creating an item directly.
-      const tplNode = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
-        title: "Bug Report",
-        kind: "item",
-        parent_id: hub.id,
-        props: { _collection_template: String(tasksBlk.id), severity: "high" },
-        body_md: "Steps to reproduce",
-      })) as { id: number };
-      await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
-        id: tasksBlk.id,
-        kind: "collection",
-        config_dcf:
-          'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\ncollapsed = "true"\n' +
-          `default_template_id = "node_${tplNode.id}"\n`,
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
-      });
-      const countBefore = (await listNodes()).length;
-      await cdp.navigate("about:blank");
-      await cdp.navigate(`${baseUrl}/#node/${hub.id}`);
-      const collapsed = await cdp.eval(`(async () => {
-        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        await sleep(1200);
-        const hasBaseWrap = Boolean(document.querySelector('.base-wrap'));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
-        await sleep(150);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(400);
-        const heading = document.querySelector('.modal h3')?.textContent?.trim() || '';
-        const active = document.querySelector('.tpl-choice.active .tpl-choice-name')?.textContent?.trim() || '';
-        document.querySelector('.modal .icon-btn')?.click();
-        await sleep(150);
-        return { hasBaseWrap, heading, active };
-      })()`);
-      const countAfter = (await listNodes()).length;
-      assert(
-        !collapsed.hasBaseWrap &&
-          collapsed.heading.includes("Tasks") &&
-          collapsed.active === "Bug Report" &&
-          countAfter === countBefore,
-        `Collapsed block Shift+N should open the Create form with the default template: ${JSON.stringify({ ...collapsed, countBefore, countAfter })}`,
-      );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -1980,7 +1676,6 @@ async function run() {
       // Articles with both templates and "World Hub" as its default
       const { worldHubId } = await ensureWorldTemplates();
       await patchBlockConfig(fixture.pageId, fixture.colBlockId, { default_template_id: `node_${worldHubId}` });
-      await setSurface(fixture.pageId, "doc");
       await openPage(fixture.pageId);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2133,7 +1828,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("23. New page from the split pane's layout lands in the split pane's container", async () => {
+    await test("23. n in the split pane makes the new page under the split pane's page", async () => {
       const splitHub = (await post(`${wsPath}/nodes`, { title: "Split Hub", kind: "container" })) as any;
       await openPage(fixture.spaceId);
       const res = await cdp.eval(`(async () => {
@@ -2142,17 +1837,17 @@ async function run() {
         for (let i = 0; i < 30 && !document.querySelector('.canvas-split-pane .empty-tab-link'); i++) await sleep(100);
         Array.from(document.querySelectorAll('.canvas-split-pane .empty-tab-link'))
           .find(b => b.textContent?.includes('Split Hub'))?.click();
-        let btn = null;
-        for (let i = 0; i < 30 && !btn; i++) {
+        let title = null;
+        for (let i = 0; i < 30 && !title; i++) {
           await sleep(100);
-          btn = Array.from(document.querySelectorAll('.canvas-split-pane .add-block-chip'))
-            .find(b => b.textContent?.includes('New page'));
+          title = document.querySelector('.canvas-split-pane .page-title-input');
         }
-        btn?.click();
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', bubbles: true, cancelable: true }));
         await sleep(800);
-        return { clicked: Boolean(btn) };
+        return { shown: Boolean(title) };
       })()`);
-      assert(res.clicked, `Split pane showed no New page button: ${JSON.stringify(res)}`);
+      assert(res.shown, `Split pane did not show Split Hub: ${JSON.stringify(res)}`);
       const created = (await listNodes()).filter((n) => n.id > splitHub.id && !n.props?._collection);
       assert(
         created.length === 1 && created[0].parent_id === splitHub.id,
@@ -3729,10 +3424,10 @@ async function run() {
       await openPage(hub.id);
       const ready = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await sleep(100);
-        const content = document.querySelector('.page-body-layout .cm-content');
+        for (let i = 0; i < 40 && !document.querySelector('.node-page-shell .page-editor-wrap .cm-content'); i++) await sleep(100);
+        const content = document.querySelector('.node-page-shell .page-editor-wrap .cm-content');
         const view = content?.cmView?.view ?? content?.cmTile?.view;
-        if (!view) return JSON.stringify({ body: !!document.querySelector('.page-body-layout'), cms: document.querySelectorAll('.cm-content').length, title: document.title, h: document.querySelector('h1')?.textContent });
+        if (!view) return JSON.stringify({ body: !!document.querySelector('.node-page-shell .page-editor-wrap'), cms: document.querySelectorAll('.cm-content').length, title: document.title, h: document.querySelector('h1')?.textContent });
         view.focus();
         view.dispatch({ selection: { anchor: view.state.doc.line(view.state.doc.lines - 1).from } });
         await sleep(100);
@@ -3741,7 +3436,7 @@ async function run() {
           return {
             line: view.state.doc.lineAt(head).number,
             lines: view.state.doc.lines,
-            inEditor: Boolean(document.activeElement?.closest('.page-body-layout')),
+            inEditor: Boolean(document.activeElement?.closest('.page-editor-wrap')),
           };
         };
         return true;
@@ -3767,21 +3462,23 @@ async function run() {
     // Trusted j/k presses with a short read of where focus ended up after each one.
     const FOCUS_DESC = `(() => {
       const a = document.activeElement;
-      if (a?.classList?.contains('cm-embed-slot')) return 'card';
+      if (a?.classList?.contains('cm-embed-slot')) {
+        // In a row of several blocks, the one the keys act on.
+        const cell = a.querySelector('[data-block-id].kbd-focused');
+        const name = (cell?.textContent || '').match(/J\\d+ \\w+/)?.[0];
+        return name ? 'card:' + name : 'card';
+      }
+      const row = a?.closest?.('.base-wrap')?.querySelector('.row-focused');
+      if (row) return 'row:' + (row.textContent || '').match(/J\\d+ \\w+ \\d/)?.[0];
       const ed = a?.closest?.('.cm-editor');
       if (ed) {
         const c = ed.querySelector('.cm-content');
         const v = c.cmView?.view ?? c.cmTile?.view ?? c.cmTile?.root?.view;
-        const where = a.closest('.page-body-layout') ? 'body' : 'page';
-        return where + ':' + v.state.doc.lineAt(v.state.selection.main.head).number;
+        return 'page:' + v.state.doc.lineAt(v.state.selection.main.head).number;
       }
       if (document.querySelector('.page-header-hero.item-row-focused')) return a?.classList?.contains('page-title-input') ? 'title-edit' : 'title';
-      const prop = document.querySelector('.notion-page-root .page-props-section .item-row-focused');
+      const prop = document.querySelector('.node-page-shell .page-props-section .item-row-focused');
       if (prop) return 'prop:' + prop.getAttribute('data-prop-slot');
-      const row = document.querySelector('.base-wrap .row-focused');
-      if (row && a?.closest?.('.base-wrap')) return 'row:' + (row.textContent || '').match(/J\\d+ \\w+ \\d/)?.[0];
-      const blk = document.querySelector('[data-block-id].kbd-focused');
-      if (blk) return 'block:' + (blk.textContent || '').match(/J\\d+ \\w+/)?.[0];
       return 'none';
     })()`;
     const walkKeys = async (keys: string[]) => {
@@ -3838,7 +3535,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("78. [J] j and k on a hub walk properties, page text and blocks without dropping focus", async () => {
+    await test("78. [J] j and k on a page walk properties, page text and its blocks without dropping focus", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "J78 Hub", kind: "container", view_mode: "grid", body_md: "One\nTwo", props: { status: "open" } })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
@@ -3846,31 +3543,31 @@ async function run() {
         x: 0, y: 0, w: 12, h: 6,
       });
       await openPage(hub.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const down = await walkKeys(["j", "j", "j", "j", "j", "j"]);
-      const up = await walkKeys(["k", "k", "k", "k", "k"]);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const down = await walkKeys(["j", "j", "j", "j", "j", "j", "j", "j"]);
+      const up = await walkKeys(["k", "k", "k", "k", "k", "k", "k"]);
       assert(
-        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "body:1", "body:2", "block:J78 Rows", "block:J78 Rows"]),
+        JSON.stringify(down) === JSON.stringify(["title", "prop:0", "prop:1", "page:1", "page:2", "page:3", "card", "page:5"]),
         `j should walk properties, page text, then the block: ${JSON.stringify(down)}`,
       );
       assert(
-        JSON.stringify(up) === JSON.stringify(["body:2", "body:1", "prop:1", "prop:0", "title"]),
-        `k should walk back up past the first property to the title: ${JSON.stringify(up)}`,
+        JSON.stringify(up) === JSON.stringify(["card", "page:3", "page:2", "page:1", "prop:1", "prop:0", "title"]),
+        `k should walk back up past the block and the properties to the title: ${JSON.stringify(up)}`,
       );
 
       // With no properties and no blocks, the page text keeps focus at the bottom; k at the top goes to the title.
       const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", kind: "container", view_mode: "grid", body_md: "One\nTwo" })) as { id: number };
       await openPage(bare.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const bareTrail = await walkKeys(["j", "j", "j", "k", "k", "k"]);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-editor-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const bareTrail = await walkKeys(["j", "j", "j", "j", "j", "k", "k", "k", "k", "k"]);
       assert(
-        JSON.stringify(bareTrail) === JSON.stringify(["body:1", "body:2", "body:2", "body:1", "title", "title"]),
+        JSON.stringify(bareTrail) === JSON.stringify(["title", "prop:0", "page:1", "page:2", "page:2", "page:1", "prop:0", "title", "title", "title"]),
         `Page text with nothing below should keep focus, and k at the top should reach the title: ${JSON.stringify(bareTrail)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("79. [J] j past a hub collection's last row goes to the next block; k past its first row goes back up", async () => {
+    await test("79. [J] j past a collection's last row goes to the next block; k past its first row goes back up", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "J79 Hub", kind: "container", view_mode: "grid", body_md: "Intro" })) as { id: number };
       for (const tag of ["J79 First", "J79 Second"]) {
         const slug = tag.toLowerCase().replace(" ", "_");
@@ -3883,11 +3580,12 @@ async function run() {
       }
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr').length < 4; i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const trail = await walkKeys(["j", "j", "Enter", "j", "j", "Enter", "j", "k", "k", "Enter", "k", "k"]);
+      const trail = await walkKeys(["j", "j", "j", "j", "j", "Enter", "j", "j", "Enter", "j", "j", "k", "k", "Enter", "k", "k", "k"]);
+      // The two blocks share a row's stack; j past the first's last row reaches the second.
       const expected = [
-        "body:1", "block:J79 First", "row:J79 First 1", "row:J79 First 2", "block:J79 Second",
-        "row:J79 Second 1", "row:J79 Second 2", "row:J79 Second 1", "block:J79 First",
-        "row:J79 First 1", "body:1", "title",
+        "title", "prop:0", "page:1", "page:2", "card:J79 First",
+        "row:J79 First 1", "row:J79 First 2", "card:J79 Second", "row:J79 Second 1", "row:J79 Second 2",
+        "page:4", "card:J79 Second", "card:J79 First", "row:J79 First 1", "page:2", "page:1", "prop:0",
       ];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `Hub collection exits went wrong: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -3931,10 +3629,13 @@ async function run() {
       const title = document.title.split(' —')[0];
       let where = 'none';
       const lit = [...document.querySelectorAll('.base-wrap .row-focused, .base-wrap .selected')].filter(e => e.offsetParent !== null);
-      if (a?.classList?.contains('cm-embed-slot')) where = 'card';
+      if (a?.classList?.contains('cm-embed-slot')) {
+        const cell = a.querySelector('[data-block-id].kbd-focused');
+        const name = (cell?.textContent || '').match(/[A-Z]\\d+ \\w+/)?.[0];
+        where = name ? 'card:' + name : 'card';
+      }
       else if (a?.closest?.('.base-wrap') && lit.length) where = 'row:' + (lit[0].textContent || '').match(/[A-Z]\\d+ \\w+ \\d|\\d{4}-\\d\\d-\\d\\d/)?.[0];
       else if (a?.closest?.('.cm-editor')) where = 'text';
-      else if (document.querySelector('[data-block-id].kbd-focused')) where = 'block:' + (document.querySelector('[data-block-id].kbd-focused').textContent || '').match(/[A-Z]\\d+ \\w+/)?.[0];
       else if (document.querySelector('.item-row-focused[data-item-slot]')) where = 'prop';
       const peek = document.querySelector('.peek-panel') ? 'peek ' : '';
       return peek + title + ' ' + where + (lit.length && !where.startsWith('row') && !peek ? ' +stale' : '');
@@ -3966,16 +3667,16 @@ async function run() {
     };
 
     await test("81. [Esc] Escape steps out one level at a time on hubs, docs, item pages and peeks, and never leaves the page", async () => {
-      // Hub: row -> its block -> nothing.
+      // A page whose text starts with a block: row -> the block -> nothing.
       const hub = (await post(`${wsPath}/nodes`, { title: "E81 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "E81 Rows", hub.id, 2);
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const hubTrail = await pressLevels(["j", "Enter", "j", "Escape", "Escape", "Escape"]);
+      const hubTrail = await pressLevels(["j", "j", "j", "Enter", "j", "Escape", "Escape", "Escape", "Escape"]);
       assert(
         JSON.stringify(hubTrail) === JSON.stringify([
-          "E81 Hub block:E81 Rows", "E81 Hub row:E81 Rows 1", "E81 Hub row:E81 Rows 2",
-          "E81 Hub block:E81 Rows", "E81 Hub none", "E81 Hub none",
+          "E81 Hub prop", "E81 Hub prop", "E81 Hub card", "E81 Hub row:E81 Rows 1", "E81 Hub row:E81 Rows 2",
+          "E81 Hub card", "E81 Hub none", "E81 Hub none", "E81 Hub none",
         ]),
         `Hub Escape ladder: ${JSON.stringify(hubTrail)}`,
       );
@@ -4007,9 +3708,9 @@ async function run() {
       // Peek: highlighted property -> peek -> back to the row it came from.
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const peekTrail = await pressLevels(["j", "Enter", "C-Enter", "j", "Escape", "Escape"]);
+      const peekTrail = await pressLevels(["j", "j", "j", "Enter", "C-Enter", "j", "Escape", "Escape"]);
       assert(
-        peekTrail[2].startsWith("peek ") && peekTrail[3] === "peek E81 Hub prop" && peekTrail[4].startsWith("peek ") && !peekTrail[4].endsWith("prop") && peekTrail[5] === "E81 Hub row:E81 Rows 1",
+        peekTrail[4].startsWith("peek ") && peekTrail[5] === "peek E81 Hub prop" && peekTrail[6].startsWith("peek ") && !peekTrail[6].endsWith("prop") && peekTrail[7] === "E81 Hub row:E81 Rows 1",
         `Peek Escape ladder: ${JSON.stringify(peekTrail)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -4036,48 +3737,28 @@ async function run() {
       const order = String(await cdp.eval(`[...document.querySelectorAll('[data-block-id]')].map(b => (b.textContent || '').match(/E82 \\w+/)?.[0]).join(',')`));
       assert(order === "E82 Above,E82 timeline,E82 tracker,E82 chart", `Unexpected block order: ${order}`);
       // Timeline: in, down to the end, on to the tracker block; Escape inside clears its row.
+      // The views sit in one row's stack under the table, with a line of text below.
       const trail = await pressLevels([
-        "j", "j", "Enter", "j", "j",
+        "j", "j", "j", "j", "j", "Enter", "j", "j",
         "Enter", "j", "Escape",
-        "j", "Enter", "j", "j", "Escape",
-        "k", "Enter", "k", "k",
+        "j", "Enter", "j", "j",
+        "k", "k", "Enter", "k", "k", "k", "k",
       ]);
       const expected = [
-        "E82 Hub block:E82 Above", "E82 Hub block:E82 timeline", "E82 Hub row:E82 timeline 1", "E82 Hub row:E82 timeline 2", "E82 Hub block:E82 tracker",
-        "E82 Hub row:E82 tracker 1", "E82 Hub row:E82 tracker 2", "E82 Hub block:E82 tracker",
-        "E82 Hub block:E82 chart", "E82 Hub row:2026-12-08", "E82 Hub row:2026-12-10", "E82 Hub row:2026-12-10", "E82 Hub block:E82 chart",
-        "E82 Hub block:E82 tracker", "E82 Hub row:E82 tracker 1", "E82 Hub block:E82 timeline", "E82 Hub block:E82 Above",
+        "E82 Hub prop", "E82 Hub prop", "E82 Hub card", "E82 Hub text",
+        "E82 Hub card:E82 timeline", "E82 Hub row:E82 timeline 1", "E82 Hub row:E82 timeline 2", "E82 Hub card:E82 tracker",
+        "E82 Hub row:E82 tracker 1", "E82 Hub row:E82 tracker 2", "E82 Hub card:E82 tracker",
+        "E82 Hub card:E82 chart", "E82 Hub row:2026-12-08", "E82 Hub row:2026-12-10", "E82 Hub text",
+        "E82 Hub card:E82 chart", "E82 Hub card:E82 tracker", "E82 Hub row:E82 tracker 1", "E82 Hub card:E82 timeline",
+        "E82 Hub text", "E82 Hub card", "E82 Hub prop",
       ];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `View edges and Escape went wrong: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("83. [G] G and gg on a layout item page jump to the bottom and top; Shift+O adds a container", async () => {
+    await test("83. [O] Shift+O on a page adds a container", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "G83 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "G83 Rows", hub.id, 0);
-      const item = (await post(`${wsPath}/nodes`, {
-        title: "G83 Item", kind: "item", parent_id: hub.id, body_md: "One\nTwo",
-        props: { _collection: "g83_rows", status: "open", _surface: "grid" },
-      })) as { id: number };
-      await openPage(item.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const press = async (key: string) => {
-        const shift = key === "G";
-        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: "KeyG", windowsVirtualKeyCode: 71, text: key, ...(shift ? { modifiers: 8 } : {}) });
-        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: "KeyG", windowsVirtualKeyCode: 71, ...(shift ? { modifiers: 8 } : {}) });
-        await Bun.sleep(160);
-        const modal = await cdp.eval(`!!document.querySelector('.modal')`);
-        return String(await cdp.eval(FOCUS_DESC)) + (modal ? "+modal" : "");
-      };
-      const bottom = await press("G");
-      await cdp.eval(`document.activeElement?.blur?.()`);
-      await press("g");
-      const top = await press("g");
-      const back = await press("G");
-      assert(
-        JSON.stringify([bottom, top, back]) === JSON.stringify(["body:2", "prop:0", "body:2"]),
-        `G / gg on a layout item page went wrong: ${JSON.stringify([bottom, top, back])}`,
-      );
       // Shift+O is the add-container key now.
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('[data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -4091,10 +3772,10 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("84. [R] k reaches a layout page's title; Enter or Shift+R renames, Escape cancels", async () => {
+    await test("84. [R] k reaches a page's title; Enter or Shift+R renames, Escape cancels", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "R84 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
       await openPage(hub.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const key = async (k: string, shift = false) => {
         const code = k.length === 1 ? "Key" + k.toUpperCase() : k;
         const vk = k.length === 1 ? k.toUpperCase().charCodeAt(0) : k === "Enter" ? 13 : 27;
@@ -4108,12 +3789,12 @@ async function run() {
         await cdp.send("Input.insertText", { text });
         await Bun.sleep(120);
       };
-      const title = async () => String(await cdp.eval(`document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value ?? ''`));
+      const title = async () => String(await cdp.eval(`document.querySelector('.page-header[data-view="text"] .page-title-input')?.value ?? ''`));
       const walk = [await key("j"), await key("k"), await key("k"), await key("j"), await key("k")];
-      assert(JSON.stringify(walk) === JSON.stringify(["prop:0", "title", "title", "prop:0", "title"]), `k should stop on the title: ${JSON.stringify(walk)}`);
+      assert(JSON.stringify(walk) === JSON.stringify(["title", "title", "title", "prop:0", "title"]), `k should stop on the title: ${JSON.stringify(walk)}`);
       // Enter edits; Escape drops the draft and keeps the highlight.
       const editing = await key("Enter");
-      await cdp.eval(`document.querySelector('.page-header[data-view="layout"] .page-title-input').select()`);
+      await cdp.eval(`document.querySelector('.page-header[data-view="text"] .page-title-input').select()`);
       await type("Dropped");
       const cancelled = await key("Escape");
       assert(editing === "title-edit" && cancelled === "title" && (await title()) === "R84 Hub", `Escape should cancel the rename: ${editing} ${cancelled} ${await title()}`);
@@ -4124,9 +3805,10 @@ async function run() {
       const saved = await key("Enter");
       await Bun.sleep(300);
       const stored = (await api("GET", `${wsPath}/nodes/${hub.id}`)) as { title: string };
-      assert(renaming === "title-edit" && saved === "title" && stored.title === "R84 Renamed", `Shift+R rename failed: ${renaming} ${saved} ${stored.title}`);
+      // Enter saves the title and goes on into the page text, as it does on every text page.
+      assert(renaming === "title-edit" && saved === "page:1" && stored.title === "R84 Renamed", `Shift+R rename failed: ${renaming} ${saved} ${stored.title}`);
       const cleared = await key("Escape");
-      assert(cleared === "none", `Escape should clear the title highlight: ${cleared}`);
+      assert(cleared === "none", `Escape should leave the page text: ${cleared}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -4134,10 +3816,8 @@ async function run() {
       const table = (n: number) => `| Col ${n} | Other |\n| --- | --- |\n| a${n} | b |\n| c${n} | d |\n| e${n} | f |`;
       const body = ["Top", "", table(1), "", "Middle one", "", table(2), "", "Middle two", "", table(3), "", "Near end", "Second last", "Last line"].join("\n");
       const lineCount = body.split("\n").length;
-      // The same text on a doc page and on a layout page (where it is the page text above the blocks).
       const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", kind: "doc", body_md: body, props: { _surface: "doc" } })) as { id: number };
-      const hub = (await post(`${wsPath}/nodes`, { title: "J85 Hub", kind: "container", view_mode: "grid", body_md: body })) as { id: number };
-      for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"], [hub.id, ".page-body-layout .cm-content"]] as const) {
+      for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"]] as const) {
         await openPage(id);
         const ready = await cdp.eval(`(async () => {
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -4162,12 +3842,12 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("86. [Keys] Every page has the same keys: on a layout item page they act on the item, and its block keys stay", async () => {
+    await test("86. [Keys] Every page has the same keys: on an item page they act on the item, and its block keys stay", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "K86 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "K86 Rows", hub.id, 0);
       const item = (await post(`${wsPath}/nodes`, {
         title: "K86 Item", kind: "item", parent_id: hub.id, body_md: "Hello",
-        props: { _collection: "k86_rows", _surface: "grid" },
+        props: { _collection: "k86_rows" },
       })) as { id: number };
       const allNodes = async () => {
         const r = (await api("GET", `${wsPath}/nodes`)) as unknown;
@@ -4184,7 +3864,7 @@ async function run() {
       const pageState = `document.title.split(' —')[0] + (document.querySelector('.modal h3') ? ' +' + document.querySelector('.modal h3').textContent.trim() : '')`;
       const openItem = async () => {
         await openPage(item.id);
-        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       };
 
       // 4 was a hub tab key; it does nothing now.
@@ -4207,27 +3887,27 @@ async function run() {
       assert(afterU === "K86 Hub", `u should open the item's parent: ${afterU}`);
 
       await openPage(item.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       await press("O");
       const added = String(await cdp.eval(pageState));
       assert(added === "K86 Item +▣Add Page Tile", `Shift+O should still add a block to the page: ${added}`);
       await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
 
-      // A doc whose collection shows its pages as layouts opens over its hub (like the Schema
-      // page); Shift+C/O must not close it to reach the hub.
+      // A doc in its hub's collection opens over its hub (like the Schema page);
+      // Shift+C/O must not close it to reach the hub.
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
-        config_dcf: encodeFlatDcf({ title: "K86 Docs", scope: "local", collection_tag: "k86_docs", view: "list", item_surface: "grid" }),
+        config_dcf: encodeFlatDcf({ title: "K86 Docs", scope: "local", collection_tag: "k86_docs", view: "list" }),
         x: 0, y: 10, w: 12, h: 6,
       });
       const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", kind: "doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
       for (const [k, title] of [["O", "▣Add Page Tile"], ["C", "⊞Add Collection"]] as const) {
         await openPage(doc.id);
-        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+        await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
         const shown = String(await cdp.eval(pageState));
         await press(k);
         const state = String(await cdp.eval(pageState));
-        assert(state === `${shown} +${title}`, `Shift+${k} on a layout doc should keep the page open: ${shown} -> ${state}`);
+        assert(state === `${shown} +${title}`, `Shift+${k} on a collection doc should keep the page open: ${shown} -> ${state}`);
         await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
       }
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -4249,7 +3929,7 @@ async function run() {
         await Bun.sleep(200);
         return String(await cdp.eval(look));
       };
-      for (const [id, name, startKeys] of [[hub.id, "hub", ["j", "j"]], [doc.id, "doc", ["j", "j", "j"]]] as const) {
+      for (const [id, name, startKeys] of [[hub.id, "hub", ["j", "j", "j"]], [doc.id, "doc", ["j", "j", "j"]]] as const) {
         await openPage(id);
         await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-props-toggle'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
         for (const k of startKeys) await press(k);
@@ -4296,7 +3976,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("89. [L] l and → at the end of a row move on but never expand a collapsed block; z still does", async () => {
+    await test("89. [L] l and → at the end of a row move on but never expand a collapsed block; z a still does", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "L89 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       const ids: number[] = [];
       for (const [title, x] of [["L89 Left", 0], ["L89 Right", 6]] as const) {
@@ -4308,7 +3988,7 @@ async function run() {
         ids.push(b.id);
       }
       await openPage(hub.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('[data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot [data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const press = async (key: string) => {
         const arrow = key.startsWith("Arrow");
         const code = arrow ? key : "Key" + key.toUpperCase();
@@ -4323,8 +4003,10 @@ async function run() {
           return name + ' ' + open.join('/');
         })()`));
       };
-      const trail = [await press("j"), await press("l"), await press("l"), await press("ArrowRight"), await press("z")];
-      const expected = ["L89 Left shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/open"];
+      await press("j");
+      await press("j");
+      const trail = [await press("j"), await press("l"), await press("l"), await press("ArrowRight"), await press("z"), await press("a")];
+      const expected = ["L89 Left shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/shut", "L89 Right shut/open"];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `l / → at the end of a row should not expand: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -4451,12 +4133,12 @@ async function run() {
         assert(!left, `creating ${title} closes the form: ${left}`);
       };
       await addAs("collection", "P94 Wishlist");
-      await addAs("layout", "P94 Board");
+      await addAs("canvas", "P94 Board");
       const nodes = ((await api("GET", `${wsPath}/nodes`)) as { nodes: any[] }).nodes;
       const wish = nodes.find((n) => n.title === "P94 Wishlist");
       const board = nodes.find((n) => n.title === "P94 Board");
       assert(wish?.view_mode === "collection" && wish.props._collection === "p94_lists", `the collection row: ${JSON.stringify(wish)}`);
-      assert(board?.view_mode === "layout" && board.props._collection === "p94_lists", `the layout row: ${JSON.stringify(board)}`);
+      assert(board?.view_mode === "canvas" && board.props._collection === "p94_lists", `the canvas row: ${JSON.stringify(board)}`);
       const blocks = (await api("GET", `${wsPath}/containers/${wish.id}/blocks`)) as { blocks: any[] };
       assert(blocks.blocks.some((b) => b.kind === "collection"), "a collection row holds its own table");
       await post(`${wsPath}/nodes`, { title: "P94 Socks", kind: "item", parent_id: wish.id });
@@ -4467,7 +4149,7 @@ async function run() {
         return Array.from(document.querySelectorAll('.view-cell')).map((el) => el.textContent.trim());
       })()`) as string[];
       assert(cells.some((c) => c.includes("Collection · 1")), `the view column counts a collection row's pages: ${JSON.stringify(cells)}`);
-      assert(cells.some((c) => c.includes("Layout")) && cells.some((c) => c.includes("Page")), `the view column names each view: ${JSON.stringify(cells)}`);
+      assert(cells.some((c) => c.includes("Canvas")) && cells.some((c) => c.includes("Page")), `the view column names each view: ${JSON.stringify(cells)}`);
       const rows = await cdp.eval(`Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim())`) as string[];
       assert(!rows.includes("P94 Socks"), `a collection row's own pages stay out of the parent table: ${JSON.stringify(rows)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -4561,7 +4243,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("97. [Pages] Layout and text pages share one header and one ⋯ menu, and the view picker switches view", async () => {
+    await test("97. [Pages] A hub and a note share one header and one ⋯ menu, and the view picker switches view", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "U97 Hub", kind: "container" })) as { id: number };
       const note = (await post(`${wsPath}/nodes`, { title: "U97 Note", kind: "doc", parent_id: hub.id, body_md: "Hello" })) as { id: number };
       // Every part of the header, and the ⋯ items in the order they appear.
@@ -4588,44 +4270,44 @@ async function run() {
       })()`) as Promise<{ parts: string[]; items: string[]; title: string; back: string; menuClosed: boolean } | null>;
 
       await openPage(hub.id);
-      const layout = await readPage("layout");
+      const hubPage = await readPage("text");
       await openPage(note.id);
       const text = await readPage("text");
-      assert(layout && text, `both pages render the page header: ${JSON.stringify({ layout, text })}`);
-      assert(layout!.title === "U97 Hub" && text!.title === "U97 Note", `each header shows its title: ${JSON.stringify({ layout, text })}`);
-      assert(JSON.stringify(layout!.parts) === JSON.stringify(text!.parts) && layout!.parts.length === 8, `the same header parts: ${JSON.stringify({ layout: layout!.parts, text: text!.parts })}`);
-      assert(layout!.back === "" && text!.back.includes("U97 Hub"), `back to the parent only when there is one: ${JSON.stringify({ layout: layout!.back, text: text!.back })}`);
-      assert(layout!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
+      assert(hubPage && text, `both pages render the page header: ${JSON.stringify({ hubPage, text })}`);
+      assert(hubPage!.title === "U97 Hub" && text!.title === "U97 Note", `each header shows its title: ${JSON.stringify({ hubPage, text })}`);
+      assert(JSON.stringify(hubPage!.parts) === JSON.stringify(text!.parts) && hubPage!.parts.length === 8, `the same header parts: ${JSON.stringify({ hubPage: hubPage!.parts, text: text!.parts })}`);
+      assert(hubPage!.back === "" && text!.back.includes("U97 Hub"), `back to the parent only when there is one: ${JSON.stringify({ hubPage: hubPage!.back, text: text!.back })}`);
+      assert(hubPage!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
       const order = [
-        "page-view-option:text", "page-view-option:layout", "page-view-option:canvas", "page-view-option:collection",
+        "page-view-option:text", "page-view-option:canvas", "page-view-option:collection",
         "page-menu-new-tab", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-pin",
-        "page-menu-lock", "page-export-open", "page-menu-template", "page-menu-delete",
+        "page-export-open", "page-menu-template", "page-menu-delete",
       ];
-      const shared = order.filter((c) => !["page-menu-history", "page-menu-attach", "page-menu-lock"].includes(c));
-      for (const [name, got] of [["layout", layout!.items], ["text", text!.items]] as const) {
+      const shared = order.filter((c) => !["page-menu-history", "page-menu-attach"].includes(c));
+      for (const [name, got] of [["hub", hubPage!.items], ["text", text!.items]] as const) {
         assert(got.every((c) => order.includes(c)), `${name} ⋯ menu has only known items: ${JSON.stringify(got)}`);
         assert(JSON.stringify(got) === JSON.stringify(order.filter((c) => got.includes(c))), `${name} ⋯ menu keeps the one order: ${JSON.stringify(got)}`);
         assert(shared.every((c) => got.includes(c)), `${name} ⋯ menu has every shared item: ${JSON.stringify(got)}`);
       }
 
-      // The header's view picker turns the text page into a layout page, and the ⋯ menu turns it back.
+      // The header's view picker turns the text page into a collection page, and the ⋯ menu turns it back.
       const switched = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         document.querySelector('.page-header .page-view-btn').click();
         await sleep(150);
-        document.querySelector('.page-view-popover .page-view-option[data-view="layout"]').click();
-        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"]'); i++) await sleep(100);
-        const toLayout = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value ?? '';
-        const onLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
+        document.querySelector('.page-view-popover .page-view-option[data-view="collection"]').click();
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="collection"]'); i++) await sleep(100);
+        const toCollection = document.querySelector('.page-header[data-view="collection"] .page-title-input')?.value ?? '';
+        const onCollection = Boolean(document.querySelector('.notion-fullpage-db'));
         await sleep(200);
         document.querySelector('.page-header .page-menu-anchor button').click();
         await sleep(150);
         document.querySelector('.page-menu-popover .page-view-option[data-view="text"]').click();
         for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"]'); i++) await sleep(100);
         const toText = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value ?? '';
-        return { toLayout, onLayoutRoot, toText, hash: location.hash };
-      })()`) as { toLayout: string; onLayoutRoot: boolean; toText: string; hash: string };
-      assert(switched.toLayout === "U97 Note" && switched.onLayoutRoot, `the view picker shows the page as a layout: ${JSON.stringify(switched)}`);
+        return { toCollection, onCollection, toText, hash: location.hash };
+      })()`) as { toCollection: string; onCollection: boolean; toText: string; hash: string };
+      assert(switched.toCollection === "U97 Note" && switched.onCollection, `the view picker shows the page as a collection: ${JSON.stringify(switched)}`);
       assert(switched.toText === "U97 Note", `the ⋯ menu's view picker brings the text view back: ${JSON.stringify(switched)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -4641,12 +4323,11 @@ async function run() {
         const saved = JSON.parse(localStorage.getItem('trackr.tabs.v1') || 'null');
         return {
           titles: headers.map((h) => h.dataset.view + ':' + (h.querySelector('.page-title-input')?.value ?? '')),
-          grid: Boolean(pane?.querySelector('.notion-page-root')),
           tabs: [...document.querySelectorAll('.ws-tab-title')].map((t) => t.textContent),
           saved: saved ? saved.tabs.map((t) => [t.containerId, t.openNodeId]) : null,
         };
       })()`;
-      type Shown = { titles: string[]; grid: boolean; tabs: string[]; saved: [number, number | null][] | null };
+      type Shown = { titles: string[]; tabs: string[]; saved: [number, number | null][] | null };
       const shown = () => cdp.eval(SHOWN) as Promise<Shown>;
       const waitTitle = (title: string) => cdp.eval(`(async () => {
         for (let i = 0; i < 40; i++) {
@@ -4668,8 +4349,8 @@ async function run() {
       await waitTitle("U98 Note");
       const onNote = await shown();
       assert(
-        JSON.stringify(onNote.titles) === JSON.stringify(["text:U98 Note"]) && !onNote.grid,
-        `the tab shows only the text page, not its layout parent: ${JSON.stringify(onNote)}`,
+        JSON.stringify(onNote.titles) === JSON.stringify(["text:U98 Note"]),
+        `the tab shows only the page, not its parent: ${JSON.stringify(onNote)}`,
       );
       assert(JSON.stringify(onNote.tabs) === JSON.stringify(["U98 Note"]), `one tab named after the page: ${JSON.stringify(onNote)}`);
       assert(JSON.stringify(onNote.saved) === JSON.stringify([[note.id, null]]), `the saved tab holds just the page: ${JSON.stringify(onNote)}`);
@@ -4678,19 +4359,19 @@ async function run() {
       const afterEscape = await shown();
       assert(JSON.stringify(afterEscape.titles) === JSON.stringify(["text:U98 Note"]), `Escape at rest stays on the page: ${JSON.stringify(afterEscape)}`);
 
-      // The header's back link goes to the layout parent.
+      // The header's back link goes to the parent.
       await cdp.eval(`document.querySelector('.canvas-primary-pane .page-back-btn')?.click()`);
       await waitTitle("U98 Board");
       const onBoard = await shown();
       assert(
-        JSON.stringify(onBoard.titles) === JSON.stringify(["layout:U98 Board"]) && onBoard.grid,
-        `Back shows the layout parent: ${JSON.stringify(onBoard)}`,
+        JSON.stringify(onBoard.titles) === JSON.stringify(["text:U98 Board"]),
+        `Back shows the parent: ${JSON.stringify(onBoard)}`,
       );
       assert(JSON.stringify(onBoard.saved) === JSON.stringify([[board.id, null]]), `the tab now holds the parent: ${JSON.stringify(onBoard)}`);
       await press("Escape");
-      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["layout:U98 Board"]), "Escape at rest stays on the layout page");
+      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["text:U98 Board"]), "Escape at rest stays on the parent");
 
-      // Backspace goes up again, to the text page at the top, and stops there.
+      // Backspace goes up again, to the page at the top, and stops there.
       await press("Backspace");
       await waitTitle("U98 Root");
       const onRoot = await shown();
@@ -4703,7 +4384,7 @@ async function run() {
       await waitTitle("U98 Note");
       await press("Backspace");
       await waitTitle("U98 Board");
-      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["layout:U98 Board"]), "Backspace on a text page shows its parent");
+      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["text:U98 Board"]), "Backspace on a page shows its parent");
 
       // A tab saved before one-page tabs kept the page over its hub; it reopens on the page.
       await resetBrowserState();
@@ -4722,9 +4403,9 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("99. [Keys] The same key does the same thing on a layout page and a text page: N, [ ], m, s, Shift+R", async () => {
+    await test("99. [Keys] The same key does the same thing on a hub and a note: N, [ ], m, s, Shift+R", async () => {
       const parent = (await post(`${wsPath}/nodes`, { title: "K99 Parent", kind: "doc", body_md: "" })) as { id: number };
-      const layout = (await post(`${wsPath}/nodes`, { title: "K99 Layout", kind: "container", parent_id: parent.id, view_mode: "layout" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K99 Hub", kind: "container", parent_id: parent.id })) as { id: number };
       const text = (await post(`${wsPath}/nodes`, { title: "K99 Text", kind: "doc", parent_id: parent.id, body_md: "Some text" })) as { id: number };
       const press = async (k: string, shift = false) => {
         const code = /^[a-z]$/i.test(k) ? "Key" + k.toUpperCase() : k === "[" ? "BracketLeft" : k === "]" ? "BracketRight" : k;
@@ -4755,7 +4436,8 @@ async function run() {
       const read = () => cdp.eval(READ) as Promise<Read>;
 
       const results: Record<string, unknown> = {};
-      for (const [page, view, title, other] of [[layout, "layout", "K99 Layout", "K99 Text"], [text, "text", "K99 Text", "K99 Layout"]] as const) {
+      for (const [page, name, title, other] of [[hub, "hub", "K99 Hub", "K99 Text"], [text, "text", "K99 Text", "K99 Hub"]] as const) {
+        const view = "text";
         await openAt(page.id, view);
         // s pins and unpins.
         await press("s");
@@ -4789,22 +4471,21 @@ async function run() {
         const tiles = await blocksOf(page.id);
         const tiled = Boolean(child && tiles.some((b: any) => Number(parseFlatDcf(b.config_dcf).node_id || parseFlatDcf(b.config_dcf).container_id || 0) === child.id));
         const linked = Boolean(child && String(host.body_md ?? "").includes(`[[${child.title}]]`));
-        results[view] = { pinned, unpinned, models, renaming, next, back, child: child?.title ?? null, opened, tiled, linked };
-        assert(pinned && unpinned, `s pins and unpins the ${view} page: ${JSON.stringify(results[view])}`);
-        assert(models, `m opens the model picker on the ${view} page: ${JSON.stringify(results[view])}`);
-        assert(renaming, `Shift+R renames the ${view} page: ${JSON.stringify(results[view])}`);
-        assert(next === other && back === title, `] and [ step between siblings from the ${view} page: ${JSON.stringify(results[view])}`);
-        assert(child && opened === child.title, `N opens a new child of the ${view} page: ${JSON.stringify(results[view])}`);
+        results[name] = { pinned, unpinned, models, renaming, next, back, child: child?.title ?? null, opened, tiled, linked };
+        assert(pinned && unpinned, `s pins and unpins the ${name} page: ${JSON.stringify(results[name])}`);
+        assert(models, `m opens the model picker on the ${name} page: ${JSON.stringify(results[name])}`);
+        assert(renaming, `Shift+R renames the ${name} page: ${JSON.stringify(results[name])}`);
+        assert(next === other && back === title, `] and [ step between siblings from the ${name} page: ${JSON.stringify(results[name])}`);
+        assert(child && opened === child.title, `N opens a new child of the ${name} page: ${JSON.stringify(results[name])}`);
       }
       const r = results as Record<string, { tiled: boolean; linked: boolean }>;
-      assert(r.layout.tiled && !r.layout.linked, `on a layout page N adds a tile: ${JSON.stringify(r.layout)}`);
-      assert(r.text.linked && !r.text.tiled, `on a text page N adds a [[link]]: ${JSON.stringify(r.text)}`);
+      for (const name of ["hub", "text"]) assert(r[name].linked && !r[name].tiled, `on the ${name} page N adds a [[link]]: ${JSON.stringify(r[name])}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("100. [Sidebar] The sidebar is one tree of pages: a text page under a layout page under another page, no collection rows, one context menu", async () => {
+    await test("100. [Sidebar] The sidebar is one tree of pages: a note under a hub under another page, no collection rows, one context menu", async () => {
       const top = (await post(`${wsPath}/nodes`, { title: "S100 Top", kind: "doc", body_md: "" })) as { id: number };
-      const board = (await post(`${wsPath}/nodes`, { title: "S100 Board", kind: "container", parent_id: top.id, view_mode: "layout" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "S100 Board", kind: "container", parent_id: top.id })) as { id: number };
       const note = (await post(`${wsPath}/nodes`, { title: "S100 Note", kind: "doc", parent_id: board.id, body_md: "Hi" })) as { id: number };
       await tableBlock(board.id, "S100 Rows", board.id, 2);
       await openPage(top.id);
@@ -4892,7 +4573,7 @@ async function run() {
       })()`) as { step: string; heading: string; views: string[]; shown: string };
       assert(res.step === "done", `the palette's New page… opens the dialog: ${JSON.stringify(res)}`);
       assert(res.heading === "New page in C101 Parent", `it makes the page under the current page: ${JSON.stringify(res)}`);
-      assert(JSON.stringify(res.views) === JSON.stringify(["text", "layout", "canvas", "collection"]), `it offers the four views: ${JSON.stringify(res)}`);
+      assert(JSON.stringify(res.views) === JSON.stringify(["text", "canvas", "collection"]), `it offers the three views: ${JSON.stringify(res)}`);
       const r = (await api("GET", `${wsPath}/nodes`)) as { nodes?: unknown[] } | unknown[];
       const all = (Array.isArray(r) ? r : (r as { nodes: unknown[] }).nodes) as { id: number; parent_id: number | null; title: string; view_mode?: string }[];
       const made = all.find((n) => n.title === "C101 Board");
@@ -4904,7 +4585,7 @@ async function run() {
 
     await test("102. [Delete] Deleting a page with child pages asks first and moves its tab to the parent; a leaf page goes with no question", async () => {
       const grand = (await post(`${wsPath}/nodes`, { title: "D102 Grand", kind: "doc", body_md: "" })) as { id: number };
-      const page = (await post(`${wsPath}/nodes`, { title: "D102 Page", kind: "container", parent_id: grand.id, view_mode: "layout" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "D102 Page", kind: "container", parent_id: grand.id })) as { id: number };
       const child = (await post(`${wsPath}/nodes`, { title: "D102 Child", kind: "doc", parent_id: page.id, body_md: "" })) as { id: number };
       const leaf = (await post(`${wsPath}/nodes`, { title: "D102 Leaf", kind: "doc", parent_id: grand.id, body_md: "x" })) as { id: number };
       const deleteShown = async (view: string, confirm: "cancel" | "ok" | "none") => cdp.eval(`(async () => {
@@ -4924,10 +4605,10 @@ async function run() {
       })()`) as Promise<{ asked: string | null; shown: string; saved: number[] | null }>;
 
       await openPage(page.id);
-      const cancelled = await deleteShown("layout", "cancel");
+      const cancelled = await deleteShown("text", "cancel");
       assert(cancelled.asked?.includes("1 child page"), `a page with a child page asks first, with the count: ${JSON.stringify(cancelled)}`);
       assert(!isTrashed(await getNode(page.id)) && cancelled.shown === "D102 Page", `Cancel keeps the page: ${JSON.stringify(cancelled)}`);
-      const deleted = await deleteShown("layout", "ok");
+      const deleted = await deleteShown("text", "ok");
       assert(isTrashed(await getNode(page.id)) && isTrashed(await getNode(child.id)), "the page and its child go to Trash");
       assert(deleted.shown === "D102 Grand" && JSON.stringify(deleted.saved) === JSON.stringify([grand.id]), `the tab moves to the parent: ${JSON.stringify(deleted)}`);
 
@@ -4945,8 +4626,8 @@ async function run() {
       await api("PATCH", `${wsPath}/nodes/${row.id}`, { body_md: "Intro line with **bold** words\n\n- [ ] a task", props: { note: "first note" } });
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const opened = await pressLevels(["j", "Enter", "C-Enter"]);
-      assert(opened[2].startsWith("peek "), `C-Enter on the row opens a peek: ${JSON.stringify(opened)}`);
+      const opened = await pressLevels(["j", "j", "j", "Enter", "C-Enter"]);
+      assert(opened[4].startsWith("peek "), `C-Enter on the row opens a peek: ${JSON.stringify(opened)}`);
       const peek = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         for (let i = 0; i < 40 && !document.querySelector('.peek-panel .page-peek-preview .md-preview'); i++) await sleep(100);
@@ -4996,12 +4677,10 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("104. [Peek] A layout row and a collection row peek with their block list and their first rows", async () => {
+    await test("104. [Peek] A collection row peeks with its first rows", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "K104 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "K104 Lists", hub.id, 0);
-      const board = (await post(`${wsPath}/nodes`, { title: "K104 Lists 1", kind: "item", parent_id: hub.id, view_mode: "layout", props: { _collection: "k104_lists" } })) as { id: number };
       const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", kind: "item", parent_id: hub.id, view_mode: "collection", props: { _collection: "k104_lists" } })) as { id: number };
-      await tableBlock(board.id, "K104 Tasks", board.id, 2);
       await tableBlock(wish.id, "K104 Wishes", wish.id, 3);
       const peekOf = async (keys: string[]) => {
         const trail = await pressLevels(keys);
@@ -5022,13 +4701,7 @@ async function run() {
       };
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const layout = await peekOf(["j", "Enter", "C-Enter"]);
-      assert(layout.title === "K104 Lists 1" && layout.view === "layout", `a layout row peeks as a layout page: ${JSON.stringify(layout)}`);
-      assert(layout.items.some((t) => t.includes("K104 Tasks") && t.includes("2 rows")), `the layout preview lists its blocks with row counts: ${JSON.stringify(layout)}`);
-      assert(!layout.editor, `the layout preview is not the live grid: ${JSON.stringify(layout)}`);
-
-      await pressLevels(["Escape"]);
-      const coll = await peekOf(["j", "C-Enter"]);
+      const coll = await peekOf(["j", "j", "j", "Enter", "C-Enter"]);
       assert(coll.title === "K104 Lists 2" && coll.view === "collection", `a collection row peeks as a collection page: ${JSON.stringify(coll)}`);
       assert(JSON.stringify(coll.rows) === JSON.stringify(["K104 Wishes 1", "K104 Wishes 2", "K104 Wishes 3"]), `the collection preview shows its first rows: ${JSON.stringify(coll)}`);
       assert(!coll.editor, `the collection preview is not the live table: ${JSON.stringify(coll)}`);
@@ -5040,9 +4713,9 @@ async function run() {
       await tableBlock(hub.id, "K105 Rows", hub.id, 3);
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-      const center = await pressLevels(["j", "Enter", "j", "C-Enter", "Escape"]);
+      const center = await pressLevels(["j", "j", "j", "Enter", "j", "C-Enter", "Escape"]);
       assert(
-        center[3].startsWith("peek ") && center[4] === "K105 Hub row:K105 Rows 2",
+        center[5].startsWith("peek ") && center[6] === "K105 Hub row:K105 Rows 2",
         `Escape closes the center peek and lands on the row: ${JSON.stringify(center)}`,
       );
       await pressLevels(["C-Enter"]);
@@ -5061,7 +4734,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    // The tiles a layout page draws, read from the page on screen.
+    // The page tiles a page draws, read from the page on screen.
     const readTiles = () =>
       cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5092,34 +4765,10 @@ async function run() {
         return labels;
       })()`) as Promise<string[]>;
 
-    await test("106. [Tiles] N on a layout page makes one page tile that names its page", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "T106 Host", kind: "page", view_mode: "layout" })) as { id: number };
-      await openPage(host.id);
-      await cdp.eval(`(async () => {
-        for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100));
-        document.activeElement?.blur?.();
-      })()`);
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "n", code: "KeyN", windowsVirtualKeyCode: 78, text: "n" });
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "n", code: "KeyN", windowsVirtualKeyCode: 78 });
-      await Bun.sleep(600);
-      const child = (await listNodes()).find((n: any) => n.parent_id === host.id);
-      assert(child, "N makes a child page");
-      const blocks = await blocksOf(host.id);
-      assert(blocks.length === 1, `one block on the host: ${JSON.stringify(blocks)}`);
-      const cfg = parseFlatDcf(blocks[0].config_dcf);
-      assert(blocks[0].kind === "page" && Number(cfg.node_id) === child.id && !cfg.container_id, `the block is a "page" tile naming the child: ${JSON.stringify(blocks[0])}`);
-      await openPage(host.id);
-      const tiles = await readTiles();
-      assert(tiles.length === 1 && tiles[0].title === child.title, `the host draws the tile: ${JSON.stringify(tiles)}`);
-      const unfiled = await cdp.eval(`[...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim())`) as string[];
-      assert(!unfiled.includes(child.title), `a tiled page is not unfiled: ${JSON.stringify(unfiled)}`);
-      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
-    });
-
     await test("107. [Tiles] Every page tile has the same menu: show inline, open, move, settings and remove", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "T107 Host", kind: "page", view_mode: "layout" })) as { id: number };
+      const host = (await post(`${wsPath}/nodes`, { title: "T107 Host", kind: "page" })) as { id: number };
       const note = (await post(`${wsPath}/nodes`, { title: "T107 Note", kind: "page", parent_id: host.id, body_md: "one two three" })) as { id: number };
-      const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", kind: "page", parent_id: host.id, view_mode: "layout" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", kind: "page", parent_id: host.id })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "T107 Inside", kind: "page", parent_id: board.id });
       const noteTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
         kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Note", node_id: String(note.id) }), x: 0, y: 0, w: 12, h: 2,
@@ -5152,19 +4801,14 @@ async function run() {
       assert((await blockMenuPick(boardTile.id, "Remove from page")) === "ok", "Remove from page");
       assert(!(await blocksOf(host.id)).some((b) => b.id === boardTile.id), "the tile is removed");
       assert(!isTrashed(await getNode(board.id)), "removing a tile keeps its page");
-      const unfiled = await cdp.eval(`(async () => {
-        for (let i = 0; i < 30 && !document.querySelector('.unfiled-row-title'); i++) await new Promise(r => setTimeout(r, 100));
-        return [...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim());
-      })()`) as string[];
-      assert(unfiled.includes("T107 Board"), `the page shows in the Unfiled tray: ${JSON.stringify(unfiled)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     await test("108. [Tiles] Tiles stored as doc, node or container still draw as page tiles and open their pages", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "T108 Host", kind: "page", view_mode: "layout" })) as { id: number };
+      const host = (await post(`${wsPath}/nodes`, { title: "T108 Host", kind: "page" })) as { id: number };
       const a = (await post(`${wsPath}/nodes`, { title: "T108 Doc", kind: "page", parent_id: host.id })) as { id: number };
       const b = (await post(`${wsPath}/nodes`, { title: "T108 Node", kind: "page", parent_id: host.id })) as { id: number };
-      const c = (await post(`${wsPath}/nodes`, { title: "T108 Container", kind: "page", parent_id: host.id, view_mode: "layout" })) as { id: number };
+      const c = (await post(`${wsPath}/nodes`, { title: "T108 Container", kind: "page", parent_id: host.id })) as { id: number };
       const seeded = [
         { kind: "doc", config_dcf: encodeFlatDcf({ title: "T108 Doc", node_id: String(a.id) }) },
         { kind: "node", config_dcf: encodeFlatDcf({ title: "T108 Node", node_id: String(b.id), inline: "false", display: "compact" }) },
@@ -5181,8 +4825,6 @@ async function run() {
         JSON.stringify(tiles.map((t) => t.title)) === JSON.stringify(["T108 Doc", "T108 Node", "T108 Container"]),
         `all three draw as page tiles: ${JSON.stringify(tiles)}`,
       );
-      const unfiled = await cdp.eval(`[...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim())`) as string[];
-      assert(!unfiled.some((t) => t.startsWith("T108")), `none of their pages is unfiled: ${JSON.stringify(unfiled)}`);
       const opened = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const link = [...document.querySelectorAll('.page-tile .notion-page-link')].find((el) => el.textContent.includes('T108 Container'));
@@ -5298,7 +4940,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    // A collection on a layout page sorted by title descending that hides closed rows:
+    // A collection on a page sorted by title descending that hides closed rows:
     // rows 1-4 with row 2 closed show as 4, 3, 1.
     const sortedRowsHub = async (tag: string) => {
       const hub = (await post(`${wsPath}/nodes`, { title: `${tag} Hub`, kind: "container", view_mode: "grid" })) as { id: number };
@@ -5342,7 +4984,7 @@ async function run() {
       await sortedRowsHub("K110");
       const shown = (await cdp.eval(`[...document.querySelectorAll('.base-wrap tbody tr .editable-title-text')].map((el) => el.textContent.trim())`)) as string[];
       assert(JSON.stringify(shown) === JSON.stringify(["K110 Rows 4", "K110 Rows 3", "K110 Rows 1"]), `the view sorts and filters its rows: ${JSON.stringify(shown)}`);
-      await pressLevels(["j", "Enter", "C-Enter"]);
+      await pressLevels(["j", "j", "j", "Enter", "C-Enter"]);
       const first = await readPeek();
       assert(first.title === "K110 Rows 4" && first.counter === "1/3", `the top row of the sorted view peeks as 1 of the 3 shown: ${JSON.stringify(first)}`);
       await pressLevels(["Escape"]);
@@ -5354,7 +4996,7 @@ async function run() {
 
     await test("111. [Peek] [ and ] in a peek step in the order the collection showed; a peek of a plain page steps through its siblings", async () => {
       await sortedRowsHub("K111");
-      await pressLevels(["j", "Enter", "C-Enter"]);
+      await pressLevels(["j", "j", "j", "Enter", "C-Enter"]);
       const trail = [await readPeek()];
       for (const k of ["]", "]", "]", "["] as const) {
         await pressPeekKey(k);
@@ -5429,42 +5071,7 @@ async function run() {
         return Boolean(document.querySelector(${JSON.stringify(sel)}));
       })()`);
 
-    await test("112. [Body] A layout page always shows its text editor above the grid, prose only, and the text saves", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B112 Hub", kind: "container", view_mode: "grid" })) as { id: number };
-      const blk = await collectionBlock(hub.id, "B112 Rows", 0);
-      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-embed ${blk}:::\n` });
-      await openPage(hub.id);
-      assert((await waitForEditor(".notion-page-root .page-body-layout .cm-editor")) === true, "the layout page should show its text editor");
-      const shown = (await cdp.eval(`(() => {
-        const root = document.querySelector('.notion-page-root');
-        const body = root.querySelector('.page-body-layout');
-        const grid = root.querySelector('[data-block-id="${blk}"]');
-        return {
-          placeholder: body.querySelector('.cm-placeholder')?.textContent || '',
-          text: body.querySelector('.cm-content')?.textContent || '',
-          inlineBlocks: body.querySelectorAll('.cm-embed-slot').length,
-          inGrid: Boolean(grid),
-          bodyAboveGrid: Boolean(grid) && Boolean(body.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING),
-        };
-      })()`)) as Record<string, unknown>;
-      assert(
-        String(shown.placeholder).startsWith("Start writing") && !String(shown.text).includes("trackr-embed") && shown.inlineBlocks === 0,
-        `the body shows prose only, with its placeholder: ${JSON.stringify(shown)}`,
-      );
-      assert(shown.inGrid && shown.bodyAboveGrid, `the block stays in the grid below the text: ${JSON.stringify(shown)}`);
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", windowsVirtualKeyCode: 73, text: "i" });
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI", windowsVirtualKeyCode: 73 });
-      await Bun.sleep(300);
-      await cdp.send("Input.insertText", { text: "B112 hello" });
-      await Bun.sleep(900);
-      await cdp.eval(`document.activeElement?.blur?.()`);
-      await Bun.sleep(400);
-      const saved = await nodeBody(hub.id);
-      assert(saved.includes("B112 hello") && saved.includes(`:::trackr-embed ${blk}:::`), `the text saves and keeps the block's marker: ${JSON.stringify(saved)}`);
-      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
-    });
-
-    await test("113. [Body] Shift+C on a text page puts a collection in the text at the cursor; on a layout page it goes in the grid", async () => {
+    await test("113. [Body] Shift+C on a text page puts a collection in the text at the cursor", async () => {
       const doc = (await post(`${wsPath}/nodes`, { title: "B113 Doc", kind: "doc", body_md: "B113 one\nB113 two", props: { _surface: "doc" } })) as { id: number };
       // Focus events fire as in a focused window, so the page knows where the cursor was.
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -5494,23 +5101,14 @@ async function run() {
       })()`);
       assert(drawn === 1, `the text page draws the collection inline: ${drawn}`);
 
-      const hub = (await post(`${wsPath}/nodes`, { title: "B113 Hub", kind: "container", view_mode: "grid", body_md: "B113 hub text" })) as { id: number };
-      await openPage(hub.id);
-      await waitForEditor(".notion-page-root .page-body-layout .cm-editor");
-      await pressShift("C");
-      assert((await submitAddBlock("B113 Grid")) === "ok", "Shift+C on a layout page should open Add block");
-      const [grid] = await pageBlockIds(hub.id);
-      const inGrid = await cdp.eval(`Boolean(document.querySelector('.notion-page-root [data-block-id="${grid}"]'))`);
-      const hubBody = await nodeBody(hub.id);
-      assert(grid > 0 && inGrid === true && !hubBody.includes("trackr-embed"), `the layout page puts it in the grid, not the text: ${JSON.stringify({ grid, inGrid, hubBody })}`);
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("114. [Body] Switching text → layout → text keeps every block and the text; an unmarked block shows after the text", async () => {
+    await test("114. [Body] A block the text doesn't name shows after the text", async () => {
       const page = (await post(`${wsPath}/nodes`, { title: "B114 Page", kind: "doc", body_md: "", props: { _surface: "doc" } })) as { id: number };
       const marked = await collectionBlock(page.id, "B114 Marked", 0);
-      const loose = await collectionBlock(page.id, "B114 Loose", 6);
+      await collectionBlock(page.id, "B114 Loose", 6);
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: `B114 top\n\n:::trackr-embed ${marked}:::\n\nB114 bottom` });
       const textState = `(async () => {
         for (let i = 0; i < 40 && document.querySelectorAll('.page-editor-wrap .cm-embed-slot .base-wrap').length < 2; i++) await new Promise(r => setTimeout(r, 100));
@@ -5519,57 +5117,17 @@ async function run() {
         const lines = [...(content?.children ?? [])].map((el) => el.classList.contains('cm-embed-slot') || el.querySelector('.cm-embed-slot') ? 'block' : (el.textContent || '').trim()).filter(Boolean);
         return { text: !!document.querySelector('.node-page-inner'), blocks: slots.length, lines };
       })()`;
-      const toggleView = async () => {
-        await cdp.eval(`document.activeElement?.blur?.(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }))`);
-        await Bun.sleep(700);
-      };
       await openPage(page.id);
       const first = (await cdp.eval(textState)) as { text: boolean; blocks: number; lines: string[] };
       assert(
         first.text && first.blocks === 2 && JSON.stringify(first.lines) === JSON.stringify(["B114 top", "block", "B114 bottom", "block"]),
         `the text page draws the marked block in place and the loose one after the text: ${JSON.stringify(first)}`,
       );
-
-      await toggleView();
-      const layout = (await cdp.eval(`(async () => {
-        for (let i = 0; i < 40 && !document.querySelector('.notion-page-root .page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100));
-        await new Promise(r => setTimeout(r, 300));
-        const body = document.querySelector('.notion-page-root .page-body-layout .cm-content')?.textContent || '';
-        return {
-          layout: !!document.querySelector('.notion-page-root'),
-          body,
-          grid: [${marked}, ${loose}].every((id) => document.querySelector('.notion-page-root [data-block-id="' + id + '"]')),
-        };
-      })()`)) as { layout: boolean; body: string; grid: boolean };
-      assert(
-        layout.layout && layout.grid && layout.body.includes("B114 top") && layout.body.includes("B114 bottom") && !layout.body.includes("trackr-embed"),
-        `layout shows the text and both blocks in the grid: ${JSON.stringify(layout)}`,
-      );
-      // Text typed on the layout page keeps the blocks' markers.
-      await cdp.eval(`(() => {
-        const c = document.querySelector('.page-body-layout .cm-content');
-        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
-        v.focus();
-        v.dispatch({ selection: { anchor: v.state.doc.length } });
-      })()`);
-      await cdp.send("Input.insertText", { text: "\nB114 layout" });
-      await Bun.sleep(900);
-      await cdp.eval(`document.activeElement?.blur?.()`);
-      await Bun.sleep(400);
-
-      await toggleView();
-      const back = (await cdp.eval(textState)) as { text: boolean; blocks: number; lines: string[] };
-      assert(
-        back.text && back.blocks === 2 && back.lines.includes("B114 top") && back.lines.includes("B114 layout") && back.lines.includes("B114 bottom"),
-        `back on text, every block and all the text are there: ${JSON.stringify(back)}`,
-      );
-      const saved = await nodeBody(page.id);
-      assert(saved.includes(`:::trackr-embed ${marked}:::`) && saved.includes("B114 layout"), `the stored text keeps the marker: ${JSON.stringify(saved)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     await test("115. [Automations] The Create a page step picks a view; an older Kind reads as its view and saves as view", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "A115 Host", view_mode: "layout" })) as { id: number };
+      const host = (await post(`${wsPath}/nodes`, { title: "A115 Host" })) as { id: number };
       const auto = (await post(`${wsPath}/containers/${host.id}/blocks`, automationBlock({
         name: "A115 Make",
         trigger: { kind: "manual" },
@@ -5608,8 +5166,8 @@ async function run() {
         return { step: 'done', before, options, kindField };
       })()`);
       assert(res.step === "done" && !res.kindField, `the step should show a View picker and no Kind picker: ${JSON.stringify(res)}`);
-      assert(res.before === "layout", `an older container kind reads as the layout view: ${JSON.stringify(res)}`);
-      assert(JSON.stringify(res.options) === JSON.stringify(["Text", "Layout", "Canvas", "Collection"]), `the picker lists the four views: ${JSON.stringify(res)}`);
+      assert(res.before === "text", `an older container kind reads as the text view: ${JSON.stringify(res)}`);
+      assert(JSON.stringify(res.options) === JSON.stringify(["Text", "Canvas", "Collection"]), `the picker lists the three views: ${JSON.stringify(res)}`);
       const stored = await until("the step saves its view", async () => {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
         const blk = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((b) => b.id === auto.id);
@@ -5622,8 +5180,8 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("116. [Collections] A collection's default row view is a view: an older doc value reads as Text and Layout saves as layout", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "C116 Host", view_mode: "layout" })) as { id: number };
+    await test("116. [Collections] A collection's default row view is a view: an older doc value reads as Text and Collection saves as collection", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "C116 Host" })) as { id: number };
       const blk = await collectionBlock(host.id, "C116 Rows", 0);
       await patchBlockConfig(host.id, blk, { item_surface: "doc" });
       await openPage(host.id);
@@ -5636,13 +5194,13 @@ async function run() {
         if (!group) return { step: 'menu' };
         const labels = Array.from(group.querySelectorAll('button')).map(b => b.textContent.trim());
         const active = group.querySelector('button.active')?.textContent.trim();
-        Array.from(group.querySelectorAll('button')).find(b => b.textContent.includes('Layout'))?.click();
+        Array.from(group.querySelectorAll('button')).find(b => b.textContent.includes('Collection'))?.click();
         await sleep(300);
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         return { step: 'done', labels, active };
       })()`);
       assert(
-        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout", "❖ Canvas", "⊞ Collection"]),
+        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "❖ Canvas", "⊞ Collection"]),
         `the default view offers every view: ${JSON.stringify(res)}`,
       );
       assert(res.active === "¶ Text", `an older "doc" value reads as Text: ${JSON.stringify(res)}`);
@@ -5650,7 +5208,7 @@ async function run() {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
         const b = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((x) => x.id === blk);
         return parseFlatDcf(String(b?.config_dcf ?? "")).item_surface;
-      }, (v) => v === "layout");
+      }, (v) => v === "collection");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -5772,8 +5330,8 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("119. [Collections] The default row view offers all four views, and a new row opens in a canvas or collection default", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "C119 Host", view_mode: "layout" })) as { id: number };
+    await test("119. [Collections] The default row view offers all three views, and a new row opens in a canvas or collection default", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "C119 Host" })) as { id: number };
       const blk = await collectionBlock(host.id, "C119 Rows", 0);
       await openPage(host.id);
       const res = await cdp.eval(`(async () => {
@@ -5790,8 +5348,8 @@ async function run() {
         return { step: 'done', labels };
       })()`);
       assert(
-        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout", "❖ Canvas", "⊞ Collection"]),
-        `the default view offers the four views: ${JSON.stringify(res)}`,
+        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "❖ Canvas", "⊞ Collection"]),
+        `the default view offers the three views: ${JSON.stringify(res)}`,
       );
       await until("the block saves the canvas view", async () => {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
@@ -5840,9 +5398,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("120. [Links] Backlinks and unlinked mentions show after the main content on every view; a text page keeps them under its text", async () => {
-      const layout = (await post(`${wsPath}/nodes`, { title: "L120 Layout", view_mode: "layout", body_md: "Layout text" })) as { id: number };
-      const grid = await collectionBlock(layout.id, "L120 Grid", 0);
+    await test("120. [Links] Backlinks and unlinked mentions show after a canvas or collection; a text page keeps them under its text", async () => {
       const chart = (await post(`${wsPath}/nodes`, { title: "L120 Chart", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
       const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", kind: "page", view_mode: "collection" })) as { id: number };
       await tableBlock(shelf.id, "L120 Books", shelf.id, 1);
@@ -5850,7 +5406,7 @@ async function run() {
       await post(`${wsPath}/nodes`, {
         title: "L120 Source",
         kind: "page",
-        body_md: "See [[L120 Layout]], [[L120 Chart]], [[L120 Shelf]] and [[L120 Note]].\n\nL120 Layout, L120 Chart, L120 Shelf and L120 Note again.",
+        body_md: "See [[L120 Chart]], [[L120 Shelf]] and [[L120 Note]].\n\nL120 Chart, L120 Shelf and L120 Note again.",
       });
       const read = (main: string) => cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5872,7 +5428,6 @@ async function run() {
       })()`) as Promise<{ backlinks: string; mentions: string[]; footer: boolean; afterMain: boolean; inText: boolean; visible: boolean }>;
 
       for (const [id, main, label] of [
-        [layout.id, `[data-block-id="${grid}"]`, "layout"],
         [chart.id, ".cd-viewport", "canvas"],
         [shelf.id, ".notion-fullpage-db .base-wrap", "collection"],
       ] as const) {
@@ -6072,6 +5627,34 @@ async function run() {
         `the block goes on its own row under the selected row: ${JSON.stringify(after)}`,
       );
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("126. [Body] After a canvas page and a text page, an empty collection page shows no stale text", async () => {
+      const chart = (await post(`${wsPath}/nodes`, { title: "S126 Chart", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "S126 Note", kind: "page", body_md: "S126 note text" })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "S126 Shelf", kind: "page", view_mode: "collection" })) as { id: number };
+      await tableBlock(shelf.id, "S126 Books", shelf.id, 1);
+      // Moves within the open app, so the page's editor is reused as it is for a user.
+      const shown = async (id: number, text: string) =>
+        cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          location.hash = '#node/${id}';
+          await sleep(600);
+          const docOf = () => {
+            const c = document.querySelector('.node-page-shell .cm-content');
+            const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+            return v ? v.state.doc.toString() : null;
+          };
+          for (let i = 0; i < 40 && docOf() !== ${JSON.stringify(text)}; i++) await sleep(100);
+          return docOf();
+        })()`);
+      await openPage(chart.id);
+      await shown(chart.id, "");
+      assert((await shown(note.id, "S126 note text")) === "S126 note text", "the text page shows its text");
+      const after = await shown(shelf.id, "");
+      assert(after === "", `the collection page's empty text replaces the last page's: ${JSON.stringify(after)}`);
+      assert((await getNode(shelf.id)).body_md === "", "nothing stale is saved to the collection page");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

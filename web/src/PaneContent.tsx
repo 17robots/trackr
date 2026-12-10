@@ -1,7 +1,6 @@
 // What a pane shows for its tab. The primary pane and the split pane both
 // render this, so a page looks and behaves the same in either. A tab shows one
-// page; its body follows the page's view (layout and collection pages draw the
-// grid, text and canvas pages the page editor). The other tab states are an
+// page, drawn by NodePageView whatever its view. The other tab states are an
 // empty tab, the graph, vault health, a page's automations and a model's base.
 
 import { createMemo, lazy, Loading, Match, Show, Switch, type Accessor, type Setter } from "solid-js";
@@ -14,7 +13,6 @@ import type { PageSettingsTab } from "./PageSettingsView";
 import { DailyDueStrip } from "./DailyDueStrip";
 import { todayIso } from "./dates";
 import { EmptyTabView } from "./EmptyTabView";
-import { GridCanvas } from "./GridCanvas";
 import { PageSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
 import type { PageView } from "./pageView";
@@ -30,7 +28,6 @@ export interface PaneContentCtx {
   sharedEmptyTabProps: ReturnType<typeof createPageProps>["sharedEmptyTabProps"];
   sharedSettingsProps: ReturnType<typeof createPageProps>["sharedSettingsProps"];
   sharedPageProps: ReturnType<typeof createPageProps>["sharedPageProps"];
-  sharedCanvasProps: ReturnType<typeof createPageProps>["sharedCanvasProps"];
   openNodeInNewTab: (n: TrackrNode) => void;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   openVaultHealthView: (opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
@@ -45,8 +42,6 @@ export interface PaneContentCtx {
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
   setSettingsSection: Setter<PageSettingsTab>;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   handleQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => Promise<void>;
@@ -56,7 +51,6 @@ export interface PaneContentCtx {
   setActivePane: Setter<"primary" | "split">;
   setPeekState: Setter<PeekState | null>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
-  slashMenuTrigger: Accessor<number>;
   globalBaseViews: Accessor<Record<string, { views: SavedBaseView[]; activeId: string; }>>;
   setGlobalBaseViews: Setter<Record<string, { views: SavedBaseView[]; activeId: string; }>>;
   formsByModel: Accessor<Record<string, ModelForm>>;
@@ -109,11 +103,6 @@ export function PaneContent(props: PaneContentProps) {
     if (props.split) return ctx.activePane() === "split";
     return ctx.splitTabId() ? ctx.activePane() === "primary" : true;
   };
-  // Layout and collection pages draw the grid; text and canvas pages the page editor.
-  const showsGrid = () => {
-    const p = page();
-    return p !== null && ctx.isLayoutSurface(p);
-  };
   const focusPane = () => ctx.setActivePane(props.split ? "split" : "primary");
   const openParent = (n: TrackrNode) => {
     const parent = n.parent_id != null ? (ctx.nodesById().get(n.parent_id) ?? null) : null;
@@ -145,7 +134,6 @@ export function PaneContent(props: PaneContentProps) {
     if (inNewTab) ctx.openNodeInNewTab(n);
     else props.openPage(n);
   };
-  const layoutBlocks = createMemo(() => ctx.canvasBlocksForNode(cur()?.id ?? 0), { equals: shallowArrayEqual });
 
   return (
     <Switch>
@@ -239,24 +227,6 @@ export function PaneContent(props: PaneContentProps) {
         </Loading>
       </Match>
 
-      <Match when={showsGrid()}>
-        <GridCanvas
-          {...ctx.sharedCanvasProps(cur)}
-          blocks={layoutBlocks()}
-          onChangeView={(v) => switchView(cur(), v)}
-          onChangeDisplayMode={peekOverParent()}
-          onDoneTemplate={() => openParent(cur())}
-          onOpenPageSettings={() => openSettings(cur(), "general")}
-          onOpenLocalGraph={() => ctx.openGraphView(cur().id, props.split ? { inSplit: true } : undefined)}
-          paneActive={paneActive()}
-          expandedBlockId={tab().expandedBlockId}
-          onExpandBlock={(id) => props.patchTab({ expandedBlockId: id })}
-          onOpenNode={props.openPage}
-          onOpenCollectionNode={props.openCollectionNode}
-          slashMenuTrigger={ctx.slashMenuTrigger()}
-        />
-      </Match>
-
       <Match when={page()}>
         <>
           <Show when={cur().title.trim() === todayIso() && ctx.dueTodayNodes().length > 0}>
@@ -278,6 +248,7 @@ export function PaneContent(props: PaneContentProps) {
             onOpenNodeSettings={(n) => openSettings(n, "models")}
             expandedDocBlockId={tab().expandedBlockId}
             onExpandDocBlock={(blk) => props.patchTab({ expandedBlockId: blk ? blk.id : null })}
+            onOpenCollectionNode={props.openCollectionNode}
             onOpenLocalGraph={(n) => ctx.openGraphView(n.id, props.split ? { inSplit: true } : undefined)}
             onDelete={(n) => ctx.handleDeletePageNode(n)}
           />

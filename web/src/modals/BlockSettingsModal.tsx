@@ -438,7 +438,6 @@ export function BlockSettingsModal(props: {
                 >
                   <option value="item">Item</option>
                   <option value="doc">Doc</option>
-                  <option value="container">Layout Page</option>
                 </select>
               </div>
               <div class="field">

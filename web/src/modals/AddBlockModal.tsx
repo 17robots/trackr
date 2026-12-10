@@ -29,7 +29,6 @@ export function AddBlockModal(props: {
     w: number;
     h: number;
     existingPageId?: number;
-    view?: "text" | "layout";
   }) => Promise<void>;
 }) {
   const kind = () => props.initialKind;
@@ -83,7 +82,6 @@ export function AddBlockModal(props: {
     props.reports?.[0] ? String(props.reports[0].id) : "",
   );
   const [existingPageId, setExistingPageId] = createSignal("");
-  const [pageView, setPageView] = createSignal<"text" | "layout">("text");
 
   function toggleModel(name: string) {
     const cur = selectedModels();
@@ -207,7 +205,6 @@ export function AddBlockModal(props: {
         w: 12,
         h: 2,
         existingPageId: picked > 0 ? picked : undefined,
-        view: picked > 0 ? undefined : pageView(),
       });
       return;
     } else if (k === "button") {
@@ -287,30 +284,6 @@ export function AddBlockModal(props: {
               onInput={(e) => setTitle(e.currentTarget.value)}
               placeholder={kind() === "page" ? "e.g. Meeting Notes" : "Title..."}
             />
-          </div>
-        </Show>
-
-        <Show when={kind() === "page" && existingPageId() === ""}>
-          <div class="field">
-            <label><span>View</span></label>
-            <div class="segmented" style="width: 100%">
-              <button
-                type="button"
-                style="flex: 1"
-                class={pageView() === "text" ? "active" : ""}
-                onClick={() => setPageView("text")}
-              >
-                ¶ Text
-              </button>
-              <button
-                type="button"
-                style="flex: 1"
-                class={pageView() === "layout" ? "active" : ""}
-                onClick={() => setPageView("layout")}
-              >
-                ▣ Layout
-              </button>
-            </div>
           </div>
         </Show>
 
@@ -623,5 +596,5 @@ export function AddBlockModal(props: {
   );
 }
 
-/* --- Block Settings Modal (Works even when NOT in Edit Layout mode!) --- */
+/* --- Block Settings Modal --- */
 

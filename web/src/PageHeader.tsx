@@ -243,7 +243,7 @@ export function PageHeader(props: PageHeaderProps) {
               <button
                 type="button"
                 class={viewPickerOpen() ? "ghost-tool active page-view-btn" : "ghost-tool page-view-btn"}
-                title="Show this page as text, layout, canvas or collection (Alt+Shift+L toggles text and layout)"
+                title="Show this page as text, canvas or collection"
                 aria-haspopup="menu"
                 aria-expanded={viewPickerOpen() ? "true" : "false"}
                 onClick={(e) => {

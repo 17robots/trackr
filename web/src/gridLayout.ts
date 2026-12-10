@@ -41,36 +41,3 @@ export function evenWidths(count: number): number[] {
   if (count === 3) return [4, 4, 4];
   return [3, 3, 3, 3];
 }
-
-export function normalizeLayout(
-  rows: LayoutRow[],
-  rebalanceRowIndices = new Set<number>(),
-): ContainerBlock[] {
-  const out: ContainerBlock[] = [];
-  let rowIdx = 0;
-  for (let r = 0; r < rows.length; r++) {
-    const cols = rows[r].filter((col) => col.length > 0);
-    if (cols.length === 0) continue;
-    const sumW = cols.reduce((acc, col) => acc + Math.max(1, col[0].w), 0);
-    const shouldRebalance = rebalanceRowIndices.has(r) || cols.length === 1 || sumW !== 12;
-    const targets = shouldRebalance
-      ? evenWidths(cols.length)
-      : cols.map((col) => Math.max(1, col[0].w));
-    for (let c = 0; c < cols.length; c++) {
-      const colW = targets[c] ?? 3;
-      const col = cols[c];
-      for (let s = 0; s < col.length; s++) {
-        out.push({
-          ...col[s],
-          x: c,
-          y: rowIdx,
-          w: colW,
-          h: s,
-        });
-      }
-    }
-    rowIdx++;
-  }
-  return out;
-}
-

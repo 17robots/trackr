@@ -356,9 +356,9 @@ fn test_page_views_and_their_older_spellings() {
   defer close_engine(eng)
   ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
 
-  // Every node is a page; the older "container" kind asks for the layout view.
-  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Hub", view_mode: legacy_kind_view("container") }) catch { break Node{} }
-  testing.expect(bytes.equal(hub.view_mode, "layout"), "a container is a layout page")
+  // Every node is a page; the retired layout view means the default, a text page.
+  hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Hub", view_mode: "layout" }) catch { break Node{} }
+  testing.expect(hub.view_mode.len == 0, "layout is no view any more")
   testing.expect(bytes.equal(hub.kind, "page"), "every node is a page")
   doc := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Doc", view_mode: "grid" }) catch { break Node{} }
   testing.expect(doc.view_mode.len == 0, "the old grid default means the default view")
@@ -368,7 +368,7 @@ fn test_page_views_and_their_older_spellings() {
   // _surface and page_view props become the view and are not stored.
   surface: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "grid" }]
   laid := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Laid out", props: surface[..] }) catch { break Node{} }
-  testing.expect(bytes.equal(laid.view_mode, "layout"), "_surface grid makes a layout page")
+  testing.expect(bytes.equal(laid.view_mode, "text"), "_surface grid makes a text page")
   canvas: [2]PropInput = [
     PropInput{ key: "page_view", val_type: .String, val_text: "canvas" },
     PropInput{ key: "icon", val_type: .String, val_text: "x" },

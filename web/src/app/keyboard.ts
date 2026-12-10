@@ -68,11 +68,7 @@ export interface AppKeyDeps {
   moveNodeTarget: Accessor<TrackrNode | null>;
   moveParentTarget: Accessor<MoveParentTarget | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
-  setSlashMenuTrigger: Setter<number>;
-  slashMenuTrigger: Accessor<number>;
   openDailyNote: () => Promise<void>;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
-  toggleCurrentNodeSurface: () => void;
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
   setSettingsSection: Setter<PageSettingsTab>;
@@ -135,8 +131,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
     toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
-    setSlashMenuTrigger, slashMenuTrigger, openDailyNote, isLayoutSurface,
-    toggleCurrentNodeSurface, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
+    openDailyNote,
+    nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
@@ -349,13 +345,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       swapSplitPanes();
       return;
     }
-    // Alt+Shift+L -> Instant Page ↔ Container / Layout view toggle on any node (keeps Alt+h/j/k/l free for moving blocks!)
-    if (e.altKey && e.shiftKey && !mod && (low === "l" || e.code === "KeyL")) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleCurrentNodeSurface();
-      return;
-    }
     // Alt+Shift+T -> Reopen last closed tab
     if (e.altKey && e.shiftKey && !mod && (low === "t" || e.code === "KeyT")) {
       e.preventDefault();
@@ -448,7 +437,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
 
       // 2. Open Peek card or open Document/Item in Page view -> its page settings
       const targetPage = peekNode() ?? currentPage();
-      if (targetPage && (peekNode() !== null || !isLayoutSurface(targetPage))) {
+      if (targetPage && (peekNode() !== null || !isCollectionPage(targetPage))) {
         setSettingsSection("general");
         setNodeSettingsId(targetPage.id);
         return;
@@ -464,7 +453,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         }
       }
 
-      // 4. Focused inline Collection or keyboard-focused block on the Layout canvas
+      // 4. Focused inline Collection or keyboard-focused block
       const activeEl =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const focusedBlockEl =
@@ -480,7 +469,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
 
       // 5. Fallback -> the page on screen opens its settings in place
-      if (targetPage && isLayoutSurface(targetPage)) {
+      if (targetPage && isCollectionPage(targetPage)) {
         setSettingsSection("general");
         setNodeSettingsId(targetPage.id);
         return;
@@ -611,10 +600,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       } else if (document.querySelector(".node-page-shell .item-row-focused[data-item-slot]")) {
         // The page clears its highlighted title or property row first (NodePageView).
         return;
-      } else if (document.querySelector(".notion-page-root .page-header-hero.item-row-focused, .notion-page-root .page-props-section .item-row-focused")) {
-        // A layout page clears its highlighted title (canvasKeyboard) or property row
-        // (PagePropertiesPanel) first.
-        return;
       } else if (expandedBlockId() !== null) {
         setExpandedBlockId(null);
       }
@@ -714,21 +699,16 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (mod || e.altKey) return;
 
     const activeSurfaceNode = currentPage();
-    const onLayout =
-      activeSurfaceNode !== null && isLayoutSurface(activeSurfaceNode) && containerTab() === "layout";
     const onPageSurface =
-      peekState() !== null ||
-      (activeSurfaceNode !== null && !isLayoutSurface(activeSurfaceNode) && containerTab() === "layout");
+      peekState() !== null || (activeSurfaceNode !== null && containerTab() === "layout");
     const scope = resolveShortcutScope({
       typing: isTypingTarget(e.target),
       overlayOpen: hasOpenModal() || intakeFormId() !== null,
       inPopover: Boolean(activeEl && activeEl.closest(".base-popover")),
       focusInCollection: Boolean(activeEl && activeEl.closest(".base-wrap")),
       collectionExpanded: expandedBlockId() !== null,
-      fullPageDatabase:
-        !!activeSurfaceNode && isCollectionPage(activeSurfaceNode) && isLayoutSurface(activeSurfaceNode),
+      fullPageDatabase: !!activeSurfaceNode && isCollectionPage(activeSurfaceNode),
       pageSurface: onPageSurface,
-      layoutSurface: onLayout,
     });
     if (scope === "blocked") return;
     const inCollection = scope === "collection";
@@ -784,14 +764,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // The page on screen runs the page keys (pageKeys.ts); collections run their own.
     if (componentOwnsKey(scope, e.key)) return;
 
-    // What is left are the block keys: a layout page adds to its grid, a text page to its text.
+    // What is left are the block keys, which a text page puts in its text.
     const onTextPage = onPageSurface && activeSurfaceNode !== null && !isCanvasPageNode(activeSurfaceNode);
-    if (!(onLayout || onTextPage) || expandedBlockId() !== null || peekState() !== null) return;
-    if (e.key === "/" && onLayout) {
-      e.preventDefault();
-      setSlashMenuTrigger(slashMenuTrigger() + 1);
-      return;
-    }
+    if (!onTextPage || expandedBlockId() !== null || peekState() !== null) return;
     // Shift + key: add a block to the page on screen.
     const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "hoist" };
     if (e.shiftKey && ADD_KIND[low]) {

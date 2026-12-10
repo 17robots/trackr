@@ -17,7 +17,7 @@ export interface TemplatesPopoverProps {
   onNewTemplate?: () => void;
 }
 
-const NEW_VIEWS: PageView[] = ["text", "layout", "canvas", "collection"];
+const NEW_VIEWS: PageView[] = ["text", "canvas", "collection"];
 
 export function TemplatesPopover(props: TemplatesPopoverProps) {
   const activeDefaultTpl = () =>

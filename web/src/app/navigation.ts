@@ -6,7 +6,6 @@ import type { Accessor, Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
-import { isCollectionPage } from "../pageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
@@ -26,15 +25,12 @@ export interface NavigationDeps {
   client: () => TrackrClient;
   setNodes: (next: NodesUpdate) => void;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
-  isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
   peekState: Accessor<PeekState | null>;
   peekNode: () => TrackrNode | null;
   setPaletteOpen: (open: boolean) => void;
   activeTab: () => WorkspaceTab | null;
   setPendingHeadingTarget: Setter<{ nodeId: number; heading: string; } | null>;
   currentPage: Accessor<TrackrNode | null>;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
-  setAllBlocks: Setter<ContainerBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setPeekReturnFocusEl: (el: HTMLElement) => void;
@@ -45,8 +41,8 @@ export function createNavigationActions(deps: NavigationDeps) {
     patchFocusedPaneTab, openInNewTab, openTargetInSplit,
     setPeekState, patchActiveTab, recordRecent, splitTabId, activePane, workspace,
     nodes, client, setNodes,
-    commitBlock, isLayoutSurface, peekState, peekNode, setPaletteOpen,
-    activeTab, setPendingHeadingTarget, currentPage, canvasBlocksForNode, setAllBlocks, showToast,
+    commitBlock, peekState, peekNode, setPaletteOpen,
+    activeTab, setPendingHeadingTarget, currentPage, showToast,
     setGlobalError, setPeekReturnFocusEl,
   } = deps;
 
@@ -225,19 +221,6 @@ export function createNavigationActions(deps: NavigationDeps) {
         parent_id: cur?.id ?? null,
         body_md: `# ${clean}\n\n`,
       });
-      // Only a layout page has a grid to put the new page's tile on.
-      if (cur && isLayoutSurface(cur) && !isCollectionPage(cur)) {
-        const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-        const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf({ title: clean, node_id: String(created.id) }),
-          x: 0,
-          y: nextRowY,
-          w: 12,
-          h: 2,
-        });
-        setAllBlocks((prev) => [...prev, docBlock]);
-      }
       setNodes((prev) => [...prev, created]);
       showToast(`Created [[${clean}]]`);
       if (inNewTab) openNodeInNewTab(created);

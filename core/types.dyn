@@ -6,7 +6,7 @@ use orm "../deps/dyn_orm/orm"
 
 // Every node is a page, and its view (see normalize_view) says what it
 // shows. Clients and steps may still send the older kinds "container", "doc"
-// and "item"; only "container" means anything now, the layout view.
+// and "item"; none of them chooses a view any more.
 pub const PageKind: str = "page"
 
 pub enum Scope {
@@ -23,12 +23,6 @@ pub enum PropType {
   Size,
   List,
   Dcf,
-}
-
-// The view an older kind asks for when nothing else names one.
-pub fn legacy_kind_view(kind: str) str {
-  if bytes.equal(kind, "container") { return "layout" }
-  return ""
 }
 
 // The has-children filter an older kind filter asks for: "hub" and

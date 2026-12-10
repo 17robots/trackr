@@ -1,7 +1,7 @@
 // What a peek shows of a page's body: a short, read-only summary per view.
-// A layout page lists its blocks, a collection page its first rows and a
-// canvas page a few of its cards. Text pages render their Markdown instead
-// (PagePeek), so they need nothing here.
+// A collection page lists its first rows and a canvas page a few of its
+// cards. Text pages render their Markdown instead (PagePeek), with a chip per
+// block from peekBlockItem.
 
 import {
   mergeCollectionForm,
@@ -22,7 +22,7 @@ import { pageTileTargetId } from "./pageTile";
 import { parseCsvList } from "./gridLayout";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 
-/** One line of a layout page's block list. */
+/** How one block reads in a peek. */
 export interface PeekBlockItem {
   blockId: number;
   icon: string;
@@ -68,31 +68,6 @@ export function peekBlockItem(
     title: target?.title || cfg.title || "Page",
     meta: target ? VIEW_LABELS[pageViewOf(target)] : "",
   };
-}
-
-/**
- * A layout page's blocks in reading order (top to bottom, left to right),
- * each section followed by the blocks inside it.
- */
-export function peekLayoutItems(
-  blocks: ContainerBlock[],
-  allNodes: TrackrNode[],
-  allBlocks: ContainerBlock[],
-): PeekBlockItem[] {
-  const sectionOf = (b: ContainerBlock) => Number(parseFlatDcf(b.config_dcf).section_id || 0);
-  const sectionIds = new Set(blocks.filter((b) => b.kind === "section").map((b) => b.id));
-  const byPosition = (a: ContainerBlock, b: ContainerBlock) => a.y - b.y || a.x - b.x || a.id - b.id;
-  const top = blocks
-    .filter((b) => b.kind === "section" || !sectionIds.has(sectionOf(b)))
-    .sort(byPosition);
-  const out: PeekBlockItem[] = [];
-  for (const b of top) {
-    out.push(peekBlockItem(b, allNodes, allBlocks, 0));
-    if (b.kind !== "section") continue;
-    const inside = blocks.filter((x) => x.kind !== "section" && sectionOf(x) === b.id).sort(byPosition);
-    for (const c of inside) out.push(peekBlockItem(c, allNodes, allBlocks, 1));
-  }
-  return out;
 }
 
 /** The collection block a collection page shows in full: its first one. */

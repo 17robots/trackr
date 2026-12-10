@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
 import { todayIso } from "../dates";
-import { templateView, type PageView, viewIcon, VIEW_LABELS } from "../pageView";
+import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
 const HIDDEN_MODAL_PROP_KEYS = new Set([
   "icon",
@@ -22,7 +22,7 @@ const HIDDEN_MODAL_PROP_KEYS = new Set([
   "source_format",
 ]);
 
-const PICKABLE_VIEWS: PageView[] = ["text", "layout", "canvas", "collection"];
+const PICKABLE_VIEWS: PageView[] = ["text", "canvas", "collection"];
 
 function isVisibleModalPropKey(k: string): boolean {
   return Boolean(k) && !k.startsWith("_") && !HIDDEN_MODAL_PROP_KEYS.has(k);
@@ -177,11 +177,8 @@ export function CreateNodeModal(props: {
     return out;
   };
 
-  const templateIsLayout = (tpl: CollectionItemTemplate): boolean => {
-    if (templateView(tpl.props, tpl.view) === "layout") return true;
-    if (tpl.nodeId && (props.templateBlockCounts?.[tpl.nodeId] ?? 0) > 0) return true;
-    return false;
-  };
+  const templateHasBlocks = (tpl: CollectionItemTemplate): boolean =>
+    Boolean(tpl.nodeId && (props.templateBlockCounts?.[tpl.nodeId] ?? 0) > 0);
 
   function selectTemplate(tpl: CollectionItemTemplate | null, opts?: { keepFocus?: boolean }) {
     setActiveTplId(tpl ? tpl.id : null);
@@ -369,7 +366,7 @@ export function CreateNodeModal(props: {
                   const blockCnt = () =>
                     tpl?.nodeId ? (props.templateBlockCounts?.[tpl.nodeId] ?? 0) : 0;
                   const icon = () =>
-                    tpl === null ? "∅" : tpl.icon || (templateIsLayout(tpl) ? "▣" : "⊞");
+                    tpl === null ? "∅" : tpl.icon || (templateHasBlocks(tpl) ? "▣" : "⊞");
                   return (
                     <button
                       type="button"

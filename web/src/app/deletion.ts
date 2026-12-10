@@ -4,7 +4,6 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   collectionTemplateBlockId,
-  encodeFlatDcf,
   isCanvasBlock,
   isTrashedNode,
   parseFlatDcf,
@@ -17,8 +16,8 @@ import {
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
-import { isCollectionPage, isRow, listsInUntaggedCollection } from "../pageView";
-import { isPageTile, PAGE_TILE, pageTileTarget } from "../pageTile";
+import { listsInUntaggedCollection } from "../pageView";
+import { isPageTile, pageTileTarget } from "../pageTile";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -38,14 +37,13 @@ export interface DeletionDeps {
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean; }) => Promise<boolean>;
   currentPage: Accessor<TrackrNode | null>;
   refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
-  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createDeletionActions(deps: DeletionDeps) {
   const {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, currentPage, refreshPageBlocks, isLayoutSurface,
+    askConfirm, currentPage, refreshPageBlocks,
   } = deps;
 
   // The live (not yet trashed) subtree under rootId, root included.
@@ -188,7 +186,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   }
 
   // Restores a node from Trash together with the sub-pages trashed along with
-  // it (same _trashed_at), and gives restored docs a tile on their container.
+  // it (same _trashed_at).
   async function restoreTrashedNode(node: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
@@ -213,29 +211,6 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
     try {
       await untrashNodes(ws.id, ids, []);
-      for (const id of ids) {
-        const updated = rawNodes().find((n) => n.id === id);
-        if (!updated || isRow(updated) || updated.parent_id === null) continue;
-        // Only layout pages show their child pages as tiles.
-        const parentCont = nodes().find(
-          (n) => n.id === updated.parent_id && isLayoutSurface(n),
-        );
-        const alreadyHasTile = allBlocks().some((b) => pageTileTarget(b) === updated.id);
-        if (parentCont && !alreadyHasTile && !isCollectionPage(parentCont)) {
-          const nextY = allBlocks()
-            .filter((b) => b.container_id === parentCont.id)
-            .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-          const recreatedTile = await client().upsertBlock(ws.id, parentCont.id, {
-            kind: PAGE_TILE,
-            x: 0,
-            y: nextY,
-            w: 12,
-            h: 4,
-            config_dcf: encodeFlatDcf({ title: updated.title, node_id: String(updated.id) }),
-          });
-          setAllBlocks((prev) => [...prev, recreatedTile]);
-        }
-      }
       showToast(
         ids.size > 1
           ? `Restored "${node.title}" + ${ids.size - 1} nested page${ids.size - 1 === 1 ? "" : "s"}`
@@ -323,8 +298,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
     // Collect every underlying item / collection owned by any deleted block.
-    // A page tile only shows its page: removing it leaves the page alone, and
-    // a child page left without a tile shows in the Unfiled tray.
+    // A page tile only shows its page: removing it leaves the page alone.
     const trashIds = new Set<number>();
 
     for (const blk of blocksToDelete) {

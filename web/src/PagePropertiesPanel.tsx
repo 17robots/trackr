@@ -1009,7 +1009,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 >
                   <option value="any">Link to: Any page</option>
                   <option value="doc">Link to: Text pages</option>
-                  <option value="container">Link to: Layout pages</option>
+                  <option value="container">Link to: Pages that are not rows</option>
                   <For each={props.availableModels ?? []}>
                     {(m) => <option value={m.name}>Link to: ❖ {m.name}</option>}
                   </For>

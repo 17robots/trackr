@@ -134,7 +134,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
           >
             <option value="any">Link to: Any page</option>
             <option value="doc">Link to: Documents</option>
-            <option value="container">Link to: Layout pages</option>
+            <option value="container">Link to: Pages that are not rows</option>
             <For each={props.availableModels ?? []}>
               {(m) => <option value={m}>Link to: ❖ {m}</option>}
             </For>

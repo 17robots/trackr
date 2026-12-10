@@ -43,15 +43,14 @@ export function isModKey(e: KeyboardEvent | MouseEvent): boolean {
  *
  *   blocked     typing, a modal or intake form is open, or focus is in a popover
  *   collection  focus is inside a collection, or a collection is expanded / full page
- *   page        a text or canvas page, or a peek, is showing: the page owns every key
- *               but the block keys the app runs (Shift+C/D/B/O/H add a block)
- *   layout      a layout page is showing: the same, plus / (quick insert)
+ *   page        a page or a peek is showing: the page owns every key but the
+ *               block keys the app runs (Shift+C/D/B/O/H add a block)
  *   none        no page is showing
  *
  * Every page answers to the same page keys (pageKeys.ts) and adds blocks with the
- * same keys: a text page puts the block in its text, a layout page in its grid.
+ * same keys, which a text page puts in its text.
  */
-type ShortcutScope = "blocked" | "collection" | "page" | "layout" | "none";
+type ShortcutScope = "blocked" | "collection" | "page" | "none";
 
 export interface ShortcutFacts {
   typing: boolean;
@@ -61,28 +60,22 @@ export interface ShortcutFacts {
   collectionExpanded: boolean;
   fullPageDatabase: boolean;
   pageSurface: boolean;
-  layoutSurface: boolean;
 }
 
 export function resolveShortcutScope(f: ShortcutFacts): ShortcutScope {
   if (f.typing || f.overlayOpen || f.inPopover) return "blocked";
   if (f.focusInCollection || f.collectionExpanded || f.fullPageDatabase) return "collection";
   if (f.pageSurface) return "page";
-  if (f.layoutSurface) return "layout";
   return "none";
 }
 
 /** The keys every page leaves to the app: Shift+C/D/B/O/H add a block. */
 export const BLOCK_ADD_KEYS = new Set(["C", "D", "B", "O", "H"]);
 
-/** The keys a layout page leaves to the app: the block keys and / (quick insert). */
-export const LAYOUT_APP_KEYS = new Set([...BLOCK_ADD_KEYS, "/"]);
-
 // True when the focused surface handles this single key itself, so the app must not.
 // The app handles a few keys before asking (w, t, ?, Backspace); see App's onKeyDown.
 export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
   if (scope === "none") return false;
-  if (scope === "layout") return !LAYOUT_APP_KEYS.has(key);
   if (scope === "page") return !BLOCK_ADD_KEYS.has(key);
   return true;
 }

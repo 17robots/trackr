@@ -3,8 +3,8 @@
 // A collection block with `display = page` used to stand in for a page: its
 // host drew it as a link row and opened it full-page in place. Now every page
 // is a node, so such a block moves onto a new collection page under its host,
-// its rows move under that page, and a page tile keeps the old spot on the
-// host. The block keeps its id, so reports that name it still find it.
+// its rows move under that page, and a page tile takes its place in the
+// host's body. The block keeps its id, so reports that name it still find it.
 
 use "core/bytes"
 use "core/io"
@@ -131,11 +131,12 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     block_id,
   )
   tile_cfg := strings.format(arena, "title = {}\nnode_id = {}", dcf_str_lit(arena, title), page_id)
+  tile_id := try next_id(arena, eng, "container_blocks")
   _ = try orm.exec_sql(
     arena,
     &eng.db,
     "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, {}, {}, {}, {})",
-    try next_id(arena, eng, "container_blocks"),
+    tile_id,
     workspace_id,
     host,
     tile_cfg,
@@ -144,6 +145,20 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     blk.w,
     blk.h,
   )
+  // The tile takes the block's place in the host's body (a canvas keeps its
+  // diagram there, so it is left alone).
+  host_node := try get_node(arena, eng, workspace_id, host)
+  if !bytes.equal(host_node.view_mode, "canvas") {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE nodes SET body_md = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
+      swap_block_marker(arena, host_node.body_md, block_id, tile_id),
+      now,
+      workspace_id,
+      host,
+    )
+  }
   try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(host), actor, "{}")
   try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, "{}")
   try orm.commit(arena, &tx)
