@@ -241,7 +241,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <button
               type="button"
               class="icon-btn danger-hover"
-              title="Remove section (keeps nested items on page)"
+              title="Remove section (keeps its blocks on the page)"
               onClick={() => props.onDeleteBlock(blockId)}
             >
               ×

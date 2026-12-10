@@ -1578,6 +1578,19 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(effectiveFullWidthForNode(overriddenPage, [colBlock])).toBe(false);
   });
 
+  test("rowOrderSiblings follows the view's row order and falls back when the page is not in it", async () => {
+    const { rowOrderSiblings } = await import("../src/app/nodeInheritance");
+    const a = makeNode({ id: 1, title: "A" });
+    const b = makeNode({ id: 2, title: "B" });
+    const c = makeNode({ id: 3, title: "C" });
+    const all = [a, b, c];
+    expect(rowOrderSiblings(b, [3, 1, 2], all)?.map((n) => n.id)).toEqual([3, 1, 2]);
+    // A row deleted while the peek is open drops out of the order.
+    expect(rowOrderSiblings(a, [3, 9, 1], all)?.map((n) => n.id)).toEqual([3, 1]);
+    expect(rowOrderSiblings(b, [3, 1], all)).toBeNull();
+    expect(rowOrderSiblings(b, undefined, all)).toBeNull();
+  });
+
   test("templateCloning isolates local sub-collection tags and remaps section/union/embed refs", async () => {
     const {
       prepareClonedBlockConfig,
@@ -2218,7 +2231,7 @@ describe("Automations model (automations/model)", () => {
 
   test("trigger descriptions read as sentences", () => {
     const title = (id: number) => (id === 7 ? "Inbox" : undefined);
-    expect(describeTrigger({ kind: "item_created", containerId: 7, collection: "bugs" }, title)).toBe("When an item is created in Inbox in collection “bugs”");
+    expect(describeTrigger({ kind: "item_created", containerId: 7, collection: "bugs" }, title)).toBe("When a page is created in Inbox in collection “bugs”");
     expect(describeTrigger({ kind: "prop_changed" }, title)).toBe("When any property changes");
     expect(describeTrigger({ kind: "schedule", every: "week", days: "mon,fri", at: "08:30" }, title)).toBe("On a schedule: every mon, fri at 08:30");
   });

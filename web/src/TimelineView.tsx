@@ -775,7 +775,7 @@ export function TimelineView(props: TimelineViewProps) {
             when={partitioned().scheduled.length > 0}
             fallback={
               <div class="base-empty" style="padding: 28px 12px">
-                No scheduled items yet. Add a date to items or schedule them below.
+                No scheduled pages yet. Add a date to pages or schedule them below.
               </div>
             }
           >

@@ -321,7 +321,7 @@ export function CreateNodeModal(props: {
       >
         <div class="modal-head">
           <div class="row">
-            <h3>New {boundModel || "Item"} in {props.parentLabel}</h3>
+            <h3>New {boundModel || "Page"} in {props.parentLabel}</h3>
             <Show when={boundModel}>
               <span class="pill accent">model: {boundModel}</span>
             </Show>

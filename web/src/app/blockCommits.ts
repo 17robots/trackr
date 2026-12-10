@@ -167,7 +167,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
         const updated = await client().updateNode(ws.id, nodeId, { body_md: body });
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         pushHistory({
-          label: `Edit "${cfg.title || "Doc"}"`,
+          label: `Edit "${cfg.title || "Page"}"`,
           undo: async () => {
             setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: prevBody } : n)));
             const r = await client().updateNode(ws.id, nodeId, { body_md: prevBody });

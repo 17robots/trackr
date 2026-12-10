@@ -1894,7 +1894,7 @@ async function run() {
       for (const r of results) {
         assert(r.newDocs === 0 && r.hashAfter === r.hashBefore, `n created a new Page (${r.label}): ${JSON.stringify(r)}`);
         assert(
-          r.focusInBase && r.focusPlaceholder.toLowerCase().startsWith("new item"),
+          r.focusInBase && r.focusPlaceholder.toLowerCase().startsWith("new page"),
           `n should focus the collection's inline quick-add (${r.label}): ${JSON.stringify(r)}`,
         );
       }
@@ -2320,7 +2320,7 @@ async function run() {
         type(field('Changes to'), 'done');
         ed.querySelector('.auto-step-head button[title="Remove step"]').click();
         await sleep(50);
-        button(ed.querySelector('.auto-add-steps'), 'Update an item').click();
+        button(ed.querySelector('.auto-add-steps'), 'Update a page').click();
         await sleep(50);
         button(ed.querySelector('.auto-step'), '+ Property').click();
         await sleep(50);
@@ -2334,7 +2334,7 @@ async function run() {
         return { step: 'saved', editorClosed: !document.querySelector('.auto-editor'), desc: row?.querySelector('.auto-row-desc')?.textContent ?? null };
       })()`);
       assert(res.step === "saved" && res.editorClosed, `Editor flow failed: ${JSON.stringify(res)}`);
-      assert(res.desc === "When status changes to “done” → update an item", `List should describe the automation: ${JSON.stringify(res)}`);
+      assert(res.desc === "When status changes to “done” → update a page", `List should describe the automation: ${JSON.stringify(res)}`);
 
       const task = (await post(`${wsPath}/nodes`, { title: "Ship it", kind: "item", parent_id: hub.id, props: { status: "todo" } })) as { id: number };
       await new Promise((r) => setTimeout(r, 1500));
@@ -2939,12 +2939,12 @@ async function run() {
         const warnings = () => Array.from(ed.querySelectorAll('.auto-warning')).map(w => w.textContent).join(' | ');
         type(ed.querySelector('.model-identity-grid input'), 'B48 editor');
         const manualVars = vars();
-        button(ed, 'When an item is created').click();
+        button(ed, 'When a page is created').click();
         await sleep(80);
         const itemVars = vars();
         ed.querySelector('.auto-step-head button[title="Remove step"]').click();
         await sleep(50);
-        button(ed.querySelector('.auto-add-steps'), 'Update an item').click();
+        button(ed.querySelector('.auto-add-steps'), 'Update a page').click();
         await sleep(50);
         const targetBefore = ed.querySelector('.auto-step select').value;
         button(ed, 'When I run it').click();
@@ -5290,6 +5290,94 @@ async function run() {
       assert(!released.sortOpen && !released.row && still.hash === `#node/${list.id}`, `Escape backs out of the rows and stays on the page: ${JSON.stringify({ released, still })}`);
       await press("u");
       assert((await read()).title === "K109 Parent", "u goes to the parent again once no row is focused");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // A collection on a layout page sorted by title descending that hides closed rows:
+    // rows 1-4 with row 2 closed show as 4, 3, 1.
+    const sortedRowsHub = async (tag: string) => {
+      const hub = (await post(`${wsPath}/nodes`, { title: `${tag} Hub`, kind: "container", view_mode: "grid" })) as { id: number };
+      const blk = await tableBlock(hub.id, `${tag} Rows`, hub.id, 4);
+      const view = {
+        id: `${tag}_v`,
+        name: "Sorted",
+        type: "table",
+        filters: [{ id: "f1", field: "status", op: "is_not", value: "closed" }],
+        sortField: "title",
+        sortDir: "desc",
+      };
+      await patchBlockConfig(hub.id, blk, { views_json: JSON.stringify([view]), active_view: view.id });
+      const closed = (await listNodes()).find((n) => n.title === `${tag} Rows 2`);
+      await api("PATCH", `${wsPath}/nodes/${closed.id}`, { props: { status: "closed" } });
+      await openPage(hub.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr .editable-title-text').length < 3; i++) await new Promise(r => setTimeout(r, 100));
+        document.activeElement?.blur?.();
+      })()`);
+      return hub;
+    };
+    // The peeked page's title and its sibling counter, once the peek shows.
+    const readPeek = () =>
+      cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.peek-panel .page-title-input'); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 150));
+        return {
+          title: document.querySelector('.peek-panel .page-title-input')?.value ?? '',
+          counter: (document.querySelector('.peek-panel .item-sibling-nav .muted')?.textContent ?? '').replace(/\\s+/g, ''),
+        };
+      })()`) as Promise<{ title: string; counter: string }>;
+    const pressPeekKey = async (k: "[" | "]") => {
+      const [code, vk] = k === "[" ? ["BracketLeft", 219] : ["BracketRight", 221];
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: k });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+      await Bun.sleep(250);
+    };
+
+    await test("110. [Peek] The peek's counter follows the collection's sort and filter, not the stored row order", async () => {
+      await sortedRowsHub("K110");
+      const shown = (await cdp.eval(`[...document.querySelectorAll('.base-wrap tbody tr .editable-title-text')].map((el) => el.textContent.trim())`)) as string[];
+      assert(JSON.stringify(shown) === JSON.stringify(["K110 Rows 4", "K110 Rows 3", "K110 Rows 1"]), `the view sorts and filters its rows: ${JSON.stringify(shown)}`);
+      await pressLevels(["j", "Enter", "C-Enter"]);
+      const first = await readPeek();
+      assert(first.title === "K110 Rows 4" && first.counter === "1/3", `the top row of the sorted view peeks as 1 of the 3 shown: ${JSON.stringify(first)}`);
+      await pressLevels(["Escape"]);
+      await pressLevels(["j", "j", "C-Enter"]);
+      const last = await readPeek();
+      assert(last.title === "K110 Rows 1" && last.counter === "3/3", `the bottom row peeks as 3 of 3: ${JSON.stringify(last)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("111. [Peek] [ and ] in a peek step in the order the collection showed; a peek of a plain page steps through its siblings", async () => {
+      await sortedRowsHub("K111");
+      await pressLevels(["j", "Enter", "C-Enter"]);
+      const trail = [await readPeek()];
+      for (const k of ["]", "]", "]", "["] as const) {
+        await pressPeekKey(k);
+        trail.push(await readPeek());
+      }
+      assert(
+        JSON.stringify(trail.map((p) => `${p.title} ${p.counter}`)) ===
+          JSON.stringify(["K111 Rows 4 1/3", "K111 Rows 3 2/3", "K111 Rows 1 3/3", "K111 Rows 4 1/3", "K111 Rows 1 3/3"]),
+        `] and [ follow the view's order, skip the hidden row and wrap: ${JSON.stringify(trail)}`,
+      );
+
+      // A page that is not a collection row peeks over its parent and steps through its sibling pages.
+      const parent = (await post(`${wsPath}/nodes`, { title: "K111 Parent", kind: "page", body_md: "" })) as { id: number };
+      const a = (await post(`${wsPath}/nodes`, { title: "K111 A", kind: "page", parent_id: parent.id, body_md: "A" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "K111 B", kind: "page", parent_id: parent.id, body_md: "B" });
+      await openPage(a.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.node-page-shell .cm-editor'); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 200));
+        document.activeElement?.blur?.();
+      })()`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "1", code: "Digit1", windowsVirtualKeyCode: 49, text: "1" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "1", code: "Digit1", windowsVirtualKeyCode: 49 });
+      const plain = await readPeek();
+      await pressPeekKey("]");
+      const stepped = await readPeek();
+      assert(plain.title === "K111 A" && plain.counter === "1/2", `a plain page's peek counts its sibling pages: ${JSON.stringify(plain)}`);
+      assert(stepped.title === "K111 B" && stepped.counter === "2/2", `] steps to the next sibling page: ${JSON.stringify(stepped)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

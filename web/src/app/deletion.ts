@@ -238,7 +238,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       }
       showToast(
         ids.size > 1
-          ? `Restored "${node.title}" + ${ids.size - 1} nested item${ids.size - 1 === 1 ? "" : "s"}`
+          ? `Restored "${node.title}" + ${ids.size - 1} nested page${ids.size - 1 === 1 ? "" : "s"}`
           : `Restored "${node.title}"`,
       );
     } catch (e) {
@@ -275,7 +275,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
     const ok = await askConfirm({
       title: "Empty Trash?",
-      message: `Permanently delete ${list.length} item${list.length === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      message: `Permanently delete ${list.length} page${list.length === 1 ? "" : "s"} in Trash? This cannot be undone.`,
       confirmLabel: "Empty Trash",
       danger: true,
     });
@@ -296,7 +296,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         ws.id,
         list.map((n) => n.id),
       );
-      showToast(`Emptied Trash (${list.length} item${list.length === 1 ? "" : "s"})`);
+      showToast(`Emptied Trash (${list.length} page${list.length === 1 ? "" : "s"})`);
     } catch (e) {
       setRawNodes(prevRaw);
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -435,7 +435,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       );
     } else if (nodesToTrash.length > 0) {
       showToast(
-        `Removed ${deleted.kind} & moved ${nodesToTrash.length} item${nodesToTrash.length === 1 ? "" : "s"} to Trash`,
+        `Removed ${deleted.kind} & moved ${nodesToTrash.length} page${nodesToTrash.length === 1 ? "" : "s"} to Trash`,
         undoableBlockDelete,
       );
     } else if (isPageTile(deleted)) {

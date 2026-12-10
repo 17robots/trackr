@@ -138,8 +138,8 @@ export function ListView(props: ListViewProps) {
         fallback={
           <div class="base-empty">
             {props.hasFilters
-              ? "No items match this view's filters."
-              : "Empty collection — add your first entry below."}
+              ? "No pages match this view's filters."
+              : "Empty collection — add your first page below."}
           </div>
         }
       >
@@ -182,7 +182,7 @@ export function ListView(props: ListViewProps) {
             onInput={(e) => props.onQuickAddTextChange(e.currentTarget.value)}
             onKeyDown={(e) => props.onQuickAddKeyDown(e)}
             onPaste={(e) => props.onQuickAddPaste(e)}
-            placeholder={`New ${props.addLabel || "item"}... (N · Enter to add · Esc to exit)`}
+            placeholder={`New ${props.addLabel || "page"}... (N · Enter to add · Esc to exit)`}
           />
         </form>
       </Show>

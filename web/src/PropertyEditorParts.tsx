@@ -339,7 +339,7 @@ export function DefaultValueEditor(p: {
           <button
             type="button"
             class={p.value.toLowerCase() === "today" ? "btn compact primary" : "btn compact"}
-            title="Automatically set to today's date when creating new items"
+            title="Automatically set to today's date when creating new pages"
             onClick={() => p.onChange(p.value.toLowerCase() === "today" ? "" : "today")}
           >
             Today

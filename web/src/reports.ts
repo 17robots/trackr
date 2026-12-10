@@ -152,7 +152,7 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
       if (!item || typeof item !== "object") continue;
       const rec = item as Record<string, unknown>;
       const title = String(
-        rec.title ?? rec.name ?? rec.subject ?? rec.label ?? rec.id ?? "Imported Item",
+        rec.title ?? rec.name ?? rec.subject ?? rec.label ?? rec.id ?? "Imported Page",
       ).trim();
       const body_md = String(rec.body_md ?? rec.body ?? rec.description ?? rec.notes ?? "");
       const props: Record<string, PropValue> = {};
@@ -175,7 +175,7 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
             .join(", ");
         }
       }
-      entries.push({ title: title || "Imported Item", body_md, props });
+      entries.push({ title: title || "Imported Page", body_md, props });
     }
     return entries;
   }

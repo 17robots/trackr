@@ -52,13 +52,13 @@ export function AddBlockModal(props: {
     button: {
       icon: "▷",
       heading: "Add Button",
-      subtitle: "Create an item or fire an Automation workflow in 1 click",
+      subtitle: "Create a page or fire an Automation workflow in 1 click",
       submitLabel: "Add Button",
     },
     hoist: {
       icon: "⇪",
       heading: "Add Hoist",
-      subtitle: "Roll up items from nested pages",
+      subtitle: "Roll up collection rows from nested pages",
       submitLabel: "Add Hoist",
     },
   };
@@ -74,7 +74,7 @@ export function AddBlockModal(props: {
   const [includeSubtrees, setIncludeSubtrees] = createSignal(false);
   const [sourceCollections, setSourceCollections] = createSignal<number[]>([]);
   const [extraFields, setExtraFields] = createSignal("");
-  const [label, setLabel] = createSignal("+ New Item");
+  const [label, setLabel] = createSignal("+ New Page");
   const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "report">("create");
   const [buttonAutoId, setButtonAutoId] = createSignal<string>(
     props.automations[0] ? String(props.automations[0].id) : "",
@@ -222,7 +222,7 @@ export function AddBlockModal(props: {
       } else if (buttonAction() === "report" && buttonReportId()) {
         const out = (props.reports ?? []).find((o) => String(o.id) === buttonReportId());
         blockTitle =
-          label().trim() && label().trim() !== "+ New Item"
+          label().trim() && label().trim() !== "+ New Page"
             ? label().trim()
             : out
               ? `↓ ${out.name}`
@@ -233,7 +233,7 @@ export function AddBlockModal(props: {
           report_id: buttonReportId(),
         };
       } else {
-        blockTitle = label().trim() || "+ New Item";
+        blockTitle = label().trim() || "+ New Page";
         cfg = { label: blockTitle, action: "create", model: selectedModels()[0] ?? "", kind: "item" };
       }
       w = 3;
@@ -403,7 +403,7 @@ export function AddBlockModal(props: {
                   setButtonAction(e.currentTarget.value as "create" | "automation" | "report")
                 }
               >
-                <option value="create">Create Item / Doc</option>
+                <option value="create">Create Page</option>
                 <option value="report">↓ Run a report</option>
                 <option value="automation">▷ Fire Automation</option>
               </select>
@@ -513,7 +513,7 @@ export function AddBlockModal(props: {
           <div class="sources-box">
             <Show when={props.allCollections.length > 0}>
               <div class="field">
-                <label><span>Tie in Existing Collections</span><span>union items</span></label>
+                <label><span>Tie in Existing Collections</span><span>union rows</span></label>
                 <div class="source-chip-list">
                   <For each={props.allCollections}>
                     {(col) => (

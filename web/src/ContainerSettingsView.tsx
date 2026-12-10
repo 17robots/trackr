@@ -362,7 +362,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                       if (sid === null) return "Global";
                       if (sid === props.container.id) return "Scoped here";
                       return (
-                        props.allNodes.find((n) => n.id === sid)?.title ?? `Node #${sid}`
+                        props.allNodes.find((n) => n.id === sid)?.title ?? `Page #${sid}`
                       );
                     };
                     const inContainerCount = () =>

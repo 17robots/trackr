@@ -56,7 +56,12 @@ export interface GridCanvasProps {
   expandedBlockId: number | null;
   onExpandBlock: (blockId: number | null) => void;
   onOpenNode: (node: TrackrNode) => void;
-  onOpenCollectionNode?: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
+  onOpenCollectionNode?: (
+    node: TrackrNode,
+    block: ContainerBlock,
+    mode: OpenDisplayMode,
+    rowOrder?: number[],
+  ) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenBlockNewTab?: (block: ContainerBlock) => void;
   onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
@@ -998,7 +1003,7 @@ export function GridCanvas(props: GridCanvasProps) {
                       }
                       modelForm={autoBaseModel() ? props.formsByModel[autoBaseModel()] : undefined}
                       formsByModel={props.formsByModel}
-                      addLabel={autoBaseModel() || "Item"}
+                      addLabel={autoBaseModel() || "Page"}
                       onAddNew={(extraProps) =>
                         props.onCreateChild({
                           kind: "item",

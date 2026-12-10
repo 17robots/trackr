@@ -2,6 +2,7 @@ import {
   createEffect,
   lazy,
   Loading,
+  merge,
   onSettled,
   Show,
   type Element as SolidElement,
@@ -85,7 +86,8 @@ export interface CollectionProps {
   ) => void;
   onRenameProperty?: (oldName: string, newName: string) => void;
   onDeleteProperty?: (fieldName: string) => void;
-  onOpenNode: (node: TrackrNode) => void;
+  /** rowOrder is the row ids in the order this view shows them, for the peek's stepping. */
+  onOpenNode: (node: TrackrNode, rowOrder?: number[]) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   onDuplicateNode?: (node: TrackrNode) => void;
@@ -125,7 +127,12 @@ export interface CollectionProps {
   exportName?: string;
 }
 
-export function CollectionViews(props: CollectionProps) {
+export function CollectionViews(rawProps: CollectionProps) {
+  // Every way a row opens hands on the view's row order, so a peek steps in that order.
+  let rowOrder: () => number[] = () => [];
+  const props = merge(rawProps, {
+    onOpenNode: (node: TrackrNode) => rawProps.onOpenNode(node, rowOrder()),
+  }) as CollectionProps;
   const state = createCollectionState(props);
   const overlayActions = createOverlayActions(state);
   const focusActions = createFocusActions({ ...state, ...overlayActions });
@@ -143,6 +150,16 @@ export function CollectionViews(props: CollectionProps) {
     ...quickAddActions,
   };
   const ctx: CollectionCtx = { ...actions, ...createCellRenderers(actions) };
+  // What the active view draws: board columns left to right, grouped rows top to bottom,
+  // and the whole sorted, filtered list for the calendar, timeline, tracker and chart.
+  rowOrder = () => {
+    const type = state.activeView().type;
+    if (type === "board") return state.board().columns.flatMap(([, list]) => list.map((n) => n.id));
+    if (type === "calendar" || type === "timeline" || type === "tracker" || type === "chart") {
+      return state.visibleNodes().map((n) => n.id);
+    }
+    return state.navRows().map((n) => n.id);
+  };
   const handleTriageKeyDown = createTriageKeyHandler(ctx);
   const {
     refs,

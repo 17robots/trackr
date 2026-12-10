@@ -263,7 +263,7 @@ export function BoardView(props: BoardViewProps) {
                         setQuickAddColText("");
                       }}
                     >
-                      + Add {props.addLabel || "item"}
+                      + Add {props.addLabel || "page"}
                     </button>
                   }
                 >

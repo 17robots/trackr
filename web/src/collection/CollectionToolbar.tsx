@@ -201,7 +201,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <button
               type="button"
               class="ghost-tool base-search-trigger"
-              title="Filter items in this collection (/ or F)"
+              title="Filter rows in this collection (/ or F)"
               onClick={() => setSearchOpen(true)}
             >
               ⌕
@@ -524,7 +524,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               title={
                 remainingCount() > 0
                   ? `Showing ${displayedNodes().length} of ${visibleNodes().length} — click to change load limit`
-                  : `${visibleNodes().length} items — click to set load limit`
+                  : `${visibleNodes().length} rows — click to set load limit`
               }
               onClick={() => {
                 setCustomLimitDraft(activePageLimit() > 0 ? String(activePageLimit()) : "");
@@ -545,7 +545,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 style="right: 0; top: calc(100% + 4px); min-width: 215px"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div class="popover-label">Items to display</div>
+                <div class="popover-label">Rows to display</div>
                 <div class="popover-list">
                   <For each={[5, 10, 25, 50, 100, 0] as const}>
                     {(lim) => (
@@ -561,7 +561,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                         }}
                       >
                         <span class="popover-item-label">
-                          {lim === 0 ? "All items" : `${lim} items`}
+                          {lim === 0 ? "All rows" : `${lim} rows`}
                         </span>
                         <Show when={activePageLimit() === lim}>
                           <span class="popover-check">✓</span>
@@ -618,8 +618,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               class="base-add-btn"
               title={
                 activeDefaultTpl()
-                  ? `New ${props.addLabel || "entry"} (Shift+N · default template: "${activeDefaultTpl()!.name}")`
-                  : `New ${props.addLabel || "entry"} (Shift+N)`
+                  ? `New ${props.addLabel || "page"} (Shift+N · default template: "${activeDefaultTpl()!.name}")`
+                  : `New ${props.addLabel || "page"} (Shift+N)`
               }
               onClick={() => triggerToolbarAddNew()}
             >

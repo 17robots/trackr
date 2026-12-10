@@ -407,14 +407,14 @@ export function PagePeek(props: PagePeekProps) {
     return (
       <>
         <Show when={siblingIndex() >= 0 && (props.siblingNodes?.length ?? 0) > 1 && props.onSelectSibling}>
-          <div class="item-sibling-nav" title="Previous / next row ([ / ] or Alt+←/→)">
-            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Previous row ([)" onClick={() => stepSibling(-1)}>
+          <div class="item-sibling-nav" title="Previous / next page ([ / ] or Alt+←/→)">
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Previous page ([)" onClick={() => stepSibling(-1)}>
               ‹
             </button>
             <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums">
               {siblingIndex() + 1} / {props.siblingNodes!.length}
             </span>
-            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Next row (])" onClick={() => stepSibling(1)}>
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Next page (])" onClick={() => stepSibling(1)}>
               ›
             </button>
           </div>

@@ -291,7 +291,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
 
     // Prevent circular move into one of the collection's own items
     if (ownedItems.some((n) => n.id === targetParentId)) {
-      showToast("Cannot move a collection inside one of its own items");
+      showToast("Cannot move a collection inside one of its own pages");
       return;
     }
 

@@ -147,7 +147,7 @@ export function createCellRenderers(deps: CollectionActions) {
             <button
               type="button"
               class="inline-rename-btn danger-hover"
-              title="Delete item"
+              title="Delete page"
               onClick={(e) => {
                 e.stopPropagation();
                 props.onDeleteNode?.(node);

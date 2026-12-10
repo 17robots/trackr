@@ -83,7 +83,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       onOpenItem: (id) => {
         const n = nodesById().get(id);
         if (n) openNode(n);
-        else showToast("That item no longer exists");
+        else showToast("That page no longer exists");
       },
       onSaveSecret: (name, value) => autoActions.saveSecret(name, value),
       onDeleteSecret: (name) => void autoActions.removeSecret(name),

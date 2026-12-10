@@ -74,7 +74,7 @@ export function ReportsPanel(props: {
   return (
     <div class="csettings-stack">
       <div class="muted" style="font-size: 13px">
-        A report turns this page's items into a printable page or a CSV, Markdown or JSON file (invoices, work logs,
+        A report turns the pages in this page into a printable page or a CSV, Markdown or JSON file (invoices, work logs,
         digests). Reports run when you click them; to send data somewhere automatically, use Automations.
       </div>
 

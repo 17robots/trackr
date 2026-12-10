@@ -64,7 +64,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     showToast(
       liveList.length === 1
         ? `${verb} "${liveList[0].title}"`
-        : `${verb} ${liveList.length} items`,
+        : `${verb} ${liveList.length} pages`,
     );
   }
 
@@ -146,7 +146,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         label:
           createdList.length === 1
             ? `Paste "${createdList[0].title}"`
-            : `Paste ${createdList.length} items`,
+            : `Paste ${createdList.length} pages`,
         undo: async () => {
           const idSet = new Set(pastedIds);
           setNodes((prev) => prev.filter((n) => !idSet.has(n.id)));
@@ -172,7 +172,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       showToast(
         createdList.length === 1
           ? `Pasted "${createdList[0].title}"`
-          : `Pasted ${createdList.length} items`,
+          : `Pasted ${createdList.length} pages`,
       );
       return createdList;
     } catch (e) {
@@ -259,7 +259,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         await client().deleteBlock(ws.id, b.container_id, b.id);
       }
       setItemClipboard(null);
-      showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} items`);
+      showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} pages`);
       return moved;
     } catch (e) {
       const beforeById = new Map(moves.map((m) => [m.before.id, m.before]));
@@ -343,7 +343,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         await client().deleteBlock(ws.id, blk.container_id, blk.id);
       }
       pushHistory({
-        label: `Delete ${targets.length} item${targets.length === 1 ? "" : "s"}`,
+        label: `Delete ${targets.length} page${targets.length === 1 ? "" : "s"}`,
         undo: async () => {
           setRawNodes(
             (prev) => prev.map((n) => {
@@ -379,7 +379,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
           );
         },
       });
-      showToast(`Moved ${targets.length} item${targets.length === 1 ? "" : "s"} to Trash`, true);
+      showToast(`Moved ${targets.length} page${targets.length === 1 ? "" : "s"} to Trash`, true);
     } catch (e) {
       setRawNodes(prevRaw);
       setAllBlocks(prevBlocks);

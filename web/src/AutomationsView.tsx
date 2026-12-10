@@ -347,13 +347,13 @@ function validate(d: AutomationDraft, reports: ReportChoice[]): string | null {
   for (const [i, s] of d.steps.entries()) {
     const n = `Step ${i + 1}`;
     const before = d.steps.slice(0, i);
-    if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new item needs a title.`;
+    if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new page needs a title.`;
     if (s.kind === "create_item" && s.containerStep) {
       const host = before[s.containerStep - 1];
       if (!host || host.kind !== "create_item" || host.nodeKind !== "container") return `${n}: step ${s.containerStep} no longer creates a layout page before it.`;
     }
     if (s.kind === "update_item" && (s.target ?? "item") === "item" && !itemTrigger) return `${n}: no item starts this run; update the item an earlier step created instead.`;
-    if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates an item to update.`;
+    if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates a page to update.`;
     if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
     if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
     if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;
@@ -745,7 +745,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
           <Show when={itemScoped()}>
             <div class="field-grid">
               <Select
-                label="Only items in"
+                label="Only pages in"
                 value={String(s.trigger.containerId ?? "")}
                 options={containerOptions("Anywhere")}
                 onChange={(v) => setTrigger((t) => void (t.containerId = v ? Number(v) : undefined))}
@@ -756,7 +756,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             <Show when={s.trigger.containerId}>
               <label class="req-toggle auto-direct-toggle">
                 <input type="checkbox" checked={Boolean(s.trigger.directChildren)} onChange={(e) => setTrigger((t) => void (t.directChildren = e.currentTarget.checked || undefined))} />
-                <span>Only items directly in it (not in pages inside it)</span>
+                <span>Only pages directly in it (not deeper)</span>
               </label>
             </Show>
           </Show>
@@ -973,7 +973,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
 
         <Show when={misplacedSecrets().length > 0}>
           <div class="auto-warning">
-            {misplacedSecrets().length === 1 ? "Step" : "Steps"} {misplacedSecrets().join(", ")}: secrets are only filled in a webhook or import URL and headers. Anywhere else {"{{secret.…}}"} is left empty, so it can't leak into items or messages.
+            {misplacedSecrets().length === 1 ? "Step" : "Steps"} {misplacedSecrets().join(", ")}: secrets are only filled in a webhook or import URL and headers. Anywhere else {"{{secret.…}}"} is left empty, so it can't leak into pages or messages.
           </div>
         </Show>
         <Show when={reportWarnings().length > 0}>
@@ -1094,11 +1094,11 @@ function StepFields(props: {
 
       <Show when={st().kind === "update_item"}>
         <Select
-          label="Which item"
+          label="Which page"
           value={st().target ?? "item"}
           options={[
-            ...(props.itemScoped ? [{ value: "item", label: "The item that started the run" }] : []),
-            { value: "created", label: "The item an earlier step created" },
+            ...(props.itemScoped ? [{ value: "item", label: "The page that started the run" }] : []),
+            { value: "created", label: "The page an earlier step created" },
           ]}
           onChange={(v) => props.set((s) => void (s.target = v as "item" | "created"))}
         />
@@ -1137,7 +1137,7 @@ function StepFields(props: {
           ]}
           onChange={(v) => props.applyPreset(importPreset(v as "github" | "generic"))}
         />
-        <div class="muted auto-hint">Items already imported (same unique id) are updated, not duplicated. “List at” is the path to the array when the response wraps it.</div>
+        <div class="muted auto-hint">Pages already imported (same unique id) are updated, not duplicated. “List at” is the path to the array when the response wraps it.</div>
         <TextField label="URL" mono value={st().url ?? ""} onInput={(v) => props.set((s) => void (s.url = v))} />
         {headersEditor()}
         <div class="field-grid">
@@ -1521,7 +1521,7 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; f
     manual: "run by hand",
     form: "form",
     webhook: "webhook",
-    item_created: "item created",
+    item_created: "page created",
     prop_changed: "property changed",
     schedule: "schedule",
   };
@@ -1570,7 +1570,7 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; f
                     <Show when={r.item_id}>
                       {(id) => (
                         <button type="button" class="ghost-tool" style="align-self: flex-start" onClick={() => props.onOpenItem(id())}>
-                          Open the item that started it
+                          Open the page that started it
                         </button>
                       )}
                     </Show>

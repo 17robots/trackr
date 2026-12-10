@@ -104,7 +104,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         showToast(
           movedCount === 1
             ? `Moved "${lastTitle}" → ⊞ ${colTitle}`
-            : `Moved ${movedCount} items → ⊞ ${colTitle}`,
+            : `Moved ${movedCount} pages → ⊞ ${colTitle}`,
         );
       }
     } catch (e) {
@@ -199,7 +199,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         showToast(
           movedCount === 1
             ? `Moved "${lastTitle}" out → ▣ ${targetContainer.title}`
-            : `Moved ${movedCount} items out → ▣ ${targetContainer.title}`,
+            : `Moved ${movedCount} pages out → ▣ ${targetContainer.title}`,
         );
       }
     } catch (e) {
@@ -249,7 +249,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         showToast(
           movedCount === 1
             ? `Moved "${lastTitle}" out of collection onto "${hostNode.title}"`
-            : `Moved ${movedCount} items out of collection onto "${hostNode.title}"`,
+            : `Moved ${movedCount} pages out of collection onto "${hostNode.title}"`,
         );
       }
     } catch (e) {
@@ -301,7 +301,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         showToast(
           movedCount === 1
             ? `Moved "${lastTitle}" out to Unfiled`
-            : `Moved ${movedCount} items out to Unfiled`,
+            : `Moved ${movedCount} pages out to Unfiled`,
         );
       }
     } catch (e) {

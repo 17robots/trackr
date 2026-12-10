@@ -320,13 +320,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             </div>
           ) : undefined
         }
-        addLabel={
-          isContainerCollection()
-            ? "Page"
-            : cfg().model
-              ? cfg().model
-              : "Item"
-        }
+        addLabel={!isContainerCollection() && cfg().model ? cfg().model : "Page"}
         onAddNew={
           liveBlock().kind === "collection" || isLegacyContainers()
             ? (extraInitialProps) => {
@@ -410,13 +404,13 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             ? (fieldName) => props.onDeleteExtraField?.(liveBlock(), fieldName)
             : undefined
         }
-        onOpenNode={(n) => {
+        onOpenNode={(n, rowOrder) => {
           const openMode: OpenDisplayMode =
             cfg().open_in === "side" || cfg().open_in === "full"
               ? (cfg().open_in as OpenDisplayMode)
               : "center";
           if (props.onOpenCollectionNode) {
-            props.onOpenCollectionNode(n, liveBlock(), openMode);
+            props.onOpenCollectionNode(n, liveBlock(), openMode, rowOrder);
           } else {
             props.onOpenNode(n);
           }

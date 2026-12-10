@@ -128,7 +128,7 @@ export function CardsView(props: CardsViewProps) {
       <Show when={props.canQuickCreate}>
         <form class="base-card quick-add-card" onSubmit={(e) => props.onSubmitQuickAdd(e)}>
           <span class="muted" style="font-size: 13px">
-            + New {props.addLabel || "Item"}
+            + New {props.addLabel || "Page"}
           </span>
           <input
             ref={(el) => props.onSetQuickAddInputRef(el)}

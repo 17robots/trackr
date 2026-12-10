@@ -510,7 +510,7 @@ export function GraphModal(props: GraphModalProps) {
           <input
             class="input compact"
             style="width: 190px"
-            placeholder="Filter nodes..."
+            placeholder="Filter pages..."
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />

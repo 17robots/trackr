@@ -1007,7 +1007,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   value={newPropRel()}
                   onChange={(e) => setNewPropRel(e.currentTarget.value)}
                 >
-                  <option value="any">Link to: Any page / item</option>
+                  <option value="any">Link to: Any page</option>
                   <option value="doc">Link to: Text pages</option>
                   <option value="container">Link to: Layout pages</option>
                   <For each={props.availableModels ?? []}>

@@ -102,7 +102,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
         }}
         placeholder={
           props.mode === "split"
-            ? "Switch tab, page, collection or doc..."
+            ? "Switch tab, page or collection..."
             : "Filter pages & collections..."
         }
       />

@@ -34,6 +34,7 @@ import type {
   MoveParentTarget,
 } from "./modalState";
 import { nodeIconOf } from "./workspaceHelpers";
+import { rowOrderSiblings } from "./nodeInheritance";
 
 export interface PagePropsDeps {
   nodes: Accessor<TrackrNode[]>;
@@ -197,7 +198,11 @@ export function createPageProps(deps: PagePropsDeps) {
   // Card. Everything here acts on `node`; `sourceBlockId` is the collection block
   // the page was opened from, when known. Each call site adds its own
   // navigation (back, open, siblings, settings, display mode).
-  function sharedPageProps(node: () => TrackrNode, sourceBlockId: () => number | undefined = () => undefined) {
+  function sharedPageProps(
+    node: () => TrackrNode,
+    sourceBlockId: () => number | undefined = () => undefined,
+    rowOrder: () => number[] | undefined = () => undefined,
+  ) {
     return {
       get node() { return node(); },
       get allNodes() { return nodes(); },
@@ -207,7 +212,9 @@ export function createPageProps(deps: PagePropsDeps) {
       get collectionFields() { return collectionFieldsForNode(node()); },
       get pageTemplates() { return pageTemplates(); },
       get defaultFullWidth() { return collectionDefaultFullWidthForNode(node(), sourceBlockId()); },
-      get siblingNodes() { return siblingsForNode(node(), sourceBlockId()); },
+      get siblingNodes() {
+        return rowOrderSiblings(node(), rowOrder(), nodes()) ?? siblingsForNode(node(), sourceBlockId());
+      },
       onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
       get scrollToHeading() {
         const target = pendingHeadingTarget();

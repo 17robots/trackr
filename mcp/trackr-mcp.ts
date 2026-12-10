@@ -31,7 +31,7 @@ const SERVER_INSTRUCTIONS = [
   "- Use trackr_search for full-text lookup across titles, bodies, and properties, and trackr_get_node (by id or title) to inspect full body, backlinks, attachments, and embedded collections.",
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
-  "- Every node is a page whose view is text, layout, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
+  "- Every page has a view: text, layout, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
   "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
 ].join("\n");
 
@@ -252,7 +252,7 @@ const TOOLS = [
   {
     name: "trackr_get_blueprint",
     description:
-      "Fetch the compact DCF workspace blueprint (all models, fields, defaults, choices, and container hierarchy) for a workspace.",
+      "Fetch the compact DCF workspace blueprint (all models, fields, defaults, choices, and page hierarchy) for a workspace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -267,7 +267,7 @@ const TOOLS = [
   {
     name: "trackr_search",
     description:
-      "Full-text FTS5 BM25 search across all node titles, Markdown bodies, and properties in a Trackr workspace.",
+      "Full-text FTS5 BM25 search across all page titles, Markdown bodies, and properties in a Trackr workspace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -300,13 +300,13 @@ const TOOLS = [
   {
     name: "trackr_get_node",
     description:
-      "Get a single Trackr node by numeric id OR exact title (case-insensitive), including full Markdown body_md, properties, models, backlinks, attachments, and embedded collections.",
+      "Get a single Trackr page by numeric id OR exact title (case-insensitive), including full Markdown body_md, properties, models, backlinks, attachments, and embedded collections.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
-        id: { type: "integer", description: "Numeric node ID." },
-        title: { type: "string", description: "Exact node title (used if id is omitted)." },
+        id: { type: "integer", description: "Numeric page ID." },
+        title: { type: "string", description: "Exact page title (used if id is omitted)." },
       },
       additionalProperties: false,
     },
@@ -345,7 +345,7 @@ const TOOLS = [
   {
     name: "trackr_update_node",
     description:
-      "Safely update a node's title, Markdown body (replace via body_md OR append via append_md), properties (merged by default), or attached models.",
+      "Safely update a page's title, Markdown body (replace via body_md OR append via append_md), properties (merged by default), or attached models.",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,7 +375,7 @@ const TOOLS = [
   {
     name: "trackr_delete_node",
     description:
-      "Delete a node. Soft-trashes (_trashed=true) by default so it can be restored from Trash; set permanent=true to permanently delete.",
+      "Delete a page. Soft-trashes (_trashed=true) by default so it can be restored from Trash; set permanent=true to permanently delete.",
     inputSchema: {
       type: "object",
       properties: {
@@ -390,7 +390,7 @@ const TOOLS = [
   {
     name: "trackr_query_collection",
     description:
-      "Run a structured backend query over nodes by scope (global/subtree/local), container_id, kind, model, or exact property match.",
+      "Run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), kind, model, or exact property match.",
     inputSchema: {
       type: "object",
       properties: {
@@ -432,14 +432,14 @@ const TOOLS = [
   {
     name: "trackr_list_blocks",
     description:
-      "List blocks (embedded collections, docs, buttons, linked bases) attached to a container or document node.",
+      "List blocks (embedded collections, page tiles, buttons, linked bases) on a page.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
         node_id: {
           type: "integer",
-          description: "Container or Document node ID. Omit to list all blocks in workspace.",
+          description: "Page ID. Omit to list all blocks in the workspace.",
         },
       },
       additionalProperties: false,
@@ -448,12 +448,12 @@ const TOOLS = [
   {
     name: "trackr_embed_collection",
     description:
-      "Embed a new inline Collection (or linked global Model Base) inside any Container or Document node.",
+      "Embed a new inline Collection (or linked global Model Base) inside any page.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
-        host_node_id: { type: "integer", description: "Container or Document node ID." },
+        host_node_id: { type: "integer", description: "Page ID." },
         title: { type: "string", default: "Collection" },
         view_type: {
           type: "string",
@@ -492,7 +492,7 @@ const TOOLS = [
       properties: {
         workspace_id: { type: ["integer", "string"] },
         file_path: { type: "string", description: "Absolute path to local file on disk." },
-        node_id: { type: "integer", description: "Optional node ID to attach the file to." },
+        node_id: { type: "integer", description: "Optional page ID to attach the file to." },
         filename: { type: "string", description: "Optional display filename override." },
       },
       required: ["file_path"],
@@ -613,7 +613,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       } else {
         throw new Error("Provide either 'id' or 'title' to trackr_get_node.");
       }
-      if (!target) throw new Error("Node not found.");
+      if (!target) throw new Error("Page not found.");
 
       const [blocksRes, attRes] = await Promise.all([
         apiRequest<{ blocks: ContainerBlock[] }>(
@@ -975,7 +975,7 @@ async function handleRequest(req: {
         ...wsRes.workspaces.map((w) => ({
           uri: `trackr://workspace/${w.id}/blueprint.dcf`,
           name: `${w.name} Blueprint (DCF)`,
-          description: `Full schema & container blueprint for workspace "${w.name}".`,
+          description: `Full schema & page blueprint for workspace "${w.name}".`,
           mimeType: "text/plain",
         })),
       ];

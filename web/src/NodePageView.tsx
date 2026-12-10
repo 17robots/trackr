@@ -1109,7 +1109,7 @@ export function NodePageView(props: NodePageViewProps) {
             type="button"
             class="ghost-tool"
             style="padding: 2px 6px"
-            title="Previous item ([)"
+            title="Previous page ([)"
             onClick={() => stepSibling(-1)}
           >
             ‹
@@ -1121,7 +1121,7 @@ export function NodePageView(props: NodePageViewProps) {
             type="button"
             class="ghost-tool"
             style="padding: 2px 6px"
-            title="Next item (])"
+            title="Next page (])"
             onClick={() => stepSibling(1)}
           >
             ›
@@ -1162,7 +1162,7 @@ export function NodePageView(props: NodePageViewProps) {
           <button
             type="button"
             class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}
-            title="Embed an inline collection, page, item, or diagram in this page"
+            title="Embed an inline collection, page or diagram in this page"
             onClick={() => setEmbedMenuOpen(!embedMenuOpen())}
           >
             + Embed
@@ -1247,7 +1247,7 @@ export function NodePageView(props: NodePageViewProps) {
               </Show>
               <Show when={props.onAddDocNode || props.onCreateSubPage}>
                 <div class="popover-divider" />
-                <div class="popover-label">Item / Page / Diagram</div>
+                <div class="popover-label">Page / Diagram</div>
                 <Show when={props.onCreateSubPage}>
                   <div class="popover-list">
                     <button
@@ -1264,7 +1264,7 @@ export function NodePageView(props: NodePageViewProps) {
                   <input
                     class="input compact"
                     style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                    placeholder="Embed existing item, page, or diagram…"
+                    placeholder="Embed an existing page or diagram…"
                     value={embedNodeFilter()}
                     onInput={(e) => setEmbedNodeFilter(e.currentTarget.value)}
                   />
@@ -1292,7 +1292,7 @@ export function NodePageView(props: NodePageViewProps) {
                     </For>
                     <Show when={embeddableItems().length === 0}>
                       <div class="muted" style="padding: 6px 8px; font-size: 12px">
-                        No matching items
+                        No matching pages
                       </div>
                     </Show>
                   </div>
@@ -1954,7 +1954,7 @@ export function NodePageView(props: NodePageViewProps) {
                     <button
                       type="button"
                       class="ghost-pill"
-                      title="Turn a checklist line into a real Collection item"
+                      title="Turn a checklist line into a page in a collection"
                       onClick={(e) => {
                         e.stopPropagation();
                         setPromoteMenuOpen(!promoteMenuOpen());
@@ -1968,7 +1968,7 @@ export function NodePageView(props: NodePageViewProps) {
                         style="right: 0; top: calc(100% + 4px); min-width: 240px; max-width: 320px"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div class="popover-label">Convert to Collection Item</div>
+                        <div class="popover-label">Convert to a collection page</div>
                         <div class="popover-list">
                           <For each={openChecklistItems()}>
                             {(ci) => (

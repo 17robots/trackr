@@ -113,18 +113,18 @@ export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hi
   manual: { label: "When I run it", icon: "▶", hint: "Run from the list, the command palette or a canvas button." },
   form: { label: "When a form is submitted", icon: "☰", hint: "Gives you a form link; each submission runs the steps." },
   webhook: { label: "When a webhook is called", icon: "⇥", hint: "Another app POSTs JSON to a URL; the JSON fields become inputs." },
-  item_created: { label: "When an item is created", icon: "＋", hint: "Runs for new items, from the app, MCP, the API or imports." },
-  prop_changed: { label: "When a property changes", icon: "✎", hint: "Runs when an item's property changes, optionally to one value." },
+  item_created: { label: "When a page is created", icon: "＋", hint: "Runs for new pages, from the app, MCP, the API or imports." },
+  prop_changed: { label: "When a property changes", icon: "✎", hint: "Runs when a page's property changes, optionally to one value." },
   schedule: { label: "On a schedule", icon: "◷", hint: "Runs every few minutes, hourly, daily or on chosen weekdays." },
 };
 
 export const STEP_META: Record<StepKind, { label: string; icon: string; hint: string }> = {
-  create_item: { label: "Create an item", icon: "＋", hint: "Adds an item or a page." },
-  update_item: { label: "Update an item", icon: "✎", hint: "Changes the item that started the run, or the one a step created." },
+  create_item: { label: "Create a page", icon: "＋", hint: "Adds a page, in a collection or under a page." },
+  update_item: { label: "Update a page", icon: "✎", hint: "Changes the page that started the run, or the one a step created." },
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
-  import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates items." },
+  import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates pages." },
   notify: { label: "Show a notification", icon: "◉", hint: "Shows a message in Trackr and in the run history." },
-  generate_report: { label: "Generate a report", icon: "▤", hint: "Renders a saved report and keeps the file on an item, a page or for download." },
+  generate_report: { label: "Generate a report", icon: "▤", hint: "Renders a saved report and keeps the file on a page or for download." },
 };
 
 export const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -345,7 +345,7 @@ export function describeTrigger(t: AutomationTrigger, containerTitle: (id: numbe
     case "webhook":
       return "When its webhook is called";
     case "item_created":
-      return `When an item is created${scope}`;
+      return `When a page is created${scope}`;
     case "prop_changed":
       return `When ${t.prop || "any property"} changes${t.to ? ` to “${t.to}”` : ""}${scope}`;
     case "schedule":
@@ -499,7 +499,7 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
         const step: AutomationStep = {
           kind: "create_item",
           nodeKind: isContainer ? "container" : str("nodeKind") === "doc" ? "doc" : "item",
-          title: tpl("title") || (isContainer ? "New Page" : "New Item"),
+          title: tpl("title") || "New Page",
           body: tpl("body"),
           props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),
         };
@@ -514,7 +514,7 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
       case "update_prop": {
         const target = str("target");
         if (target !== "trigger" && target !== "prev_step") {
-          notes.push("a step that updated every matching item was removed");
+          notes.push("a step that updated every matching page was removed");
           break;
         }
         const key = (str("propKey") || "").trim();

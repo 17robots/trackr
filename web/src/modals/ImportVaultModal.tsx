@@ -241,7 +241,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         }
       }
 
-      const summary = `Imported ${p.stats.docs} docs, ${p.stats.collections} collections, ${p.stats.items} items from ${p.source === "obsidian" ? "Obsidian" : "Notion"}`;
+      const summary = `Imported ${p.stats.docs + p.stats.items} pages and ${p.stats.collections} collections from ${p.source === "obsidian" ? "Obsidian" : "Notion"}`;
       await props.onCompleted(createdContainerId, summary);
       props.onClose();
     } catch (e) {

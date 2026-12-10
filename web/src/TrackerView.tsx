@@ -249,7 +249,7 @@ export function TrackerView(props: TrackerViewProps) {
         <table class="data-table tracker-table">
           <thead>
             <tr>
-              <th>Item</th>
+              <th>Page</th>
               <Show when={props.renderPropCell}>
                 <For each={props.visibleCols ?? []}>
                   {(col) => <th class="tracker-prop-th">{col}</th>}
@@ -319,7 +319,7 @@ export function TrackerView(props: TrackerViewProps) {
                         <button
                           type="button"
                           class="inline-rename-btn danger-hover"
-                          title="Delete item"
+                          title="Delete page"
                           onClick={(e) => {
                             e.stopPropagation();
                             props.onDeleteNode?.(node);
@@ -400,7 +400,7 @@ export function TrackerView(props: TrackerViewProps) {
                   colspan={10 + (props.renderPropCell ? (props.visibleCols?.length ?? 0) : 0)}
                   class="base-empty"
                 >
-                  No tracked items yet.
+                  No tracked pages yet.
                 </td>
               </tr>
             </Show>
@@ -429,7 +429,7 @@ export function TrackerView(props: TrackerViewProps) {
                           if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
                         }
                       }}
-                      placeholder={`New ${props.addLabel || "tracked item"}... (Enter to add · Esc to exit)`}
+                      placeholder={`New ${props.addLabel || "tracked page"}... (Enter to add · Esc to exit)`}
                     />
                   </form>
                 </td>

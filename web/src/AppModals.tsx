@@ -399,7 +399,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             onClick={(e) => e.stopPropagation()}
           >
             <PagePeek
-              {...sharedPageProps(() => peekNode()!, () => peekState()!.sourceBlockId)}
+              {...sharedPageProps(
+                () => peekNode()!,
+                () => peekState()!.sourceBlockId,
+                () => peekState()!.rowOrder,
+              )}
               view={peekView(peekNode()!, peekState()!.sourceBlockId)}
               mode={peekState()!.mode}
               onChangeMode={handleChangePeekMode}
@@ -1080,7 +1084,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 list.map((n) => n.id),
               );
               showToast(
-                `Permanently deleted ${list.length} unlinked item${list.length === 1 ? "" : "s"}`,
+                `Permanently deleted ${list.length} unlinked page${list.length === 1 ? "" : "s"}`,
               );
             } catch (e) {
               setRawNodes(prevRaw);

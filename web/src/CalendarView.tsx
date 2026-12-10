@@ -939,7 +939,7 @@ export function CalendarView(props: CalendarViewProps) {
                     <button
                       type="button"
                       class="calendar-day-add"
-                      title={`Add ${props.addLabel || "item"} on ${cell.iso} (N · Shift+click for modal)`}
+                      title={`Add ${props.addLabel || "page"} on ${cell.iso} (N · Shift+click for modal)`}
                       onClick={(e) => {
                         e.stopPropagation();
                         setFocusedDate(cell.iso);

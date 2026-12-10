@@ -25,7 +25,7 @@ export function createItemActions(deps: CollectionState & FocusActions) {
     startNodeDrag(e, {
       nodeIds: ids,
       sourceBlockId: props.sourceBlockId ?? null,
-      label: ids.length > 1 ? `${ids.length} items` : n.title || "Untitled",
+      label: ids.length > 1 ? `${ids.length} pages` : n.title || "Untitled",
     });
   }
 

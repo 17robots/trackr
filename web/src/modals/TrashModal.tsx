@@ -33,7 +33,7 @@ export function TrashModal(props: TrashModalProps) {
           <div>
             <h3>Trash</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
-              Deleted items stay here until restored or permanently deleted.
+              Deleted pages stay here until restored or permanently deleted.
             </div>
           </div>
           <button type="button" class="icon-btn" onClick={props.onClose}>
@@ -68,7 +68,7 @@ export function TrashModal(props: TrashModalProps) {
             when={filteredTrash().length > 0}
             fallback={
               <div class="muted" style="padding: 14px 4px; text-align: center; font-size: 12.5px">
-                {props.trashedNodes.length === 0 ? "Trash is empty." : "No matching items in Trash."}
+                {props.trashedNodes.length === 0 ? "Trash is empty." : "No matching pages in Trash."}
               </div>
             }
           >
@@ -93,7 +93,7 @@ export function TrashModal(props: TrashModalProps) {
                       <button
                         type="button"
                         class="btn compact"
-                        title="Restore item"
+                        title="Restore page"
                         onClick={() => props.onRestoreNode(item)}
                       >
                         Restore
@@ -135,7 +135,7 @@ export function TrashModal(props: TrashModalProps) {
                   <div class="trash-row-main">
                     <span class="trash-row-title">{item.title}</span>
                     <span class="muted" style="font-size: 11px">
-                      unlinked item
+                      unlinked page
                     </span>
                   </div>
                   <div class="row" style="gap: 4px; flex-shrink: 0">

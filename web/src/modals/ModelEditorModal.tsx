@@ -285,7 +285,7 @@ const PRIMARY_BUILDER_TYPES: {
   { kind: "date", label: "Date", icon: "◷", hint: "YYYY-MM-DD" },
   { kind: "url", label: "URL", icon: "↗", hint: "url" },
   { kind: "email", label: "Email", icon: "@", hint: "email" },
-  { kind: "relation", label: "Relation", icon: "⇄", hint: "linked node" },
+  { kind: "relation", label: "Relation", icon: "⇄", hint: "linked page" },
   { kind: "formula", label: "Formula", icon: "ƒ", hint: "computed expression" },
   { kind: "rollup", label: "Rollup", icon: "Σ", hint: "relation aggregate" },
 ];
@@ -1259,7 +1259,7 @@ export function ModelEditorModal(props: {
                                     updateField(fid, { relationTarget: e.currentTarget.value })
                                   }
                                 >
-                                  <option value="any">Any page / item</option>
+                                  <option value="any">Any page</option>
                                   <option value="doc">Documents only</option>
                                   <option value="container">Layout pages only</option>
                                   <For each={props.existingModels}>
@@ -1352,7 +1352,7 @@ export function ModelEditorModal(props: {
                                       }
                                     >
                                       <option value="percent_done">% Done (progress bar)</option>
-                                      <option value="count">Count linked items</option>
+                                      <option value="count">Count linked pages</option>
                                       <option value="sum">Sum property</option>
                                       <option value="avg">Average property</option>
                                       <option value="min">Minimum property</option>

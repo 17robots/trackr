@@ -158,6 +158,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     node: TrackrNode,
     block: ContainerBlock,
     mode: OpenDisplayMode,
+    rowOrder?: number[],
   ) {
     // Any page can show in a peek; "full" opens it in the tab.
     if (mode === "full") {
@@ -168,7 +169,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     if (peekState() === null && document.activeElement instanceof HTMLElement) {
       setPeekReturnFocusEl(document.activeElement);
     }
-    setPeekState({ nodeId: node.id, mode, sourceBlockId: block.id });
+    setPeekState({ nodeId: node.id, mode, sourceBlockId: block.id, rowOrder });
   }
 
   function handleChangePeekMode(nextMode: OpenDisplayMode) {

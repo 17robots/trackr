@@ -90,7 +90,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
           <button
             type="button"
             class="ghost-tool"
-            title={`Show more items (${props.pageKeys ? "m on a row" : "m"})`}
+            title={`Show more rows (${props.pageKeys ? "m on a row" : "m"})`}
             onClick={() => expandMoreAndFocusNext(false)}
           >
             Show {Math.min(remainingCount(), Math.max(activePageLimit(), 10))} more
@@ -98,7 +98,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
           <button
             type="button"
             class="popover-ghost"
-            title="Show all items (Shift+M)"
+            title="Show all rows (Shift+M)"
             onClick={() => expandMoreAndFocusNext(true)}
           >
             Show all ({visibleNodes().length})

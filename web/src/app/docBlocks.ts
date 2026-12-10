@@ -235,7 +235,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const created = await client().upsertBlock(ws.id, hostNode.id, {
         kind: "button",
         config_dcf: encodeFlatDcf({
-          label: "New Item",
+          label: "New Page",
           action: "create",
           kind: "item",
         }),

@@ -209,7 +209,7 @@ export function createCreationActions(deps: CreationDeps) {
         const cfg: Record<string, string> =
           preset === "button_daily"
             ? { label: "◷ Open Today's Note", action: "daily", ...secPatch }
-            : { label: "+ New Item", action: "create", kind: "item", ...secPatch };
+            : { label: "+ New Page", action: "create", kind: "item", ...secPatch };
         const created = await client().upsertBlock(ws.id, cur.id, {
           kind: "button",
           x: 0,

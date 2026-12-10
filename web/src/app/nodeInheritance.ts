@@ -184,3 +184,21 @@ export function siblingsForNode(
     return true;
   });
 }
+
+/**
+ * The rows a peek steps through when it opened from a collection view: that view's
+ * row order as it was when the peek opened. Null when the page is not in it, so the
+ * caller falls back to sibling order.
+ */
+export function rowOrderSiblings(
+  node: TrackrNode,
+  rowOrder: number[] | undefined,
+  nodes: TrackrNode[],
+): TrackrNode[] | null {
+  if (!rowOrder || !rowOrder.includes(node.id)) return null;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  return rowOrder.flatMap((id) => {
+    const n = byId.get(id);
+    return n ? [n] : [];
+  });
+}

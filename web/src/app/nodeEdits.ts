@@ -200,7 +200,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         lines[lineIdx] = lines[lineIdx].replace(lineText, `[[${created.title}]]`);
         void handleQuickBodyChange(node, lines.join("\n"));
       }
-      showToast(`Promoted "${created.title}" to Collection item`);
+      showToast(`Promoted "${created.title}" to a collection page`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }

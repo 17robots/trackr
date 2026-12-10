@@ -153,7 +153,7 @@ export function TemplatesPopover(props: TemplatesPopoverProps) {
           }}
         >
           <span class="base-view-icon">□</span>
-          <span>Blank {props.addLabel || "entry"} (no template)</span>
+          <span>Blank {props.addLabel || "page"} (no template)</span>
         </button>
       </Show>
 

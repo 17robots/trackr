@@ -80,7 +80,12 @@ export interface PaneContentProps {
   /** Shows a page in this pane. */
   openPage: (n: TrackrNode) => void;
   /** Opens a row of a collection on this pane's page (in a peek or in full). */
-  openCollectionNode: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
+  openCollectionNode: (
+    node: TrackrNode,
+    block: ContainerBlock,
+    mode: OpenDisplayMode,
+    rowOrder?: number[],
+  ) => void;
 }
 
 const loadingState = (label: string) => (

@@ -871,7 +871,7 @@ export const COLLECTION_PRESETS: CollectionPreset[] = [
     id: "wiki",
     label: "Notes / Wiki",
     icon: "¶",
-    description: "Obsidian-style docs with Category, Tags & Updated date",
+    description: "Obsidian-style pages with Category, Tags & Updated date",
     defaultOpenIn: "full",
     fields: [
       {

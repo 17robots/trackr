@@ -61,6 +61,8 @@ export interface PeekState {
   nodeId: number;
   mode: "center" | "side";
   sourceBlockId?: number;
+  /** Row ids in the order the source collection view showed them; [ ] and the counter follow it. */
+  rowOrder?: number[];
 }
 
 export type MoveParentTarget = { kind: "block"; block: ContainerBlock };

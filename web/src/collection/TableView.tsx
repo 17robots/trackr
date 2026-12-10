@@ -509,7 +509,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                                   <button
                                     type="button"
                                     class="group-quick-add-btn"
-                                    title={`Add item in "${groupLabel}" (prefills ${grpCol()} = ${groupLabel})`}
+                                    title={`Add page in "${groupLabel}" (prefills ${grpCol()} = ${groupLabel})`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (isCollapsed()) toggleGroupCollapsed(groupLabel);
@@ -550,7 +550,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 class="base-empty"
               >
                 {activeView().filters.length > 0 || searchQuery().trim().length > 0
-                  ? "No items match this view's search or filters."
+                  ? "No pages match this view's search or filters."
                   : "Empty collection."}
               </td>
             </tr>
@@ -582,7 +582,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         onInput={(e) => setQuickAddText(e.currentTarget.value)}
                         onKeyDown={(e) => handleQuickAddKeyDown(e)}
                         onPaste={(e) => void handleQuickAddPaste(e)}
-                        placeholder={`New ${props.addLabel || "item"}... (N · Tab to prefill columns · ⇧N full form)`}
+                        placeholder={`New ${props.addLabel || "page"}... (N · Tab to prefill columns · ⇧N full form)`}
                       />
                     </form>
                   </td>
@@ -601,7 +601,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       onInput={(e) => setQuickAddText(e.currentTarget.value)}
                       onKeyDown={(e) => handleQuickAddKeyDown(e)}
                       onPaste={(e) => void handleQuickAddPaste(e)}
-                      placeholder={`New ${props.addLabel || "item"}… (Enter add · Tab fields · Esc)`}
+                      placeholder={`New ${props.addLabel || "page"}… (Enter add · Tab fields · Esc)`}
                     />
                   </div>
                 </td>
@@ -682,7 +682,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     <button
                       type="button"
                       class="ghost-tool"
-                      title="Add item (Enter)"
+                      title="Add page (Enter)"
                       onClick={() => void submitQuickAdd()}
                     >
                       ↵

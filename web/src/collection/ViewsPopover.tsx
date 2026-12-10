@@ -344,7 +344,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                         })
                       }
                     >
-                      <option value="count">Count items</option>
+                      <option value="count">Count pages</option>
                       <option value="sum">Sum</option>
                       <option value="avg">Average</option>
                       <option value="min">Min</option>

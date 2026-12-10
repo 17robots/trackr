@@ -220,7 +220,7 @@ export function ChartView(props: ChartViewProps) {
                     type="button"
                     class={isSel() ? "chart-vcol selected" : "chart-vcol"}
                     onClick={() => toggleBucket(b.label)}
-                    title={`${b.label}: ${formatMetricVal(b.value)} (${b.count} items)`}
+                    title={`${b.label}: ${formatMetricVal(b.value)} (${b.count} pages)`}
                   >
                     <span class="chart-val-label">{formatMetricVal(b.value)}</span>
                     <div class="chart-vbar-track">

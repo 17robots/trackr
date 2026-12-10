@@ -457,7 +457,7 @@ export function Sidebar(props: SidebarProps) {
                       </span>
                       <span
                         class="tree-action"
-                        title="Dismiss from Recent (Del moves item to Trash)"
+                        title="Dismiss from Recent (Del moves the page to Trash)"
                         onClick={(e) => {
                           e.stopPropagation();
                           props.onDismissRecent(rec.id);
@@ -548,7 +548,7 @@ export function Sidebar(props: SidebarProps) {
         <button
           type="button"
           class={props.trashOpen ? "sidebar-trash-btn active" : "sidebar-trash-btn"}
-          title="View Trash (restore or permanently delete items)"
+          title="View Trash (restore or permanently delete pages)"
           onClick={() => props.onOpenTrash()}
         >
           <span>⊘ Trash</span>

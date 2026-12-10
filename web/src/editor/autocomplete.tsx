@@ -195,7 +195,7 @@ export function createEditorAutocomplete(
             embedItem(
               "embed_subpage",
               "Sub-page",
-              "New linked doc",
+              "New linked page",
               "¶",
               "page subpage doc link nested note separate",
               () => props.onEmbedSubPage?.(),
@@ -255,7 +255,7 @@ export function createEditorAutocomplete(
             {
               id: "embed_existing",
               category: "Blocks" as const,
-              label: "Embed Item / Page / Diagram",
+              label: "Embed Page / Diagram",
               hint: "Pick existing",
               icon: "❖",
               keywords: "embed item page diagram existing link transclude",

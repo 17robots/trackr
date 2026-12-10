@@ -481,7 +481,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                       modelForm={dbMergedForm()}
                       sharedModelName={dbPrimaryModel() || undefined}
                       formsByModel={props.formsByModel}
-                      addLabel={dbPrimaryModel() || "item"}
+                      addLabel={dbPrimaryModel() || "page"}
                       onExitUp={() => props.onExitBlockUp?.(blockIdx())}
                       onExitDown={() => props.onExitBlockDown?.(blockIdx())}
                       headerLeft={
@@ -1057,7 +1057,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 const nid = pageTileTargetId(cfg());
                 return nid > 0 ? (nodesById().get(nid) ?? null) : null;
               });
-              const nodeTitle = () => linkedNode()?.title || cfg().title || "Embedded item";
+              const nodeTitle = () => linkedNode()?.title || cfg().title || "Embedded page";
               const isDiagram = () => isCanvasPageNode(linkedNode());
               const nodeIcon = () => {
                 const raw = linkedNode()?.props.icon;
@@ -1840,7 +1840,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                     sharedModelName={primaryModel() || undefined}
                     formsByModel={props.formsByModel}
                     showContainerColumn={cfg().scope === "global" || block().kind === "hoist"}
-                    addLabel={primaryModel() || "item"}
+                    addLabel={primaryModel() || "page"}
                     onExitUp={() => props.onExitBlockUp?.(blockIdx())}
                     onExitDown={() => props.onExitBlockDown?.(blockIdx())}
                     headerLeft={

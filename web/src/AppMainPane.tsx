@@ -11,7 +11,12 @@ export interface AppMainPaneCtx {
   activeTab: () => WorkspaceTab | null;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   openNode: (n: TrackrNode) => void;
-  openNodeFromCollection: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
+  openNodeFromCollection: (
+    node: TrackrNode,
+    block: ContainerBlock,
+    mode: OpenDisplayMode,
+    rowOrder?: number[],
+  ) => void;
 }
 
 // Stands in while no tab is open (connecting, or a vault with no pages): it

@@ -412,7 +412,7 @@ export function CommandPaletteModal(props: {
                 group: "Workspace",
                 icon: "⊘",
                 label: "Trash",
-                hint: trashCount > 0 ? `${trashCount} item${trashCount === 1 ? "" : "s"}` : "empty",
+                hint: trashCount > 0 ? `${trashCount} page${trashCount === 1 ? "" : "s"}` : "empty",
                 keywords: "trash deleted bin restore permanently remove orphans",
                 run: () => props.onOpenTrash?.(),
               },
@@ -451,7 +451,7 @@ export function CommandPaletteModal(props: {
           group: "Workspace",
           icon: "⊘",
           label: "Trash",
-          hint: trashCount > 0 ? `${trashCount} item${trashCount === 1 ? "" : "s"}` : "empty",
+          hint: trashCount > 0 ? `${trashCount} page${trashCount === 1 ? "" : "s"}` : "empty",
           keywords: trashHay,
           score: trashTitleHit ? trashTitleHit.score + 120 : 210,
           matchIndices: trashTitleHit?.indices,
@@ -687,8 +687,8 @@ export function CommandPaletteModal(props: {
         id: "cmd:new-item",
         group: "Create",
         icon: "•",
-        label: "New Entry / Item",
-        keywords: "entry task item",
+        label: "New child page with properties…",
+        keywords: "entry task item form properties",
         run: () => props.onInstantNewItem(),
       });
     }
@@ -941,7 +941,7 @@ export function CommandPaletteModal(props: {
               label: "Open Trash",
               hint:
                 (props.trashCount ?? 0) > 0
-                  ? `${props.trashCount} item${props.trashCount === 1 ? "" : "s"}`
+                  ? `${props.trashCount} page${props.trashCount === 1 ? "" : "s"}`
                   : "empty",
               keywords: "trash deleted bin restore orphans view",
               run: props.onOpenTrash,
@@ -957,7 +957,7 @@ export function CommandPaletteModal(props: {
               label: "Empty Trash",
               hint:
                 (props.trashCount ?? 0) > 0
-                  ? `${props.trashCount} item${props.trashCount === 1 ? "" : "s"}`
+                  ? `${props.trashCount} page${props.trashCount === 1 ? "" : "s"}`
                   : "empty",
               keywords: "empty trash clear delete permanently purge bin",
               run: props.onEmptyTrash,
