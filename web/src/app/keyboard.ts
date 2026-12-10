@@ -4,7 +4,7 @@
 // modifier shortcuts and Escape (close the topmost overlay) apply everywhere.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
-import { parseFlatDcf, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
+import { parseFlatDcf, type ContainerBlock, type TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { ContainerReportDef } from "../reports";
@@ -15,14 +15,13 @@ import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
 import type {
   AddBlockKind,
   AutoModalState,
-  ContainerModalState,
+  NewPageModalState,
   CreateModalState,
   ModelModalState,
   MoveParentTarget,
   PeekState,
 } from "./modalState";
-import { isCollectionPage, isStandaloneHub } from "../pageView";
-import { layoutHostFor } from "./workspaceHelpers";
+import { isCollectionPage } from "../pageView";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -35,7 +34,6 @@ export interface AppKeyDeps {
   setAppSettingsOpen: Setter<boolean>;
   appSettingsOpen: Accessor<boolean>;
   setAppSettingsSection: Setter<"general" | "vaults">;
-  workspace: Accessor<Workspace | null>;
   allBlocks: Accessor<ContainerBlock[]>;
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -82,8 +80,6 @@ export interface AppKeyDeps {
   setRunAutoPrompt: Setter<Automation | null>;
   runReportModal: Accessor<{ output: ContainerReportDef; container: TrackrNode; } | null>;
   setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
-  setEditLayout: Setter<boolean>;
-  editLayout: Accessor<boolean>;
   setPaletteMode: Setter<PaletteMode | null>;
   paletteMode: Accessor<PaletteMode | null>;
   paletteOpen: () => boolean;
@@ -100,8 +96,8 @@ export interface AppKeyDeps {
   addBlockKind: Accessor<AddBlockKind | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
-  containerModal: Accessor<ContainerModalState | null>;
-  setContainerModal: Setter<ContainerModalState | null>;
+  newPageModal: Accessor<NewPageModalState | null>;
+  setNewPageModal: Setter<NewPageModalState | null>;
   createModal: Accessor<CreateModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
   modelModal: Accessor<ModelModalState | null>;
@@ -110,25 +106,17 @@ export interface AppKeyDeps {
   setPeekState: Setter<PeekState | null>;
   blueprintModal: Accessor<string | null>;
   setBlueprintModal: Setter<string | null>;
-  spaceMenu: Accessor<{ container: TrackrNode; left: number; top: number; } | null>;
-  setSpaceMenu: Setter<{ container: TrackrNode; left: number; top: number; } | null>;
-  setModalError: Setter<string>;
+  pageMenu: Accessor<{ page: TrackrNode; left: number; top: number; } | null>;
+  setPageMenu: Setter<{ page: TrackrNode; left: number; top: number; } | null>;
   showToast: (msg: string, canUndo?: boolean) => void;
   performUndo: () => Promise<void>;
   performRedo: () => Promise<void>;
   hasOpenModal: () => boolean;
-  stepContainer: (delta: 1 | -1) => void;
-  kbdFocusedCollectionBlock: () => ContainerBlock | null;
   openNode: (n: TrackrNode) => void;
-  instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
-  instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  newChildPageOnScreen: () => void;
   peekNode: () => TrackrNode | null;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
-  deleteContainer: (target: TrackrNode) => Promise<void>;
 }
-
-/** Shift+key block adds that still work on a layout page opened over its hub. */
-const PAGE_BLOCK_KEYS = new Set(["c", "d", "b", "o", "h"]);
 
 // The `:` command line shown when Vim mode is on and focus is outside the text editor
 // (a collection, a highlighted row, or nothing). null when closed.
@@ -138,7 +126,7 @@ export { exLine };
 export function createAppKeyHandler(deps: AppKeyDeps) {
   const {
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
-    vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, workspace, allBlocks,
+    vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
     focusedTab, patchTabById, openBlankTab, closeSplitPane, closeTab,
@@ -148,15 +136,13 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setSlashMenuTrigger, slashMenuTrigger, openDailyNote, isLayoutSurface,
     toggleCurrentNodeSurface, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
-    setEditLayout, editLayout, setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
+    setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
-    setAddBlockKind, openAddBlock, containerModal, setContainerModal, createModal,
+    setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
-    setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
-    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, openNode,
-    instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
-    deleteContainer
+    setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
+    performRedo, hasOpenModal, openNode, newChildPageOnScreen, peekNode, handleDeletePageNode,
   } = deps;
 
   // With a split view, shortcuts act on the pane that has focus, not the primary pane.
@@ -167,7 +153,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     const id = currentPageId();
     return id !== null ? (nodesById().get(id) ?? null) : null;
   };
-  const layoutHost = (): TrackrNode | null => layoutHostFor(currentPage(), nodesById(), isLayoutSurface);
   function patchFocused(patch: Partial<Omit<WorkspaceTab, "id">>) {
     const ft = focusedTab();
     if (ft) patchTabById(ft.id, patch);
@@ -250,10 +235,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setPaletteMode(paletteMode() === "commands" ? null : "commands");
       return;
     }
-    // Alt+M -> Move / Assign active note or item to any Collection (Base) or Container (works even while editing!)
+    // Alt+M -> Move the page on screen under another page or into a collection (works even while editing!)
     if (e.altKey && !mod && !e.shiftKey && (low === "m" || e.code === "KeyM")) {
       const target = peekNode() ?? currentPage();
-      if (target && !isStandaloneHub(target)) {
+      if (target) {
         e.preventDefault();
         e.stopPropagation();
         setMoveNodeTarget(target);
@@ -551,7 +536,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       ) {
         return;
       }
-      if (spaceMenu() !== null) setSpaceMenu(null);
+      if (pageMenu() !== null) setPageMenu(null);
       else if (globalSearchOpen()) setGlobalSearchOpen(false);
       else if (moveParentTarget() !== null) setMoveParentTarget(null);
       else if (moveNodeTarget() !== null) setMoveNodeTarget(null);
@@ -564,7 +549,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (paletteOpen()) setPaletteOpen(false);
       else if (addBlockKind()) setAddBlockKind(null);
       else if (editBlockModal()) setEditBlockModal(null);
-      else if (containerModal()) setContainerModal(null);
+      else if (newPageModal()) setNewPageModal(null);
       else if (createModal()) setCreateModal(null);
       else if (modelModal()) setModelModal(null);
       else if (autoModal()) setAutoModal(null);
@@ -651,7 +636,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (e.altKey && !mod && !isTypingTarget(e.target)) {
       if (low === "n") {
         e.preventDefault();
-        void instantCreateDoc(undefined, undefined, layoutHost());
+        newChildPageOnScreen();
         return;
       }
       if (low === "q") {
@@ -721,11 +706,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
             e.preventDefault();
             e.stopPropagation();
             const nextFocus = items[curIdx + 1] ?? items[curIdx - 1];
-            if (isStandaloneHub(target)) {
-              void deleteContainer(target);
-            } else {
-              void handleDeletePageNode(target);
-            }
+            void handleDeletePageNode(target);
             if (nextFocus) queueMicrotask(() => nextFocus.focus());
           }
         }
@@ -742,11 +723,11 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (mod || e.altKey) return;
 
     const activeSurfaceNode = currentPage();
+    const onLayout =
+      activeSurfaceNode !== null && isLayoutSurface(activeSurfaceNode) && containerTab() === "layout";
     const onPageSurface =
       peekState() !== null ||
-      (activeSurfaceNode !== null &&
-        !isLayoutSurface(activeSurfaceNode) &&
-        containerTab() === "layout");
+      (activeSurfaceNode !== null && !isLayoutSurface(activeSurfaceNode) && containerTab() === "layout");
     const scope = resolveShortcutScope({
       typing: isTypingTarget(e.target),
       overlayOpen: hasOpenModal() || intakeFormId() !== null,
@@ -756,7 +737,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       fullPageDatabase:
         !!activeSurfaceNode && isCollectionPage(activeSurfaceNode) && isLayoutSurface(activeSurfaceNode),
       pageSurface: onPageSurface,
-      collectionBlockSelected: kbdFocusedCollectionBlock() !== null,
+      layoutSurface: onLayout,
     });
     if (scope === "blocked") return;
     const inCollection = scope === "collection";
@@ -809,119 +790,21 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
 
-    // Collections, Pages / Peek Cards and selected collection blocks handle their own keys
+    // The page on screen runs the page keys (pageKeys.ts); collections run their own.
     if (componentOwnsKey(scope, e.key)) return;
 
-    if (
-      e.key === "/" &&
-      activeSurfaceNode &&
-      isLayoutSurface(activeSurfaceNode) &&
-      containerTab() === "layout" &&
-      expandedBlockId() === null &&
-      peekState() === null
-    ) {
+    // What is left are a layout page's block keys.
+    if (!onLayout || expandedBlockId() !== null || peekState() !== null) return;
+    if (e.key === "/") {
       e.preventDefault();
       setSlashMenuTrigger(slashMenuTrigger() + 1);
       return;
     }
-
-    // A page that is not a hub, even one shown as a layout, must not run the hub's own
-    // shortcuts: they would create docs, items or containers or switch the hub's tabs.
-    // Only the layout's own keys stay: Shift+C/D/B/O/H add a block to this page, and e
-    // toggles its layout editing.
-    const pageOverHub = activeSurfaceNode !== null && !isStandaloneHub(activeSurfaceNode);
-    if (pageOverHub && !(e.shiftKey ? PAGE_BLOCK_KEYS.has(low) : low === "e")) return;
-
-    // Tab switching: 1-4
-    if (!e.shiftKey && currentPage()) {
-      if (e.key === "1") {
-        e.preventDefault();
-        setContainerTab("layout");
-        return;
-      }
-      if (e.key === "2") {
-        e.preventDefault();
-        setContainerTab("layout");
-        setSettingsSection("models");
-        setNodeSettingsId(currentPage()!.id);
-        return;
-      }
-      if (e.key === "3") {
-        e.preventDefault();
-        setContainerTab("automations");
-        return;
-      }
-      if (e.key === "4") {
-        e.preventDefault();
-        setContainerTab("layout");
-        setNodeSettingsId(currentPage()!.id);
-        return;
-      }
-    }
-
-    // Container navigation: [ previous, ] next, u parent
-    if (e.key === "[") {
-      e.preventDefault();
-      stepContainer(-1);
-      return;
-    }
-    if (e.key === "]") {
-      e.preventDefault();
-      stepContainer(1);
-      return;
-    }
-    if (!e.shiftKey && low === "u" && openParentPage()) {
-      e.preventDefault();
-      return;
-    }
-
     // Shift + key: quick-add a block to the layout on screen.
     const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "doc", b: "button", o: "container", h: "hoist" };
-    if (e.shiftKey && currentPage() && expandedBlockId() === null && ADD_KIND[low]) {
+    if (e.shiftKey && ADD_KIND[low]) {
       e.preventDefault();
-      const host = layoutHost();
-      setContainerTab("layout");
-      openAddBlock(ADD_KIND[low], host ? { hostId: host.id } : {});
-      return;
-    }
-
-    // Single-key quick actions
-    if (!e.shiftKey) {
-      if (low === "n" && currentPage()) {
-        e.preventDefault();
-        void instantCreateDoc(undefined, undefined, layoutHost());
-        return;
-      }
-      if (low === "i" && currentPage()) {
-        e.preventDefault();
-        void instantCreateItem(undefined, currentPage());
-        return;
-      }
-      if (low === "e" && currentPage() && containerTab() === "layout" && expandedBlockId() === null) {
-        e.preventDefault();
-        setEditLayout(!editLayout());
-        return;
-      }
-      if (low === "c") {
-        e.preventDefault();
-        setModalError("");
-        setContainerModal({
-          parentId: currentPage()?.id ?? null,
-          parentLabel: currentPage()?.title ?? workspace()?.name ?? "Workspace",
-        });
-        return;
-      }
-      if (low === "m") {
-        e.preventDefault();
-        setModalError("");
-        setModelModal({ open: true, initial: null });
-        return;
-      }
-      if (low === "a") {
-        e.preventDefault();
-        setAutoModal({ open: true, initial: null });
-        return;
-      }
+      openAddBlock(ADD_KIND[low], { hostId: activeSurfaceNode.id });
     }
   };
 }

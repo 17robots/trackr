@@ -22,7 +22,7 @@ import { exLine } from "./app/keyboard";
 import type {
   AddBlockKind,
   AutoModalState,
-  ContainerModalState,
+  NewPageModalState,
   CreateModalState,
   HistoryEntry,
   ModelModalState,
@@ -37,7 +37,8 @@ import type { ContainerSettingsTab } from "./ContainerSettingsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { exportWorkspaceZip } from "./exporting";
 import { ConfirmModal } from "./modals/ConfirmModal";
-import { SpaceContextMenu } from "./modals/SpaceContextMenu";
+import { PageContextMenu } from "./modals/PageContextMenu";
+import type { NewPageChoice } from "./modals/NewPageModal";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
 import type { ReportOption } from "./AutomationsView";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "./paletteHelpers";
@@ -61,8 +62,8 @@ const GlobalSearchModal = lazy(() => import("./modals/GlobalSearchModal"), {
 const QuickCaptureModal = lazy(() => import("./QuickCaptureModal"), {
   export: "QuickCaptureModal",
 });
-const MoveToCollectionModal = lazy(() => import("./QuickCaptureModal"), {
-  export: "MoveToCollectionModal",
+const MovePageModal = lazy(() => import("./QuickCaptureModal"), {
+  export: "MovePageModal",
 });
 const AutomationEditorModal = lazy(() => import("./AutomationsView"), {
   export: "AutomationEditorModal",
@@ -85,8 +86,8 @@ const BlockSettingsModal = lazy(() => import("./modals/BlockSettingsModal"), {
   export: "BlockSettingsModal",
 });
 const BlueprintModal = lazy(() => import("./modals/BlueprintModal"), { export: "BlueprintModal" });
-const CreateContainerModal = lazy(() => import("./modals/CreateContainerModal"), {
-  export: "CreateContainerModal",
+const NewPageModal = lazy(() => import("./modals/NewPageModal"), {
+  export: "NewPageModal",
 });
 const CreateNodeModal = lazy(() => import("./modals/CreateNodeModal"), {
   export: "CreateNodeModal",
@@ -112,12 +113,12 @@ export interface AppModalsCtx {
   handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
-  containerModal: Accessor<ContainerModalState | null>;
+  newPageModal: Accessor<NewPageModalState | null>;
   models: Accessor<Model[]>;
   templates: Accessor<ContainerTemplate[]>;
   modalError: Accessor<string>;
-  setContainerModal: Setter<ContainerModalState | null>;
-  submitContainerModal: (cm: Accessor<ContainerModalState>, title: string, opts?: { templateId?: number; blueprintId?: string; isDatabase?: boolean; model?: string; presetId?: string; openIn?: "center" | "side" | "full"; } | undefined) => Promise<void>;
+  setNewPageModal: Setter<NewPageModalState | null>;
+  submitNewPageModal: (cm: Accessor<NewPageModalState>, title: string, choice: NewPageChoice) => Promise<void>;
   createModal: Accessor<CreateModalState | null>;
   allBlocks: Accessor<ContainerBlock[]>;
   handleSetCollectionDefaultTemplate: (blockId: number, tplId: string | null) => Promise<void>;
@@ -205,7 +206,7 @@ export interface AppModalsCtx {
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
-  handleCreateDocFromTemplate: (tpl: PageTemplate) => Promise<void>;
+  handleCreateDocFromTemplate: (tpl: PageTemplate, parent?: TrackrNode | null) => Promise<void>;
   saveCurrentContainerAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
   setStudioRequest: Setter<number | "new" | null>;
@@ -239,17 +240,16 @@ export interface AppModalsCtx {
   moveNodeTarget: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
   handleAssignNodeToCollection: (node: TrackrNode, col: CaptureCollectionTarget) => Promise<void>;
-  handleMoveNodeToContainerStandalone: (node: TrackrNode, targetContainer: TrackrNode) => Promise<void>;
+  movePageUnder: (node: TrackrNode, target: TrackrNode | null) => Promise<void>;
   moveParentTarget: Accessor<MoveParentTarget | null>;
   rawNodes: Accessor<TrackrNode[]>;
-  handleReparentContainer: (container: TrackrNode, targetParentId: number | null) => Promise<void>;
   ownedLocalItemsForBlock: (block: ContainerBlock) => TrackrNode[];
   handleMoveCollectionBlock: (block: ContainerBlock, targetParentId: number) => Promise<void>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   shortcutsOpen: Accessor<boolean>;
-  spaceMenu: Accessor<{ container: TrackrNode; left: number; top: number; } | null>;
+  pageMenu: Accessor<{ page: TrackrNode; left: number; top: number; } | null>;
   isPinned: (id: number) => boolean;
-  setSpaceMenu: Setter<{ container: TrackrNode; left: number; top: number; } | null>;
+  setPageMenu: Setter<{ page: TrackrNode; left: number; top: number; } | null>;
   openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
   setTabs: Setter<WorkspaceTab[]>;
   setSplitTabId: Setter<string | null>;
@@ -257,7 +257,8 @@ export interface AppModalsCtx {
   setSidebarRenameId: Setter<number | null>;
   setSidebarRenameDraft: Setter<string>;
   setExpanded: Setter<Record<number, boolean>>;
-  deleteContainer: (target: TrackrNode) => Promise<void>;
+  newChildPageOnScreen: () => void;
+  stepTopLevelPage: (delta: 1 | -1) => void;
   toastMsg: Accessor<string>;
   toastCanUndo: Accessor<boolean>;
   undoStack: Accessor<HistoryEntry[]>;
@@ -304,8 +305,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   const {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, containerModal,
-    models, templates, modalError, setContainerModal, submitContainerModal, createModal, allBlocks,
+    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
+    models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
@@ -330,11 +331,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
     setMoveNodeTarget, quickCaptureOpen, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
-    owningCollectionsForNode, handleAssignNodeToCollection, handleMoveNodeToContainerStandalone,
-    moveParentTarget, rawNodes, handleReparentContainer, ownedLocalItemsForBlock,
-    handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, spaceMenu, isPinned,
-    setSpaceMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
-    setSidebarRenameDraft, setExpanded, deleteContainer, toastMsg, toastCanUndo, undoStack,
+    owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
+    moveParentTarget, rawNodes, ownedLocalItemsForBlock,
+    handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
+    setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
+    setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
     renameVault, removeVault, addAndConnectVault, handleCreateWorkspace, handleRenameWorkspace,
@@ -344,6 +345,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesToContainer,
     handleDropNodesToUnfiled,
   } = props.ctx;
+
+  // Every page a page can move under: not itself, its own child pages or a template.
+  const moveTargetPages = (node: TrackrNode): TrackrNode[] => {
+    const own = descendantIdSet(node.id, rawNodes());
+    return nonTemplateNodes()
+      .filter((n) => !own.has(n.id))
+      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+  };
 
   // Opens the in-place settings of the page this tab shows.
   function openCurrentPageSettings(section: ContainerSettingsTab) {
@@ -439,16 +448,18 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
       {/* MODALS */}
       <Loading fallback={null}>
-      <Show when={containerModal()}>
+      <Show when={newPageModal()}>
         {(cm) => (
-          <CreateContainerModal
-            parentLabel={cm().parentLabel}
-            initialKind={cm().initialKind}
+          <NewPageModal
+            parentLabel={cm().parentId === null ? null : cm().parentLabel}
+            initialView={cm().initialView}
+            fromTemplate={cm().fromTemplate}
             models={models()}
             templates={templates()}
+            pageTemplates={pageTemplates()}
             error={modalError()}
-            onClose={() => setContainerModal(null)}
-            onSubmit={(title, opts) => submitContainerModal(cm, title, opts)}
+            onClose={() => setNewPageModal(null)}
+            onSubmit={(title, choice) => submitNewPageModal(cm, title, choice)}
           />
         )}
       </Show>
@@ -700,13 +711,19 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onInstantNewCanvas={(title) => void instantCreateCanvasDiagram(title)}
           onInstantNewContainer={(title) => void instantCreateContainer(title)}
           onInstantNewItem={(title) => void instantCreateItem(title)}
-          onNewContainer={() => {
+          onNewChildPage={newChildPageOnScreen}
+          onNewPage={() => {
             setModalError("");
-            setContainerModal({
-              parentId: currentPage()?.id ?? null,
-              parentLabel: currentPage()?.title ?? workspace()?.name ?? "Workspace",
-            });
+            const cur = currentPage();
+            setNewPageModal({ parentId: cur?.id ?? null, parentLabel: cur?.title ?? "" });
           }}
+          onNewPageFromTemplate={() => {
+            setModalError("");
+            const cur = currentPage();
+            setNewPageModal({ parentId: cur?.id ?? null, parentLabel: cur?.title ?? "", fromTemplate: true });
+          }}
+          onOpenPageSettings={currentPage() ? () => openCurrentPageSettings("general") : undefined}
+          onStepTopLevelPage={stepTopLevelPage}
           onNewContainerFromTemplate={(tpl) => {
             const ws = workspace();
             if (!ws) return;
@@ -722,7 +739,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               showToast(`Created "${created.title}" from template`);
             })();
           }}
-          onCreateDocFromTemplate={(tpl) => void handleCreateDocFromTemplate(tpl)}
+          onCreateDocFromTemplate={(tpl) => void handleCreateDocFromTemplate(tpl, currentPage())}
           onSaveAsTemplate={() => {
             const cur = currentPage();
             if (cur) void saveCurrentContainerAsTemplate(`${cur.title} Template`);
@@ -779,9 +796,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           }
           onMoveActiveNode={(() => {
             const target = peekNode() ?? currentPage();
-            return target && !isStandaloneHub(target)
-              ? () => setMoveNodeTarget(target)
-              : undefined;
+            return target ? () => setMoveNodeTarget(target) : undefined;
           })()}
         />
         </Loading>
@@ -815,14 +830,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={moveNodeTarget()}>
         {(target) => (
           <Loading fallback={null}>
-            <MoveToCollectionModal
+            <MovePageModal
               node={target()}
-              containers={allContainers()}
+              pages={moveTargetPages(target())}
               collections={allCollectionTargets()}
               currentCollectionBlockIds={owningCollectionsForNode(target()).map((b) => b.id)}
               onClose={() => setMoveNodeTarget(null)}
               onSelectCollection={(col) => handleAssignNodeToCollection(target(), col)}
-              onSelectContainer={(cont) => handleMoveNodeToContainerStandalone(target(), cont)}
+              onSelectPage={(page) => movePageUnder(target(), page)}
             />
           </Loading>
         )}
@@ -832,18 +847,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(target) => {
           const info = () => {
             const t = target();
-            if (t.kind === "container") {
-              return {
-                subjectTitle: t.node.title,
-                subjectKind: "container" as const,
-                subtitle: "All nested pages, collections, and items move with it.",
-                currentParentId: t.node.parent_id,
-                excludedIds: descendantIdSet(t.node.id, rawNodes()),
-                allowRoot: true,
-                allowDocs: false,
-                onSelectParent: (pid: number | null) => handleReparentContainer(t.node, pid),
-              };
-            }
             const cfg = parseFlatDcf(t.block.config_dcf);
             const owned = ownedLocalItemsForBlock(t.block);
             const excluded = new Set<number>(owned.map((n) => n.id));
@@ -886,23 +889,23 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
       </Show>
 
-      <Show when={spaceMenu()}>
-        {(sm) => (
-          <SpaceContextMenu
-            container={sm().container}
-            left={sm().left}
-            top={sm().top}
-            pinned={isPinned(sm().container.id)}
-            onOpenNewTab={(c) => {
-              setSpaceMenu(null);
-              openInNewTab({ containerId: c.id });
+      <Show when={pageMenu()}>
+        {(pm) => (
+          <PageContextMenu
+            page={pm().page}
+            left={pm().left}
+            top={pm().top}
+            pinned={isPinned(pm().page.id)}
+            onOpenNewTab={(p) => {
+              setPageMenu(null);
+              openInNewTab({ containerId: p.id });
             }}
-            onOpenSplitView={(c) => {
-              setSpaceMenu(null);
+            onOpenSplitView={(p) => {
+              setPageMenu(null);
               const id = makeTabId();
               const next: WorkspaceTab = {
                 id,
-                containerId: c.id,
+                containerId: p.id,
                 containerTab: "layout",
                 expandedBlockId: null,
                 openNodeId: null,
@@ -911,34 +914,34 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               setTabs((prev) => [...prev, next]);
               setSplitTabId(id);
             }}
-            onTogglePin={(c) => {
-              setSpaceMenu(null);
-              togglePin(c.id, c.title);
+            onTogglePin={(p) => {
+              setPageMenu(null);
+              togglePin(p.id, p.title);
             }}
-            onRename={(c) => {
-              setSpaceMenu(null);
-              setSidebarRenameId(c.id);
-              setSidebarRenameDraft(c.title);
-            }}
-            onNewChildContainer={(c) => {
-              setSpaceMenu(null);
+            onNewChildPage={(p) => {
+              setPageMenu(null);
               setModalError("");
-              setExpanded((prev) => ({ ...prev, [c.id]: true }));
-              setContainerModal({ parentId: c.id, parentLabel: c.title });
+              setExpanded((prev) => ({ ...prev, [p.id]: true }));
+              setNewPageModal({ parentId: p.id, parentLabel: p.title });
             }}
-            onMove={(c) => {
-              setSpaceMenu(null);
-              setMoveParentTarget({ kind: "container", node: c });
+            onRename={(p) => {
+              setPageMenu(null);
+              setSidebarRenameId(p.id);
+              setSidebarRenameDraft(p.title);
             }}
-            onOpenSettings={(c) => {
-              setSpaceMenu(null);
-              openNode(c);
+            onOpenSettings={(p) => {
+              setPageMenu(null);
+              openNode(p);
               setSettingsSection("general");
-              setNodeSettingsId(c.id);
+              setNodeSettingsId(p.id);
             }}
-            onDelete={(c) => {
-              setSpaceMenu(null);
-              void deleteContainer(c);
+            onMove={(p) => {
+              setPageMenu(null);
+              setMoveNodeTarget(p);
+            }}
+            onDelete={(p) => {
+              setPageMenu(null);
+              void handleDeletePageNode(p);
             }}
           />
         )}

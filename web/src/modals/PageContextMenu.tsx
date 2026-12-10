@@ -1,0 +1,50 @@
+import type { TrackrNode } from "../api";
+
+export interface PageContextMenuProps {
+  page: TrackrNode;
+  left: number;
+  top: number;
+  pinned: boolean;
+  onOpenNewTab: (page: TrackrNode) => void;
+  onOpenSplitView: (page: TrackrNode) => void;
+  onTogglePin: (page: TrackrNode) => void;
+  onNewChildPage: (page: TrackrNode) => void;
+  onRename: (page: TrackrNode) => void;
+  onOpenSettings: (page: TrackrNode) => void;
+  onMove: (page: TrackrNode) => void;
+  onDelete: (page: TrackrNode) => void;
+}
+
+/** The right-click menu of a page in the sidebar; every page has the same one. */
+export function PageContextMenu(props: PageContextMenuProps) {
+  const item = (cls: string, icon: string, label: string, run: (p: TrackrNode) => void) => (
+    <button type="button" class={`popover-item ${cls}`} onClick={() => run(props.page)}>
+      <span>{icon}</span>
+      <span>{label}</span>
+    </button>
+  );
+  return (
+    <div
+      class="base-popover page-context-menu"
+      style={{
+        position: "fixed",
+        left: `${props.left}px`,
+        top: `${props.top}px`,
+        "min-width": "185px",
+        "z-index": "95",
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {item("page-ctx-new-tab", "↗", "Open in new tab", props.onOpenNewTab)}
+      {item("page-ctx-split", "◫", "Open in split view", props.onOpenSplitView)}
+      {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
+      <div class="popover-divider" />
+      {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
+      {item("page-ctx-rename", "✎", "Rename", props.onRename)}
+      {item("page-ctx-settings", "≡", "Settings", props.onOpenSettings)}
+      {item("page-ctx-move", "⇄", "Move…", props.onMove)}
+      <div class="popover-divider" />
+      {item("page-ctx-delete danger-text", "×", "Delete…", props.onDelete)}
+    </div>
+  );
+}

@@ -1,32 +1,32 @@
-// Submit handlers for the creation dialogs App opens: new container (with
-// its blueprint or preset collection), new page or item (with its template's
-// layout blocks), and the model editor's save.
+// Submit handlers for the creation dialogs App opens: New page (any view,
+// with its template, blueprint or preset collection), a new row or item (with
+// its template's layout blocks), and the model editor's save.
 
 import type { Accessor, Setter } from "solid-js";
 import {
   COLLECTION_PRESETS,
   encodeFlatDcf,
-  isCanvasBlock,
   parseFlatDcf,
   type ContainerBlock,
   type Model,
+  type PageTemplate,
   type ModelForm,
   type PropValue,
   type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
-import type { CreateContainerModal } from "../modals/CreateContainerModal";
+import type { NewPageChoice } from "../modals/NewPageModal";
 import type { CreateNodeModal } from "../modals/CreateNodeModal";
 import type { ModelEditorModal } from "../modals/ModelEditorModal";
-import type { ContainerModalState, CreateModalState, ModelModalState } from "./modalState";
+import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage, explicitView, templateView } from "../pageView";
+import { explicitView, templateView } from "../pageView";
 import { emptyCanvasJson } from "../canvasDiagram";
 
 /** A new collection page's own table: local rows (its child pages), one Table view. */
-function fullPageCollectionConfig(title: string): Record<string, string> {
+export function fullPageCollectionConfig(title: string): Record<string, string> {
   const views = [{ id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" }];
   return {
     title,
@@ -38,7 +38,6 @@ function fullPageCollectionConfig(title: string): Record<string, string> {
   };
 }
 
-type ContainerSubmit = Parameters<typeof CreateContainerModal>[0]["onSubmit"];
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
 type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
 
@@ -52,7 +51,7 @@ export interface ModalSubmitDeps {
   nodes: Accessor<TrackrNode[]>;
   openNode: (n: TrackrNode) => void;
   setAllBlocks: Setter<ContainerBlock[]>;
-  setContainerModal: Setter<ContainerModalState | null>;
+  setNewPageModal: Setter<NewPageModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
   setExpanded: Setter<Record<number, boolean>>;
   setFormsByModelId: Setter<Record<number, ModelForm>>;
@@ -62,22 +61,51 @@ export interface ModalSubmitDeps {
   setNodes: (next: NodesUpdate) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   workspace: Accessor<Workspace | null>;
+  pageTemplates: () => PageTemplate[];
+  createFromPageTemplate: (tpl: PageTemplate, parent: TrackrNode | null, title: string) => Promise<void>;
+  tileOnLayoutParent: (parent: TrackrNode, page: TrackrNode) => Promise<boolean>;
 }
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
     allBlocks, client, commitBlock, formsByModelId,
     instantiateTemplateIntoContainer, models, nodes, openNode, setAllBlocks,
-    setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
-    setModelModal, setModels, setNodes, showToast, workspace
+    setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
+    setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
+    createFromPageTemplate, tileOnLayoutParent,
   } = deps;
 
-  async function submitContainerModal(cm: Accessor<ContainerModalState>, ...[title, opts]: Parameters<ContainerSubmit>) {
+  async function submitNewPageModal(cm: Accessor<NewPageModalState>, title: string, opts: NewPageChoice) {
     const ws = workspace();
     if (!ws) return;
     setModalError("");
+    const parentId = cm().parentId;
+    const parent = parentId !== null ? (nodes().find((n) => n.id === parentId) ?? null) : null;
     try {
-      const isDb = Boolean(opts?.isDatabase);
+      if (opts.view === "text" || opts.view === "canvas") {
+        const tpl = opts.view === "text" && opts.pageTemplateId
+          ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
+          : undefined;
+        if (tpl) {
+          await createFromPageTemplate(tpl, parent, title);
+        } else {
+          const canvas = opts.view === "canvas";
+          const created = await client().createNode(ws.id, {
+            title,
+            kind: "doc",
+            parent_id: parentId,
+            body_md: canvas ? emptyCanvasJson() : "",
+            ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
+          });
+          setNodes((prev) => [...prev, created]);
+          if (parent) await tileOnLayoutParent(parent, created);
+          openNode(created);
+        }
+        if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
+        setNewPageModal(null);
+        return;
+      }
+      const isDb = opts.view === "collection";
       const created = await client().createNode(ws.id, {
         title,
         kind: "container",
@@ -262,31 +290,14 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         }
       }
 
-      // If created inside a parent Space (like Home), also place it right on that Space's canvas!
-      if (cm().parentId !== null) {
-        const parentNode = nodes().find((n) => n.id === cm().parentId);
-        if (parentNode && !isCollectionPage(parentNode)) {
-          const parentBlocks = allBlocks().filter(
-            (b) => b.container_id === parentNode.id && isCanvasBlock(b),
-          );
-          const nextRowY = parentBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-          const linkBlock = await client().upsertBlock(ws.id, parentNode.id, {
-            kind: "container",
-            config_dcf: encodeFlatDcf({ title, container_id: String(created.id) }),
-            x: 0,
-            y: nextRowY,
-            w: 12,
-            h: 2,
-          });
-          addedBlocks.push(linkBlock);
-        }
-        setExpanded((prev) => ({ ...prev, [cm().parentId!]: true }));
-      }
-
       if (addedBlocks.length > 0) {
         setAllBlocks((prev) => [...prev, ...addedBlocks]);
       }
-      setContainerModal(null);
+      if (parent) {
+        await tileOnLayoutParent(parent, created);
+        setExpanded((prev) => ({ ...prev, [parent.id]: true }));
+      }
+      setNewPageModal(null);
       openNode(created);
     } catch (e) {
       setModalError(e instanceof Error ? e.message : String(e));
@@ -497,5 +508,5 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     }
   }
 
-  return { submitContainerModal, submitCreateNodeModal, saveModelModal };
+  return { submitNewPageModal, submitCreateNodeModal, saveModelModal };
 }

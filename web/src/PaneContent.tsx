@@ -17,7 +17,7 @@ import { EmptyTabView } from "./EmptyTabView";
 import { GridCanvas } from "./GridCanvas";
 import { ContainerSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
-import { isStandaloneHub, type PageView } from "./pageView";
+import type { PageView } from "./pageView";
 import { shallowArrayEqual } from "./reactive";
 import type { WorkspaceTab } from "./workspacePrefs";
 
@@ -113,6 +113,19 @@ export function PaneContent(props: PaneContentProps) {
   const openParent = (n: TrackrNode) => {
     const parent = n.parent_id != null ? (ctx.nodesById().get(n.parent_id) ?? null) : null;
     if (parent) props.openPage(parent);
+  };
+  // 1/2 move any page into a peek over its parent page (not from the split pane).
+  const peekOverParent = () => {
+    if (props.split) return undefined;
+    return (m: OpenDisplayMode) => {
+      const target = cur();
+      const parent = target.parent_id != null ? ctx.nodesById().get(target.parent_id) : undefined;
+      if (!parent) return;
+      if (m === "center" || m === "side") {
+        props.openPage(parent);
+        ctx.setPeekState({ nodeId: target.id, mode: m });
+      }
+    };
   };
   const openSettings = (n: TrackrNode, section: ContainerSettingsTab) => {
     focusPane();
@@ -226,6 +239,7 @@ export function PaneContent(props: PaneContentProps) {
           {...ctx.sharedCanvasProps(cur)}
           blocks={layoutBlocks()}
           onChangeView={(v) => switchView(cur(), v)}
+          onChangeDisplayMode={peekOverParent()}
           onDoneTemplate={() => openParent(cur())}
           onOpenContainerSettings={() => openSettings(cur(), "general")}
           onOpenLocalGraph={() => ctx.openGraphView(cur().id, props.split ? { inSplit: true } : undefined)}
@@ -251,20 +265,7 @@ export function PaneContent(props: PaneContentProps) {
             {...ctx.sharedPageProps(cur)}
             paneActive={paneActive()}
             onSelectSibling={props.openPage}
-            onChangeDisplayMode={
-              props.split
-                ? undefined
-                : (m) => {
-                    // A page moves into a peek over its parent page.
-                    const target = cur();
-                    const parent = target.parent_id != null ? ctx.nodesById().get(target.parent_id) : undefined;
-                    if (isStandaloneHub(target) || !parent) return;
-                    if (m === "center" || m === "side") {
-                      props.openPage(parent);
-                      ctx.setPeekState({ nodeId: target.id, mode: m });
-                    }
-                  }
-            }
+            onChangeDisplayMode={peekOverParent()}
             onBack={() => openParent(cur())}
             onOpenNode={props.openPage}
             onOpenWikilink={(t, inNewTab) => void ctx.openWikilink(t, inNewTab)}

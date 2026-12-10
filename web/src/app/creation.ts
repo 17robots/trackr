@@ -17,15 +17,16 @@ import {
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { WorkspaceTab } from "../workspacePrefs";
-import type { AddBlockKind, ContainerModalState, CreateModalState } from "./modalState";
+import type { AddBlockKind, NewPageModalState, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
-import type { NodesUpdate } from "./workspaceHelpers";
+import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
+import { isCollectionPage, pageViewOf } from "../pageView";
 
 export interface CreationDeps {
   activeLayoutHostNode: Accessor<TrackrNode | null>;
   workspace: Accessor<Workspace | null>;
   setModalError: Setter<string>;
-  setContainerModal: Setter<ContainerModalState | null>;
+  setNewPageModal: Setter<NewPageModalState | null>;
   canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   client: () => TrackrClient;
   setAllBlocks: Setter<ContainerBlock[]>;
@@ -47,16 +48,87 @@ export interface CreationDeps {
   setAddBlockKind: Setter<AddBlockKind | null>;
   takeOptimisticId: () => number;
   markLocalMutation: () => void;
+  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createCreationActions(deps: CreationDeps) {
   const {
-    activeLayoutHostNode, workspace, setModalError, setContainerModal, canvasBlocksForNode, client,
+    activeLayoutHostNode, workspace, setModalError, setNewPageModal, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation,
+    takeOptimisticId, markLocalMutation, isLayoutSurface,
   } = deps;
+
+  /**
+   * Puts a tile for page on parent when parent is a layout page, the only kind of
+   * page with a grid to hold one. True when it did.
+   */
+  async function tileOnLayoutParent(parent: TrackrNode, page: TrackrNode): Promise<boolean> {
+    const ws = workspace();
+    if (!ws || !isLayoutSurface(parent) || isCollectionPage(parent)) return false;
+    const view = pageViewOf(page);
+    const tileKind = view === "layout" || view === "collection" ? "container" : "doc";
+    const nextRowY = canvasBlocksForNode(parent.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
+    const tile = await client().upsertBlock(ws.id, parent.id, {
+      kind: tileKind,
+      config_dcf: encodeFlatDcf(
+        tileKind === "container"
+          ? { title: page.title, container_id: String(page.id) }
+          : { title: page.title, node_id: String(page.id) },
+      ),
+      x: 0,
+      y: nextRowY,
+      w: 12,
+      h: 2,
+    });
+    setAllBlocks((prev) => [...prev, tile]);
+    return true;
+  }
+
+  /**
+   * n: a new text page under parent (top level when null), from the default page
+   * template, with a title no other page has so a link to it finds it. A layout
+   * parent gets a tile for it (tiled); the caller opens it, and a text parent
+   * links to it in its own text.
+   */
+  async function createChildPage(parent: TrackrNode | null): Promise<{ page: TrackrNode; tiled: boolean } | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    const defTplId = defaultPageTemplateId();
+    const defTpl = defTplId ? (pageTemplates().find((t) => t.id === defTplId) ?? null) : null;
+    const title = uniqueTitle(defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`, nodes());
+    const initProps: Record<string, PropValue> = {};
+    if (defTpl?.icon) initProps.icon = defTpl.icon;
+    try {
+      const page = await client().createNode(ws.id, {
+        title,
+        kind: "doc",
+        parent_id: parent?.id ?? null,
+        body_md: defTpl?.body_md ?? "",
+        props: initProps,
+      });
+      setNodes((prev) => [...prev, page]);
+      const tiled = parent !== null && (await tileOnLayoutParent(parent, page));
+      showToast(`Created "${title}"`);
+      return { page, tiled };
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  // n from outside the page (Alt+N, the palette): the page on screen makes the child
+  // page, so a text page links to it (NodePageView and GridCanvas listen for
+  // trackr:new-child-page); with no page on screen, a new top-level page.
+  function newChildPageOnScreen() {
+    const ev = new CustomEvent("trackr:new-child-page", { cancelable: true });
+    window.dispatchEvent(ev);
+    if (ev.defaultPrevented) return;
+    void createChildPage(null).then((made) => {
+      if (made) openNode(made.page);
+    });
+  }
 
   async function handleQuickInsertBlock(
     preset:
@@ -75,7 +147,7 @@ export function createCreationActions(deps: CreationDeps) {
     if (!ws || !cur) return;
     if (preset === "container") {
       setModalError("");
-      setContainerModal({ parentId: cur.id, parentLabel: cur.title });
+      setNewPageModal({ parentId: cur.id, parentLabel: cur.title });
       return;
     }
     const secPatch: Record<string, string> = sectionId ? { section_id: String(sectionId) } : {};
@@ -459,5 +531,5 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  return { instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, instantCreateContainer, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
+  return { createChildPage, newChildPageOnScreen, tileOnLayoutParent, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, instantCreateContainer, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
 }

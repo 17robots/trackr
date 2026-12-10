@@ -1,23 +1,21 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   isTemplateNode,
-  parseFlatDcf,
-  type ContainerBlock,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
 } from "./api";
-import { IconChevron, IconFile, IconFolder, IconPlus } from "./Icons";
+import { IconChevron, IconPlus } from "./Icons";
 import { VaultSwitcherPopover } from "./modals/VaultSwitcherPopover";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
-import { isCollectionPage, pageIcon, isStandaloneHub } from "./pageView";
+import { pageIcon } from "./pageView";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
-  allBlocks: ContainerBlock[];
-  rootContainers: TrackrNode[];
+  /** Top-level pages of the tree, in sidebar order. */
+  rootPages: TrackrNode[];
   pinnedIds: number[];
   recentIds: number[];
   expanded: Record<number, boolean>;
@@ -35,27 +33,26 @@ export interface SidebarProps {
   workspace: Workspace | null;
   serverWorkspaces: Workspace[];
   serverVersion: string;
-  childContainers: (parentId: number) => TrackrNode[];
+  /** A page's child pages in the tree (collection rows and templates left out). */
+  childPages: (parentId: number) => TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
   isPinned: (id: number) => boolean;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab: (node: TrackrNode) => void;
-  onOpenContainer: (container: TrackrNode) => void;
-  onOpenContainerNewTab: (containerId: number) => void;
-  onOpenPageDbBlock: (containerId: number, blockId: number, newTab: boolean) => void;
   onTogglePin: (id: number, title: string) => void;
   onDismissRecent: (id: number) => void;
   onToggleExpanded: (id: number) => void;
   onStartRename: (id: number, title: string) => void;
   onRenameDraftChange: (val: string) => void;
   onCancelRename: () => void;
-  onCommitRename: (container: TrackrNode, nextTitle: string) => void;
-  onOpenContextMenu: (container: TrackrNode, left: number, top: number) => void;
-  onContainerDrop: (srcId: number, targetId: number, pos: "before" | "inside" | "after") => void;
-  onDropNodesToContainer?: (nodeIds: number[], targetContainerId: number) => void;
-  onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
-  onNewContainer: (parentId: number | null, parentLabel: string) => void;
-  onDeleteContainer: (container: TrackrNode) => void;
+  onCommitRename: (page: TrackrNode, nextTitle: string) => void;
+  onOpenContextMenu: (page: TrackrNode, left: number, top: number) => void;
+  onPageDrop: (srcId: number, targetId: number, pos: "before" | "inside" | "after") => void;
+  /** Rows dragged out of a collection onto a page. */
+  onDropNodesToPage?: (nodeIds: number[], page: TrackrNode) => void;
+  /** Opens New page under the parent, or at the top level for null. */
+  onNewPage: (parent: TrackrNode | null) => void;
+  onDeletePage: (page: TrackrNode) => void;
   onOpenTrash: () => void;
   onToggleVaultOpen: () => void;
   onCloseVault: () => void;
@@ -71,7 +68,6 @@ export function Sidebar(props: SidebarProps) {
     id: number;
     pos: "before" | "inside" | "after";
   } | null>(null);
-  const [sidebarBlockDropId, setSidebarBlockDropId] = createSignal<number | null>(null);
   let filterInputEl: HTMLInputElement | undefined;
 
   const filterTerm = () => treeFilter().trim().toLowerCase();
@@ -111,98 +107,32 @@ export function Sidebar(props: SidebarProps) {
     { equals: shallowArrayEqual },
   );
 
-  const pageDbBlocksByContainer = createMemo(() => {
-    const map = new Map<number, { block: ContainerBlock; title: string }[]>();
-    for (const b of props.allBlocks) {
-      if (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "containers") continue;
-      const cfg = parseFlatDcf(b.config_dcf);
-      if (cfg.display !== "page") continue;
-      let list = map.get(b.container_id);
-      if (!list) {
-        list = [];
-        map.set(b.container_id, list);
-      }
-      list.push({ block: b, title: cfg.title || "Collection" });
-    }
-    return map;
-  });
-
-  const pageNodesByContainer = createMemo(() => {
-    const byId = nodesById();
-    const map = new Map<number, TrackrNode[]>();
-    const seen = new Set<string>();
-    for (const b of props.allBlocks) {
-      if (b.kind !== "doc" && b.kind !== "node") continue;
-      const cfg = parseFlatDcf(b.config_dcf);
-      if (b.kind === "doc" && cfg.display === "inline") continue;
-      if (b.kind === "node" && cfg.display !== "compact" && cfg.inline !== "false") continue;
-      const nid = Number(cfg.node_id || 0);
-      if (nid <= 0) continue;
-      const target = byId.get(nid);
-      if (!target || isTemplateNode(target)) continue;
-      const dedupeKey = `${b.container_id}:${nid}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      let list = map.get(b.container_id);
-      if (!list) {
-        list = [];
-        map.set(b.container_id, list);
-      }
-      list.push(target);
-    }
-    return map;
-  });
-
   const isActivePage = createKeySelector(() => props.currentPageId);
   const isRenamingId = createKeySelector(() => props.sidebarRenameId);
-  const isExpandedBlock = createKeySelector(() => props.expandedBlockId);
 
-  function branchHasMatch(container: TrackrNode, q: string, seen = new Set<number>()): boolean {
-    if (!q) return true;
-    if (seen.has(container.id)) return false;
-    seen.add(container.id);
-    if (container.title.toLowerCase().includes(q)) return true;
-    for (const blk of pageDbBlocksByContainer().get(container.id) ?? []) {
-      if (blk.title.toLowerCase().includes(q)) return true;
+  const iconOf = (n: TrackrNode) => props.nodeIconOf(n, pageIcon(n));
+
+  function openFromClick(n: TrackrNode, e: MouseEvent) {
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      props.onOpenNodeNewTab(n);
+    } else {
+      props.onOpenNode(n);
     }
-    for (const pn of pageNodesByContainer().get(container.id) ?? []) {
-      if (pn.title.toLowerCase().includes(q)) return true;
-    }
-    for (const kid of props.childContainers(container.id)) {
-      if (branchHasMatch(kid, q, seen)) return true;
-    }
-    return false;
   }
 
-  function renderContainerBranch(container: TrackrNode, depth: number) {
-    const q = filterTerm();
-    const selfMatches = () => !q || container.title.toLowerCase().includes(q);
-    const kids = () => {
-      const all = props.childContainers(container.id);
-      if (!q || selfMatches()) return all;
-      return all.filter((k) => branchHasMatch(k, q));
-    };
-    const pageDbBlocks = () => {
-      const all = pageDbBlocksByContainer().get(container.id) ?? [];
-      if (!q || selfMatches()) return all;
-      return all.filter((b) => b.title.toLowerCase().includes(q));
-    };
-    const pageNodes = () => {
-      const all = pageNodesByContainer().get(container.id) ?? [];
-      if (!q || selfMatches()) return all;
-      return all.filter((n) => n.title.toLowerCase().includes(q));
-    };
-    const hasChildren = () =>
-      kids().length > 0 || pageDbBlocks().length > 0 || pageNodes().length > 0;
-    const isExp = () => (q ? hasChildren() : Boolean(props.expanded[container.id]));
+  function renderPageBranch(page: TrackrNode, depth: number) {
+    const kids = () => props.childPages(page.id);
+    const hasChildren = () => kids().length > 0;
+    const isExp = () => Boolean(props.expanded[page.id]);
     const isActive = () =>
-      isActivePage(container.id) &&
+      isActivePage(page.id) &&
       props.containerTab === "layout" &&
       props.expandedBlockId === null;
 
-    const isRenaming = () => isRenamingId(container.id);
+    const isRenaming = () => isRenamingId(page.id);
     const dropPos = () =>
-      sidebarDropTarget()?.id === container.id ? sidebarDropTarget()!.pos : null;
+      sidebarDropTarget()?.id === page.id ? sidebarDropTarget()!.pos : null;
 
     return (
       <>
@@ -216,44 +146,44 @@ export function Sidebar(props: SidebarProps) {
           ]
             .filter(Boolean)
             .join(" ")}
-          data-sidebar-node-id={container.id}
+          data-sidebar-node-id={page.id}
           role="button"
           tabindex={0}
           draggable={isRenaming() ? "false" : "true"}
           style={{ "padding-left": `${6 + depth * 14}px` }}
           title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
           onDragStart={(e) => {
-            setSidebarDragId(container.id);
-            e.dataTransfer?.setData("text/plain", String(container.id));
+            setSidebarDragId(page.id);
+            e.dataTransfer?.setData("text/plain", String(page.id));
           }}
           onDragOver={(e) => {
             const nodeDrag = activeNodeDrag();
-            if (nodeDrag && nodeDrag.nodeIds.length > 0 && props.onDropNodesToContainer) {
-              if (!nodeDrag.nodeIds.includes(container.id)) {
+            if (nodeDrag && nodeDrag.nodeIds.length > 0 && props.onDropNodesToPage) {
+              if (!nodeDrag.nodeIds.includes(page.id)) {
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                setSidebarDropTarget({ id: container.id, pos: "inside" });
+                setSidebarDropTarget({ id: page.id, pos: "inside" });
               }
               return;
             }
-            if (sidebarDragId() === null || sidebarDragId() === container.id) return;
+            if (sidebarDragId() === null || sidebarDragId() === page.id) return;
             e.preventDefault();
             const rect = e.currentTarget.getBoundingClientRect();
             const relY = (e.clientY - rect.top) / Math.max(rect.height, 1);
             const pos: "before" | "inside" | "after" =
               relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
-            setSidebarDropTarget({ id: container.id, pos });
+            setSidebarDropTarget({ id: page.id, pos });
           }}
           onDragLeave={() => {
-            if (sidebarDropTarget()?.id === container.id) setSidebarDropTarget(null);
+            if (sidebarDropTarget()?.id === page.id) setSidebarDropTarget(null);
           }}
           onDrop={(e) => {
             const draggedIds = readDraggedNodeIds(e);
-            if (draggedIds.length > 0 && props.onDropNodesToContainer && sidebarDragId() === null) {
+            if (draggedIds.length > 0 && props.onDropNodesToPage && sidebarDragId() === null) {
               e.preventDefault();
               setSidebarDropTarget(null);
               clearNodeDrag();
-              props.onDropNodesToContainer(draggedIds, container.id);
+              props.onDropNodesToPage(draggedIds, page);
               return;
             }
             e.preventDefault();
@@ -262,7 +192,7 @@ export function Sidebar(props: SidebarProps) {
             setSidebarDragId(null);
             setSidebarDropTarget(null);
             if (src !== null && dt) {
-              props.onContainerDrop(src, dt.id, dt.pos);
+              props.onPageDrop(src, dt.id, dt.pos);
             }
           }}
           onDragEnd={() => {
@@ -273,28 +203,23 @@ export function Sidebar(props: SidebarProps) {
             e.preventDefault();
             e.stopPropagation();
             props.onOpenContextMenu(
-              container,
+              page,
               Math.min(e.clientX, window.innerWidth - 200),
               Math.min(e.clientY, window.innerHeight - 240),
             );
           }}
           onClick={(e) => {
             if (isRenaming()) return;
-            if (e.metaKey || e.ctrlKey) {
-              e.preventDefault();
-              props.onOpenContainerNewTab(container.id);
-            } else {
-              props.onOpenContainer(container);
-            }
+            openFromClick(page, e);
           }}
           onDblClick={(e) => {
             e.stopPropagation();
-            props.onStartRename(container.id, container.title);
+            props.onStartRename(page.id, page.title);
           }}
           onAuxClick={(e) => {
             if (e.button === 1) {
               e.preventDefault();
-              props.onOpenContainerNewTab(container.id);
+              props.onOpenNodeNewTab(page);
             }
           }}
         >
@@ -303,7 +228,7 @@ export function Sidebar(props: SidebarProps) {
             onClick={(e) => {
               if (!hasChildren()) return;
               e.stopPropagation();
-              props.onToggleExpanded(container.id);
+              props.onToggleExpanded(page.id);
             }}
           >
             <Show when={hasChildren()} fallback={<span style="opacity: 0.25">·</span>}>
@@ -311,22 +236,11 @@ export function Sidebar(props: SidebarProps) {
             </Show>
           </span>
           <span class="tree-icon">
-            <Show
-              when={props.nodeIconOf(container, "")}
-              fallback={
-                isCollectionPage(container) ? (
-                  <span style="font-size: 13px; opacity: 0.78">⊞</span>
-                ) : (
-                  <IconFolder size={13} />
-                )
-              }
-            >
-              {(ic) => <span>{ic()}</span>}
-            </Show>
+            <span style="font-size: 13px; opacity: 0.78">{iconOf(page)}</span>
           </span>
           <Show
             when={isRenaming()}
-            fallback={<span class="tree-label">{container.title}</span>}
+            fallback={<span class="tree-label">{page.title}</span>}
           >
             <input
               class="tree-rename-input"
@@ -342,8 +256,8 @@ export function Sidebar(props: SidebarProps) {
               onBlur={(e) => {
                 const next = e.currentTarget.value.trim();
                 props.onCancelRename();
-                if (next && next !== container.title) {
-                  props.onCommitRename(container, next);
+                if (next && next !== page.title) {
+                  props.onCommitRename(page, next);
                 }
               }}
               onKeyDown={(e) => {
@@ -352,8 +266,8 @@ export function Sidebar(props: SidebarProps) {
                   e.preventDefault();
                   const next = e.currentTarget.value.trim();
                   props.onCancelRename();
-                  if (next && next !== container.title) {
-                    props.onCommitRename(container, next);
+                  if (next && next !== page.title) {
+                    props.onCommitRename(page, next);
                   }
                 } else if (e.key === "Escape") {
                   e.preventDefault();
@@ -365,31 +279,31 @@ export function Sidebar(props: SidebarProps) {
           <Show when={!isRenaming()}>
             <span class="tree-actions">
               <span
-                class={props.isPinned(container.id) ? "tree-action pinned" : "tree-action"}
-                title={props.isPinned(container.id) ? "Unpin from Favorites" : "Pin to Favorites"}
+                class={props.isPinned(page.id) ? "tree-action pinned" : "tree-action"}
+                title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
                 onClick={(e) => {
                   e.stopPropagation();
-                  props.onTogglePin(container.id, container.title);
+                  props.onTogglePin(page.id, page.title);
                 }}
               >
-                {props.isPinned(container.id) ? "★" : "☆"}
+                {props.isPinned(page.id) ? "★" : "☆"}
               </span>
               <span
                 class="tree-action"
-                title="Add page"
+                title="New child page"
                 onClick={(e) => {
                   e.stopPropagation();
-                  props.onNewContainer(container.id, container.title);
+                  props.onNewPage(page);
                 }}
               >
                 <IconPlus size={12} />
               </span>
               <span
                 class="tree-action danger-hover"
-                title={`Delete "${container.title}"`}
+                title={`Delete "${page.title}"`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  props.onDeleteContainer(container);
+                  props.onDeletePage(page);
                 }}
               >
                 ×
@@ -397,140 +311,22 @@ export function Sidebar(props: SidebarProps) {
             </span>
           </Show>
         </div>
-        <Show when={isExp()}>
+        <Show when={isExp() && hasChildren()}>
           <div class="tree-children">
-            <For each={kids()}>{(kid) => renderContainerBranch(kid, depth + 1)}</For>
-            <For each={pageDbBlocks()}>
-              {(entry) => {
-                const dbBlk = entry.block;
-                const isBlkActive = () =>
-                  isActivePage(container.id) &&
-                  props.containerTab === "layout" &&
-                  isExpandedBlock(dbBlk.id);
-                return (
-                  <button
-                    class={[
-                      "tree-item",
-                      isBlkActive() ? "active" : "",
-                      sidebarBlockDropId() === dbBlk.id ? "drop-inside" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    style={{ "padding-left": `${6 + (depth + 1) * 14}px` }}
-                    title="Click to open collection · Ctrl/⌘-click for new tab · Drop items here to move"
-                    onDragOver={(e) => {
-                      const nd = activeNodeDrag();
-                      if (
-                        !nd ||
-                        nd.nodeIds.length === 0 ||
-                        nd.sourceBlockId === dbBlk.id ||
-                        !props.onDropNodesToCollectionBlock
-                      ) {
-                        return;
-                      }
-                      e.preventDefault();
-                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                      setSidebarBlockDropId(dbBlk.id);
-                    }}
-                    onDragLeave={() => {
-                      if (sidebarBlockDropId() === dbBlk.id) setSidebarBlockDropId(null);
-                    }}
-                    onDrop={(e) => {
-                      const ids = readDraggedNodeIds(e);
-                      if (ids.length > 0 && props.onDropNodesToCollectionBlock) {
-                        e.preventDefault();
-                        setSidebarBlockDropId(null);
-                        clearNodeDrag();
-                        props.onDropNodesToCollectionBlock(ids, dbBlk);
-                      }
-                    }}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey) {
-                        e.preventDefault();
-                        props.onOpenPageDbBlock(container.id, dbBlk.id, true);
-                      } else {
-                        props.onOpenPageDbBlock(container.id, dbBlk.id, false);
-                      }
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        props.onOpenPageDbBlock(container.id, dbBlk.id, true);
-                      }
-                    }}
-                  >
-                    <span class="tree-chevron">
-                      <span style="opacity: 0.25">·</span>
-                    </span>
-                    <span class="tree-icon">
-                      <span style="font-size: 13px; opacity: 0.78">⊞</span>
-                    </span>
-                    <span class="tree-label">{entry.title}</span>
-                  </button>
-                );
-              }}
-            </For>
-            <For each={pageNodes()}>
-              {(pNode) => {
-                const isNodeActive = () => isActivePage(pNode.id);
-                const fallbackIc = () => pageIcon(pNode);
-                return (
-                  <button
-                    class={isNodeActive() ? "tree-item active" : "tree-item"}
-                    style={{ "padding-left": `${6 + (depth + 1) * 14}px` }}
-                    title={`Open "${pNode.title}" · Ctrl/⌘-click for new tab`}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(pNode);
-                      } else {
-                        props.onOpenNode(pNode);
-                      }
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(pNode);
-                      }
-                    }}
-                  >
-                    <span class="tree-chevron">
-                      <span style="opacity: 0.25">·</span>
-                    </span>
-                    <span class="tree-icon">
-                      <span style="font-size: 13px; opacity: 0.78">
-                        {props.nodeIconOf(pNode, fallbackIc())}
-                      </span>
-                    </span>
-                    <span class="tree-label">{pNode.title}</span>
-                  </button>
-                );
-              }}
-            </For>
+            <For each={kids()}>{(kid) => renderPageBranch(kid, depth + 1)}</For>
           </div>
         </Show>
       </>
     );
   }
 
-  const filteredRootContainers = createMemo(() => {
-    const q = filterTerm();
-    if (!q) return props.rootContainers;
-    return props.rootContainers.filter((c) => branchHasMatch(c, q));
-  });
-
-  const flatFilterHits = createMemo(() => {
+  // Filtering shows every matching page, collection rows included, in one list.
+  const filterHits = createMemo(() => {
     const q = filterTerm();
     if (!q) return [];
     return props.nodes
-      .filter(
-        (n) =>
-          !isStandaloneHub(n) &&
-          !isTemplateNode(n) &&
-          !n.props?._trashed &&
-          n.title.toLowerCase().includes(q),
-      )
-      .slice(0, 14);
+      .filter((n) => !isTemplateNode(n) && !n.props?._trashed && n.title.toLowerCase().includes(q))
+      .slice(0, 50);
   });
 
   return (
@@ -551,7 +347,7 @@ export function Sidebar(props: SidebarProps) {
               if (treeFilter()) setTreeFilter("");
               else filterInputEl?.blur();
             } else if (e.key === "Enter" && filterTerm()) {
-              const firstHit = flatFilterHits()[0] ?? filteredRootContainers()[0];
+              const firstHit = filterHits()[0];
               if (firstHit) {
                 e.preventDefault();
                 props.onOpenNode(firstHit);
@@ -590,28 +386,10 @@ export function Sidebar(props: SidebarProps) {
                     class={isAct() ? "tree-item active" : "tree-item"}
                     role="button"
                     tabindex={0}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(fav);
-                      } else {
-                        props.onOpenNode(fav);
-                      }
-                    }}
+                    onClick={(e) => openFromClick(fav, e)}
                   >
                     <span class="tree-icon">
-                      <Show
-                        when={props.nodeIconOf(fav, "")}
-                        fallback={
-                          isStandaloneHub(fav) ? (
-                            <IconFolder size={13} />
-                          ) : (
-                            <IconFile size={13} />
-                          )
-                        }
-                      >
-                        {(ic) => <span>{ic()}</span>}
-                      </Show>
+                      <span>{iconOf(fav)}</span>
                     </span>
                     <span class="tree-label">{fav.title}</span>
                     <span class="tree-actions">
@@ -651,35 +429,19 @@ export function Sidebar(props: SidebarProps) {
                     role="button"
                     tabindex={0}
                     data-sidebar-node-id={rec.id}
-                    draggable={!isStandaloneHub(rec) ? "true" : "false"}
+                    draggable="true"
                     onDragStart={(e) => {
-                      if (!isStandaloneHub(rec)) {
-                        setSidebarDragId(rec.id);
-                        e.dataTransfer?.setData("text/plain", String(rec.id));
-                      }
+                      setSidebarDragId(rec.id);
+                      e.dataTransfer?.setData("text/plain", String(rec.id));
                     }}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(rec);
-                      } else {
-                        props.onOpenNode(rec);
-                      }
+                    onDragEnd={() => {
+                      setSidebarDragId(null);
+                      setSidebarDropTarget(null);
                     }}
+                    onClick={(e) => openFromClick(rec, e)}
                   >
                     <span class="tree-icon">
-                      <Show
-                        when={props.nodeIconOf(rec, "")}
-                        fallback={
-                          isStandaloneHub(rec) ? (
-                            <IconFolder size={13} />
-                          ) : (
-                            <IconFile size={13} />
-                          )
-                        }
-                      >
-                        {(ic) => <span>{ic()}</span>}
-                      </Show>
+                      <span>{iconOf(rec)}</span>
                     </span>
                     <span class="tree-label">{rec.title}</span>
                     <span class="tree-actions">
@@ -711,60 +473,72 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
 
-        <div class="sidebar-section">
-          <div class="sidebar-heading">
-            <span>{filterTerm() ? "Matching pages" : "Pages"}</span>
-            <div class="row" style="gap: 2px">
-              <button
-                class="icon-btn"
-                title="New layout page (C)"
-                onClick={() => props.onNewContainer(null, props.workspace?.name ?? "Workspace")}
-              >
-                <IconPlus size={13} />
-              </button>
-            </div>
-          </div>
-          <Show
-            when={filteredRootContainers().length > 0}
-            fallback={
-              <div class="muted" style="padding: 4px 8px; font-size: 12px">
-                {filterTerm() ? "No matching pages" : <>Click <strong>+</strong> to add a page</>}
+        <Show
+          when={filterTerm()}
+          fallback={
+            <div class="sidebar-section">
+              <div class="sidebar-heading">
+                <span>Pages</span>
+                <div class="row" style="gap: 2px">
+                  <button class="icon-btn" title="New page" onClick={() => props.onNewPage(null)}>
+                    <IconPlus size={13} />
+                  </button>
+                </div>
               </div>
-            }
-          >
-            <For each={filteredRootContainers()}>{(c) => renderContainerBranch(c, 0)}</For>
-          </Show>
-        </div>
-
-        <Show when={filterTerm() && flatFilterHits().length > 0}>
+              <Show
+                when={props.rootPages.length > 0}
+                fallback={
+                  <div class="muted" style="padding: 4px 8px; font-size: 12px">
+                    Click <strong>+</strong> to add a page
+                  </div>
+                }
+              >
+                <div class="sidebar-tree">
+                  <For each={props.rootPages}>{(p) => renderPageBranch(p, 0)}</For>
+                </div>
+              </Show>
+            </div>
+          }
+        >
           <div class="sidebar-section">
             <div class="sidebar-heading">
-              <span>Matching Pages</span>
+              <span>Matching pages</span>
             </div>
-            <For each={flatFilterHits()}>
-              {(hit) => (
-                <button
-                  type="button"
-                  class={isActivePage(hit.id) ? "tree-item active" : "tree-item"}
-                  title={`Open "${hit.title}" · Ctrl/⌘-click for new tab`}
-                  onClick={(e) => {
-                    if (e.metaKey || e.ctrlKey) {
+            <Show
+              when={filterHits().length > 0}
+              fallback={
+                <div class="muted" style="padding: 4px 8px; font-size: 12px">
+                  No matching pages
+                </div>
+              }
+            >
+              <For each={filterHits()}>
+                {(hit) => (
+                  <div
+                    class={isActivePage(hit.id) ? "tree-item active" : "tree-item"}
+                    role="button"
+                    tabindex={0}
+                    data-sidebar-node-id={hit.id}
+                    title={`Open "${hit.title}" · Ctrl/⌘-click for new tab`}
+                    onClick={(e) => openFromClick(hit, e)}
+                    onContextMenu={(e) => {
                       e.preventDefault();
-                      props.onOpenNodeNewTab(hit);
-                    } else {
-                      props.onOpenNode(hit);
-                    }
-                  }}
-                >
-                  <span class="tree-icon">
-                    <span style="font-size: 13px; opacity: 0.78">
-                      {props.nodeIconOf(hit, pageIcon(hit))}
+                      e.stopPropagation();
+                      props.onOpenContextMenu(
+                        hit,
+                        Math.min(e.clientX, window.innerWidth - 200),
+                        Math.min(e.clientY, window.innerHeight - 240),
+                      );
+                    }}
+                  >
+                    <span class="tree-icon">
+                      <span style="font-size: 13px; opacity: 0.78">{iconOf(hit)}</span>
                     </span>
-                  </span>
-                  <span class="tree-label">{hit.title}</span>
-                </button>
-              )}
-            </For>
+                    <span class="tree-label">{hit.title}</span>
+                  </div>
+                )}
+              </For>
+            </Show>
           </div>
         </Show>
       </div>

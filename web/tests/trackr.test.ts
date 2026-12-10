@@ -25,6 +25,8 @@ import { compileFilterScript, evaluateExpr, evaluateFormula, evaluateRollup, typ
 import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, todayIso } from "../src/dates";
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
+import { pageKeyAction, siblingStep } from "../src/pageKeys";
+import { uniqueTitle } from "../src/app/workspaceHelpers";
 import {
   docSpecFromLegacy,
   evalReportExpr,
@@ -1638,14 +1640,15 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     collectionExpanded: false,
     fullPageDatabase: false,
     pageSurface: false,
-    collectionBlockSelected: false,
+    layoutSurface: false,
   };
 
   test("resolveShortcutScope picks the most specific surface first", () => {
-    expect(resolveShortcutScope(none)).toBe("container");
-    expect(resolveShortcutScope({ ...none, collectionBlockSelected: true })).toBe("collection-block");
-    expect(resolveShortcutScope({ ...none, pageSurface: true, collectionBlockSelected: true })).toBe("page");
+    expect(resolveShortcutScope(none)).toBe("none");
+    expect(resolveShortcutScope({ ...none, layoutSurface: true })).toBe("layout");
+    expect(resolveShortcutScope({ ...none, pageSurface: true, layoutSurface: true })).toBe("page");
     expect(resolveShortcutScope({ ...none, focusInCollection: true, pageSurface: true })).toBe("collection");
+    expect(resolveShortcutScope({ ...none, focusInCollection: true, layoutSurface: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, fullPageDatabase: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, collectionExpanded: true })).toBe("collection");
     expect(resolveShortcutScope({ ...none, typing: true, focusInCollection: true })).toBe("blocked");
@@ -1653,17 +1656,58 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     expect(resolveShortcutScope({ ...none, inPopover: true })).toBe("blocked");
   });
 
-  test("componentOwnsKey: a selected collection block owns only n / a / i", () => {
-    for (const k of ["n", "N", "a", "i", "I"]) {
-      expect(componentOwnsKey("collection-block", k)).toBe(true);
+  test("componentOwnsKey: a layout page owns every page key and leaves only its block keys to the app", () => {
+    for (const k of ["n", "i", "a", "c", "m", "[", "]", "1", "s", "u", "R", "T", "A", "j"]) {
+      expect(componentOwnsKey("layout", k)).toBe(true);
+      expect(componentOwnsKey("page", k)).toBe(true);
     }
-    for (const k of ["e", "1", "[", "j", "/"]) {
-      expect(componentOwnsKey("collection-block", k)).toBe(false);
+    for (const k of ["C", "D", "B", "O", "H", "/"]) {
+      expect(componentOwnsKey("layout", k)).toBe(false);
     }
-    expect(componentOwnsKey("container", "n")).toBe(false);
+    expect(componentOwnsKey("page", "C")).toBe(true);
+    expect(componentOwnsKey("none", "n")).toBe(false);
     expect(componentOwnsKey("collection", "n")).toBe(true);
-    expect(componentOwnsKey("page", "e")).toBe(true);
     expect(componentOwnsKey("blocked", "n")).toBe(true);
+  });
+});
+
+describe("Page keys (pageKeys)", () => {
+  const key = (k: string, shiftKey = false) => pageKeyAction({ key: k, shiftKey });
+
+  test("the same key names the same page action on every page", () => {
+    expect(key("i")).toBe("editText");
+    expect(key("a")).toBe("editText");
+    expect(key("o")).toBe("editText");
+    expect(key("c")).toBe("addChecklist");
+    expect(key("m")).toBe("openModelPicker");
+    expect(key("[")).toBe("stepSibling");
+    expect(key("]")).toBe("stepSibling");
+    expect(key("1")).toBe("changeDisplayMode");
+    expect(key("3")).toBe("changeDisplayMode");
+    expect(key("A", true)).toBe("addProperty");
+    expect(key("+", true)).toBe("addProperty");
+    expect(key("s")).toBe("togglePin");
+    expect(key("*", true)).toBe("togglePin");
+    expect(key("T", true)).toBe("rename");
+    expect(key("R", true)).toBe("rename");
+    expect(key("Delete", true)).toBe("deletePage");
+    expect(key("n")).toBe("newChildPage");
+    expect(key("u")).toBe("openParent");
+    expect(key("Backspace")).toBe("openParent");
+  });
+
+  test("block keys, plain Delete and the hub's old keys are not page keys", () => {
+    for (const k of ["C", "D", "B", "O", "H", "N", "W", "P"]) expect(key(k, true)).toBeNull();
+    for (const k of ["Delete", "e", "j", "k", "4", "p", "/"]) expect(key(k)).toBeNull();
+  });
+
+  test("siblingStep wraps at the ends and stays put without siblings", () => {
+    const list = [{ id: 1 }, { id: 2 }, { id: 3 }];
+    expect(siblingStep(list, 1, 1)?.id).toBe(2);
+    expect(siblingStep(list, 1, -1)?.id).toBe(3);
+    expect(siblingStep(list, 3, 1)?.id).toBe(1);
+    expect(siblingStep([{ id: 1 }], 1, 1)).toBeNull();
+    expect(siblingStep(list, 9, 1)).toBeNull();
   });
 });
 
@@ -2691,5 +2735,13 @@ describe("Page view switching (pageView)", () => {
     expect(viewSwitchBlocked("canvas", "text", "")).toBeNull();
     expect(viewSwitchBlocked("canvas", "layout", '{"nodes":[{"id":"a"}],"edges":[]}')).toBe("A canvas with cards keeps its view");
     expect(viewSwitchBlocked("canvas", "text", "{broken")).toBe("A canvas with cards keeps its view");
+  });
+});
+
+describe("uniqueTitle", () => {
+  test("keeps a free title and numbers a taken one", () => {
+    expect(uniqueTitle("Untitled", [])).toBe("Untitled");
+    expect(uniqueTitle("Untitled", [{ title: "untitled" }])).toBe("Untitled 2");
+    expect(uniqueTitle("Untitled", [{ title: "Untitled" }, { title: "Untitled 2" }])).toBe("Untitled 3");
   });
 });

@@ -13,7 +13,7 @@ import {
   type Workspace,
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
-import type { ContainerModalState, CreateModalState } from "./modalState";
+import type { NewPageModalState, CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { reportIdOfButton } from "../reports";
 
@@ -34,7 +34,7 @@ export interface DocBlockDeps {
   openNode: (n: TrackrNode) => void;
   currentPage: Accessor<TrackrNode | null>;
   setModalError: Setter<string>;
-  setContainerModal: Setter<ContainerModalState | null>;
+  setNewPageModal: Setter<NewPageModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
 }
 
@@ -43,7 +43,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     handleRunReportById, openDailyNote, openNode, currentPage,
-    setModalError, setContainerModal, setCreateModal,
+    setModalError, setNewPageModal, setCreateModal,
   } = deps;
 
   async function handleAddDocContainer(
@@ -318,7 +318,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     if (!host) return;
     setModalError("");
     if (cfg.kind === "container") {
-      setContainerModal({ parentId: host.id, parentLabel: host.title });
+      setNewPageModal({ parentId: host.id, parentLabel: host.title });
     } else {
       setCreateModal({
         parentId: host.id,

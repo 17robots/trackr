@@ -561,10 +561,10 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(80);
 
-        // 3) Ctrl+J should show Page/Layout/Canvas switcher, Template picker, and allow saving a template
+        // 3) Ctrl+J should show the Text/Layout/Canvas/Collection view picker, Template picker, and allow saving a template
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(220);
-        const kindTabs = document.querySelectorAll('.qc-kind-tab').length;
+        const viewTabs = document.querySelectorAll('.qc-view-tab').length;
         const tplPill = document.querySelector('.qc-tpl-pill');
         tplPill?.click();
         await sleep(80);
@@ -590,7 +590,7 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(80);
 
-        return { topCmdLabel, topCmdBadge, filterCount, firstFuzzyLabel, hasHighlight, kindTabs, hasSaveTplBtn, activeTplName };
+        return { topCmdLabel, topCmdBadge, filterCount, firstFuzzyLabel, hasHighlight, viewTabs, hasSaveTplBtn, activeTplName };
       })()`);
       assert(
         res.topCmdLabel.includes("Vault Health") && res.topCmdBadge === "Last used",
@@ -601,7 +601,7 @@ async function run() {
         `Revamped Ctrl+O failed: ${JSON.stringify(res)}`,
       );
       assert(
-        res.kindTabs === 3 && res.hasSaveTplBtn && res.activeTplName === "E2E Scene Template",
+        res.viewTabs === 4 && res.hasSaveTplBtn && res.activeTplName === "E2E Scene Template",
         `Revamped Ctrl+J & template save failed: ${JSON.stringify(res)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -987,7 +987,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("13. Container notes (Shift+T): empty Esc cancels cleanly, and opening a new line survives autosave without reverting", async () => {
+    await test("13. Layout page intro text (i): empty Esc cancels cleanly, and opening a new line survives autosave without reverting", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Navigate to E2E Hub container
@@ -1002,36 +1002,34 @@ async function run() {
         }
         await sleep(320);
 
-        // Press Shift+T to open container notes, then Esc immediately -> should collapse back cleanly
+        // i opens the intro text in Insert mode; Esc back to Normal, then Esc again
+        // on the empty intro collapses it cleanly.
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', shiftKey: true, bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
         await sleep(220);
-        const openedByShiftT = Boolean(document.querySelector('.space-intro-wrap'));
+        const openedByI = Boolean(document.querySelector('.space-intro-wrap'));
         const activeBeforeEsc = document.activeElement?.className || document.activeElement?.tagName || '';
         const textBeforeEsc = document.querySelector('.space-intro-wrap .cm-content')?.textContent || '';
-        const escTarget = document.activeElement || document.body;
-        escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
-        await sleep(180);
+        for (let i = 0; i < 2 && document.querySelector('.space-intro-wrap'); i++) {
+          const escTarget = document.activeElement || document.body;
+          escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+          await sleep(180);
+        }
         const activeAfterEsc = document.activeElement?.className || document.activeElement?.tagName || '';
         const collapsedOnEmptyEsc = !document.querySelector('.space-intro-wrap');
 
-        // Re-open with Shift+T and focus editor
+        // Re-open with i, straight into Insert mode
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', shiftKey: true, bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
         await sleep(240);
-        const cm = document.querySelector('.space-intro-wrap .cm-content');
-        if (cm instanceof HTMLElement) cm.focus();
-        return { openedByShiftT, collapsedOnEmptyEsc, activeBeforeEsc, activeAfterEsc, textBeforeEsc };
+        return { openedByI, collapsedOnEmptyEsc, activeBeforeEsc, activeAfterEsc, textBeforeEsc };
       })()`);
       assert(
-        res.openedByShiftT && res.collapsedOnEmptyEsc,
-        `Shift+T open / empty Esc cancel failed: ${JSON.stringify(res)}`,
+        res.openedByI && res.collapsedOnEmptyEsc,
+        `i open / empty Esc cancel failed: ${JSON.stringify(res)}`,
       );
 
-      // Use real CDP keyboard input (works in Vim mode: 'i' enters Insert mode, type text, press Enter to open a new line)
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", text: "i" });
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI" });
-      await Bun.sleep(60);
+      // Real CDP keyboard input: type text, press Enter to open a new line
       await cdp.send("Input.insertText", { text: "Overview" });
       await Bun.sleep(40);
       const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor'))`);
@@ -2277,7 +2275,14 @@ async function run() {
         const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
         const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
         const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        // The palette opens the Automations page.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         const page = await waitFor('.auto-page');
         if (!page) return { step: 'page' };
         button(page, 'New automation').click();
@@ -2403,7 +2408,14 @@ async function run() {
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        // The palette opens the page's settings.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Page settings';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         await waitFor('.csettings-tab');
         Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
         const row = await waitFor('.reports-row');
@@ -2886,7 +2898,14 @@ async function run() {
         const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
         const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
         const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        // The palette opens the Automations page.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         const page = await waitFor('.auto-page');
         if (!page) return { step: 'page' };
         button(page, 'New automation').click();
@@ -2946,7 +2965,14 @@ async function run() {
       await openPage(hub.id);
       await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        // The palette opens the Automations page.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         for (let i = 0; i < 50 && !document.querySelector('.auto-page'); i++) await sleep(100);
         await sleep(800);
       })()`);
@@ -2974,7 +3000,14 @@ async function run() {
       const opened = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        // The palette opens the page's settings.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Page settings';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         await waitFor('.csettings-tab');
         Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
         await waitFor('.reports-starters');
@@ -3379,7 +3412,14 @@ async function run() {
         const choose = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
         const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
         const field = (root, label) => Array.from(root.querySelectorAll('.field')).find(f => f.querySelector('label span')?.textContent === label);
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
+        // The palette opens the Automations page.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         const pageEl = await waitFor('.auto-page');
         if (!pageEl) return { step: 'page' };
         button(pageEl, 'New automation').click();
@@ -3485,7 +3525,14 @@ async function run() {
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        // The palette opens the page's settings.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Page settings';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         const tabs = await waitFor('.csettings-tabs');
         if (!tabs) return { step: 'settings' };
         const tab = Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Automations'));
@@ -3545,7 +3592,14 @@ async function run() {
           for (let i = 0; i < 20 && document.querySelector('.studio-modal'); i++) await sleep(50);
           return !document.querySelector('.studio-modal');
         };
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '4', bubbles: true, cancelable: true }));
+        // The palette opens the page's settings.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Page settings';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         const tabs = await waitFor('.csettings-tabs');
         if (!tabs) return { step: 'settings' };
         Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Reports'))?.click();
@@ -3557,9 +3611,7 @@ async function run() {
         const buttonName = studio?.querySelector('.studio-name-input')?.value ?? null;
         const closedFirst = await closeStudio();
 
-        // From anywhere in the container: Ctrl+P → New Report.
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
-        await sleep(150);
+        // From anywhere on the page: Ctrl+P → New Report.
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
         const input = await waitFor('.cmd-input');
         if (!input) return { step: 'palette' };
@@ -4081,16 +4133,16 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("86. [Keys] An item shown as a layout ignores its hub's shortcuts but keeps its block keys", async () => {
+    await test("86. [Keys] Every page has the same keys: on a layout item page they act on the item, and its block keys stay", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "K86 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "K86 Rows", hub.id, 0);
       const item = (await post(`${wsPath}/nodes`, {
         title: "K86 Item", kind: "item", parent_id: hub.id, body_md: "Hello",
         props: { _collection: "k86_rows", _surface: "grid" },
       })) as { id: number };
-      const nodeCount = async () => {
+      const allNodes = async () => {
         const r = (await api("GET", `${wsPath}/nodes`)) as unknown;
-        return (Array.isArray(r) ? r : (r as { nodes: unknown[] }).nodes).length;
+        return (Array.isArray(r) ? r : (r as { nodes: unknown[] }).nodes) as { id: number; parent_id: number | null; title: string }[];
       };
       const press = async (k: string) => {
         const shift = k !== k.toLowerCase();
@@ -4101,17 +4153,30 @@ async function run() {
         await Bun.sleep(250);
       };
       const pageState = `document.title.split(' —')[0] + (document.querySelector('.modal h3') ? ' +' + document.querySelector('.modal h3').textContent.trim() : '')`;
-      const leaked: string[] = [];
-      for (const k of ["n", "i", "c", "m", "a", "u", "1", "2", "4", "[", "]"]) {
+      const openItem = async () => {
         await openPage(item.id);
         await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
-        const before = await nodeCount();
-        await press(k);
-        const state = String(await cdp.eval(pageState));
-        if (state !== "K86 Item" || (await nodeCount()) !== before) leaked.push(`${k} -> ${state}`);
-        await cdp.eval(`document.querySelector('.modal-backdrop')?.click()`);
-      }
-      assert(leaked.length === 0, `Hub shortcuts should not act on a layout item page: ${JSON.stringify(leaked)}`);
+      };
+
+      // 4 was a hub tab key; it does nothing now.
+      await openItem();
+      const countBefore = (await allNodes()).length;
+      await press("4");
+      const after4 = String(await cdp.eval(pageState));
+      assert(after4 === "K86 Item" && (await allNodes()).length === countBefore, `4 should do nothing: ${after4}`);
+
+      // N makes a child of the item itself and opens it; u goes to the item's parent.
+      await openItem();
+      await press("n");
+      await Bun.sleep(300);
+      const child = (await allNodes()).find((n) => n.parent_id === item.id);
+      const afterN = String(await cdp.eval(pageState));
+      assert(child && afterN === child.title, `N should open a new child of the item: ${JSON.stringify({ child, afterN })}`);
+      await openItem();
+      await press("u");
+      const afterU = String(await cdp.eval(pageState));
+      assert(afterU === "K86 Hub", `u should open the item's parent: ${afterU}`);
+
       await openPage(item.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       await press("O");
@@ -4625,6 +4690,222 @@ async function run() {
         `the old two-level tab reopens on its page: ${JSON.stringify(reloaded)}`,
       );
       assert(JSON.stringify(reloaded.saved) === JSON.stringify([[note.id, null]]), `the old tab is saved back as one page: ${JSON.stringify(reloaded)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("99. [Keys] The same key does the same thing on a layout page and a text page: N, [ ], m, s, Shift+R", async () => {
+      const parent = (await post(`${wsPath}/nodes`, { title: "K99 Parent", kind: "doc", body_md: "" })) as { id: number };
+      const layout = (await post(`${wsPath}/nodes`, { title: "K99 Layout", kind: "container", parent_id: parent.id, view_mode: "layout" })) as { id: number };
+      const text = (await post(`${wsPath}/nodes`, { title: "K99 Text", kind: "doc", parent_id: parent.id, body_md: "Some text" })) as { id: number };
+      const press = async (k: string, shift = false) => {
+        const code = /^[a-z]$/i.test(k) ? "Key" + k.toUpperCase() : k === "[" ? "BracketLeft" : k === "]" ? "BracketRight" : k;
+        const vk = /^[a-z]$/i.test(k) ? k.toUpperCase().charCodeAt(0) : k === "[" ? 219 : k === "]" ? 221 : 27;
+        const chars = k.length === 1 ? k : "";
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: chars, ...(shift ? { modifiers: 8 } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, ...(shift ? { modifiers: 8 } : {}) });
+        await Bun.sleep(300);
+      };
+      const openAt = async (id: number, view: string) => {
+        await openPage(id);
+        await cdp.eval(`(async () => {
+          for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-header[data-view="${view}"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100));
+          await new Promise(r => setTimeout(r, 200));
+          document.activeElement?.blur?.();
+        })()`);
+      };
+      const READ = `(() => {
+        const header = document.querySelector('.canvas-primary-pane .page-header');
+        return {
+          title: document.title.split(' —')[0],
+          pinned: Boolean(header?.querySelector('.page-pin-btn.active')),
+          models: Boolean(document.querySelector('.model-picker-anchor .base-popover')),
+          renaming: Boolean(document.activeElement?.classList?.contains('page-title-input')),
+        };
+      })()`;
+      type Read = { title: string; pinned: boolean; models: boolean; renaming: boolean };
+      const read = () => cdp.eval(READ) as Promise<Read>;
+
+      const results: Record<string, unknown> = {};
+      for (const [page, view, title, other] of [[layout, "layout", "K99 Layout", "K99 Text"], [text, "text", "K99 Text", "K99 Layout"]] as const) {
+        await openAt(page.id, view);
+        // s pins and unpins.
+        await press("s");
+        const pinned = (await read()).pinned;
+        await press("s");
+        const unpinned = !(await read()).pinned;
+        // m opens the model picker.
+        await press("m");
+        const models = (await read()).models;
+        await cdp.eval(`document.body.click()`);
+        await openAt(page.id, view);
+        // Shift+R renames: the title takes focus; Escape cancels.
+        await press("R", true);
+        const renaming = (await read()).renaming;
+        await press("Escape");
+        await openAt(page.id, view);
+        // ] and [ step through the sibling pages.
+        await press("]");
+        const next = (await read()).title;
+        await press("[");
+        const back = (await read()).title;
+        // N makes a child page and opens it.
+        await openAt(page.id, view);
+        await press("n");
+        await Bun.sleep(400);
+        const kids = ((await api("GET", `${wsPath}/nodes`)) as { nodes?: unknown[] } | unknown[]);
+        const list = (Array.isArray(kids) ? kids : (kids as { nodes: unknown[] }).nodes) as { id: number; parent_id: number | null; title: string }[];
+        const child = list.find((n) => n.parent_id === page.id);
+        const opened = (await read()).title;
+        const host = await getNode(page.id);
+        const tiles = await blocksOf(page.id);
+        const tiled = Boolean(child && tiles.some((b: any) => Number(parseFlatDcf(b.config_dcf).node_id || parseFlatDcf(b.config_dcf).container_id || 0) === child.id));
+        const linked = Boolean(child && String(host.body_md ?? "").includes(`[[${child.title}]]`));
+        results[view] = { pinned, unpinned, models, renaming, next, back, child: child?.title ?? null, opened, tiled, linked };
+        assert(pinned && unpinned, `s pins and unpins the ${view} page: ${JSON.stringify(results[view])}`);
+        assert(models, `m opens the model picker on the ${view} page: ${JSON.stringify(results[view])}`);
+        assert(renaming, `Shift+R renames the ${view} page: ${JSON.stringify(results[view])}`);
+        assert(next === other && back === title, `] and [ step between siblings from the ${view} page: ${JSON.stringify(results[view])}`);
+        assert(child && opened === child.title, `N opens a new child of the ${view} page: ${JSON.stringify(results[view])}`);
+      }
+      const r = results as Record<string, { tiled: boolean; linked: boolean }>;
+      assert(r.layout.tiled && !r.layout.linked, `on a layout page N adds a tile: ${JSON.stringify(r.layout)}`);
+      assert(r.text.linked && !r.text.tiled, `on a text page N adds a [[link]]: ${JSON.stringify(r.text)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("100. [Sidebar] The sidebar is one tree of pages: a text page under a layout page under another page, no collection rows, one context menu", async () => {
+      const top = (await post(`${wsPath}/nodes`, { title: "S100 Top", kind: "doc", body_md: "" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "S100 Board", kind: "container", parent_id: top.id, view_mode: "layout" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "S100 Note", kind: "doc", parent_id: board.id, body_md: "Hi" })) as { id: number };
+      await tableBlock(board.id, "S100 Rows", board.id, 2);
+      await openPage(top.id);
+      const tree = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const row = (id) => document.querySelector('.sidebar-tree .tree-item[data-sidebar-node-id="' + id + '"]');
+        const expand = async (id) => {
+          for (let i = 0; i < 40 && !row(id); i++) await sleep(100);
+          if (!row(id)) return false;
+          if (!row(id).nextElementSibling?.classList.contains('tree-children')) row(id).querySelector('.tree-chevron').click();
+          await sleep(150);
+          return true;
+        };
+        if (!(await expand(${top.id}))) return { step: 'top' };
+        if (!(await expand(${board.id}))) return { step: 'board' };
+        const n = row(${note.id});
+        const labels = Array.from(document.querySelectorAll('.sidebar-tree .tree-label')).map((l) => l.textContent);
+        return {
+          step: 'done',
+          notePad: n ? n.style.paddingLeft : null,
+          boardPad: row(${board.id})?.style.paddingLeft ?? null,
+          rows: labels.filter((l) => l.startsWith('S100 Rows')).length,
+        };
+      })()`) as { step: string; notePad: string | null; boardPad: string | null; rows: number };
+      assert(tree.step === "done" && tree.boardPad === "20px" && tree.notePad === "34px", `the text page sits two levels down: ${JSON.stringify(tree)}`);
+      assert(tree.rows === 0, `collection rows stay out of the tree: ${JSON.stringify(tree)}`);
+
+      // The text page has the same context menu; Rename renames it in place.
+      const menu = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const n = document.querySelector('.sidebar-tree .tree-item[data-sidebar-node-id="${note.id}"]');
+        n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 200 }));
+        await sleep(150);
+        const items = Array.from(document.querySelectorAll('.page-context-menu .popover-item')).map((b) => Array.from(b.classList).find((c) => c.startsWith('page-ctx-')));
+        document.querySelector('.page-context-menu .page-ctx-rename')?.click();
+        await sleep(150);
+        const input = document.querySelector('.sidebar .tree-rename-input');
+        if (!input) return { items, step: 'rename' };
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(input, 'S100 Renamed');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await sleep(500);
+        return { items, step: 'done' };
+      })()`) as { items: string[]; step: string };
+      const want = ["page-ctx-new-tab", "page-ctx-split", "page-ctx-pin", "page-ctx-new-child", "page-ctx-rename", "page-ctx-settings", "page-ctx-move", "page-ctx-delete"];
+      assert(JSON.stringify(menu.items) === JSON.stringify(want), `every page has the one context menu: ${JSON.stringify(menu)}`);
+      assert(menu.step === "done" && (await getNode(note.id)).title === "S100 Renamed", `Rename from the menu renames the text page: ${JSON.stringify(menu)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("101. [Create] New page with the Canvas view makes a canvas page under the current page", async () => {
+      const parent = (await post(`${wsPath}/nodes`, { title: "C101 Parent", kind: "doc", body_md: "Text" })) as { id: number };
+      await openPage(parent.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await sleep(100);
+        document.activeElement?.blur?.();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        let input = null;
+        for (let i = 0; i < 30 && !input; i++) { await sleep(100); input = document.querySelector('.cmd-input'); }
+        if (!input) return { step: 'palette' };
+        input.value = 'New page';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        const item = Array.from(document.querySelectorAll('.cmd-item')).find((b) => b.querySelector('.cmd-item-label')?.textContent?.trim() === 'New page…');
+        if (!item) return { step: 'command' };
+        item.click();
+        let modal = null;
+        for (let i = 0; i < 30 && !modal; i++) { await sleep(100); modal = document.querySelector('.new-page-modal'); }
+        if (!modal) return { step: 'modal' };
+        const heading = modal.querySelector('h3')?.textContent ?? '';
+        const views = Array.from(modal.querySelectorAll('.new-page-view')).map((b) => b.dataset.view);
+        modal.querySelector('.new-page-view[data-view="canvas"]').click();
+        const name = modal.querySelector('input.input');
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(name, 'C101 Board');
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        Array.from(modal.querySelectorAll('button')).find((b) => b.textContent.includes('Create page')).click();
+        for (let i = 0; i < 40 && document.querySelector('.new-page-modal'); i++) await sleep(100);
+        await sleep(400);
+        return { step: 'done', heading, views, shown: document.title.split(' —')[0] };
+      })()`) as { step: string; heading: string; views: string[]; shown: string };
+      assert(res.step === "done", `the palette's New page… opens the dialog: ${JSON.stringify(res)}`);
+      assert(res.heading === "New page in C101 Parent", `it makes the page under the current page: ${JSON.stringify(res)}`);
+      assert(JSON.stringify(res.views) === JSON.stringify(["text", "layout", "canvas", "collection"]), `it offers the four views: ${JSON.stringify(res)}`);
+      const r = (await api("GET", `${wsPath}/nodes`)) as { nodes?: unknown[] } | unknown[];
+      const all = (Array.isArray(r) ? r : (r as { nodes: unknown[] }).nodes) as { id: number; parent_id: number | null; title: string; view_mode?: string }[];
+      const made = all.find((n) => n.title === "C101 Board");
+      assert(made && made.parent_id === parent.id && made.view_mode === "canvas", `a canvas page under the parent: ${JSON.stringify(made)}`);
+      assert(res.shown === "C101 Board", `the new page opens: ${JSON.stringify(res)}`);
+      assert((await blocksOf(parent.id)).length === 0, "a text parent gets no tile");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("102. [Delete] Deleting a page with child pages asks first and moves its tab to the parent; a leaf page goes with no question", async () => {
+      const grand = (await post(`${wsPath}/nodes`, { title: "D102 Grand", kind: "doc", body_md: "" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "D102 Page", kind: "container", parent_id: grand.id, view_mode: "layout" })) as { id: number };
+      const child = (await post(`${wsPath}/nodes`, { title: "D102 Child", kind: "doc", parent_id: page.id, body_md: "" })) as { id: number };
+      const leaf = (await post(`${wsPath}/nodes`, { title: "D102 Leaf", kind: "doc", parent_id: grand.id, body_md: "x" })) as { id: number };
+      const deleteShown = async (view: string, confirm: "cancel" | "ok" | "none") => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-header[data-view="${view}"] .page-title-input'); i++) await sleep(100);
+        await sleep(200);
+        document.activeElement?.blur?.();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', shiftKey: true, bubbles: true, cancelable: true }));
+        let modal = null;
+        for (let i = 0; i < 10 && !modal; i++) { await sleep(80); modal = document.querySelector('.modal'); }
+        const asked = modal ? modal.textContent : null;
+        if (modal && ${JSON.stringify(confirm)} === 'ok') modal.querySelector('.btn.danger').click();
+        if (modal && ${JSON.stringify(confirm)} === 'cancel') Array.from(modal.querySelectorAll('button')).find((b) => !b.classList.contains('danger') && b.textContent.trim() === 'Cancel')?.click();
+        await sleep(800);
+        const saved = JSON.parse(localStorage.getItem('trackr.tabs.v1') || 'null');
+        return { asked, shown: document.title.split(' —')[0], saved: saved ? saved.tabs.map((t) => t.containerId) : null };
+      })()`) as Promise<{ asked: string | null; shown: string; saved: number[] | null }>;
+
+      await openPage(page.id);
+      const cancelled = await deleteShown("layout", "cancel");
+      assert(cancelled.asked?.includes("1 child page"), `a page with a child page asks first, with the count: ${JSON.stringify(cancelled)}`);
+      assert(!isTrashed(await getNode(page.id)) && cancelled.shown === "D102 Page", `Cancel keeps the page: ${JSON.stringify(cancelled)}`);
+      const deleted = await deleteShown("layout", "ok");
+      assert(isTrashed(await getNode(page.id)) && isTrashed(await getNode(child.id)), "the page and its child go to Trash");
+      assert(deleted.shown === "D102 Grand" && JSON.stringify(deleted.saved) === JSON.stringify([grand.id]), `the tab moves to the parent: ${JSON.stringify(deleted)}`);
+
+      await openPage(leaf.id);
+      const leafGone = await deleteShown("text", "none");
+      assert(leafGone.asked === null && isTrashed(await getNode(leaf.id)), `a leaf page goes to Trash with no question: ${JSON.stringify(leafGone)}`);
+      assert(leafGone.shown === "D102 Grand", `its tab moves to the parent too: ${JSON.stringify(leafGone)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

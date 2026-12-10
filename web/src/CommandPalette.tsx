@@ -131,7 +131,13 @@ export function CommandPaletteModal(props: {
   onInstantNewCanvas?: (title?: string) => void;
   onInstantNewContainer: (title: string) => void;
   onInstantNewItem: (title?: string) => void;
-  onNewContainer: () => void;
+  /** New child page of the page on screen (N), or a top-level page. */
+  onNewChildPage: () => void;
+  /** The New page dialog, under the current page. */
+  onNewPage: () => void;
+  onNewPageFromTemplate: () => void;
+  onOpenPageSettings?: () => void;
+  onStepTopLevelPage?: (delta: -1 | 1) => void;
   onNewContainerFromTemplate: (tpl: ContainerTemplate) => void;
   onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
   onSaveAsTemplate: () => void;
@@ -577,8 +583,8 @@ export function CommandPaletteModal(props: {
         group: "Actions",
         icon: "⊞",
         label: props.activeNodeTitle
-          ? `Move "${props.activeNodeTitle}" to Collection / Page…`
-          : "Move / Assign to Collection…",
+          ? `Move "${props.activeNodeTitle}"…`
+          : "Move page…",
         shortcut: "Alt+M",
         keywords: "move assign file collection base table hub container organize",
         run: props.onMoveActiveNode,
@@ -665,30 +671,36 @@ export function CommandPaletteModal(props: {
         id: "cmd:new-doc",
         group: "Create",
         icon: "¶",
-        label: "New Page",
+        label: "New child page",
         shortcut: "N",
-        keywords: "doc page note write",
-        run: () => props.onInstantNewDoc(),
+        keywords: "doc page note write sub child",
+        run: props.onNewChildPage,
       });
       cmds.push({
         id: "cmd:new-item",
         group: "Create",
         icon: "•",
         label: "New Entry / Item",
-        shortcut: "I",
         keywords: "entry task item",
         run: () => props.onInstantNewItem(),
       });
     }
     cmds.push(
       {
-        id: "cmd:new-container",
+        id: "cmd:new-page",
         group: "Create",
-        icon: "▣",
-        label: "New layout page",
-        shortcut: "C",
-        keywords: "folder workspace container hub layout",
-        run: props.onNewContainer,
+        icon: "+",
+        label: "New page…",
+        keywords: "page text layout canvas collection database folder container hub create",
+        run: props.onNewPage,
+      },
+      {
+        id: "cmd:new-page-tpl",
+        group: "Create",
+        icon: "⊞",
+        label: "New page from template…",
+        keywords: "template blueprint page create",
+        run: props.onNewPageFromTemplate,
       },
       ...(props.onInstantNewCanvas
         ? [
@@ -707,7 +719,6 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "❖",
         label: "New Model",
-        shortcut: "M",
         keywords: "schema model type",
         run: () => props.onNewModel(),
       },
@@ -716,7 +727,6 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "▷",
         label: "New Automation",
-        shortcut: "A",
         keywords: "workflow trigger webhook",
         run: props.onNewAutomation,
       },
@@ -737,7 +747,6 @@ export function CommandPaletteModal(props: {
           group: "Workspace",
           icon: "✎",
           label: props.editLayout ? "Lock Layout" : "Unlock Layout",
-          shortcut: "E",
           keywords: "layout lock edit grid",
           run: props.onToggleEditLayout,
         },
@@ -747,7 +756,6 @@ export function CommandPaletteModal(props: {
           icon: "▷",
           label: "Open Automations",
           hint: `${props.automations.length}`,
-          shortcut: "3",
           keywords: "automations workflows triggers runs history secrets webhooks forms",
           run: props.onOpenAutomations,
         },
@@ -758,6 +766,37 @@ export function CommandPaletteModal(props: {
           label: "Save page as template",
           keywords: "template blueprint container hub",
           run: props.onSaveAsTemplate,
+        },
+      );
+      if (props.onOpenPageSettings) {
+        cmds.push({
+          id: "cmd:page-settings",
+          group: "Workspace",
+          icon: "⚙",
+          label: "Page settings",
+          keywords: "settings properties models automations reports page",
+          run: props.onOpenPageSettings,
+        });
+      }
+    }
+    if (props.onStepTopLevelPage) {
+      const step = props.onStepTopLevelPage;
+      cmds.push(
+        {
+          id: "cmd:prev-page",
+          group: "Navigation",
+          icon: "↑",
+          label: "Previous top-level page",
+          keywords: "previous page sidebar hub cycle",
+          run: () => step(-1),
+        },
+        {
+          id: "cmd:next-page",
+          group: "Navigation",
+          icon: "↓",
+          label: "Next top-level page",
+          keywords: "next page sidebar hub cycle",
+          run: () => step(1),
         },
       );
     }
@@ -997,7 +1036,7 @@ export function CommandPaletteModal(props: {
         id: `pagetpl:${pt.id}`,
         group: "Templates",
         icon: pt.icon || "⊞",
-        label: `New Page from Template: ${pt.name}`,
+        label: `New page from template: ${pt.name}`,
         keywords: `template doc page ${pt.name}`,
         run: () => props.onCreateDocFromTemplate?.(pt),
       });

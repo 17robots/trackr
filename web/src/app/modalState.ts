@@ -14,10 +14,13 @@ import { type PageView } from "../pageView";
 
 export type AddBlockKind = "collection" | "doc" | "container" | "button" | "hoist";
 
-export interface ContainerModalState {
+/** The New page form: where the page goes (null is the top level) and how it starts. */
+export interface NewPageModalState {
   parentId: number | null;
   parentLabel: string;
-  initialKind?: "page" | "database";
+  initialView?: PageView;
+  /** Open with the first template picked (New page from template). */
+  fromTemplate?: boolean;
 }
 
 export interface CreateModalState {
@@ -57,9 +60,7 @@ export interface PeekState {
   sourceBlockId?: number;
 }
 
-export type MoveParentTarget =
-  | { kind: "container"; node: TrackrNode }
-  | { kind: "block"; block: ContainerBlock };
+export type MoveParentTarget = { kind: "block"; block: ContainerBlock };
 
 /** One undoable action on the App-wide undo / redo stacks. */
 export interface HistoryEntry {

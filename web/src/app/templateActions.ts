@@ -182,14 +182,20 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleCreateDocFromTemplate(tpl: PageTemplate) {
+  // A page from a page template under parent (top level when null); a layout parent gets a tile for it.
+  async function handleCreateDocFromTemplate(
+    tpl: PageTemplate,
+    parent: TrackrNode | null = activeLayoutHostNode(),
+    titleOverride?: string,
+  ) {
     const ws = workspace();
-    const cur = activeLayoutHostNode();
-    if (!ws || !cur) return;
+    const cur = parent;
+    if (!ws) return;
     try {
       const liveTplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
       const dateStamp = new Date().toLocaleDateString();
-      const title = tpl.titlePrefix ? `${tpl.titlePrefix}${dateStamp}` : `${tpl.name} (${dateStamp})`;
+      const title =
+        titleOverride?.trim() || (tpl.titlePrefix ? `${tpl.titlePrefix}${dateStamp}` : `${tpl.name} (${dateStamp})`);
       const initProps: Record<string, PropValue> = {};
       if (tpl.icon) initProps.icon = tpl.icon;
       if (liveTplNode) {
@@ -200,7 +206,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       let created = await client().createNode(ws.id, {
         title,
         kind: "doc",
-        parent_id: cur.id,
+        parent_id: cur?.id ?? null,
         view_mode: liveTplNode ? (explicitView(liveTplNode) ?? "") : "",
         body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
         props: Object.keys(initProps).length > 0 ? initProps : undefined,
@@ -225,7 +231,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
           }
         }
       }
-      if (!isCollectionPage(cur)) {
+      if (cur && isLayoutSurface(cur) && !isCollectionPage(cur)) {
         const curBlocks = canvasBlocksForNode(cur.id);
         const nextRowY = curBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {

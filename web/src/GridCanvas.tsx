@@ -37,6 +37,7 @@ import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds
 import { isCollectionPage, isRow, isStandaloneHub, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
+import { siblingStep, type PageKeyActions } from "./pageKeys";
 import { loadPropsCollapsed, PagePropertiesPanel, savePropsCollapsed } from "./PagePropertiesPanel";
 
 export interface GridCanvasProps {
@@ -186,6 +187,12 @@ export interface GridCanvasProps {
   ) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
   slashMenuTrigger?: number;
+  /** The pages [ and ] step through. */
+  siblingNodes?: TrackrNode[];
+  /** 1 / 2 / 3: show this page in a peek over its parent. */
+  onChangeDisplayMode?: (mode: OpenDisplayMode) => void;
+  /** Makes a child page (n) with a tile on this page. */
+  onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
 }
 
 export function GridCanvas(props: GridCanvasProps) {
@@ -199,6 +206,9 @@ export function GridCanvas(props: GridCanvasProps) {
   const [titleFocused, setTitleFocused] = createSignal(false);
   const [editTitleTick, setEditTitleTick] = createSignal(0);
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
+  // Bumped to toggle the header's model picker (m) and to open the add-property box (Shift+A, +).
+  const [modelPickerTick, setModelPickerTick] = createSignal(0);
+  const [propAddTick, setPropAddTick] = createSignal(0);
   let titleInputEl: HTMLInputElement | undefined;
   // Escape drops the draft. A plain flag, because the blur handler runs before a signal write lands.
   let titleCancelled = false;
@@ -269,7 +279,7 @@ export function GridCanvas(props: GridCanvasProps) {
       setSpaceBodyDraft(null);
     }
   }
-  function focusSpaceIntro(edge: "start" | "end" = "start"): boolean {
+  function focusSpaceIntro(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o"): boolean {
     if (!props.onSaveContainerBody) return false;
     setTitleFocused(false);
     setFocusedBlockId(null);
@@ -282,7 +292,7 @@ export function GridCanvas(props: GridCanvasProps) {
       const host = canvasRootEl?.querySelector(".space-intro-wrap .obsidian-cm-host");
       if (host instanceof HTMLElement) {
         host.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge } }));
+        host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge, vimInsert } }));
         return;
       }
       const cm = canvasRootEl?.querySelector(".space-intro-wrap .cm-content");
@@ -685,8 +695,60 @@ export function GridCanvas(props: GridCanvasProps) {
     renderGutterGrip,
   });
 
+  // The page keys (pageKeys.ts) as a layout page does them: its text is the page text
+  // above the blocks, and a new child page gets a tile here.
+  function pageKeyActions(): PageKeyActions {
+    return {
+      editText: (how) => {
+        focusSpaceIntro(how === "i" ? "start" : "end", how);
+      },
+      addChecklist: () => {
+        if (!props.onSaveContainerBody) return;
+        const cur = spaceBodyDraft() ?? spaceIntroProse();
+        const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
+        focusSpaceIntro("end", "a");
+        setSpaceIntroOpen(true);
+        setSpaceBodyDraft(next);
+        const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
+        if (merged !== props.container.body_md) props.onSaveContainerBody(merged);
+      },
+      openModelPicker:
+        props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
+          ? () => setModelPickerTick((t) => t + 1)
+          : undefined,
+      stepSibling: (delta) => {
+        const next = siblingStep(props.siblingNodes ?? [], props.container.id, delta);
+        if (!next) return false;
+        commitTitle();
+        props.onOpenNode(next);
+        return true;
+      },
+      changeDisplayMode: props.onChangeDisplayMode,
+      addProperty: () => {
+        setFocusedBlockId(null);
+        setPropAddTick((t) => t + 1);
+      },
+      togglePin: props.onTogglePin,
+      rename: () => void editTitle(),
+      deletePage: () => props.onDeleteNode?.(props.container),
+      newChildPage: props.onNewChildPage
+        ? () => {
+            const parent = props.container;
+            void props.onNewChildPage?.(parent).then((made) => {
+              if (made) props.onOpenNode(made.page);
+            });
+          }
+        : undefined,
+      openParent: () => {
+        const parent = parentContainer();
+        if (parent) props.onOpenNode(parent);
+      },
+    };
+  }
+
   const { handleCanvasKeyDown } = createCanvasKeyboard({
     props,
+    pageKeys: pageKeyActions,
     canvasRoot: () => canvasRootEl,
     slashInsertOpen,
     setSlashInsertOpen,
@@ -729,11 +791,22 @@ export function GridCanvas(props: GridCanvasProps) {
     if (Number.isFinite(blockId)) focusBlockById(blockId);
   }
 
+  // Alt+N (app/keyboard.ts): this page makes the child page, as with n.
+  function onNewChildRequest(e: Event) {
+    if (e.defaultPrevented || props.paneActive === false || document.querySelector(".peek-backdrop")) return;
+    const make = pageKeyActions().newChildPage;
+    if (!make) return;
+    e.preventDefault();
+    make();
+  }
+
   onSettled(() => {
     window.addEventListener("pointerdown", closeMenuOnDocPointer);
     window.addEventListener("keydown", handleCanvasKeyDown);
     window.addEventListener("trackr:collection-exit-escape", onCollectionExitEscape);
+    window.addEventListener("trackr:new-child-page", onNewChildRequest);
     return () => {
+      window.removeEventListener("trackr:new-child-page", onNewChildRequest);
       window.removeEventListener("pointerdown", closeMenuOnDocPointer);
       window.removeEventListener("keydown", handleCanvasKeyDown);
       window.removeEventListener("trackr:collection-exit-escape", onCollectionExitEscape);
@@ -785,6 +858,7 @@ export function GridCanvas(props: GridCanvasProps) {
         availableModels={props.availableModels}
         onEditModel={props.onEditModel ? (m) => props.onEditModel?.(m) : undefined}
         onUpdateModels={props.onUpdateModels}
+        modelPickerTick={modelPickerTick()}
         onModelAttached={() => {
           if (propsCollapsed()) togglePropsCollapsed();
         }}
@@ -844,6 +918,7 @@ export function GridCanvas(props: GridCanvasProps) {
           if (next !== propsCollapsed()) togglePropsCollapsed();
         }}
         focusedSlot={focusedPropSlot()}
+        startAddTick={propAddTick()}
         onFocusSlot={(slot) => {
           if (slot >= 0) setFocusedBlockId(null);
           setFocusedPropSlot(slot);

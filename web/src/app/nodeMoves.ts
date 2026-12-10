@@ -1,5 +1,5 @@
-// Moving things around the workspace: items into collections or containers,
-// containers under new parents, and collection blocks between hosts.
+// Moving things around the workspace: pages into collections or under other
+// pages, and collection blocks between hosts.
 
 import type { Accessor, Setter } from "solid-js";
 import {
@@ -37,19 +37,24 @@ export interface NodeMoveDeps {
   setExpanded: Setter<Record<number, boolean>>;
   ownedLocalItemsForBlock: (block: ContainerBlock) => TrackrNode[];
   setTabs: Setter<WorkspaceTab[]>;
-  handleMoveNode: (node: TrackrNode, targetContainerId: number) => Promise<void>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   setSidebarOrderRaw: Setter<number[]>;
   persistWorkspaceSettings: (patch: { pinned?: number[] | undefined; defaultPageTemplate?: string; sidebarOrder?: number[] | undefined; vimMode?: boolean; }) => void;
+  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
   const {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
-    nodesById, setExpanded, ownedLocalItemsForBlock, setTabs, handleMoveNode,
-    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
+    nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
+    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings, isLayoutSurface,
   } = deps;
+
+  // Only layout pages show their child pages as tiles.
+  function isLayoutPage(n: TrackrNode | null | undefined): n is TrackrNode {
+    return !!n && isLayoutSurface(n) && !isCollectionPage(n);
+  }
 
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
     const ws = workspace();
@@ -108,10 +113,11 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  async function handleMoveNodeToContainerStandalone(node: TrackrNode, targetContainer: TrackrNode) {
+  async function movePlainPage(node: TrackrNode, targetContainer: TrackrNode | null) {
     const ws = workspace();
     if (!ws) return;
-    if (descendantIdSet(node.id, rawNodes()).has(targetContainer.id)) {
+    const targetId = targetContainer?.id ?? null;
+    if (targetId !== null && descendantIdSet(node.id, rawNodes()).has(targetId)) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
       return;
     }
@@ -141,15 +147,14 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         ws.id,
         node.id,
         {
-          ...(node.parent_id !== targetContainer.id ? { parent_id: targetContainer.id } : {}),
+          ...(node.parent_id !== targetId ? { parent_id: targetId } : {}),
           props: nextPropsForPatch,
         },
         ["_collection"],
       );
       setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
-      // If standalone doc in a grid container, place a clean doc tile on that canvas
-      if (!isRow(finalNode) && !isStandaloneHub(finalNode) && !isCollectionPage(targetContainer)) {
+      if (isLayoutPage(targetContainer) && !isRow(finalNode)) {
         const targetBlks = allBlocks().filter(
           (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
         );
@@ -165,7 +170,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         setAllBlocks((prev) => [...prev, docBlk]);
       }
 
-      showToast(`Moved "${finalNode.title}" → ▣ ${targetContainer.title}`);
+      if (targetContainer) setExpanded((prev) => ({ ...prev, [targetContainer.id]: true }));
+      showToast(
+        targetContainer
+          ? `Moved "${finalNode.title}" into ${targetContainer.title}`
+          : `Moved "${finalNode.title}" to top level`,
+      );
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -195,10 +205,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       );
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
-      const shouldPlaceTileOnTarget =
-        targetNode !== null &&
-        isStandaloneHub(targetNode) &&
-        !isCollectionPage(targetNode);
+      const shouldPlaceTileOnTarget = isLayoutPage(targetNode);
 
       if (oldTiles.length > 0) {
         const [firstTile, ...restTiles] = oldTiles;
@@ -262,6 +269,16 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /** Moves any page under another page, or to the top level for null. */
+  async function movePageUnder(node: TrackrNode, target: TrackrNode | null) {
+    if (target && target.id === node.id) return;
+    if (isStandaloneHub(node)) {
+      await handleReparentContainer(node, target?.id ?? null);
+      return;
+    }
+    await movePlainPage(node, target);
   }
 
   async function handleMoveCollectionBlock(block: ContainerBlock, targetParentId: number) {
@@ -376,21 +393,18 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     if (!srcNode || !targetNode) return;
 
     if (pos === "inside") {
-      if (isStandaloneHub(srcNode)) {
-        void handleReparentContainer(srcNode, targetId);
-      } else {
-        void handleMoveNode(srcNode, targetId);
-      }
+      void movePageUnder(srcNode, targetNode);
       return;
     }
 
-    // Dropping before/after a container at a different nesting level also reparents to match it
-    if (isStandaloneHub(srcNode) && srcNode.parent_id !== targetNode.parent_id) {
-      void handleReparentContainer(srcNode, targetNode.parent_id);
+    // Dropping before/after a page at a different nesting level also moves it there.
+    if (srcNode.parent_id !== targetNode.parent_id) {
+      const parent = targetNode.parent_id !== null ? (nodesById().get(targetNode.parent_id) ?? null) : null;
+      void movePageUnder(srcNode, parent);
     }
 
-    const allContainers = nodes().filter((n) => isStandaloneHub(n));
-    const curIds = sortBySidebarOrder(allContainers).map((c) => c.id);
+    const treePages = nodes().filter((n) => !isRow(n));
+    const curIds = sortBySidebarOrder(treePages).map((c) => c.id);
     const filtered = curIds.filter((id) => id !== srcId);
     const tIdx = filtered.indexOf(targetId);
     if (tIdx < 0) return;
@@ -407,5 +421,5 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  return { handleAssignNodeToCollection, handleMoveNodeToContainerStandalone, handleReparentContainer, handleMoveCollectionBlock, handleSidebarContainerDrop };
+  return { handleAssignNodeToCollection, movePageUnder, handleMoveCollectionBlock, handleSidebarContainerDrop };
 }

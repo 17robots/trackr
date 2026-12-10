@@ -5,16 +5,18 @@ import { hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import type { LayoutActions } from "./layoutActions";
 import { isCollectionPage } from "../pageView";
+import { runPageKey, type PageKeyActions } from "../pageKeys";
 import { reportIdOfButton } from "../reports";
 
-// Window-level keyboard handling for the Layout canvas: Escape to dismiss,
-// block focus navigation (arrows, hjkl, gg/G), Alt+arrow moves, Enter to open,
-// z/Space to collapse, n/a/i to add, Delete, and the Shift+T/W/P shortcuts.
-// Extracted from GridCanvas; GridCanvas passes its state in and registers
+// Window-level keyboard handling for a layout page: Escape to dismiss, block
+// focus navigation (arrows, hjkl, gg/G), Alt+arrow moves, Enter to open, z/Space
+// to collapse, n/a/i on a selected collection, Delete, Shift+W/P, and the keys
+// every page has (pageKeys.ts). GridCanvas passes its state in and registers
 // `handleCanvasKeyDown` on window.
 export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
   const {
     props,
+    pageKeys,
     canvasRoot,
     slashInsertOpen,
     setSlashInsertOpen,
@@ -57,6 +59,12 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
   const { moveFocusedBlockVertical, moveFocusedBlockHorizontal } = layout;
 
   let lastGridGAt = 0;
+
+  // A block that adds rows of its own: a collection, or a tile of a collection page.
+  function isCollectionBlock(b: ContainerBlock): boolean {
+    if (b.kind === "collection" || b.kind === "containers" || b.kind === "hoist") return true;
+    return b.kind === "container" && isCollectionPage(linkedContainerForBlock(cfgOf(b)));
+  }
 
   function activateFocusedBlock(b: ContainerBlock, shiftKey = false) {
     const cfg = parseFlatDcf(b.config_dcf);
@@ -214,6 +222,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
           } else {
             props.onExpandBlock(curBlk.id);
           }
+        } else if (props.onOpenNodeNewTab) {
+          e.preventDefault();
+          props.onOpenNodeNewTab(props.container);
         }
       }
       return;
@@ -245,22 +256,21 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       }
     }
 
-    // Shift+R -> Rename: edit the page or hub title
-    if (e.shiftKey && !e.altKey && low === "r") {
-      if (editTitle()) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+    // Delete on the highlighted title deletes the page, as on a text page.
+    if (titleFocused() && e.key === "Delete" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      pageKeys().deletePage();
       return;
     }
 
-    // Shift+T -> Jump directly to the Container's Markdown text part (works even if empty!)
-    if (e.shiftKey && !e.altKey && low === "t" && props.onSaveContainerBody) {
-      e.preventDefault();
-      e.stopPropagation();
-      focusSpaceIntro("start");
-      return;
-    }
+    // A selected collection block keeps n / a / i (with or without Shift) for adding to
+    // it; every other page key means what it means on any page.
+    const selectedId = focusedBlockId();
+    const selected = selectedId !== null ? orderedVisibleBlocks().find((b) => b.id === selectedId) ?? null : null;
+    const collectionTakesKey =
+      selected !== null && (low === "n" || low === "a" || low === "i") && isCollectionBlock(selected);
+    if (!collectionTakesKey && !e.altKey && runPageKey(e, pageKeys())) return;
 
     // Shift+W -> Toggle Standard / Full width on Layout canvas
     if (e.shiftKey && !e.altKey && low === "w" && !isFullPageDb()) {
@@ -528,6 +538,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
 
 interface CanvasKeyboardDeps {
   props: GridCanvasProps;
+  pageKeys: () => PageKeyActions;
   canvasRoot: () => HTMLElement | undefined;
   slashInsertOpen: Accessor<boolean>;
   setSlashInsertOpen: (open: boolean) => void;
@@ -539,7 +550,7 @@ interface CanvasKeyboardDeps {
   setSpaceBodyDraft: (draft: string | null) => void;
   spaceIntroProse: () => string;
   hasSpaceIntro: () => boolean;
-  focusSpaceIntro: (edge?: "start" | "end") => boolean;
+  focusSpaceIntro: (edge?: "start" | "end", vimInsert?: "i" | "a" | "o") => boolean;
   focusProperties: (edge?: "first" | "last") => boolean;
   propsInPath: () => boolean;
   togglePropsCollapsed: () => void;

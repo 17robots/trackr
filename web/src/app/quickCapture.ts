@@ -4,6 +4,7 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   collectionTemplateBlockId,
+  encodeFlatDcf,
   isTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
@@ -23,6 +24,7 @@ import type { CaptureCollectionTarget, CaptureCreateKind } from "../QuickCapture
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView, type PageView } from "../pageView";
+import { fullPageCollectionConfig } from "./modalSubmits";
 
 export interface QuickCaptureDeps {
   currentPageId: () => number | null;
@@ -177,7 +179,8 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
 
     const destParentId = targetCol ? targetCol.containerId : opts.containerId;
     const isCanvas = !targetCol && opts.createKind === "canvas";
-    const isLayout = !targetCol && (opts.createKind === "layout" || opts.kind === "container");
+    const isCollection = !targetCol && opts.createKind === "collection";
+    const isLayout = !targetCol && !isCollection && (opts.createKind === "layout" || opts.kind === "container");
     const desiredKind: "item" | "doc" | "container" = targetCol
       ? targetCol.itemKind === "doc"
         ? "doc"
@@ -186,7 +189,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           : opts.kind === "container"
             ? "doc"
             : opts.kind
-      : isLayout
+      : isLayout || isCollection
         ? "container"
         : "doc";
 
@@ -243,7 +246,9 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         ? { view_mode: "canvas" }
         : isLayout
           ? { view_mode: "layout" }
-          : defTplView
+          : isCollection
+            ? { view_mode: "collection" }
+            : defTplView
             ? { view_mode: defTplView }
             : {}),
       models: defTplModels.length > 0 ? defTplModels : modelsToAttach,
@@ -269,6 +274,17 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
         }
       }
+    }
+    if (isCollection) {
+      const colBlock = await client().upsertBlock(ws.id, created.id, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf(fullPageCollectionConfig(created.title)),
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 8,
+      });
+      setAllBlocks((prev) => [...prev, colBlock]);
     }
     setNodes((prev) => [...prev, created, ...extraNodes]);
     recordRecent(created.id);

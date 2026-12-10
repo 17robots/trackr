@@ -41,13 +41,17 @@ export function isModKey(e: KeyboardEvent | MouseEvent): boolean {
  * sees the key. For single keys (no Ctrl/⌘/Alt) it first resolves which surface
  * owns the key, most specific first, and steps aside when a component owns it:
  *
- *   blocked           typing, a modal or intake form is open, or focus is in a popover
- *   collection        focus is inside a collection, or a collection is expanded / full page
- *   page              a Page or Peek Card is showing
- *   collection-block  a collection block is selected on the Layout canvas
- *   container         the container Layout canvas: app shortcuts apply
+ *   blocked     typing, a modal or intake form is open, or focus is in a popover
+ *   collection  focus is inside a collection, or a collection is expanded / full page
+ *   page        a text or canvas page, or a peek, is showing: the page owns every key
+ *   layout      a layout page is showing: the page owns every key but the layout
+ *               keys the app runs (Shift+C/D/B/O/H add a block, / quick insert)
+ *   none        no page is showing
+ *
+ * Every page answers to the same page keys (pageKeys.ts); a layout page only adds
+ * its block keys.
  */
-type ShortcutScope = "blocked" | "collection" | "page" | "collection-block" | "container";
+type ShortcutScope = "blocked" | "collection" | "page" | "layout" | "none";
 
 export interface ShortcutFacts {
   typing: boolean;
@@ -57,27 +61,25 @@ export interface ShortcutFacts {
   collectionExpanded: boolean;
   fullPageDatabase: boolean;
   pageSurface: boolean;
-  collectionBlockSelected: boolean;
+  layoutSurface: boolean;
 }
 
 export function resolveShortcutScope(f: ShortcutFacts): ShortcutScope {
   if (f.typing || f.overlayOpen || f.inPopover) return "blocked";
   if (f.focusInCollection || f.collectionExpanded || f.fullPageDatabase) return "collection";
   if (f.pageSurface) return "page";
-  if (f.collectionBlockSelected) return "collection-block";
-  return "container";
+  if (f.layoutSurface) return "layout";
+  return "none";
 }
 
-// A selected collection block owns only n / a / i (with or without Shift);
-// its other keys stay container shortcuts.
-const COLLECTION_BLOCK_KEYS = new Set(["n", "a", "i"]);
+/** The keys a layout page leaves to the app: Shift+C/D/B/O/H add a block, / inserts. */
+export const LAYOUT_APP_KEYS = new Set(["C", "D", "B", "O", "H", "/"]);
 
 // True when the focused surface handles this single key itself, so the app must not.
 // The app handles a few keys before asking (w, t, ?, Backspace); see App's onKeyDown.
 export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
-  if (scope === "blocked") return true;
-  if (scope === "container") return false;
-  if (scope === "collection-block") return COLLECTION_BLOCK_KEYS.has(key.toLowerCase());
+  if (scope === "none") return false;
+  if (scope === "layout") return !LAYOUT_APP_KEYS.has(key);
   return true;
 }
 

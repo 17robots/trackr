@@ -49,6 +49,16 @@ export function isSidebarContainer(n: TrackrNode): boolean {
   return isHub(n);
 }
 
+/** base, or base with the first free number after it, so no live page has the same title. */
+export function uniqueTitle(base: string, nodes: readonly { title: string }[]): string {
+  const taken = new Set(nodes.map((n) => n.title.trim().toLowerCase()));
+  if (!taken.has(base.trim().toLowerCase())) return base;
+  for (let i = 2; ; i++) {
+    const next = `${base} ${i}`;
+    if (!taken.has(next.toLowerCase())) return next;
+  }
+}
+
 export function nodeIconOf(n: TrackrNode | undefined, fallback: string): string {
   const raw = n?.props?.icon;
   return typeof raw === "string" && raw.trim() ? raw.trim() : fallback;

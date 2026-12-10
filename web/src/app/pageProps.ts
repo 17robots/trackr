@@ -27,7 +27,7 @@ import { isStandaloneHub } from "../pageView";
 import type { ContainerReportDef, ImportedEntry } from "../reports";
 import type {
   AddBlockKind,
-  ContainerModalState,
+  NewPageModalState,
   CreateModalState,
   ModelModalState,
   MoveParentTarget,
@@ -126,7 +126,7 @@ export interface PagePropsDeps {
   setPaletteMode: Setter<PaletteMode | null>;
   setQuickCaptureOpen: Setter<boolean>;
   instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
-  setContainerModal: Setter<ContainerModalState | null>;
+  setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
   editLayout: Accessor<boolean>;
   setEditLayout: Setter<boolean>;
@@ -144,7 +144,8 @@ export interface PagePropsDeps {
   handlePromoteCollectionToModel: (block: ContainerBlock) => Promise<void>;
   defaultPageTemplateId: Accessor<string>;
   setDefaultPageTemplate: (tplId: string | null) => void;
-  handleCreateDocFromTemplate: (tpl: PageTemplate) => Promise<void>;
+  handleCreateDocFromTemplate: (tpl: PageTemplate, parent?: TrackrNode | null) => Promise<void>;
+  createChildPage: (parent: TrackrNode | null) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
   handleNewPageTemplate: () => Promise<void>;
   handleEditPageTemplate: (tpl: PageTemplate) => Promise<void>;
   handleDeletePageTemplate: (tpl: PageTemplate) => Promise<void>;
@@ -179,14 +180,14 @@ export function createPageProps(deps: PagePropsDeps) {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
     saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootContainers, setPaletteMode, setQuickCaptureOpen,
-    instantCreateDoc, setContainerModal, openDailyNote, editLayout, setEditLayout,
+    instantCreateDoc, setNewPageModal, openDailyNote, editLayout, setEditLayout,
     openCollectionInNewTab, openDocTileAsPage, openWikilink, instantCreateCanvasDiagram,
     handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
     openAddBlock, triggerAutomationById, addExtraFieldToBlock, handlePromoteCollectionToModel,
     defaultPageTemplateId, setDefaultPageTemplate, handleCreateDocFromTemplate,
     handleNewPageTemplate, handleEditPageTemplate, handleDeletePageTemplate, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
-    handlePromoteCollectionBlock,
+    handlePromoteCollectionBlock, createChildPage,
   } = deps;
 
   // NodePageView props shared by the main pane, the split pane and the Peek
@@ -204,6 +205,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get pageTemplates() { return pageTemplates(); },
       get defaultFullWidth() { return collectionDefaultFullWidthForNode(node(), sourceBlockId()); },
       get siblingNodes() { return siblingsForNode(node(), sourceBlockId()); },
+      onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
       get scrollToHeading() {
         const target = pendingHeadingTarget();
         return target?.nodeId === node().id ? target.heading : null;
@@ -295,7 +297,7 @@ export function createPageProps(deps: PagePropsDeps) {
         await handleQuickRename(container(), nextTitle);
       },
       onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(container(), "full_width", fw),
-      onMoveContainer: () => setMoveParentTarget({ kind: "container", node: container() }),
+      onMoveContainer: () => setMoveNodeTarget(container()),
       onSaveLayoutTemplate: async (name: string) => {
         const target = container();
         if (isStandaloneHub(target)) {
@@ -345,7 +347,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onNewPage: () => void instantCreateDoc(),
       onNewContainer: () => {
         setModalError("");
-        setContainerModal({ parentId: null, parentLabel: workspace()?.name ?? "Workspace" });
+        setNewPageModal({ parentId: null, parentLabel: "" });
       },
       onOpenDailyNote: () => void openDailyNote(),
     };
@@ -357,6 +359,8 @@ export function createPageProps(deps: PagePropsDeps) {
   function sharedCanvasProps(host: () => TrackrNode) {
     return {
       get container() { return host(); },
+      get siblingNodes() { return siblingsForNode(host()); },
+      onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
       get defaultFullWidth() { return collectionDefaultFullWidthForNode(host()); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
@@ -399,14 +403,14 @@ export function createPageProps(deps: PagePropsDeps) {
       onCreateFullPageDb: () => {
         const target = host();
         setModalError("");
-        setContainerModal({ parentId: target.id, parentLabel: target.title, initialKind: "database" });
+        setNewPageModal({ parentId: target.id, parentLabel: target.title, initialView: "collection" });
       },
       onCreateChild: ((opts) => {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;
         const targetParent = nodes().find((n) => n.id === targetParentId) ?? host();
         if (opts.kind === "container") {
-          setContainerModal({ parentId: targetParent.id, parentLabel: targetParent.title });
+          setNewPageModal({ parentId: targetParent.id, parentLabel: targetParent.title });
         } else {
           setCreateModal({
             parentId: targetParent.id,
@@ -443,7 +447,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get pageTemplates() { return pageTemplates(); },
       get defaultPageTemplateId() { return defaultPageTemplateId(); },
       onSetDefaultPageTemplate: setDefaultPageTemplate,
-      onCreateDocFromTemplate: (tpl: PageTemplate) => void handleCreateDocFromTemplate(tpl),
+      onCreateDocFromTemplate: (tpl: PageTemplate) => void handleCreateDocFromTemplate(tpl, host()),
       onNewPageTemplate: () => void handleNewPageTemplate(),
       onEditPageTemplate: (tpl: PageTemplate) => void handleEditPageTemplate(tpl),
       onDeletePageTemplate: (tpl: PageTemplate) => void handleDeletePageTemplate(tpl),
@@ -463,7 +467,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
       onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
       onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
-      onMoveContainerNode: (c: TrackrNode) => setMoveParentTarget({ kind: "container", node: c }),
+      onMoveContainerNode: (c: TrackrNode) => setMoveNodeTarget(c),
       onDropNodesToContainer: ((ids, cid, opts) => void handleDropNodesToContainer(ids, cid, opts)) satisfies GridCanvasProps["onDropNodesToContainer"],
       onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
     } satisfies Partial<GridCanvasProps>;

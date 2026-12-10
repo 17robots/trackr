@@ -8,6 +8,7 @@ import {
 } from "./api";
 import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
+import { pageIcon, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
 import {
   parseQuickCaptureInput,
   type CaptureCollectionTarget,
@@ -21,6 +22,14 @@ export {
   type CaptureCreateKind,
   type ParsedCapture,
 };
+
+// The views Quick Capture can make, in picker order.
+const CAPTURE_VIEWS: { kind: CaptureCreateKind; view: PageView }[] = [
+  { kind: "page", view: "text" },
+  { kind: "layout", view: "layout" },
+  { kind: "canvas", view: "canvas" },
+  { kind: "collection", view: "collection" },
+];
 
 interface CaptureTemplateOption {
   id: string;
@@ -388,7 +397,7 @@ export function QuickCaptureModal(props: {
 
   function cycleCreateKind() {
     if (activeCollection()) return;
-    const order: CaptureCreateKind[] = ["page", "layout", "canvas"];
+    const order = CAPTURE_VIEWS.map((v) => v.kind);
     const idx = order.indexOf(createKind());
     const next = order[(idx + 1) % order.length];
     setCreateKind(next);
@@ -497,7 +506,7 @@ export function QuickCaptureModal(props: {
 
       const mode = createKind();
       const nodeKind: "item" | "doc" | "container" =
-        mode === "layout" ? "container" : mode === "item" ? "item" : "doc";
+        mode === "layout" || mode === "collection" ? "container" : mode === "item" ? "item" : "doc";
 
       const created = await props.onCapture({
         title: p.title,
@@ -535,6 +544,7 @@ export function QuickCaptureModal(props: {
     if (col) return `New entry in ${col.title}… (type @ for destination, #tag, !high)`;
     const mode = createKind();
     if (mode === "layout") return "New layout page title… (type @ to nest)";
+    if (mode === "collection") return "New collection page title… (type @ to nest)";
     if (mode === "canvas") return "New canvas diagram title… (type @ to nest)";
     return "New page title… (type @ for parent or base, #tag, today)";
   };
@@ -831,33 +841,24 @@ export function QuickCaptureModal(props: {
             </div>
           </Show>
 
-          {/* Compact Create Kind Switcher (Page / Layout / Canvas) when not inside a collection */}
+          {/* The new page's view, when it is not going into a collection */}
           <Show when={!activeCollection()}>
-            <div class="qc-kind-tabs" role="group" aria-label="Create type" title="Switch type (Alt+K)">
-              <button
-                type="button"
-                class={createKind() === "page" ? "qc-kind-tab active" : "qc-kind-tab"}
-                onClick={() => setCreateKind("page")}
-              >
-                ¶ Page
-              </button>
-              <button
-                type="button"
-                class={createKind() === "layout" ? "qc-kind-tab active" : "qc-kind-tab"}
-                onClick={() => setCreateKind("layout")}
-              >
-                ▣ Layout
-              </button>
-              <button
-                type="button"
-                class={createKind() === "canvas" ? "qc-kind-tab active" : "qc-kind-tab"}
-                onClick={() => {
-                  setCreateKind("canvas");
-                  setSelectedTemplateId(null);
-                }}
-              >
-                ❖ Canvas
-              </button>
+            <div class="qc-view-tabs" role="group" aria-label="View" title="Switch view (Alt+K)">
+              <For each={CAPTURE_VIEWS}>
+                {(v) => (
+                  <button
+                    type="button"
+                    class={createKind() === v.kind ? "qc-view-tab active" : "qc-view-tab"}
+                    data-view={v.view}
+                    onClick={() => {
+                      setCreateKind(v.kind);
+                      if (v.kind === "canvas") setSelectedTemplateId(null);
+                    }}
+                  >
+                    {viewIcon(v.view)} {VIEW_NAMES[v.view]}
+                  </button>
+                )}
+              </For>
             </div>
           </Show>
 
@@ -1205,11 +1206,7 @@ export function QuickCaptureModal(props: {
                 ? "Saving…"
                 : createMore()
                   ? "Create & Next ↵"
-                  : createKind() === "layout"
-                    ? "Create Layout Page ↵"
-                    : createKind() === "canvas"
-                      ? "Create Canvas ↵"
-                      : "Create Page ↵"}
+                  : "Create Page ↵"}
             </button>
           </div>
         </div>
@@ -1219,35 +1216,48 @@ export function QuickCaptureModal(props: {
 }
 
 /* ============================================================================
- * Move / Assign to Collection (Base) or Hub Modal (Alt+M)
+ * Move a page (Alt+M): under another page, to the top level, or into a collection
  * ============================================================================ */
 
 type MoveTargetOption =
   | { kind: "collection"; id: string; col: CaptureCollectionTarget; isCurrent: boolean }
-  | { kind: "container"; id: string; container: TrackrNode; isCurrent: boolean };
+  | { kind: "page"; id: string; page: TrackrNode | null; hint: string; isCurrent: boolean };
 
-export function MoveToCollectionModal(props: {
+export function MovePageModal(props: {
   node: TrackrNode;
-  containers: TrackrNode[];
+  /** The pages it can go under (not itself or its own child pages). */
+  pages: TrackrNode[];
   collections: CaptureCollectionTarget[];
   currentCollectionBlockIds: number[];
   onClose: () => void;
   onSelectCollection: (col: CaptureCollectionTarget) => Promise<void>;
-  onSelectContainer: (container: TrackrNode) => Promise<void>;
+  /** Moves it under the page, or to the top level for null. */
+  onSelectPage: (page: TrackrNode | null) => Promise<void>;
 }) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
 
+  const titleById = createMemo(() => new Map(props.pages.map((n) => [n.id, n.title])));
+
   const options = (): MoveTargetOption[] => {
     const q = query().trim().toLowerCase();
     const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+    const matches = (hay: string) => terms.length === 0 || terms.every((t) => hay.toLowerCase().includes(t));
     const curColSet = new Set(props.currentCollectionBlockIds);
     const out: MoveTargetOption[] = [];
 
+    if (matches("top level root")) {
+      out.push({
+        kind: "page",
+        id: "page:root",
+        page: null,
+        hint: "Top of the sidebar",
+        isCurrent: curColSet.size === 0 && props.node.parent_id === null,
+      });
+    }
     for (const col of props.collections) {
-      const hay = `${col.title} ${col.containerTitle} ${col.models.join(" ")} collection base`.toLowerCase();
-      if (terms.length === 0 || terms.every((t) => hay.includes(t))) {
+      if (matches(`${col.title} ${col.containerTitle} ${col.models.join(" ")} collection`)) {
         out.push({
           kind: "collection",
           id: `col:${col.block.id}`,
@@ -1256,17 +1266,18 @@ export function MoveToCollectionModal(props: {
         });
       }
     }
-
-    for (const c of props.containers) {
-      const hay = `${c.title} hub container page standalone`.toLowerCase();
-      if (terms.length === 0 || terms.every((t) => hay.includes(t))) {
-        out.push({
-          kind: "container",
-          id: `cont:${c.id}`,
-          container: c,
-          isCurrent: curColSet.size === 0 && props.node.parent_id === c.id,
-        });
-      }
+    let pageCount = 0;
+    for (const p of props.pages) {
+      const parentTitle = p.parent_id !== null ? (titleById().get(p.parent_id) ?? "") : "";
+      if (!matches(`${p.title} ${parentTitle} page`)) continue;
+      out.push({
+        kind: "page",
+        id: `page:${p.id}`,
+        page: p,
+        hint: parentTitle ? `Page · in ${parentTitle}` : "Page",
+        isCurrent: curColSet.size === 0 && props.node.parent_id === p.id,
+      });
+      if (++pageCount >= 60) break;
     }
     return out;
   };
@@ -1278,7 +1289,7 @@ export function MoveToCollectionModal(props: {
       if (opt.kind === "collection") {
         await props.onSelectCollection(opt.col);
       } else {
-        await props.onSelectContainer(opt.container);
+        await props.onSelectPage(opt.page);
       }
       props.onClose();
     } finally {
@@ -1333,7 +1344,7 @@ export function MoveToCollectionModal(props: {
               setQuery(e.currentTarget.value);
               setActiveIdx(0);
             }}
-            placeholder={`Move "${props.node.title}" to Collection or Page…`}
+            placeholder={`Move "${props.node.title}" under a page or into a collection…`}
           />
           <span class="subtle-tag" style="flex-shrink: 0">Alt+M</span>
         </div>
@@ -1343,7 +1354,7 @@ export function MoveToCollectionModal(props: {
             when={options().length > 0}
             fallback={
               <div class="muted" style="padding: 20px; text-align: center; font-size: 13px">
-                No matching collections or pages.
+                No matching pages or collections.
               </div>
             }
           >
@@ -1356,17 +1367,17 @@ export function MoveToCollectionModal(props: {
                   onClick={() => void pick(opt)}
                 >
                   <span class="cmd-item-icon">
-                    {opt.kind === "collection" ? "⊞" : "▣"}
+                    {opt.kind === "collection" ? "⊞" : opt.page ? pageIcon(opt.page) : "⌂"}
                   </span>
                   <span class="cmd-item-main">
                     <span class="cmd-item-label">
-                      {opt.kind === "collection" ? opt.col.title : opt.container.title}
+                      {opt.kind === "collection" ? opt.col.title : (opt.page?.title ?? "Top level")}
                     </span>
                   </span>
                   <span class="cmd-item-hint">
                     {opt.kind === "collection"
                       ? `${opt.col.containerTitle}${opt.col.models.length > 0 ? ` · ${opt.col.models[0]}` : ""}`
-                      : "Page"}
+                      : opt.hint}
                   </span>
                   <Show when={opt.isCurrent}>
                     <span class="subtle-tag">✓ Current</span>
@@ -1378,7 +1389,7 @@ export function MoveToCollectionModal(props: {
         </div>
 
         <div class="cmd-footer">
-          <span>↵ Move / Assign</span>
+          <span>↵ Move</span>
           <span>↑↓ Navigate</span>
           <span>Esc Cancel</span>
         </div>

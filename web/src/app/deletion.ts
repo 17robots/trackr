@@ -1,5 +1,5 @@
 // Deleting and restoring: blocks (with a section's children and the items they
-// own), pages, containers (cascading to their children), and the trash.
+// own), pages (cascading to their child pages), and the trash.
 
 import type { Accessor, Setter } from "solid-js";
 import {
@@ -14,7 +14,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { makeTabId, moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
+import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
 import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
@@ -37,15 +37,14 @@ export interface DeletionDeps {
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean; }) => Promise<boolean>;
   currentPage: Accessor<TrackrNode | null>;
   refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
-  activeTabId: Accessor<string>;
-  setActiveTabId: Setter<string>;
+  isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
 export function createDeletionActions(deps: DeletionDeps) {
   const {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, currentPage, refreshContainerBlocks, activeTabId, setActiveTabId,
+    askConfirm, currentPage, refreshContainerBlocks, isLayoutSurface,
   } = deps;
 
   // The live (not yet trashed) subtree under rootId, root included.
@@ -166,17 +165,30 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
   }
 
+  // The one delete for every page. A page with child pages or blocks asks
+  // first; either way it goes to Trash with undo, and tabs showing it move to
+  // the nearest page that survives.
   async function handleDeletePageNode(node: TrackrNode) {
-    if (isStandaloneHub(node)) {
-      await deleteContainer(node);
-      return;
+    const ids = liveSubtreeIds(node.id);
+    const nested = ids.size - 1;
+    const blockCount = allBlocks().filter((b) => ids.has(b.container_id) && isCanvasBlock(b)).length;
+    if (nested > 0 || blockCount > 0) {
+      const parts: string[] = [];
+      if (nested > 0) parts.push(`${nested} ${nested === 1 ? "child page" : "child pages"}`);
+      if (blockCount > 0) parts.push(`${blockCount} ${blockCount === 1 ? "block" : "blocks"}`);
+      const ok = await askConfirm({
+        title: "Delete page",
+        message: `Move "${node.title}" and everything inside it (${parts.join(", ")}) to Trash?`,
+        confirmLabel: "Move to Trash",
+        danger: true,
+      });
+      if (!ok) return;
     }
-    const nested = liveSubtreeIds(node.id).size - 1;
     await trashSubtreeWithUndo(
       node,
       `Move "${node.title}" to Trash`,
       nested > 0
-        ? `Moved "${node.title}" + ${nested} nested item${nested === 1 ? "" : "s"} to Trash`
+        ? `Moved "${node.title}" + ${nested} nested page${nested === 1 ? "" : "s"} to Trash`
         : `Moved "${node.title}" to Trash`,
     );
   }
@@ -210,8 +222,9 @@ export function createDeletionActions(deps: DeletionDeps) {
       for (const id of ids) {
         const updated = rawNodes().find((n) => n.id === id);
         if (!updated || isRow(updated) || isStandaloneHub(updated) || updated.parent_id === null) continue;
+        // Only layout pages show their child pages as tiles.
         const parentCont = nodes().find(
-          (n) => n.id === updated.parent_id && isStandaloneHub(n),
+          (n) => n.id === updated.parent_id && isLayoutSurface(n),
         );
         const alreadyHasTile = allBlocks().some(
           (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === updated.id,
@@ -531,57 +544,5 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
   }
 
-  // Moves a container and everything inside it to Trash (with undo). Tiles
-  // linking to it elsewhere are removed and come back on undo.
-  async function deleteContainer(target: TrackrNode) {
-    const ws = workspace();
-    if (!ws) return;
-    const ids = liveSubtreeIds(target.id);
-    const liveChildCount = ids.size - 1;
-    const ownedCanvasBlocks = allBlocks().filter((b) => ids.has(b.container_id) && isCanvasBlock(b));
-    if (liveChildCount > 0 || ownedCanvasBlocks.length > 0) {
-      const ok = await askConfirm({
-        title: "Delete page",
-        message: `Move page "${target.title}" and everything inside it (${liveChildCount} ${liveChildCount === 1 ? "item" : "items"}, ${ownedCanvasBlocks.length} ${ownedCanvasBlocks.length === 1 ? "block" : "blocks"}) to Trash?`,
-        confirmLabel: "Move to Trash",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-
-    // Close tabs showing the trashed pages; keep at least one tab open.
-    const prevActiveTab = activeTabId();
-    const keptTabs = tabs().filter((t) => !ids.has(t.containerId));
-    const next = nodes().find((n) => isStandaloneHub(n) && !ids.has(n.id)) ?? null;
-    if (keptTabs.length > 0) {
-      setTabs(keptTabs);
-      if (!keptTabs.some((t) => t.id === prevActiveTab)) setActiveTabId(keptTabs[0].id);
-    } else if (next) {
-      const tid = makeTabId();
-      setTabs([
-        {
-          id: tid,
-          containerId: next.id,
-          containerTab: "layout",
-          expandedBlockId: null,
-          openNodeId: null,
-          browseBaseModel: "",
-        },
-      ]);
-      setActiveTabId(tid);
-    } else {
-      setTabs([]);
-      setActiveTabId("");
-    }
-
-    await trashSubtreeWithUndo(
-      target,
-      `Move "${target.title}" to Trash`,
-      liveChildCount > 0
-        ? `Moved "${target.title}" + ${liveChildCount} nested item${liveChildCount === 1 ? "" : "s"} to Trash`
-        : `Moved "${target.title}" to Trash`,
-    );
-  }
-
-  return { handleDeleteBlock, handleDeletePageNode, deleteContainer, restoreTrashedNode, permanentlyDeleteNode, confirmAndEmptyTrash, emptyTrash };
+  return { handleDeleteBlock, handleDeletePageNode, restoreTrashedNode, permanentlyDeleteNode, confirmAndEmptyTrash, emptyTrash };
 }

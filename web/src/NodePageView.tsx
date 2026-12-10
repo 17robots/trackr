@@ -30,6 +30,7 @@ import {
 } from "./docEmbeds";
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
+import { runPageKey, type PageKeyActions } from "./pageKeys";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
 import {
@@ -202,6 +203,8 @@ export interface NodePageViewProps {
   }) => void;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
+  /** Makes a child page (n); tiled when the page shows as a layout and got a tile for it. */
+  onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
 }
 
 /** How far one j/k scrolls the page in reading view. */
@@ -735,7 +738,15 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    if (mod || e.altKey || typing || isCanvasPageNode(props.node)) return;
+    if (mod || e.altKey || typing) return;
+
+    // A canvas page's diagram owns the keys while it has focus; around it the page keys apply.
+    if (isCanvasPageNode(props.node)) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (t?.closest(".cd-viewport") || active?.closest(".cd-viewport")) return;
+      runPageKey(e, pageKeyActions());
+      return;
+    }
 
     if (expandedDocBlock() !== null) {
       if (e.key === "Backspace" || e.key === "Escape") {
@@ -757,27 +768,9 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    if (e.key === "Backspace") {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      flushTitle();
-      if (bodyDraft() !== null) flushBody(bodyDraft()!);
-      props.onBack();
-      return;
-    }
+    if (runPageKey(e, pageKeyActions())) return;
 
     const low = e.key.toLowerCase();
-
-    // [ / ] step previous / next item in the collection!
-    if (e.key === "[" || e.key === "]") {
-      if (stepSibling(e.key === "[" ? -1 : 1)) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
-      return;
-    }
 
     // ↑ / ↓ (or k / j): move cleanly across Title -> Properties -> Notes
     if (e.key === "ArrowDown" || low === "j") {
@@ -823,32 +816,6 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    if (!e.shiftKey && low === "i") {
-      e.preventDefault();
-      e.stopPropagation();
-      enterTextSegment(0, "start", "i");
-      return;
-    }
-    if (!e.shiftKey && low === "a") {
-      e.preventDefault();
-      e.stopPropagation();
-      enterTextSegment(0, "end", "a");
-      return;
-    }
-    if (!e.shiftKey && low === "o") {
-      e.preventDefault();
-      e.stopPropagation();
-      enterTextSegment(0, "end", "o");
-      return;
-    }
-    if (e.shiftKey && (low === "t" || low === "r")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setFocusedSlot(0);
-      titleInputEl?.focus();
-      titleInputEl?.select();
-      return;
-    }
     if (low === "p") {
       e.preventDefault();
       e.stopPropagation();
@@ -861,39 +828,11 @@ export function NodePageView(props: NodePageViewProps) {
       setItemFullWidth(!isFullWidth());
       return;
     }
-    if ((e.shiftKey && low === "a") || e.key === "+") {
-      e.preventDefault();
-      e.stopPropagation();
-      setStartAddTick((t) => t + 1);
-      return;
-    }
-    if (low === "m" && props.onUpdateModels && (props.availableModels?.length ?? 0) > 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      setModelPickerTick((t) => t + 1);
-      return;
-    }
-    if ((low === "s" || e.key === "*") && props.onTogglePin) {
-      e.preventDefault();
-      e.stopPropagation();
-      props.onTogglePin(props.node);
-      return;
-    }
-    if (low === "c") {
-      e.preventDefault();
-      e.stopPropagation();
-      const cur = editorBody();
-      const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
-      setBodyDraft(next);
-      flushBody(next);
-      enterTextSegment(0, "end", "a");
-      return;
-    }
     if (e.key === "Delete") {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (e.shiftKey || focusedSlot() === 0) {
+      if (focusedSlot() === 0) {
         void props.onDelete(props.node);
         return;
       }
@@ -920,23 +859,65 @@ export function NodePageView(props: NodePageViewProps) {
       }
       return;
     }
-    if (props.onChangeDisplayMode) {
-      if (e.key === "1") {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onChangeDisplayMode("center");
-      } else if (e.key === "2") {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onChangeDisplayMode("side");
-      } else if (e.key === "3") {
-        e.preventDefault();
-        e.stopPropagation();
-        flushTitle();
-        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-        props.onChangeDisplayMode("full");
-      }
+  }
+
+  // The page keys (pageKeys.ts) as this page does them. A canvas page has no text to type in.
+  function pageKeyActions(): PageKeyActions {
+    const textPage = !isCanvasPageNode(props.node);
+    return {
+      editText: (how) => {
+        if (textPage) enterTextSegment(0, how === "i" ? "start" : "end", how);
+      },
+      addChecklist: () => {
+        if (!textPage) return;
+        const cur = editorBody();
+        const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
+        setBodyDraft(next);
+        flushBody(next);
+        enterTextSegment(0, "end", "a");
+      },
+      openModelPicker:
+        props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
+          ? () => setModelPickerTick((t) => t + 1)
+          : undefined,
+      stepSibling,
+      changeDisplayMode: props.onChangeDisplayMode
+        ? (m) => {
+            if (m === "full") flushDrafts();
+            props.onChangeDisplayMode?.(m);
+          }
+        : undefined,
+      addProperty: () => setStartAddTick((t) => t + 1),
+      togglePin: props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined,
+      rename: () => {
+        setFocusedSlot(0);
+        titleInputEl?.focus();
+        titleInputEl?.select();
+      },
+      deletePage: () => void props.onDelete(props.node),
+      newChildPage: props.onNewChildPage ? () => void newChildPage() : undefined,
+      openParent: () => {
+        flushDrafts();
+        props.onBack();
+      },
+    };
+  }
+
+  // n: a child page. A text page links to it at the end of its text, so it is found
+  // where it was made; a page shown as a layout gets a tile for it instead.
+  async function newChildPage() {
+    flushDrafts();
+    const parent = props.node;
+    const made = await props.onNewChildPage?.(parent);
+    if (!made) return;
+    if (!made.tiled && !isCanvasPageNode(parent) && parent.id === props.node.id) {
+      const cur = editorBody();
+      const link = `[[${made.page.title}]]`;
+      const next = cur.trim() ? `${cur.trimEnd()}\n\n${link}\n` : `${link}\n`;
+      setBodyDraft(next);
+      flushBody(next);
     }
+    props.onOpenNode(made.page);
   }
   onSettled(() => {
     const onPageCaptureKeyDown = (e: KeyboardEvent) => {
@@ -963,10 +944,19 @@ export function NodePageView(props: NodePageViewProps) {
         setNoteModeMenuOpen(false);
       }
     };
+    // Alt+N (app/keyboard.ts): the page on screen makes the child page, as with n.
+    const onNewChildRequest = (e: Event) => {
+      if (e.defaultPrevented || !props.onNewChildPage) return;
+      if (!isPeek() && (props.paneActive === false || document.querySelector(".peek-backdrop"))) return;
+      e.preventDefault();
+      void newChildPage();
+    };
     window.addEventListener("keydown", onPageCaptureKeyDown, { capture: true });
     window.addEventListener("keydown", onPageKeyDown);
     window.addEventListener("pointerdown", onOutsidePointer);
+    window.addEventListener("trackr:new-child-page", onNewChildRequest);
     return () => {
+      window.removeEventListener("trackr:new-child-page", onNewChildRequest);
       window.removeEventListener("keydown", onPageCaptureKeyDown, { capture: true });
       window.removeEventListener("keydown", onPageKeyDown);
       window.removeEventListener("pointerdown", onOutsidePointer);
