@@ -8,7 +8,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import type { WorkspaceTab } from "../workspacePrefs";
+import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { writeClipboardText } from "../clipboardText";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
@@ -35,7 +35,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setAllBlocks,
     tabs,
     setTabs,
-    activeContainer,
+    currentPage,
     takeOptimisticId,
     pushHistory,
     pruneNodeIdsFromHistory,
@@ -79,7 +79,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     const ws = workspace();
     const clip = itemClipboard();
     if (!ws || !clip || clip.items.length === 0) return [];
-    const targetParentId = opts.parentId ?? activeContainer()?.id ?? null;
+    const targetParentId = opts.parentId ?? currentPage()?.id ?? null;
     if (clip.mode === "cut") return moveCutNodes(ws, clip.items, targetParentId, opts);
     const nowIso = new Date().toISOString();
     const payloads = clip.items.map((src) => {
@@ -330,7 +330,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     if (linkedIds.size > 0) {
       setAllBlocks((prev) => prev.filter((b) => !linkedIds.has(b.id)));
     }
-    setTabs((prev) => prev.map((t) => (t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t)));
+    setTabs((prev) => moveTabsOffPages(prev, ids, (id) => rawNodes().find((n) => n.id === id)?.parent_id));
     pruneNodeIdsFromHistory(ids);
     try {
       await Promise.all(
@@ -411,7 +411,7 @@ interface NodeClipboardDeps {
   setAllBlocks: Setter<ContainerBlock[]>;
   tabs: Accessor<WorkspaceTab[]>;
   setTabs: Setter<WorkspaceTab[]>;
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   takeOptimisticId: () => number;
   pushHistory: (entry: HistoryEntry) => void;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;

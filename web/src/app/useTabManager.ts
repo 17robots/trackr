@@ -1,6 +1,7 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, type Setter } from "solid-js";
 import {
   makeTabId,
+  normalizeTab,
   saveTabsState,
   type ContainerTab,
   type WorkspaceTab,
@@ -13,7 +14,11 @@ interface UseTabManagerDeps {
 }
 
 export function createTabManager(deps: UseTabManagerDeps) {
-  const [tabs, setTabs] = createSignal<WorkspaceTab[]>([]);
+  const [tabs, setTabsRaw] = createSignal<WorkspaceTab[]>([]);
+  // Every write goes through normalizeTab, so a tab only ever holds one page
+  // whoever builds it (restored tabs, old-shape specs, patches).
+  const setTabs = ((next: WorkspaceTab[] | ((prev: WorkspaceTab[]) => WorkspaceTab[])) =>
+    setTabsRaw((prev) => (typeof next === "function" ? next(prev) : next).map(normalizeTab))) as Setter<WorkspaceTab[]>;
   const [activeTabId, setActiveTabId] = createSignal<string>("");
   const [splitTabId, setSplitTabId] = createSignal<string | null>(null);
   const [splitRatio, setSplitRatio] = createSignal<number>(50);
@@ -37,10 +42,9 @@ export function createTabManager(deps: UseTabManagerDeps) {
     return list.find((t) => t.id === activeTabId()) ?? list[0];
   };
 
-  const activeContainerId = (): number | null => activeTab()?.containerId ?? null;
+  const currentPageId = (): number | null => activeTab()?.containerId ?? null;
   const containerTab = (): ContainerTab => activeTab()?.containerTab ?? "layout";
   const expandedBlockId = (): number | null => activeTab()?.expandedBlockId ?? null;
-  const openNodeId = (): number | null => activeTab()?.openNodeId ?? null;
   const browseBaseModel = (): string => activeTab()?.browseBaseModel ?? "";
 
   function primaryTabs(): WorkspaceTab[] {
@@ -72,7 +76,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     patchTabById(ft.id, patch);
   }
 
-  function setActiveContainerId(cid: number | null) {
+  function setCurrentPageId(cid: number | null) {
     if (cid === null) {
       setTabs([]);
       setActiveTabId("");
@@ -98,15 +102,11 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function setContainerTab(next: ContainerTab) {
-    patchActiveTab({ containerTab: next, openNodeId: null });
+    patchActiveTab({ containerTab: next });
   }
 
   function setExpandedBlockId(next: number | null) {
     patchActiveTab({ expandedBlockId: next });
-  }
-
-  function setOpenNodeId(next: number | null) {
-    patchActiveTab({ openNodeId: next });
   }
 
   function setBrowseBaseModel(next: string) {
@@ -127,7 +127,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
     containerId: number;
     containerTab?: ContainerTab;
     expandedBlockId?: number | null;
-    openNodeId?: number | null;
     browseBaseModel?: string;
     graphFocusNodeId?: number | null;
   }) {
@@ -137,7 +136,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
       containerId: opts.containerId,
       containerTab: opts.containerTab ?? "layout",
       expandedBlockId: opts.expandedBlockId ?? null,
-      openNodeId: opts.openNodeId ?? null,
+      openNodeId: null,
       browseBaseModel: opts.browseBaseModel ?? "",
       graphFocusNodeId: opts.graphFocusNodeId ?? null,
     };
@@ -147,13 +146,12 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function openBlankTab() {
-    const fallbackCid = activeContainerId() ?? deps.getFallbackContainerId();
+    const fallbackCid = currentPageId() ?? deps.getFallbackContainerId();
     deps.onClearOverlays?.();
     openInNewTab({
       containerId: fallbackCid,
       containerTab: "empty",
       expandedBlockId: null,
-      openNodeId: null,
     });
   }
 
@@ -414,7 +412,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     focusNodeId: number | null,
     opts?: { inNewTab?: boolean; inSplit?: boolean },
   ) {
-    const curCid = activeContainerId() ?? deps.getFallbackContainerId();
+    const curCid = currentPageId() ?? deps.getFallbackContainerId();
     if (curCid === 0) return;
     if (opts?.inSplit) {
       if (containerTab() === "graph") {
@@ -456,7 +454,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function openVaultHealthView(opts?: { inNewTab?: boolean; inSplit?: boolean }) {
-    const curCid = focusedTab()?.containerId ?? activeContainerId() ?? deps.getFallbackContainerId();
+    const curCid = focusedTab()?.containerId ?? currentPageId() ?? deps.getFallbackContainerId();
     if (opts?.inSplit) {
       if (containerTab() === "health") {
         patchActiveTab({ containerTab: "layout" });
@@ -528,20 +526,18 @@ export function createTabManager(deps: UseTabManagerDeps) {
     splitPickerOpen,
     setSplitPickerOpen,
     activeTab,
-    activeContainerId,
+    currentPageId,
     containerTab,
     expandedBlockId,
-    openNodeId,
     browseBaseModel,
     primaryTabs,
     focusedTab,
     patchTabById,
     patchActiveTab,
     patchFocusedPaneTab,
-    setActiveContainerId,
+    setCurrentPageId,
     setContainerTab,
     setExpandedBlockId,
-    setOpenNodeId,
     setBrowseBaseModel,
     activateTab,
     openInNewTab,

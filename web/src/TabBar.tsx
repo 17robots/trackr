@@ -15,10 +15,10 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   sidebarCollapsed: boolean;
   newTabPickerOpen: boolean;
   breadcrumbs: TrackrNode[];
-  hasActiveContainer: boolean;
+  /** Whether the tab's page shows as a layout (it has a layout to lock). */
+  pageIsLayout: boolean;
   containerTab: ContainerTab;
   expandedBlockId: number | null;
-  openNodeId: number | null;
   editLayout: boolean;
   saveStatus?: SaveStatus;
   /** A synced device's sync state; absent on home and unsynced vaults. */
@@ -339,7 +339,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </span>
         </Show>
 
-        <Show when={props.breadcrumbs.length > 0 && props.containerTab === "layout" && props.openNodeId === null}>
+        <Show when={props.breadcrumbs.length > 0 && props.containerTab === "layout"}>
           <div class="tabbar-crumbs">
             <For each={props.breadcrumbs}>
               {(crumb) => (
@@ -368,10 +368,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <Show
           when={
             !props.editLayout &&
-            props.hasActiveContainer &&
+            props.pageIsLayout &&
             props.containerTab === "layout" &&
-            props.expandedBlockId === null &&
-            props.openNodeId === null
+            props.expandedBlockId === null
           }
         >
           <button

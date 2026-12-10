@@ -12,7 +12,7 @@ export interface BlockCommitDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   workspace: Accessor<Workspace | null>;
   activeLayoutHostNode: Accessor<TrackrNode | null>;
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   pushHistory: (entry: HistoryEntry) => void;
   setGlobalError: Setter<string>;
   refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
@@ -22,7 +22,7 @@ export interface BlockCommitDeps {
 
 export function createBlockCommitActions(deps: BlockCommitDeps) {
   const {
-    client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, activeContainer, pushHistory,
+    client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, currentPage, pushHistory,
     setGlobalError, refreshContainerBlocks, nodes, setNodes,
   } = deps;
 
@@ -103,7 +103,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
   async function commitBlocks(updates: ContainerBlock[], label = "Rearrange layout") {
     const ws = workspace();
     const fallbackHostId =
-      updates[0]?.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+      updates[0]?.container_id || activeLayoutHostNode()?.id || currentPage()?.id || 0;
     if (!ws || !fallbackHostId || updates.length === 0) return;
     const prevSnaps = updates
       .map((u) => allBlocks().find((x) => x.id === u.id))
@@ -127,7 +127,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
 
   async function commitBlock(b: ContainerBlock, recordHistory = true) {
     const ws = workspace();
-    const hostId = b.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+    const hostId = b.container_id || activeLayoutHostNode()?.id || currentPage()?.id || 0;
     if (!ws || !hostId) return;
     const before = allBlocks().find((x) => x.id === b.id);
     try {
@@ -152,7 +152,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
 
   async function handleSaveDocBlock(b: ContainerBlock, body: string) {
     const ws = workspace();
-    const hostId = b.container_id || activeLayoutHostNode()?.id || activeContainer()?.id || 0;
+    const hostId = b.container_id || activeLayoutHostNode()?.id || currentPage()?.id || 0;
     if (!ws || !hostId) return;
     const cfg = parseFlatDcf(b.config_dcf);
     const nodeId = Number(cfg.node_id || 0);

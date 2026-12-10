@@ -1,20 +1,19 @@
-// Opening things: containers, pages, collections and wikilinks in the current
-// tab, a new tab or the split pane, the peek card, and back/forward jumps.
+// Opening things: pages, collections and wikilinks in the current tab, a new
+// tab or the split pane, the peek card, and back/forward jumps. A tab shows
+// one page, so opening a page puts that page in the tab, whatever its view.
 
 import type { Accessor, Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
 import { isCollectionPage, isHub } from "../pageView";
-import { saveLastSession, type ContainerTab, type WorkspaceTab } from "../workspacePrefs";
+import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";
-import { buildTabSpecForNode, isSidebarContainer, type NodesUpdate } from "./workspaceHelpers";
+import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
 
 export interface NavigationDeps {
-  activeContainerId: () => number | null;
-  rootContainers: Accessor<TrackrNode[]>;
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; openNodeId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
   openTargetInSplit: (spec: Omit<WorkspaceTab, "id">, _replaceCurrentSplit?: boolean) => void;
   setPeekState: Setter<PeekState | null>;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -22,11 +21,7 @@ export interface NavigationDeps {
   splitTabId: Accessor<string | null>;
   activePane: Accessor<"primary" | "split">;
   workspace: Accessor<Workspace | null>;
-  ensureBlocksForSpace: (_wsId: number, _container: TrackrNode, _nodeList: TrackrNode[], _blockList: ContainerBlock[]) => Promise<void>;
   nodes: Accessor<TrackrNode[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
-  activeUrl: Accessor<string>;
-  setActiveContainerId: (cid: number | null) => void;
   client: () => TrackrClient;
   setNodes: (next: NodesUpdate) => void;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
@@ -34,32 +29,25 @@ export interface NavigationDeps {
   peekState: Accessor<PeekState | null>;
   peekNode: () => TrackrNode | null;
   setPaletteOpen: (open: boolean) => void;
-  focusedTab: () => WorkspaceTab | null;
-  nodesById: Accessor<Map<number, TrackrNode>>;
   activeTab: () => WorkspaceTab | null;
   setPendingHeadingTarget: Setter<{ nodeId: number; heading: string; } | null>;
-  activeContainer: Accessor<TrackrNode | null>;
-  blocks: Accessor<ContainerBlock[]>;
+  currentPage: Accessor<TrackrNode | null>;
+  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   setAllBlocks: Setter<ContainerBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
-  setOpenNodeId: (next: number | null) => void;
   setGlobalError: Setter<string>;
   setPeekReturnFocusEl: (el: HTMLElement) => void;
 }
 
 export function createNavigationActions(deps: NavigationDeps) {
   const {
-    activeContainerId, rootContainers, patchFocusedPaneTab, openInNewTab, openTargetInSplit,
+    patchFocusedPaneTab, openInNewTab, openTargetInSplit,
     setPeekState, patchActiveTab, recordRecent, splitTabId, activePane, workspace,
-    ensureBlocksForSpace, nodes, allBlocks, activeUrl, setActiveContainerId, client, setNodes,
-    commitBlock, isLayoutSurface, peekState, peekNode, setPaletteOpen, focusedTab, nodesById,
-    activeTab, setPendingHeadingTarget, activeContainer, blocks, setAllBlocks, showToast,
-    setOpenNodeId, setGlobalError, setPeekReturnFocusEl,
+    nodes, client, setNodes,
+    commitBlock, isLayoutSurface, peekState, peekNode, setPaletteOpen,
+    activeTab, setPendingHeadingTarget, currentPage, canvasBlocksForNode, setAllBlocks, showToast,
+    setGlobalError, setPeekReturnFocusEl,
   } = deps;
-
-  function tabSpecForNode(n: TrackrNode): Omit<WorkspaceTab, "id"> {
-    return buildTabSpecForNode(n, activeContainerId() ?? rootContainers()[0]?.id ?? n.id);
-  }
 
   function openCollectionInCurrentTab(blk: ContainerBlock) {
     patchFocusedPaneTab({
@@ -75,7 +63,6 @@ export function createNavigationActions(deps: NavigationDeps) {
       containerId: blk.container_id,
       containerTab: "layout",
       expandedBlockId: blk.id,
-      openNodeId: null,
     });
   }
 
@@ -93,31 +80,27 @@ export function createNavigationActions(deps: NavigationDeps) {
   }
 
   function openNodeInSplit(n: TrackrNode, replaceCurrentSplit = false) {
-    openTargetInSplit(tabSpecForNode(n), replaceCurrentSplit);
+    openTargetInSplit(buildTabSpecForNode(n), replaceCurrentSplit);
   }
 
-  type NavJumpEntry = { containerId: number | null; openNodeId: number | null };
-  let navHistory: NavJumpEntry[] = [];
+  // Back / forward history of the pages the primary tab showed.
+  let navHistory: number[] = [];
   let navHistoryIdx = -1;
   let navJumping = false;
 
-  function recordNavJump(entry: NavJumpEntry) {
+  function recordNavJump(pageId: number) {
     if (navJumping) return;
-    const cur = navHistory[navHistoryIdx];
-    if (cur && cur.containerId === entry.containerId && cur.openNodeId === entry.openNodeId) {
-      return;
-    }
-    navHistory = [...navHistory.slice(0, navHistoryIdx + 1), entry].slice(-50);
+    if (navHistory[navHistoryIdx] === pageId) return;
+    navHistory = [...navHistory.slice(0, navHistoryIdx + 1), pageId].slice(-50);
     navHistoryIdx = navHistory.length - 1;
   }
 
-  function applyNavJump(entry: NavJumpEntry) {
+  function applyNavJump(pageId: number) {
     navJumping = true;
     try {
       setPeekState(null);
       patchActiveTab({
-        ...(entry.containerId !== null ? { containerId: entry.containerId } : {}),
-        openNodeId: entry.openNodeId,
+        containerId: pageId,
         expandedBlockId: null,
         containerTab: "layout",
       });
@@ -130,63 +113,21 @@ export function createNavigationActions(deps: NavigationDeps) {
     if (navHistoryIdx <= 0) return;
     navHistoryIdx -= 1;
     const target = navHistory[navHistoryIdx];
-    if (target) applyNavJump(target);
+    if (target !== undefined) applyNavJump(target);
   }
 
   function navJumpForward() {
     if (navHistoryIdx >= navHistory.length - 1) return;
     navHistoryIdx += 1;
     const target = navHistory[navHistoryIdx];
-    if (target) applyNavJump(target);
-  }
-
-  // Actions — instant 0ms container switch (pane-aware when Split View is active!)
-  function openContainer(c: TrackrNode) {
-    recordRecent(c.id);
-    if (splitTabId() && activePane() === "split") {
-      patchFocusedPaneTab({
-        containerId: c.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: null,
-      });
-      const ws = workspace();
-      if (ws) void ensureBlocksForSpace(ws.id, c, nodes(), allBlocks());
-      return;
-    }
-    saveLastSession({
-      url: activeUrl(),
-      workspaceId: workspace()?.id,
-      containerId: c.id,
-    });
-    setActiveContainerId(c.id);
-    patchActiveTab({
-      containerId: c.id,
-      containerTab: "layout",
-      expandedBlockId: null,
-      openNodeId: null,
-    });
-    const ws = workspace();
-    if (ws) void ensureBlocksForSpace(ws.id, c, nodes(), allBlocks());
+    if (target !== undefined) applyNavJump(target);
   }
 
   function openNodeInNewTab(n: TrackrNode) {
-    if (isSidebarContainer(n)) {
-      openInNewTab({
-        containerId: n.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: null,
-      });
-      return;
-    }
-    const hostContainerId =
-      n.parent_id ?? activeContainerId() ?? rootContainers()[0]?.id ?? n.id;
     openInNewTab({
-      containerId: hostContainerId,
+      containerId: n.id,
       containerTab: "layout",
       expandedBlockId: null,
-      openNodeId: n.id,
     });
   }
 
@@ -208,20 +149,8 @@ export function createNavigationActions(deps: NavigationDeps) {
       cfg.node_id = String(created.id);
       await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
     }
-    if (inNewTab) {
-      openInNewTab({
-        containerId: b.container_id,
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: targetNode.id,
-      });
-    } else {
-      patchActiveTab({
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: targetNode.id,
-      });
-    }
+    if (inNewTab) openNodeInNewTab(targetNode);
+    else openNode(targetNode);
   }
 
   function openNodeFromCollection(
@@ -252,46 +181,20 @@ export function createNavigationActions(deps: NavigationDeps) {
     }
   }
 
+  // Shows the page in the focused pane's tab.
   function openNode(n: TrackrNode) {
     setPaletteOpen(false);
     setPeekState(null);
-    if (isSidebarContainer(n)) {
-      void openContainer(n);
-      return;
-    }
     recordRecent(n.id);
+    const page = { containerId: n.id, containerTab: "layout" as const, expandedBlockId: null };
     if (splitTabId() && activePane() === "split") {
-      const ft = focusedTab();
-      const curCid = ft?.containerId ?? activeContainerId();
-      const resolvedCid =
-        curCid && nodesById().has(curCid)
-          ? curCid
-          : (n.parent_id ?? rootContainers()[0]?.id ?? n.id);
-      patchFocusedPaneTab({
-        containerId: resolvedCid,
-        containerTab: "layout",
-        expandedBlockId: null,
-        openNodeId: n.id,
-      });
+      patchFocusedPaneTab(page);
       return;
     }
     const prevTab = activeTab();
-    if (prevTab && navHistory.length === 0) {
-      recordNavJump({ containerId: prevTab.containerId, openNodeId: prevTab.openNodeId });
-    }
-    // Every Item and Document opens seamlessly in the unified full-page Notion × Obsidian view!
-    const curCid = activeContainerId();
-    const resolvedCid =
-      curCid && nodesById().has(curCid)
-        ? curCid
-        : (n.parent_id ?? rootContainers()[0]?.id ?? n.id);
-    patchActiveTab({
-      containerId: resolvedCid,
-      containerTab: "layout",
-      expandedBlockId: null,
-      openNodeId: n.id,
-    });
-    recordNavJump({ containerId: activeTab()?.containerId ?? null, openNodeId: n.id });
+    if (prevTab && navHistory.length === 0) recordNavJump(prevTab.containerId);
+    patchActiveTab(page);
+    recordNavJump(n.id);
   }
 
   async function openWikilink(targetTitle: string, inNewTab = false) {
@@ -310,7 +213,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       return;
     }
     const ws = workspace();
-    const cur = activeContainer();
+    const cur = currentPage();
     if (!ws) return;
     try {
       const created = await client().createNode(ws.id, {
@@ -319,8 +222,9 @@ export function createNavigationActions(deps: NavigationDeps) {
         parent_id: cur?.id ?? null,
         body_md: `# ${clean}\n\n`,
       });
-      if (cur && !isCollectionPage(cur)) {
-        const nextRowY = blocks().reduce((acc, b) => Math.max(acc, b.y + 1), 0);
+      // Only a layout page has a grid to put the new page's tile on.
+      if (cur && isLayoutSurface(cur) && !isCollectionPage(cur)) {
+        const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
           kind: "doc",
           config_dcf: encodeFlatDcf({ title: clean, node_id: String(created.id) }),
@@ -334,7 +238,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       setNodes((prev) => [...prev, created]);
       showToast(`Created [[${clean}]]`);
       if (inNewTab) openNodeInNewTab(created);
-      else setOpenNodeId(created.id);
+      else openNode(created);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -342,7 +246,7 @@ export function createNavigationActions(deps: NavigationDeps) {
 
   return {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, openContainer, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   };
 }

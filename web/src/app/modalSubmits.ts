@@ -50,7 +50,7 @@ export interface ModalSubmitDeps {
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
   nodes: Accessor<TrackrNode[]>;
-  openContainer: (c: TrackrNode) => void;
+  openNode: (n: TrackrNode) => void;
   setAllBlocks: Setter<ContainerBlock[]>;
   setContainerModal: Setter<ContainerModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
@@ -67,7 +67,7 @@ export interface ModalSubmitDeps {
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
+    instantiateTemplateIntoContainer, models, nodes, openNode, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace
   } = deps;
@@ -287,7 +287,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         setAllBlocks((prev) => [...prev, ...addedBlocks]);
       }
       setContainerModal(null);
-      openContainer(created);
+      openNode(created);
     } catch (e) {
       setModalError(e instanceof Error ? e.message : String(e));
     }

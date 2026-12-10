@@ -51,6 +51,7 @@ import { createAutomationViews } from "./app/automationViews";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
+import type { PaneContentCtx } from "./PaneContent";
 import type {
   AddBlockKind,
   AutoModalState,
@@ -88,6 +89,7 @@ import {
   buildTabPickerCandidates,
   computeTabDisplayInfo,
   isSidebarContainer,
+  layoutHostFor,
   nodeIconOf,
   sortNodesBySidebarOrder,
   type NodesUpdate,
@@ -108,6 +110,7 @@ import {
   normalizeVaultUrl,
   pageVaultPrefix,
   parseFormHash,
+  saveLastSession,
   SIDEBAR_STORAGE_KEY,
   type ScaleId,
   type ThemeId,
@@ -317,20 +320,18 @@ export function App() {
     splitPickerOpen,
     setSplitPickerOpen,
     activeTab,
-    activeContainerId,
+    currentPageId,
     containerTab,
     expandedBlockId,
-    openNodeId,
     browseBaseModel,
     primaryTabs,
     focusedTab,
     patchTabById,
     patchActiveTab,
     patchFocusedPaneTab,
-    setActiveContainerId,
+    setCurrentPageId,
     setContainerTab,
     setExpandedBlockId,
-    setOpenNodeId,
     setBrowseBaseModel,
     activateTab,
     openInNewTab,
@@ -354,7 +355,6 @@ export function App() {
     openGraphView,
     closeGraphView,
     openVaultHealthView,
-    closeVaultHealthView,
   } = createTabManager({
     getFallbackContainerId: () => rootContainers()[0]?.id ?? 0,
     getPersistContext: () => ({
@@ -372,7 +372,7 @@ export function App() {
     handleQuickCaptureSubmit,
     handleSaveTemplateFromQuickCapture,
   } = createQuickCaptureActions({
-    activeContainerId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
+    currentPageId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
     showToast, setGlobalError, setAllBlocks,
     recordRecent: (id) => recordRecent(id),
     openNode: (n) => openNode(n),
@@ -418,8 +418,7 @@ export function App() {
       if (ft.containerTab === "health") {
         return { title: `Vault Health — ${ws.name}`, nodeId: null as number | null };
       }
-      const nid = ft.openNodeId ?? (ft.containerId > 0 ? ft.containerId : null);
-      const node = nid !== null ? nodesById().get(nid) : undefined;
+      const node = ft.containerId > 0 ? nodesById().get(ft.containerId) : undefined;
       return {
         title: node ? `${node.title} — ${ws.name}` : `${ws.name} — Trackr`,
         nodeId: node ? node.id : null,
@@ -439,6 +438,14 @@ export function App() {
           }
         }
       }
+    },
+  );
+
+  // The next load opens the page the active tab shows now.
+  createEffect(
+    () => [connected(), workspace()?.id ?? 0, activeUrl(), currentPageId()] as const,
+    ([isConn, wsId, url, pageId]) => {
+      if (isConn && wsId && url && pageId) saveLastSession({ url, workspaceId: wsId, containerId: pageId });
     },
   );
 
@@ -608,12 +615,6 @@ export function App() {
     return computeTabDisplayInfo(t, nodes(), allBlocks());
   }
 
-  const blocks = createMemo(() => {
-    const cid = activeContainerId();
-    return cid !== null
-      ? allBlocks().filter((b) => b.container_id === cid && isCanvasBlock(b))
-      : [];
-  });
   const autoActions = createAutomationActions({
     client,
     workspace,
@@ -642,31 +643,31 @@ export function App() {
     return allBlocks().filter((b) => b.container_id === nodeId && isCanvasBlock(b));
   }
 
-  const activeLayoutHostNode = createMemo<TrackrNode | null>(() => {
-    const oid = openNodeId();
-    if (oid !== null) {
-      const opened = nodesById().get(oid) ?? null;
-      if (opened && isLayoutSurface(opened)) return opened;
-    }
-    const cid = activeContainerId();
-    return cid !== null ? (nodesById().get(cid) ?? null) : null;
+  // The page the active tab shows.
+  const currentPage = createMemo((): TrackrNode | null => {
+    const id = currentPageId();
+    return id !== null ? (nodesById().get(id) ?? null) : null;
   });
+  // Where new blocks go from the current page (see layoutHostFor).
+  const activeLayoutHostNode = createMemo<TrackrNode | null>(() =>
+    layoutHostFor(currentPage(), nodesById(), (n) => isLayoutSurface(n)),
+  );
 
   const [nodeSettingsId, setNodeSettingsId] = createSignal<number | null>(null);
-  let lastSettingsNavKey = `${activeContainerId() ?? ""}:${openNodeId() ?? ""}`;
+  let lastSettingsNavKey = currentPageId();
   createEffect(
-    () => `${activeContainerId() ?? ""}:${openNodeId() ?? ""}`,
-    (key) => {
-      if (key === lastSettingsNavKey) return;
-      lastSettingsNavKey = key;
+    () => currentPageId(),
+    (pageId) => {
+      if (pageId === lastSettingsNavKey) return;
+      lastSettingsNavKey = pageId;
       // Settings opened for the page being navigated to stay open.
-      if (nodeSettingsId() !== (openNodeId() ?? activeContainerId())) setNodeSettingsId(null);
+      if (nodeSettingsId() !== pageId) setNodeSettingsId(null);
     },
   );
   const settingsHostNode = createMemo<TrackrNode | null>(() => {
     const nsid = nodeSettingsId();
     if (nsid !== null) return nodesById().get(nsid) ?? null;
-    const cid = activeContainerId();
+    const cid = currentPageId();
     return cid !== null ? (nodesById().get(cid) ?? null) : null;
   });
 
@@ -765,16 +766,16 @@ export function App() {
   const [peekState, setPeekState] = createSignal<PeekState | null>(null);
 
   let peekReturnFocusEl: HTMLElement | null = null;
-  let lastPeekFocusState: readonly [number | null, number | null] = [null, openNodeId()];
+  let lastPeekFocusState: readonly [number | null, number | null] = [null, currentPageId()];
   createEffect(
-    () => [peekState()?.nodeId ?? null, openNodeId()] as const,
-    ([peekId, openId]) => {
-      const [prevPeekId, prevOpenId] = lastPeekFocusState;
-      if (peekId === prevPeekId && openId === prevOpenId) return;
-      lastPeekFocusState = [peekId, openId];
+    () => [peekState()?.nodeId ?? null, currentPageId()] as const,
+    ([peekId, pageId]) => {
+      const [prevPeekId, prevPageId] = lastPeekFocusState;
+      if (peekId === prevPeekId && pageId === prevPageId) return;
+      lastPeekFocusState = [peekId, pageId];
       const closedPeek = prevPeekId !== null && peekId === null;
-      const closedPage = prevOpenId !== null && openId === null;
-      if (closedPeek && openId === null) {
+      const leftPage = prevPageId !== null && pageId !== prevPageId;
+      if (closedPeek && !leftPage) {
         const ret = peekReturnFocusEl;
         peekReturnFocusEl = null;
         if (ret && ret.isConnected) {
@@ -787,7 +788,7 @@ export function App() {
       } else if (peekId === null) {
         peekReturnFocusEl = null;
       }
-      if (closedPeek || closedPage) {
+      if (closedPeek || leftPage) {
         queueMicrotask(() => {
           window.dispatchEvent(new CustomEvent("trackr:restore-calendar-focus"));
         });
@@ -973,10 +974,10 @@ export function App() {
   function stepContainer(delta: -1 | 1) {
     const list = nodes().filter((n) => isStandaloneHub(n));
     if (list.length <= 1) return;
-    const curId = focusedTab()?.containerId ?? activeContainerId();
+    const curId = focusedTab()?.containerId ?? currentPageId();
     const idx = list.findIndex((c) => c.id === curId);
     const next = list[(idx + delta + list.length) % list.length];
-    if (next) openContainer(next);
+    if (next) openNode(next);
   }
 
   function kbdFocusedCollectionBlock(): ContainerBlock | null {
@@ -1169,10 +1170,6 @@ export function App() {
     return containersByParentId().get(parentId) ?? [];
   }
 
-  const activeContainer = createMemo((): TrackrNode | null => {
-    const id = activeContainerId();
-    return id !== null ? (nodesById().get(id) ?? null) : null;
-  });
   const {
     handleAddDocCollection,
     handleAddDocContainer,
@@ -1186,7 +1183,7 @@ export function App() {
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    openDailyNote, activeContainer, setModalError, setContainerModal, setCreateModal,
+    openDailyNote, currentPage, setModalError, setContainerModal, setCreateModal,
     handleRunReportById: (reportId) => handleRunReportById(reportId),
     openNode: (n) => openNode(n),
   });
@@ -1202,14 +1199,14 @@ export function App() {
   } = createDeletionActions({
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, activeContainer, activeTabId, setActiveTabId,
+    askConfirm, currentPage, activeTabId, setActiveTabId,
     refreshContainerBlocks: (wsId, containerId) => refreshContainerBlocks(wsId, containerId),
   });
 
 
   const breadcrumbs = createMemo(
     (): TrackrNode[] => {
-      const cur = activeContainer();
+      const cur = currentPage();
       if (!cur) return [];
       const byId = nodesById();
       const trail: TrackrNode[] = [];
@@ -1322,8 +1319,7 @@ export function App() {
     allBlocks,
     setAllBlocks,
     formsByModel,
-    openNodeId,
-    setOpenNodeId,
+    setTabs,
     openNode: (n) => openNode(n),
     openNodeFromCollection: (node, block, mode) => openNodeFromCollection(node, block, mode),
     commitBlock: (b, recordHistory) => commitBlock(b, recordHistory),
@@ -1355,7 +1351,7 @@ export function App() {
     setAllBlocks,
     tabs,
     setTabs,
-    activeContainer,
+    currentPage,
     takeOptimisticId,
     pushHistory,
     pruneNodeIdsFromHistory,
@@ -1422,21 +1418,21 @@ export function App() {
   const {
     commitBlocks, commitBlock, handleSaveDocBlock,
   } = createBlockCommitActions({
-    client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, activeContainer, pushHistory,
+    client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, currentPage, pushHistory,
     setGlobalError, refreshContainerBlocks, nodes, setNodes,
   });
 
   const {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, openContainer, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   } = createNavigationActions({
-    activeContainerId, rootContainers, patchFocusedPaneTab, openInNewTab, openTargetInSplit,
+    patchFocusedPaneTab, openInNewTab, openTargetInSplit,
     setPeekState, patchActiveTab, recordRecent, splitTabId, activePane, workspace,
-    ensureBlocksForSpace, nodes, allBlocks, activeUrl, setActiveContainerId, client, setNodes,
-    commitBlock, isLayoutSurface, peekState, peekNode, setPaletteOpen, focusedTab, nodesById,
-    activeTab, setPendingHeadingTarget, activeContainer, blocks, setAllBlocks, showToast,
-    setOpenNodeId, setGlobalError,
+    nodes, client, setNodes,
+    commitBlock, isLayoutSurface, peekState, peekNode, setPaletteOpen,
+    activeTab, setPendingHeadingTarget, currentPage, canvasBlocksForNode, setAllBlocks, showToast,
+    setGlobalError,
     setPeekReturnFocusEl: (el) => {
       peekReturnFocusEl = el;
     },
@@ -1447,7 +1443,7 @@ export function App() {
     handleSwitchView, toggleCurrentNodeSurface, handleQuickPropChange, handleQuickRename,
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
-    activeContainerId, rootContainers, allBlocks, formsByModel, setNodes, handleQuickBodyChange,
+    allBlocks, formsByModel, setNodes, handleQuickBodyChange,
     nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, setPeekState, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
@@ -1456,7 +1452,7 @@ export function App() {
   const {
     saveCurrentContainerAsTemplate, deleteTemplate, instantiateTemplateIntoContainer,
   } = createContainerTemplateActions({
-    activeContainer, workspace, rootContainers, nodes, canvasBlocksForNode, client, setAllBlocks,
+    currentPage, workspace, rootContainers, nodes, canvasBlocksForNode, client, setAllBlocks,
     showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
   });
 
@@ -1464,8 +1460,8 @@ export function App() {
     containerReports, automationReports, handlePromoteCollectionBlock, saveContainerReport,
     deleteContainerReport, handleRunReportById,
   } = createReportActions({
-    settingsHostNode, allBlocks, autoModal, activeContainerId, nodesById, workspace, client,
-    reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, activeContainer, nodes,
+    settingsHostNode, allBlocks, autoModal, currentPageId, nodesById, workspace, client,
+    reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, currentPage, nodes,
     setRunReportModal, formsForScope,
   });
 
@@ -1490,7 +1486,7 @@ export function App() {
   } = createCreationActions({
     activeLayoutHostNode, workspace, setModalError, setContainerModal, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
-    pageTemplates, patchActiveTab, activeContainer, openContainer, setCreateModal, addBlockHostId,
+    pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
     takeOptimisticId, markLocalMutation,
   });
@@ -1547,7 +1543,7 @@ export function App() {
 
   const { submitContainerModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoContainer, models, nodes, openContainer, setAllBlocks,
+    instantiateTemplateIntoContainer, models, nodes, openNode, setAllBlocks,
     setContainerModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace,
   });
@@ -1625,33 +1621,44 @@ export function App() {
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
     performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock,
-    openContainer, instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
+    openNode, instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
     deleteContainer,
   });
 
+  // A vault with no pages starts with one top-level text page.
+  async function createFirstPage() {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      const created = await client().createNode(ws.id, { title: "Untitled", kind: "doc", parent_id: null, body_md: "" });
+      setNodes((prev) => [...prev, created]);
+      setCurrentPageId(created.id);
+      recordRecent(created.id);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const paneCtx: PaneContentCtx = {
+    sharedEmptyTabProps, sharedSettingsProps, sharedPageProps, sharedCanvasProps,
+    openNodeInNewTab, openGraphView, openVaultHealthView, closeSplitPane, connecting, connected,
+    createFirstPage, nodes, nodesById, nonTemplateNodes, allBlocks, nodeSettingsId,
+    setNodeSettingsId, setSettingsSection, isLayoutSurface, canvasBlocksForNode,
+    handleDeletePageNode, handleSwitchView, handleQuickPropChange, dueTodayNodes, splitTabId,
+    activePane, setActivePane, setPeekState, openWikilink, slashMenuTrigger, globalBaseViews,
+    setGlobalBaseViews, formsByModel, setModalError, setCreateModal, handleQuickCreate,
+    handleQuickRename, handleCopyNodes, handlePasteNodes, itemClipboard, automationPageProps,
+  };
+
   const mainPaneCtx: AppMainPaneCtx = {
-    containerTab, sharedEmptyTabProps, openNodeInNewTab, openNode, openGraphView, activeContainer,
-    connecting, connected, setModalError, setContainerModal, workspace, openNodeId, nodes,
-    nodeSettingsId, isLayoutSurface, sharedSettingsProps, setNodeSettingsId, setContainerTab,
-    handleDeletePageNode, setOpenNodeId, setBrowseBaseModel, dueTodayNodes, handleQuickPropChange,
-    sharedPageProps, splitTabId, activePane, setPeekState, nodesById, openWikilink,
-    handleSwitchView, setSettingsSection, activeTab, patchActiveTab, sharedCanvasProps,
-    canvasBlocksForNode, expandedBlockId, setExpandedBlockId, openNodeFromCollection,
-    slashMenuTrigger, browseBaseModel, globalBaseViews, setGlobalBaseViews, formsByModel,
-    setCreateModal, handleQuickCreate, handleQuickRename, handleCopyNodes, handlePasteNodes,
-    itemClipboard, automationPageProps, activeContainerId, nonTemplateNodes, closeGraphView,
-    allBlocks, closeVaultHealthView, openVaultHealthView,
+    pane: paneCtx, activeTab, patchActiveTab, openNode, openNodeFromCollection,
   };
 
   const splitPaneCtx: AppSplitPaneCtx = {
-    splitTabId, tabs, nodesById, canvasBlocksForNode, tabDisplayInfo, activeTabId, setSplitTabId,
+    pane: paneCtx, splitTabId, tabs, tabDisplayInfo, activeTabId, setSplitTabId,
     setSplitPickerOpen, openCollectionInSplit, openNodeInSplit, setActivePane, activePane,
     splitResizing, splitPickerOpen, buildPickerCandidates, startSplitResize, setSplitRatio,
-    swapSplitPanes, promoteSplitToMain, closeSplitPane, sharedEmptyTabProps, openNodeInNewTab,
-    setTabs, rootContainers, nonTemplateNodes, openNode, allBlocks, handleQuickCreate,
-    sharedSettingsProps, patchTabById, handleDeletePageNode, setBrowseBaseModel, setContainerTab,
-    isLayoutSurface, sharedCanvasProps, handleSwitchView, setSettingsSection, openGraphView,
-    sharedPageProps, openWikilink, nodeSettingsId, setNodeSettingsId,
+    swapSplitPanes, promoteSplitToMain, closeSplitPane, patchTabById,
   };
 
   const modalsCtx: AppModalsCtx = {
@@ -1662,7 +1669,7 @@ export function App() {
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
-    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, activeContainerId, setEditBlockModal,
+    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
     automationReports, automationPages, setAutoModal, rootContainers, showToast, runAutoPrompt,
@@ -1671,16 +1678,16 @@ export function App() {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab, isLayoutSurface,
     toggleCurrentNodeSurface, openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    activeContainer, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateContainer, instantCreateItem, setNodes,
-    instantiateTemplateIntoContainer, openContainer, handleCreateDocFromTemplate,
+    instantiateTemplateIntoContainer, handleCreateDocFromTemplate,
     saveCurrentContainerAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView, openNodeId,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
     setMoveNodeTarget, quickCaptureOpen, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
     owningCollectionsForNode, handleAssignNodeToCollection, handleMoveNodeToContainerStandalone,
@@ -1728,10 +1735,9 @@ export function App() {
         pinnedIds={pinnedIds()}
         recentIds={recentIds()}
         expanded={expanded()}
-        activeContainerId={activeContainerId()}
+        currentPageId={currentPageId()}
         containerTab={containerTab()}
         expandedBlockId={expandedBlockId()}
-        openNodeId={openNodeId()}
         sidebarRenameId={sidebarRenameId()}
         sidebarRenameDraft={sidebarRenameDraft()}
         trashCount={trashedNodes().length + orphanedNodesList().length}
@@ -1748,7 +1754,7 @@ export function App() {
         isPinned={isPinned}
         onOpenNode={openNode}
         onOpenNodeNewTab={openNodeInNewTab}
-        onOpenContainer={(c) => void openContainer(c)}
+        onOpenContainer={openNode}
         onOpenContainerNewTab={(containerId) => openInNewTab({ containerId })}
         onOpenPageDbBlock={(containerId, blockId, newTab) => {
           if (newTab) {
@@ -1758,12 +1764,10 @@ export function App() {
               expandedBlockId: blockId,
             });
           } else {
-            setActiveContainerId(containerId);
+            setCurrentPageId(containerId);
             patchActiveTab({
-              containerId,
               containerTab: "layout",
               expandedBlockId: blockId,
-              openNodeId: null,
             });
           }
         }}
@@ -1808,10 +1812,9 @@ export function App() {
           sidebarCollapsed={sidebarCollapsed()}
           newTabPickerOpen={newTabPickerOpen()}
           breadcrumbs={breadcrumbs()}
-          hasActiveContainer={Boolean(activeContainer())}
+          pageIsLayout={Boolean(currentPage() && isLayoutSurface(currentPage()!))}
           containerTab={containerTab()}
           expandedBlockId={expandedBlockId()}
-          openNodeId={openNodeId()}
           editLayout={editLayout()}
           saveStatus={effectiveSaveStatus()}
           syncPill={syncPillState(syncStatus())}
@@ -1828,8 +1831,7 @@ export function App() {
           onCloseTabsToRight={closeTabsToRight}
           onReopenClosedTab={handleReopenClosedTab}
           onCopyTabLink={(tab) => {
-            const nid = tab.openNodeId ?? (tab.containerId > 0 ? tab.containerId : null);
-            if (nid !== null) copyNodeDirectLink(nid);
+            if (tab.containerId > 0) copyNodeDirectLink(tab.containerId);
           }}
           onToggleNewTabPicker={() => setNewTabPickerOpen(!newTabPickerOpen())}
           onNewBlankTab={openBlankTab}
@@ -1846,7 +1848,7 @@ export function App() {
           }}
           onOpenBreadcrumb={(crumb, newTab) => {
             if (newTab) openInNewTab({ containerId: crumb.id });
-            else void openContainer(crumb);
+            else openNode(crumb);
           }}
           onToggleEditLayout={() => setEditLayout(!editLayout())}
           onOpenQuickOpen={() => setPaletteMode("open")}

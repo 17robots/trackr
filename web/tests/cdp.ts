@@ -55,9 +55,11 @@ export class CdpClient {
         if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else p.resolve(msg.result);
       } else if (msg.method === "Runtime.exceptionThrown") {
+        // A promise rejected with a plain value has no description, only the value.
+        const ex = msg.params?.exceptionDetails;
         const desc =
-          msg.params?.exceptionDetails?.exception?.description ||
-          msg.params?.exceptionDetails?.text ||
+          ex?.exception?.description ||
+          [ex?.text, ex?.exception?.value].filter(Boolean).join(": ") ||
           "Uncaught exception";
         this.errors.push(`PAGE_ERROR: ${desc}`);
       } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {

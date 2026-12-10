@@ -25,7 +25,7 @@ import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView, type PageView } from "../pageView";
 
 export interface QuickCaptureDeps {
-  activeContainerId: () => number | null;
+  currentPageId: () => number | null;
   nodesById: Accessor<Map<number, TrackrNode>>;
   nodes: Accessor<TrackrNode[]>;
   allBlocks: Accessor<ContainerBlock[]>;
@@ -42,12 +42,12 @@ export interface QuickCaptureDeps {
 
 export function createQuickCaptureActions(deps: QuickCaptureDeps) {
   const {
-    activeContainerId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
+    currentPageId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
     showToast, openNode, setGlobalError, setAllBlocks, recordRecent,
   } = deps;
 
   function allCollectionTargets(): CaptureCollectionTarget[] {
-    const activeCid = activeContainerId();
+    const activeCid = currentPageId();
     const byId = nodesById();
     const allNodesList = nodes();
     return allBlocks()

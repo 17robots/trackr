@@ -487,6 +487,8 @@ export function GridCanvas(props: GridCanvasProps) {
     (cur) => {
       if (cur > lastSlashTrigger) {
         lastSlashTrigger = cur;
+        // Both panes get the trigger; only the focused one opens its menu.
+        if (props.paneActive === false) return;
         setSlashTargetSectionId(resolveFocusedSectionId());
         setSlashFloating(true);
         setSlashInsertOpen(true);

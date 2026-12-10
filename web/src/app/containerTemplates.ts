@@ -18,7 +18,7 @@ import { instantiateTemplateSpecsToContainer } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface ContainerTemplateDeps {
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   workspace: Accessor<Workspace | null>;
   rootContainers: Accessor<TrackrNode[]>;
   nodes: Accessor<TrackrNode[]>;
@@ -34,14 +34,14 @@ export interface ContainerTemplateDeps {
 
 export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
   const {
-    activeContainer, workspace, rootContainers, nodes, canvasBlocksForNode, client, setAllBlocks,
+    currentPage, workspace, rootContainers, nodes, canvasBlocksForNode, client, setAllBlocks,
     showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
   } = deps;
 
   async function saveCurrentContainerAsTemplate(
     name: string,
     description = "",
-    source: TrackrNode | null = activeContainer(),
+    source: TrackrNode | null = currentPage(),
   ) {
     const ws = workspace();
     const cur = source;

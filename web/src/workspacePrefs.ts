@@ -9,6 +9,12 @@ const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
 export type ContainerTab = "layout" | "base" | "automations" | "settings" | "graph" | "health" | "empty";
 
+/**
+ * A tab shows one page, kept in containerId. openNodeId is always null in a
+ * live tab: tabs saved before one-page tabs kept a page there over its hub in
+ * containerId, and normalizeTab moves it across. The field names stay so
+ * those saved tabs (trackr.tabs.v1) still load.
+ */
 export interface WorkspaceTab {
   id: string;
   containerId: number;
@@ -17,6 +23,34 @@ export interface WorkspaceTab {
   openNodeId: number | null;
   browseBaseModel: string;
   graphFocusNodeId?: number | null;
+}
+
+/** The page a tab shows, in either the one-page or the old two-level shape. */
+export function tabPageId(t: Pick<WorkspaceTab, "containerId" | "openNodeId">): number {
+  return t.openNodeId ?? t.containerId;
+}
+
+/** The tab in the one-page shape: the page in containerId and no openNodeId. */
+export function normalizeTab<T extends Pick<WorkspaceTab, "containerId" | "openNodeId">>(t: T): T {
+  if (t.openNodeId === null || t.openNodeId === undefined) return t;
+  return { ...t, containerId: t.openNodeId, openNodeId: null };
+}
+
+/**
+ * The nearest page at or above id that is still live, walking parent links
+ * (which may pass through deleted pages), or null when none is.
+ */
+export function nearestLivePage(
+  id: number,
+  isLive: (id: number) => boolean,
+  parentOf: (id: number) => number | null | undefined,
+): number | null {
+  let cur: number | null | undefined = id;
+  for (let guard = 0; cur != null && guard < 64; guard++) {
+    if (isLive(cur)) return cur;
+    cur = parentOf(cur);
+  }
+  return null;
 }
 
 export function makeTabId(): string {
@@ -282,34 +316,53 @@ export function saveTabsState(state: SavedTabsState): void {
   }
 }
 
+/**
+ * Tabs showing a page that is going away move up to its nearest ancestor that
+ * stays; with none left, the tab turns blank.
+ */
+export function moveTabsOffPages(
+  tabs: WorkspaceTab[],
+  gone: Set<number>,
+  parentOf: (id: number) => number | null | undefined,
+): WorkspaceTab[] {
+  return tabs.map((t) => {
+    if (!gone.has(t.containerId)) return t;
+    const up = nearestLivePage(t.containerId, (id) => !gone.has(id), parentOf);
+    return up !== null
+      ? { ...t, containerId: up, expandedBlockId: null }
+      : { ...t, containerTab: "empty", expandedBlockId: null };
+  });
+}
+
+/**
+ * Fits saved tabs to the vault as loaded: every tab becomes one page, a page
+ * that is gone gives way to its nearest live ancestor (an old two-level tab
+ * falls back to its hub), and an expanded block stays only on the page that
+ * holds it. parentOf knows trashed pages too, so their ancestors are found.
+ */
 export function reconcileSavedTabs(
   saved: SavedTabsState,
-  validNodeIds: Set<number>,
-  validBlockIds: Set<number>,
-  fallbackContainerId: number,
+  livePageIds: Set<number>,
+  parentOf: Map<number, number | null>,
+  blockHostOf: Map<number, number>,
+  fallbackPageId: number,
 ): { tabs: WorkspaceTab[]; activeTabId: string; splitTabId: string | null; splitRatio: number } | null {
+  const isLive = (id: number) => livePageIds.has(id);
+  const parent = (id: number) => parentOf.get(id);
   const repaired: WorkspaceTab[] = [];
   for (const t of saved.tabs) {
-    const cid = validNodeIds.has(t.containerId) ? t.containerId : fallbackContainerId;
-    const openNodeId =
-      t.openNodeId !== null && validNodeIds.has(t.openNodeId) ? t.openNodeId : null;
+    const pageId =
+      nearestLivePage(tabPageId(t), isLive, parent) ??
+      nearestLivePage(t.containerId, isLive, parent) ??
+      fallbackPageId;
     const expandedBlockId =
-      t.expandedBlockId !== null && validBlockIds.has(t.expandedBlockId) ? t.expandedBlockId : null;
+      t.expandedBlockId !== null && blockHostOf.get(t.expandedBlockId) === pageId ? t.expandedBlockId : null;
     const graphFocusNodeId =
-      t.graphFocusNodeId != null && validNodeIds.has(t.graphFocusNodeId) ? t.graphFocusNodeId : null;
-    // If a tab specifically pointed to a deleted page (and wasn't a blank/graph/health tab), skip it unless it's the only one
-    if (
-      t.openNodeId !== null &&
-      openNodeId === null &&
-      t.containerTab === "layout" &&
-      saved.tabs.length > 1
-    ) {
-      continue;
-    }
+      t.graphFocusNodeId != null && isLive(t.graphFocusNodeId) ? t.graphFocusNodeId : null;
     repaired.push({
       ...t,
-      containerId: cid,
-      openNodeId,
+      containerId: pageId,
+      openNodeId: null,
       expandedBlockId,
       graphFocusNodeId,
     });

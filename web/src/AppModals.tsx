@@ -138,7 +138,7 @@ export interface AppModalsCtx {
   handleAddBlock: (input: { kind: string; title: string; config_dcf: string; w: number; h: number; existingContainerId?: number; }) => Promise<void>;
   editBlockModal: Accessor<ContainerBlock | null>;
   allDocs: Accessor<TrackrNode[]>;
-  activeContainerId: () => number | null;
+  currentPageId: () => number | null;
   setEditBlockModal: Setter<ContainerBlock | null>;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
   modelModal: Accessor<ModelModalState | null>;
@@ -184,7 +184,7 @@ export interface AppModalsCtx {
   pinnedIds: Accessor<number[]>;
   tabs: Accessor<WorkspaceTab[]>;
   pageTemplates: () => PageTemplate[];
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   editLayout: Accessor<boolean>;
   sidebarCollapsed: Accessor<boolean>;
   theme: Accessor<ThemeId>;
@@ -205,7 +205,6 @@ export interface AppModalsCtx {
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
-  openContainer: (c: TrackrNode) => void;
   handleCreateDocFromTemplate: (tpl: PageTemplate) => Promise<void>;
   saveCurrentContainerAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
@@ -231,7 +230,6 @@ export interface AppModalsCtx {
   setQuickCaptureOpen: Setter<boolean>;
   openDailyNote: () => Promise<void>;
   toggleSplitView: (targetTabId?: string) => void;
-  openNodeId: () => number | null;
   setMoveNodeTarget: Setter<TrackrNode | null>;
   quickCaptureOpen: Accessor<boolean>;
   allCollectionTargets: () => CaptureCollectionTarget[];
@@ -252,7 +250,7 @@ export interface AppModalsCtx {
   spaceMenu: Accessor<{ container: TrackrNode; left: number; top: number; } | null>;
   isPinned: (id: number) => boolean;
   setSpaceMenu: Setter<{ container: TrackrNode; left: number; top: number; } | null>;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; openNodeId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
   setTabs: Setter<WorkspaceTab[]>;
   setSplitTabId: Setter<string | null>;
   togglePin: (id: number, label?: string) => void;
@@ -311,7 +309,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
-    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, activeContainerId, setEditBlockModal,
+    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
     automationReports, automationPages, setAutoModal, rootContainers, showToast, runAutoPrompt,
@@ -320,16 +318,16 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab, isLayoutSurface,
     toggleCurrentNodeSurface, openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    activeContainer, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateContainer, instantCreateItem, setNodes,
-    instantiateTemplateIntoContainer, openContainer, handleCreateDocFromTemplate,
+    instantiateTemplateIntoContainer, handleCreateDocFromTemplate,
     saveCurrentContainerAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView, openNodeId,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
     setMoveNodeTarget, quickCaptureOpen, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
     owningCollectionsForNode, handleAssignNodeToCollection, handleMoveNodeToContainerStandalone,
@@ -349,10 +347,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
   // Opens the in-place settings of the page this tab shows.
   function openCurrentPageSettings(section: ContainerSettingsTab) {
-    const oid = openNodeId();
-    const target = (oid !== null ? nodesById().get(oid) : null) ?? activeContainer();
+    const target = currentPage();
     if (!target) return;
-    if (oid === null) setContainerTab("layout");
+    setContainerTab("layout");
     setSettingsSection(section);
     setNodeSettingsId(target.id);
   }
@@ -413,8 +410,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 setPeekState(null);
                 if (target && blk) {
                   patchActiveTab({
+                    containerId: target.id,
                     containerTab: "layout",
-                    openNodeId: target.id,
                     expandedBlockId: blk.id,
                   });
                 }
@@ -529,7 +526,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             models={models()}
             docs={allDocs()}
             containers={nodes().filter(
-              (n) => isHub(n) && n.id !== activeContainerId(),
+              (n) => isHub(n) && n.id !== currentPageId(),
             )}
             allContainers={allContainers()}
             otherCollections={workspaceCollections(blk().id)}
@@ -584,7 +581,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               pages={automationPages()}
               onClose={() => setAutoModal(null)}
               onSave={async (draft, existing) => {
-                const saved = await autoActions.save(draft, existing, am().containerId ?? activeContainerId() ?? rootContainers()[0]?.id ?? 0);
+                const saved = await autoActions.save(draft, existing, am().containerId ?? currentPageId() ?? rootContainers()[0]?.id ?? 0);
                 if (saved) showToast(`Saved “${saved.name}”`);
                 return saved !== null;
               }}
@@ -641,18 +638,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onToggleVimMode={toggleVimMode}
           isLayoutView={(() => {
             const ft = focusedTab();
-            const target = ft
-              ? ft.openNodeId !== null
-                ? (nodesById().get(ft.openNodeId) ?? null)
-                : (nodesById().get(ft.containerId) ?? null)
-              : null;
+            const target = ft ? (nodesById().get(ft.containerId) ?? null) : null;
             return target ? isLayoutSurface(target) : true;
           })()}
           onToggleSurfaceView={toggleCurrentNodeSurface}
           onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
           onOpenGraph={() => {
             const ft = focusedTab();
-            const cur = ft ? (ft.openNodeId ?? ft.containerId) : activeContainerId();
+            const cur = ft ? ft.containerId : currentPageId();
             openGraphView(cur);
           }}
           onOpenVaultHealth={() => openVaultHealthView()}
@@ -664,15 +657,15 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           recentIds={recentIds()}
           pinnedIds={pinnedIds()}
           openNodeIds={tabs()
-            .map((t) => t.openNodeId ?? t.containerId)
-            .filter((id): id is number => id !== null && id > 0)}
+            .map((t) => t.containerId)
+            .filter((id) => id > 0)}
           nodes={nonTemplateNodes()}
           collections={workspaceCollections()}
           models={models()}
           automations={automations()}
           templates={templates()}
           pageTemplates={pageTemplates()}
-          hasActiveContainer={activeContainer() !== null}
+          hasActiveContainer={currentPage() !== null}
           editLayout={editLayout()}
           sidebarCollapsed={sidebarCollapsed()}
           themes={THEMES}
@@ -710,8 +703,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onNewContainer={() => {
             setModalError("");
             setContainerModal({
-              parentId: activeContainer()?.id ?? null,
-              parentLabel: activeContainer()?.title ?? workspace()?.name ?? "Workspace",
+              parentId: currentPage()?.id ?? null,
+              parentLabel: currentPage()?.title ?? workspace()?.name ?? "Workspace",
             });
           }}
           onNewContainerFromTemplate={(tpl) => {
@@ -721,17 +714,17 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               const created = await client().createNode(ws.id, {
                 title: tpl.name.replace(/\s*Template$/i, "").trim() || tpl.name,
                 kind: "container",
-                parent_id: activeContainer()?.id ?? null,
+                parent_id: currentPage()?.id ?? null,
               });
               setNodes((prev) => [...prev, created]);
               await instantiateTemplateIntoContainer(created.id, tpl.id);
-              openContainer(created);
+              openNode(created);
               showToast(`Created "${created.title}" from template`);
             })();
           }}
           onCreateDocFromTemplate={(tpl) => void handleCreateDocFromTemplate(tpl)}
           onSaveAsTemplate={() => {
-            const cur = activeContainer();
+            const cur = currentPage();
             if (cur) void saveCurrentContainerAsTemplate(`${cur.title} Template`);
           }}
           onNewModel={(initialName) => {
@@ -741,7 +734,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onNewAutomation={() => openAutomationEditor(null)}
           onNewReport={() => {
             // A blank report in the Studio of this container's Reports section.
-            if (!activeContainer()) {
+            if (!currentPage()) {
               showToast("Open a page first: reports belong to one");
               return;
             }
@@ -770,7 +763,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onReopenClosedTab={canReopenClosedTab() ? handleReopenClosedTab : undefined}
           onCopyActivePageLink={(() => {
             const ft = focusedTab();
-            const nid = ft ? (ft.openNodeId ?? (ft.containerId > 0 ? ft.containerId : null)) : null;
+            const nid = ft && ft.containerId > 0 ? ft.containerId : null;
             return nid !== null ? () => copyNodeDirectLink(nid) : undefined;
           })()}
           onToggleFocusSplitPane={splitTabId() ? toggleActivePaneFocus : undefined}
@@ -782,13 +775,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenDailyNote={() => void openDailyNote()}
           onToggleSplitView={() => toggleSplitView()}
           activeNodeTitle={
-            (peekNode() ?? (openNodeId() !== null ? nodes().find((n) => n.id === openNodeId()) : null))
-              ?.title
+            (peekNode() ?? currentPage())?.title
           }
           onMoveActiveNode={(() => {
-            const target =
-              peekNode() ??
-              (openNodeId() !== null ? (nodes().find((n) => n.id === openNodeId()) ?? null) : null);
+            const target = peekNode() ?? currentPage();
             return target && !isStandaloneHub(target)
               ? () => setMoveNodeTarget(target)
               : undefined;
@@ -806,7 +796,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             collections={allCollectionTargets()}
             pageTemplates={pageTemplates()}
             workspaceName={workspace()?.name}
-            defaultContainerId={focusedTab()?.openNodeId ?? activeContainerId()}
+            defaultContainerId={focusedTab()?.containerId ?? currentPageId()}
             defaultCollectionBlockId={
               expandedBlockId() &&
               allBlocks().some((b) => b.id === expandedBlockId() && b.kind === "collection")
@@ -942,7 +932,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             }}
             onOpenSettings={(c) => {
               setSpaceMenu(null);
-              openContainer(c);
+              openNode(c);
               setSettingsSection("general");
               setNodeSettingsId(c.id);
             }}
@@ -1051,7 +1041,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               initialSource={importModalSource()!}
               client={client()}
               workspaceId={ws().id}
-              currentContainer={activeContainer() ?? null}
+              currentContainer={currentPage() ?? null}
               onClose={() => setImportModalSource(null)}
               onCompleted={async (createdContainerId, summary) => {
                 const ws = workspace();
@@ -1064,7 +1054,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 setAllBlocks(blocksRes.blocks);
                 if (createdContainerId !== null) {
                   const target = nodesRes.nodes.find((n) => n.id === createdContainerId);
-                  if (target) void openContainer(target);
+                  if (target) openNode(target);
                 }
                 showToast(summary);
               }}
@@ -1118,7 +1108,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               onClose={() => setRunReportModal(null)}
               onEditInStudio={() => {
                 setStudioRequest(rm().output.id);
-                openContainer(rm().container);
+                openNode(rm().container);
                 setSettingsSection("reports");
                 setNodeSettingsId(rm().container.id);
               }}
@@ -1136,7 +1126,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onNotify={showToast}
           onImportMarkdownNotes={async (notesToImport) => {
             const ws = workspace();
-            const cur = activeContainer();
+            const cur = currentPage();
             if (!ws || !cur || notesToImport.length === 0) return;
             const createdAll: TrackrNode[] = [];
             for (const note of notesToImport) {
@@ -1167,7 +1157,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(drag) => (
           <div class="drag-extract-dock">
             <span class="drag-extract-label">Moving {drag().label}:</span>
-            <Show when={openNodeId() !== null ? (nodesById().get(openNodeId()!) ?? null) : null}>
+            {/* A text page takes the rows into its text; a layout page as its own pages. */}
+            <Show when={currentPage() && !isLayoutSurface(currentPage()!) ? currentPage() : null}>
               {(page) => (
                 <div
                   class={
@@ -1196,7 +1187,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 </div>
               )}
             </Show>
-            <Show when={activeContainer()}>
+            <Show when={currentPage() && isLayoutSurface(currentPage()!) ? currentPage() : null}>
               {(cont) => (
                 <div
                   class={

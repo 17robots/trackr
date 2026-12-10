@@ -350,10 +350,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       setTabs(
         (prev) => prev.map((t) => {
           if (t.expandedBlockId !== movedBlock.id) return t;
-          if (isStandaloneHub(targetNode)) {
-            return { ...t, containerId: targetNode.id, openNodeId: null };
-          }
-          return { ...t, expandedBlockId: null, openNodeId: targetNode.id };
+          if (isStandaloneHub(targetNode)) return { ...t, containerId: targetNode.id };
+          return { ...t, containerId: targetNode.id, expandedBlockId: null };
         }),
       );
 

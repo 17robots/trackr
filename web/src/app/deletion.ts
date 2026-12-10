@@ -14,7 +14,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { makeTabId, type WorkspaceTab } from "../workspacePrefs";
+import { makeTabId, moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
 import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
@@ -35,7 +35,7 @@ export interface DeletionDeps {
   nodes: Accessor<TrackrNode[]>;
   trashedNodes: Accessor<TrackrNode[]>;
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean; }) => Promise<boolean>;
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
   activeTabId: Accessor<string>;
   setActiveTabId: Setter<string>;
@@ -45,7 +45,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   const {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, activeContainer, refreshContainerBlocks, activeTabId, setActiveTabId,
+    askConfirm, currentPage, refreshContainerBlocks, activeTabId, setActiveTabId,
   } = deps;
 
   // The live (not yet trashed) subtree under rootId, root included.
@@ -63,6 +63,10 @@ export function createDeletionActions(deps: DeletionDeps) {
       }
     }
     return out;
+  }
+
+  function parentOf(id: number): number | null | undefined {
+    return rawNodes().find((n) => n.id === id)?.parent_id;
   }
 
   // Tiles elsewhere that point at the given nodes: doc tiles, and container
@@ -83,11 +87,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } } : n,
       ),
     );
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t,
-      ),
-    );
+    setTabs((prev) => moveTabsOffPages(prev, ids, parentOf));
     pruneNodeIdsFromHistory(ids);
   }
 
@@ -302,7 +302,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     const ws = workspace();
     const prevBlocks = allBlocks();
     const deleted = prevBlocks.find((b) => b.id === blockId);
-    const hostContainerId = deleted?.container_id ?? activeContainer()?.id ?? null;
+    const hostContainerId = deleted?.container_id ?? currentPage()?.id ?? null;
     if (!ws || hostContainerId === null || !deleted) return;
 
     // Collect this block + ALL nested child blocks if deleting a collapsible Section!
@@ -434,10 +434,9 @@ export function createDeletionActions(deps: DeletionDeps) {
         ),
       );
       setTabs(
-        (prev) => prev.map((t) =>
-          (t.openNodeId !== null && trashIds.has(t.openNodeId)) ||
-          (t.expandedBlockId !== null && deleteBlockIds.has(t.expandedBlockId))
-            ? { ...t, openNodeId: null, expandedBlockId: null }
+        (prev) => moveTabsOffPages(prev, trashIds, parentOf).map((t) =>
+          t.expandedBlockId !== null && deleteBlockIds.has(t.expandedBlockId)
+            ? { ...t, expandedBlockId: null }
             : t,
         ),
       );
@@ -550,11 +549,9 @@ export function createDeletionActions(deps: DeletionDeps) {
       if (!ok) return;
     }
 
-    // Close tabs showing the trashed containers; keep at least one tab open.
+    // Close tabs showing the trashed pages; keep at least one tab open.
     const prevActiveTab = activeTabId();
-    const keptTabs = tabs()
-      .filter((t) => !ids.has(t.containerId))
-      .map((t) => (t.openNodeId !== null && ids.has(t.openNodeId) ? { ...t, openNodeId: null } : t));
+    const keptTabs = tabs().filter((t) => !ids.has(t.containerId));
     const next = nodes().find((n) => isStandaloneHub(n) && !ids.has(n.id)) ?? null;
     if (keptTabs.length > 0) {
       setTabs(keptTabs);

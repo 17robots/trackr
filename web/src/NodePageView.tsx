@@ -747,8 +747,8 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    // Escape on a highlighted title or property row clears the highlight first; the next
-    // Escape closes the page (app/keyboard.ts waits while a row is highlighted).
+    // Escape on a highlighted title or property row clears the highlight (app/keyboard.ts
+    // waits while a row is highlighted).
     if (e.key === "Escape" && focusedSlot() >= 0 && focusedSlot() < notesSlotIdx()) {
       e.preventDefault();
       e.stopPropagation();

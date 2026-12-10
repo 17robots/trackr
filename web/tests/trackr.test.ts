@@ -1195,7 +1195,7 @@ describe("Obsidian-style Interactive Markdown Tables (markdownHelpers)", () => {
 });
 
 describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
-  test("reconcileSavedTabs preserves valid tabs/split and drops deleted pages safely", async () => {
+  test("reconcileSavedTabs makes each tab one page and falls back to the nearest live ancestor", async () => {
     const { reconcileSavedTabs } = await import("../src/workspacePrefs");
     const saved = {
       url: "http://127.0.0.1:7331",
@@ -1204,20 +1204,64 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       splitTabId: "t3",
       splitRatio: 42,
       tabs: [
+        // Old two-level tab whose page is gone for good: back to its hub.
         { id: "t1", containerId: 10, containerTab: "layout" as const, expandedBlockId: null, openNodeId: 999, browseBaseModel: "" },
-        { id: "t2", containerId: 10, containerTab: "layout" as const, expandedBlockId: null, openNodeId: 20, browseBaseModel: "" },
+        // Old two-level tab: the page wins, and the hub's expanded block is dropped.
+        { id: "t2", containerId: 10, containerTab: "layout" as const, expandedBlockId: 50, openNodeId: 20, browseBaseModel: "" },
         { id: "t3", containerId: 10, containerTab: "health" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
         { id: "t4", containerId: 888, containerTab: "empty" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        // A trashed page (30, under 20) gives way to its live parent.
+        { id: "t5", containerId: 30, containerTab: "layout" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        // A one-page tab keeps the block expanded on that page.
+        { id: "t6", containerId: 10, containerTab: "layout" as const, expandedBlockId: 50, openNodeId: null, browseBaseModel: "" },
       ],
     };
-    const res = reconcileSavedTabs(saved, new Set([10, 20]), new Set([50]), 10)!;
-    // Deleted page tab t1 (openNodeId 999) is dropped; valid tabs t2, t3 (health split), t4 (empty) survive
-    expect(res.tabs.map((t) => t.id)).toEqual(["t2", "t3", "t4"]);
+    const parentOf = new Map<number, number | null>([[10, null], [20, 10], [30, 20]]);
+    const res = reconcileSavedTabs(saved, new Set([10, 20]), parentOf, new Map([[50, 10]]), 10)!;
+    expect(res.tabs.map((t) => t.id)).toEqual(["t1", "t2", "t3", "t4", "t5", "t6"]);
+    expect(res.tabs.map((t) => t.containerId)).toEqual([10, 20, 10, 10, 20, 10]);
+    expect(res.tabs.every((t) => t.openNodeId === null)).toBe(true);
+    expect(res.tabs.map((t) => t.expandedBlockId)).toEqual([null, null, null, null, null, 50]);
     expect(res.activeTabId).toBe("t2");
     expect(res.splitTabId).toBe("t3");
     expect(res.splitRatio).toBe(42);
-    // Deleted containerId 888 on empty tab falls back cleanly to 10
-    expect(res.tabs[2].containerId).toBe(10);
+  });
+
+  test("tabPageId, normalizeTab and moveTabsOffPages keep a tab on one page", async () => {
+    const { tabPageId, normalizeTab, moveTabsOffPages } = await import("../src/workspacePrefs");
+    const old: import("../src/workspacePrefs").WorkspaceTab = { id: "a", containerId: 10, containerTab: "layout", expandedBlockId: 7, openNodeId: 20, browseBaseModel: "" };
+    expect(tabPageId(old)).toBe(20);
+    expect(normalizeTab(old)).toEqual({ ...old, containerId: 20, openNodeId: null });
+    const fresh = { ...old, openNodeId: null };
+    expect(normalizeTab(fresh)).toBe(fresh);
+    expect(tabPageId(fresh)).toBe(10);
+
+    const parents = new Map<number, number | null>([[1, null], [2, 1], [3, 2], [9, null]]);
+    const tabs = [
+      { ...fresh, id: "x", containerId: 3 },
+      { ...fresh, id: "y", containerId: 1 },
+      { ...fresh, id: "z", containerId: 9 },
+    ];
+    const moved = moveTabsOffPages(tabs, new Set([2, 3, 9]), (id) => parents.get(id));
+    expect(moved.map((t) => [t.containerId, t.containerTab, t.expandedBlockId])).toEqual([
+      [1, "layout", null],
+      [1, "layout", 7],
+      [9, "empty", null],
+    ]);
+    expect(moved[1]).toBe(tabs[1]);
+  });
+
+  test("layoutHostFor is the page itself when it is a layout, else the nearest layout above", async () => {
+    const { layoutHostFor } = await import("../src/app/workspaceHelpers");
+    const mk = (id: number, parent_id: number | null, layout: boolean) =>
+      ({ id, parent_id, title: String(id), kind: layout ? "container" : "doc", props: {}, models: [], body_md: "" }) as unknown as import("../src/api").TrackrNode;
+    const nodes = [mk(1, null, true), mk(2, 1, false), mk(3, 2, false), mk(4, null, false)];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const isLayout = (n: import("../src/api").TrackrNode) => n.kind === "container";
+    expect(layoutHostFor(byId.get(1)!, byId, isLayout)?.id).toBe(1);
+    expect(layoutHostFor(byId.get(3)!, byId, isLayout)?.id).toBe(1);
+    expect(layoutHostFor(byId.get(4)!, byId, isLayout)).toBeNull();
+    expect(layoutHostFor(null, byId, isLayout)).toBeNull();
   });
 
   test("loadSavedTabsState reopens an old settings tab as the page", async () => {
@@ -1255,7 +1299,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
         getFallbackContainerId: () => 10,
         getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
       });
-      tm.setActiveContainerId(10);
+      tm.setCurrentPageId(10);
       flush();
       expect(tm.primaryTabs().length).toBe(1);
       const firstId = tm.activeTabId();
@@ -1395,12 +1439,14 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
         getFallbackContainerId: () => 1,
         getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
       });
-      tm.setActiveContainerId(10);
+      tm.setCurrentPageId(10);
       flush();
-      tm.openInNewTab({ containerId: 20, openNodeId: 21 });
+      tm.openInNewTab({ containerId: 21 });
       flush();
-      tm.openInNewTab({ containerId: 30, openNodeId: 31 });
+      // A tab written in the old two-level shape shows its page.
+      tm.setTabs((prev) => [...prev, { id: "old", containerId: 30, containerTab: "layout", expandedBlockId: null, openNodeId: 31, browseBaseModel: "" }]);
       flush();
+      expect(tm.tabs().find((t) => t.id === "old")).toMatchObject({ containerId: 31, openNodeId: null });
       expect(tm.primaryTabs().length).toBe(3);
 
       // Direct index jump (Alt+1 -> tab 0)
@@ -1413,7 +1459,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       const id2 = tm.primaryTabs()[2].id;
       tm.reorderPrimaryTab(id2, id0);
       flush();
-      expect(tm.primaryTabs()[0].containerId).toBe(30);
+      expect(tm.primaryTabs()[0].containerId).toBe(31);
 
       // Close active tab (10) -> reopenClosedTab brings it back!
       const id10 = tm.primaryTabs().find((t) => t.containerId === 10)!.id;

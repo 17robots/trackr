@@ -35,8 +35,6 @@ export interface NodeEditDeps {
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
-  activeContainerId: () => number | null;
-  rootContainers: Accessor<TrackrNode[]>;
   allBlocks: Accessor<ContainerBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   setNodes: (next: NodesUpdate) => void;
@@ -61,7 +59,7 @@ export interface NodeEditDeps {
 export function createNodeEditActions(deps: NodeEditDeps) {
   const {
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
-    activeContainerId, rootContainers, allBlocks, formsByModel, setNodes, handleQuickBodyChange,
+    allBlocks, formsByModel, setNodes, handleQuickBodyChange,
     nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, setPeekState, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
@@ -181,8 +179,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   async function handlePromoteChecklistLine(node: TrackrNode, lineText: string, lineIdx: number) {
     const ws = workspace();
     if (!ws) return;
-    const targetParentId = node.parent_id ?? activeContainerId() ?? rootContainers()[0]?.id ?? null;
-    if (targetParentId === null) return;
+    // A top-level page keeps the promoted item as its own child.
+    const targetParentId = node.parent_id ?? node.id;
     const colBlock = allBlocks().find(
       (b) => b.container_id === targetParentId && b.kind === "collection",
     );
@@ -209,6 +207,14 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
   }
 
+  // The focused pane follows a page switched to a layout, canvas or collection
+  // view (the tab keeps showing the same page; it may just not have been there).
+  function showInFocusedPane(node: TrackrNode) {
+    const ft = focusedTab();
+    if (ft?.containerId === node.id && ft.expandedBlockId === null && ft.containerTab === "layout") return;
+    patchFocusedPaneTab({ containerId: node.id, containerTab: "layout", expandedBlockId: null });
+  }
+
   function nearestSidebarContainerParentId(node: TrackrNode): number | null {
     const byId = nodesById();
     let pid = node.parent_id;
@@ -232,50 +238,14 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     // other page states its view.
     const colSurface = collectionDefaultSurfaceForNode(node);
     const savedSurface = colSurface && target === colSurface ? "" : target;
-    const staysSidebarContainer = savedSurface === "grid";
-
     if (target === "grid") {
-      if (staysSidebarContainer) {
+      if (savedSurface === "grid") {
         const parentContId = nearestSidebarContainerParentId(node);
         if (parentContId !== null) {
           setExpanded((prev) => ({ ...prev, [parentContId]: true }));
         }
-        // Update focused pane's tab immediately so switching feels instantaneous
-        patchFocusedPaneTab({
-          containerId: node.id,
-          openNodeId: null,
-          containerTab: "layout",
-          expandedBlockId: null,
-        });
-      } else if (focusedTab()?.containerId === node.id) {
-        const fallbackParentId =
-          nearestSidebarContainerParentId(node) ??
-          rootContainers().find((c) => c.id !== node.id)?.id ??
-          activeContainerId();
-        patchFocusedPaneTab({
-          containerId: fallbackParentId ?? undefined,
-          openNodeId: node.id,
-          containerTab: "layout",
-          expandedBlockId: null,
-        });
-      } else {
-        patchFocusedPaneTab({
-          openNodeId: node.id,
-          containerTab: "layout",
-          expandedBlockId: null,
-        });
       }
-    } else if (focusedTab()?.containerId === node.id) {
-      const fallbackParentId =
-        nearestSidebarContainerParentId(node) ??
-        rootContainers().find((c) => c.id !== node.id)?.id ??
-        activeContainerId();
-      patchFocusedPaneTab({
-        containerId: fallbackParentId ?? undefined,
-        openNodeId: node.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-      });
+      showInFocusedPane(node);
     }
     showToast(
       target === "grid"
@@ -318,20 +288,9 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       if (peekNode()?.id === node.id) setPeekState(null);
       const parentContId = nearestSidebarContainerParentId(node);
       if (parentContId !== null) setExpanded((prev) => ({ ...prev, [parentContId]: true }));
-      patchFocusedPaneTab({ containerId: node.id, openNodeId: null, containerTab: "layout", expandedBlockId: null });
-    } else if (focusedTab()?.containerId === node.id) {
-      const fallbackParentId =
-        nearestSidebarContainerParentId(node) ??
-        rootContainers().find((c) => c.id !== node.id)?.id ??
-        activeContainerId();
-      patchFocusedPaneTab({
-        containerId: fallbackParentId ?? undefined,
-        openNodeId: node.id,
-        containerTab: "layout",
-        expandedBlockId: null,
-      });
+      showInFocusedPane(node);
     } else if (peekNode()?.id !== node.id) {
-      patchFocusedPaneTab({ openNodeId: node.id, containerTab: "layout", expandedBlockId: null });
+      showInFocusedPane(node);
     }
     showToast(`Switched "${node.title}" → ${VIEW_NAMES[target]} view`);
     await handleViewChange(fresh, target);
@@ -339,13 +298,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
 
   function toggleCurrentNodeSurface() {
     const ft = focusedTab();
-    const target =
-      peekNode() ??
-      (ft
-        ? ft.openNodeId !== null
-          ? (nodesById().get(ft.openNodeId) ?? null)
-          : (nodesById().get(ft.containerId) ?? null)
-        : null);
+    const target = peekNode() ?? (ft ? (nodesById().get(ft.containerId) ?? null) : null);
     if (!target || isCanvasPageNode(target)) return;
     if (peekNode()) setPeekState(null);
     const nextSurface: "doc" | "grid" = isLayoutSurface(target) ? "doc" : "grid";

@@ -2734,7 +2734,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("45. [D] Escape in the focused split pane closes that pane's page, not the left one", async () => {
+    await test("45. [D] In the focused split pane Escape stays on the page and Backspace goes up in that pane, not the left one", async () => {
       const left = (await post(`${wsPath}/nodes`, { title: "D45 Left", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
       const right = (await post(`${wsPath}/nodes`, { title: "D45 Right", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
       await resetBrowserState();
@@ -2750,28 +2750,34 @@ async function run() {
       await cdp.navigate(baseUrl);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        // Only text pages count: closing the page leaves the pane on its layout page.
-        const titleIn = (sel) => document.querySelector(sel + ' .page-header[data-view="text"] .page-title-input')?.value ?? null;
+        const titleIn = (sel) => document.querySelector(sel + ' .page-header .page-title-input')?.value ?? null;
+        const shown = () => ({ left: titleIn('.canvas-primary-pane'), right: titleIn('.canvas-split-pane') });
         for (let i = 0; i < 60; i++) {
           if (titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')) break;
           await sleep(100);
         }
         await sleep(300);
-        const before = { left: titleIn('.canvas-primary-pane'), right: titleIn('.canvas-split-pane') };
+        const before = shown();
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        // Focus the split pane, then press Escape.
+        // Focus the split pane, then press Escape: nothing is selected, so both pages stay.
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', altKey: true, bubbles: true, cancelable: true }));
         await sleep(120);
         const splitActive = document.querySelector('.canvas-split-pane')?.classList.contains('pane-active');
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(300);
-        return { before, splitActive, after: { left: titleIn('.canvas-primary-pane'), right: titleIn('.canvas-split-pane') } };
+        const afterEscape = shown();
+        // Backspace takes the split pane up to the pages' parent.
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && titleIn('.canvas-split-pane') === 'D45 Right'; i++) await sleep(100);
+        await sleep(200);
+        return { before, splitActive, afterEscape, afterBack: shown() };
       })()`);
       assert(res.before.left === "D45 Left" && res.before.right === "D45 Right", `split did not restore: ${JSON.stringify(res)}`);
       assert(res.splitActive, `Alt+\\ did not focus the split pane: ${JSON.stringify(res)}`);
-      assert(res.after.left === "D45 Left", `Escape closed the left pane's page: ${JSON.stringify(res)}`);
-      assert(res.after.right === null, `Escape should close the split pane's page: ${JSON.stringify(res)}`);
+      assert(res.afterEscape.left === "D45 Left" && res.afterEscape.right === "D45 Right", `Escape at rest should leave both pages open: ${JSON.stringify(res)}`);
+      assert(res.afterBack.left === "D45 Left", `Backspace moved the left pane: ${JSON.stringify(res)}`);
+      assert(res.afterBack.right === "E2E Hub", `Backspace should show the split pane's parent page: ${JSON.stringify(res)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -3198,7 +3204,7 @@ async function run() {
       const shown = await cdp.eval<string>(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`);
       assert(shown.includes("Beta body") && !shown.includes("Typed fast"), `the editor should show E61 Beta's text: ${shown}`);
 
-      // Title typed in the split pane, then the pane closed (Escape) without leaving the field.
+      // Title typed in the split pane, then the pane closed (Alt+W) without leaving the field.
       await resetBrowserState();
       const tab = (id: string, openNodeId: number) => ({
         id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
@@ -3212,7 +3218,6 @@ async function run() {
       await cdp.navigate(baseUrl);
       const closed = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        // Only text pages count: closing the page leaves the pane on its layout page.
         const titleIn = (sel) => document.querySelector(sel + ' .page-header[data-view="text"] .page-title-input');
         for (let i = 0; i < 60 && !(titleIn('.canvas-split-pane') && titleIn('.canvas-primary-pane')); i++) await sleep(100);
         await sleep(300);
@@ -3221,11 +3226,11 @@ async function run() {
         const input = titleIn('.canvas-split-pane');
         input.value = 'E61 Beta renamed';
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', altKey: true, bubbles: true, cancelable: true }));
         await sleep(800);
-        return titleIn('.canvas-split-pane')?.value ?? null;
+        return document.querySelector('.canvas-split-pane') ? 'split still open' : null;
       })()`);
-      assert(closed === null, `Escape should close the split pane's page: ${closed}`);
+      assert(closed === null, `Alt+W should close the split pane: ${closed}`);
       const beta3 = await getNode(b.id);
       assert(beta3.title === "E61 Beta renamed", `the title typed before the pane closed was lost: ${beta3.title}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -3879,7 +3884,7 @@ async function run() {
       return b.id;
     };
 
-    await test("81. [Esc] Escape steps out one level at a time on hubs, docs, item pages and peeks", async () => {
+    await test("81. [Esc] Escape steps out one level at a time on hubs, docs, item pages and peeks, and never leaves the page", async () => {
       // Hub: row -> its block -> nothing.
       const hub = (await post(`${wsPath}/nodes`, { title: "E81 Hub", kind: "container", view_mode: "grid" })) as { id: number };
       await tableBlock(hub.id, "E81 Rows", hub.id, 2);
@@ -3894,7 +3899,7 @@ async function run() {
         `Hub Escape ladder: ${JSON.stringify(hubTrail)}`,
       );
 
-      // Doc: row -> card -> text -> out of the editor -> the page closes.
+      // Doc: row -> card -> text -> out of the editor -> stays on the page.
       const doc = (await post(`${wsPath}/nodes`, { title: "E81 Doc", kind: "doc", parent_id: hub.id, body_md: "x", props: { _surface: "doc" } })) as { id: number };
       const blk = await tableBlock(doc.id, "E81 Embed", doc.id, 2);
       await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: `Top\n\n:::trackr-embed ${blk}:::\n\nBottom` });
@@ -3902,20 +3907,19 @@ async function run() {
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const docTrail = await pressLevels(["j", "j", "j", "j", "j", "Enter", "Escape", "Escape", "Escape", "Escape"]);
       assert(
-        JSON.stringify(docTrail.slice(4, 9)) === JSON.stringify([
-          "E81 Doc card", "E81 Doc row:E81 Embed 1", "E81 Doc card", "E81 Doc text", "E81 Doc none",
-        ]) && !docTrail[9].startsWith("E81 Doc"),
+        JSON.stringify(docTrail.slice(4, 10)) === JSON.stringify([
+          "E81 Doc card", "E81 Doc row:E81 Embed 1", "E81 Doc card", "E81 Doc text", "E81 Doc none", "E81 Doc none",
+        ]),
         `Doc Escape ladder: ${JSON.stringify(docTrail)}`,
       );
 
-      // Item page: highlighted property clears before the page closes.
+      // Item page: highlighted property clears, then Escape stays on the page.
       const item = (await api("GET", `${wsPath}/nodes`) as any);
       const itemId = ((Array.isArray(item) ? item : item.nodes) as any[]).find((n) => n.title === "E81 Rows 1").id;
       await openPage(itemId);
       const itemTrail = await pressLevels(["j", "j", "Escape", "Escape"]);
       assert(
-        JSON.stringify(itemTrail.slice(0, 3)) === JSON.stringify(["E81 Rows 1 prop", "E81 Rows 1 prop", "E81 Rows 1 none"]) &&
-          !itemTrail[3].startsWith("E81 Rows 1"),
+        JSON.stringify(itemTrail) === JSON.stringify(["E81 Rows 1 prop", "E81 Rows 1 prop", "E81 Rows 1 none", "E81 Rows 1 none"]),
         `Item page Escape ladder: ${JSON.stringify(itemTrail)}`,
       );
 
@@ -4529,6 +4533,98 @@ async function run() {
       })()`) as { toLayout: string; onLayoutRoot: boolean; toText: string; hash: string };
       assert(switched.toLayout === "U97 Note" && switched.onLayoutRoot, `the view picker shows the page as a layout: ${JSON.stringify(switched)}`);
       assert(switched.toText === "U97 Note", `the ⋯ menu's view picker brings the text view back: ${JSON.stringify(switched)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("98. [Pages] A tab shows one page: Back and Backspace walk up parent by parent, Escape stays, and an old saved tab opens its page", async () => {
+      const root = (await post(`${wsPath}/nodes`, { title: "U98 Root", kind: "doc", body_md: "Root text" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "U98 Board", kind: "container", parent_id: root.id })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "U98 Note", kind: "doc", parent_id: board.id, body_md: "Note text" })) as { id: number };
+      // What the primary pane and the tab bar show, and the tab as saved.
+      const SHOWN = `(() => {
+        const pane = document.querySelector('.canvas-primary-pane');
+        const headers = pane ? [...pane.querySelectorAll('.page-header')] : [];
+        const saved = JSON.parse(localStorage.getItem('trackr.tabs.v1') || 'null');
+        return {
+          titles: headers.map((h) => h.dataset.view + ':' + (h.querySelector('.page-title-input')?.value ?? '')),
+          grid: Boolean(pane?.querySelector('.notion-page-root')),
+          tabs: [...document.querySelectorAll('.ws-tab-title')].map((t) => t.textContent),
+          saved: saved ? saved.tabs.map((t) => [t.containerId, t.openNodeId]) : null,
+        };
+      })()`;
+      type Shown = { titles: string[]; grid: boolean; tabs: string[]; saved: [number, number | null][] | null };
+      const shown = () => cdp.eval(SHOWN) as Promise<Shown>;
+      const waitTitle = (title: string) => cdp.eval(`(async () => {
+        for (let i = 0; i < 40; i++) {
+          const t = document.querySelector('.canvas-primary-pane .page-header .page-title-input')?.value;
+          if (t === ${JSON.stringify(title)}) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        await new Promise(r => setTimeout(r, 250));
+      })()`);
+      const press = async (key: string) => {
+        await cdp.eval(`(async () => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }));
+          await new Promise(r => setTimeout(r, 300));
+        })()`);
+      };
+
+      await openPage(note.id);
+      await waitTitle("U98 Note");
+      const onNote = await shown();
+      assert(
+        JSON.stringify(onNote.titles) === JSON.stringify(["text:U98 Note"]) && !onNote.grid,
+        `the tab shows only the text page, not its layout parent: ${JSON.stringify(onNote)}`,
+      );
+      assert(JSON.stringify(onNote.tabs) === JSON.stringify(["U98 Note"]), `one tab named after the page: ${JSON.stringify(onNote)}`);
+      assert(JSON.stringify(onNote.saved) === JSON.stringify([[note.id, null]]), `the saved tab holds just the page: ${JSON.stringify(onNote)}`);
+
+      await press("Escape");
+      const afterEscape = await shown();
+      assert(JSON.stringify(afterEscape.titles) === JSON.stringify(["text:U98 Note"]), `Escape at rest stays on the page: ${JSON.stringify(afterEscape)}`);
+
+      // The header's back link goes to the layout parent.
+      await cdp.eval(`document.querySelector('.canvas-primary-pane .page-back-btn')?.click()`);
+      await waitTitle("U98 Board");
+      const onBoard = await shown();
+      assert(
+        JSON.stringify(onBoard.titles) === JSON.stringify(["layout:U98 Board"]) && onBoard.grid,
+        `Back shows the layout parent: ${JSON.stringify(onBoard)}`,
+      );
+      assert(JSON.stringify(onBoard.saved) === JSON.stringify([[board.id, null]]), `the tab now holds the parent: ${JSON.stringify(onBoard)}`);
+      await press("Escape");
+      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["layout:U98 Board"]), "Escape at rest stays on the layout page");
+
+      // Backspace goes up again, to the text page at the top, and stops there.
+      await press("Backspace");
+      await waitTitle("U98 Root");
+      const onRoot = await shown();
+      assert(JSON.stringify(onRoot.titles) === JSON.stringify(["text:U98 Root"]), `Backspace shows the next parent: ${JSON.stringify(onRoot)}`);
+      await press("Backspace");
+      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["text:U98 Root"]), "Backspace at the top stays");
+
+      // Backspace from the text page itself walks up too.
+      await openPage(note.id);
+      await waitTitle("U98 Note");
+      await press("Backspace");
+      await waitTitle("U98 Board");
+      assert(JSON.stringify((await shown()).titles) === JSON.stringify(["layout:U98 Board"]), "Backspace on a text page shows its parent");
+
+      // A tab saved before one-page tabs kept the page over its hub; it reopens on the page.
+      await resetBrowserState();
+      const oldTab = { id: "t_u98_old", containerId: board.id, containerTab: "layout", expandedBlockId: null, openNodeId: note.id, browseBaseModel: "" };
+      const oldState = { url: baseUrl, workspaceId: fixture.wsId, tabs: [oldTab], activeTabId: "t_u98_old", splitTabId: null, splitRatio: 50 };
+      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(oldState))})`);
+      await cdp.navigate(baseUrl);
+      await waitTitle("U98 Note");
+      await Bun.sleep(300);
+      const reloaded = await shown();
+      assert(
+        JSON.stringify(reloaded.titles) === JSON.stringify(["text:U98 Note"]) && JSON.stringify(reloaded.tabs) === JSON.stringify(["U98 Note"]),
+        `the old two-level tab reopens on its page: ${JSON.stringify(reloaded)}`,
+      );
+      assert(JSON.stringify(reloaded.saved) === JSON.stringify([[note.id, null]]), `the old tab is saved back as one page: ${JSON.stringify(reloaded)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

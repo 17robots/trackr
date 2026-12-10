@@ -102,16 +102,8 @@ export function computeTabDisplayInfo(
     };
   }
   const cont = nodes.find((n) => n.id === t.containerId);
-  if (t.openNodeId !== null) {
-    const target = nodes.find((n) => n.id === t.openNodeId);
-    if (target) {
-      return {
-        icon: nodeIconOf(target, pageIcon(target)),
-        title: target.title,
-      };
-    }
-  }
-  if (t.expandedBlockId !== null) {
+  // A text page's expanded block is an embed inside its text, so the tab keeps the page's name.
+  if (t.expandedBlockId !== null && pageViewOf(cont) !== "text") {
     const blk = allBlocks.find((b) => b.id === t.expandedBlockId);
     if (blk) {
       const cfg = parseFlatDcf(blk.config_dcf);
@@ -125,30 +117,17 @@ export function computeTabDisplayInfo(
   if (t.containerTab === "automations") return { icon: "▷", title: "Automations" };
   if (t.containerTab === "settings") return { icon: "≡", title: cont?.title ?? "Settings" };
   return {
-    icon: nodeIconOf(cont, isCollectionPage(cont) ? "⊞" : "▣"),
+    icon: pageIcon(cont),
     title: cont?.title ?? "Page",
   };
 }
 
-export function buildTabSpecForNode(
-  n: TrackrNode,
-  fallbackContainerId: number,
-): Omit<WorkspaceTab, "id"> {
-  if (isSidebarContainer(n)) {
-    return {
-      containerId: n.id,
-      containerTab: "layout",
-      expandedBlockId: null,
-      openNodeId: null,
-      browseBaseModel: "",
-    };
-  }
-  const hostContainerId = n.parent_id ?? fallbackContainerId;
+export function buildTabSpecForNode(n: TrackrNode): Omit<WorkspaceTab, "id"> {
   return {
-    containerId: hostContainerId,
+    containerId: n.id,
     containerTab: "layout",
     expandedBlockId: null,
-    openNodeId: n.id,
+    openNodeId: null,
     browseBaseModel: "",
   };
 }
@@ -257,4 +236,22 @@ export function buildTabPickerCandidates(opts: {
   }
 
   return out;
+}
+
+/**
+ * The layout page that new blocks and tiles go to from a page: the page itself
+ * when it shows as a layout, else the nearest layout page above it, since
+ * text and canvas pages have no grid of their own.
+ */
+export function layoutHostFor(
+  page: TrackrNode | null,
+  byId: Map<number, TrackrNode>,
+  isLayout: (n: TrackrNode) => boolean,
+): TrackrNode | null {
+  let cur = page;
+  for (let guard = 0; cur && guard < 64; guard++) {
+    if (isLayout(cur)) return cur;
+    cur = cur.parent_id !== null ? (byId.get(cur.parent_id) ?? null) : null;
+  }
+  return null;
 }

@@ -18,7 +18,7 @@ export interface ReportDeps {
   settingsHostNode: Accessor<TrackrNode | null>;
   allBlocks: Accessor<ContainerBlock[]>;
   autoModal: Accessor<AutoModalState | null>;
-  activeContainerId: () => number | null;
+  currentPageId: () => number | null;
   nodesById: Accessor<Map<number, TrackrNode>>;
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
@@ -26,7 +26,7 @@ export interface ReportDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setAllBlocks: Setter<ContainerBlock[]>;
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   nodes: Accessor<TrackrNode[]>;
   setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
@@ -34,8 +34,8 @@ export interface ReportDeps {
 
 export function createReportActions(deps: ReportDeps) {
   const {
-    settingsHostNode, allBlocks, autoModal, activeContainerId, nodesById, workspace, client,
-    reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, activeContainer, nodes,
+    settingsHostNode, allBlocks, autoModal, currentPageId, nodesById, workspace, client,
+    reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, currentPage, nodes,
     setRunReportModal, formsForScope,
   } = deps;
 
@@ -50,7 +50,7 @@ export function createReportActions(deps: ReportDeps) {
 
   /** Reports a generate_report step can render: the editing container's first, then the rest by name. */
   const automationReports = createMemo((): ReportOption[] => {
-    const here = autoModal()?.initial?.containerId ?? autoModal()?.containerId ?? activeContainerId();
+    const here = autoModal()?.initial?.containerId ?? autoModal()?.containerId ?? currentPageId();
     return allBlocks()
       .map(parseReportBlock)
       .filter((r): r is ContainerReportDef => r !== null)
@@ -117,7 +117,7 @@ export function createReportActions(deps: ReportDeps) {
       showToast("That report no longer exists");
       return;
     }
-    const container = nodesById().get(out.containerId) ?? activeContainer();
+    const container = nodesById().get(out.containerId) ?? currentPage();
     if (!container) return;
     const [{ executeDocumentReport }, { specForReport }] = await Promise.all([import("../reportRunner"), import("../reportStudio")]);
     if (specForReport(out, container, nodes()).params.length > 0) {

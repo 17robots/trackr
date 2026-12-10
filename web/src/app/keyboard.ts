@@ -22,6 +22,7 @@ import type {
   PeekState,
 } from "./modalState";
 import { isCollectionPage, isStandaloneHub } from "../pageView";
+import { layoutHostFor } from "./workspaceHelpers";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -118,7 +119,7 @@ export interface AppKeyDeps {
   hasOpenModal: () => boolean;
   stepContainer: (delta: 1 | -1) => void;
   kbdFocusedCollectionBlock: () => ContainerBlock | null;
-  openContainer: (c: TrackrNode) => void;
+  openNode: (n: TrackrNode) => void;
   instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   peekNode: () => TrackrNode | null;
@@ -153,32 +154,34 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setAddBlockKind, openAddBlock, containerModal, setContainerModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, spaceMenu, setSpaceMenu, setModalError, showToast, performUndo,
-    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, openContainer,
+    performRedo, hasOpenModal, stepContainer, kbdFocusedCollectionBlock, openNode,
     instantCreateDoc, instantCreateItem, peekNode, handleDeletePageNode,
     deleteContainer
   } = deps;
 
   // With a split view, shortcuts act on the pane that has focus, not the primary pane.
-  const activeContainerId = (): number | null => focusedTab()?.containerId ?? null;
+  const currentPageId = (): number | null => focusedTab()?.containerId ?? null;
   const containerTab = (): ContainerTab => focusedTab()?.containerTab ?? "layout";
   const expandedBlockId = (): number | null => focusedTab()?.expandedBlockId ?? null;
-  const openNodeId = (): number | null => focusedTab()?.openNodeId ?? null;
-  const activeContainer = (): TrackrNode | null => {
-    const id = activeContainerId();
+  const currentPage = (): TrackrNode | null => {
+    const id = currentPageId();
     return id !== null ? (nodesById().get(id) ?? null) : null;
   };
-  const layoutHost = (): TrackrNode | null => {
-    const oid = openNodeId();
-    const opened = oid !== null ? (nodesById().get(oid) ?? null) : null;
-    return opened && isLayoutSurface(opened) ? opened : activeContainer();
-  };
+  const layoutHost = (): TrackrNode | null => layoutHostFor(currentPage(), nodesById(), isLayoutSurface);
   function patchFocused(patch: Partial<Omit<WorkspaceTab, "id">>) {
     const ft = focusedTab();
     if (ft) patchTabById(ft.id, patch);
   }
-  const setContainerTab = (next: ContainerTab) => patchFocused({ containerTab: next, openNodeId: null });
+  const setContainerTab = (next: ContainerTab) => patchFocused({ containerTab: next });
   const setExpandedBlockId = (next: number | null) => patchFocused({ expandedBlockId: next });
-  const setOpenNodeId = (next: number | null) => patchFocused({ openNodeId: next });
+  // Shows the focused pane's parent page, whatever its view; false at the top.
+  function openParentPage(): boolean {
+    const cur = currentPage();
+    const parent = cur?.parent_id != null ? (nodesById().get(cur.parent_id) ?? null) : null;
+    if (!parent) return false;
+    openNode(parent);
+    return true;
+  }
 
   function runExCommand(cmd: string) {
     if (cmd === "") return;
@@ -249,9 +252,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     }
     // Alt+M -> Move / Assign active note or item to any Collection (Base) or Container (works even while editing!)
     if (e.altKey && !mod && !e.shiftKey && (low === "m" || e.code === "KeyM")) {
-      const target =
-        peekNode() ??
-        (openNodeId() !== null ? (nodes().find((n) => n.id === openNodeId()) ?? null) : null);
+      const target = peekNode() ?? currentPage();
       if (target && !isStandaloneHub(target)) {
         e.preventDefault();
         e.stopPropagation();
@@ -294,7 +295,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (ft?.containerTab === "graph") {
         closeGraphView();
       } else {
-        const curPage = ft ? (ft.openNodeId ?? ft.containerId) : activeContainerId();
+        const curPage = ft ? ft.containerId : currentPageId();
         openGraphView(curPage);
       }
       return;
@@ -444,7 +445,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (splitTabId() && activePane() === "split") {
         const st = focusedTab();
         if (st) {
-          const shownId = st.openNodeId ?? st.containerId;
+          const shownId = st.containerId;
           if (nodeSettingsId() === shownId) {
             setNodeSettingsId(null);
           } else {
@@ -460,11 +461,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
 
       // 2. Open Peek card or open Document/Item in Page view -> its page settings
-      const targetPage =
-        peekNode() ??
-        (openNodeId() !== null
-          ? (nodes().find((n) => n.id === openNodeId()) ?? null)
-          : null);
+      const targetPage = peekNode() ?? currentPage();
       if (targetPage && (peekNode() !== null || !isLayoutSurface(targetPage))) {
         setSettingsSection("general");
         setNodeSettingsId(targetPage.id);
@@ -495,7 +492,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
             const linkedId = Number(parseFlatDcf(blk.config_dcf).container_id || 0);
             const linked = linkedId > 0 ? nodes().find((n) => n.id === linkedId) : undefined;
             if (linked) {
-              openContainer(linked);
+              openNode(linked);
               setSettingsSection("general");
               setNodeSettingsId(linked.id);
               return;
@@ -512,7 +509,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         setNodeSettingsId(targetPage.id);
         return;
       }
-      const cur = activeContainer();
+      const cur = currentPage();
       if (cur) {
         setContainerTab("layout");
         setSettingsSection("general");
@@ -642,19 +639,11 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         // A layout page clears its highlighted title (canvasKeyboard) or property row
         // (PagePropertiesPanel) first.
         return;
-      } else if (openNodeId() !== null) setOpenNodeId(null);
-      else if (expandedBlockId() !== null) {
+      } else if (expandedBlockId() !== null) {
         setExpandedBlockId(null);
-      } else if (isCollectionPage(activeContainer())) {
-        const cur = activeContainer();
-        if (cur && cur.parent_id !== null) {
-          const parent = nodes().find((n) => n.id === cur.parent_id);
-          if (parent) {
-            e.preventDefault();
-            openContainer(parent);
-          }
-        }
       }
+      // With nothing left to back out of, Escape stays on the page: leaving it is
+      // Backspace or u.
       return;
     }
 
@@ -752,15 +741,12 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // by resolveShortcutScope (see shortcuts.ts), most specific surface first.
     if (mod || e.altKey) return;
 
-    const activeSurfaceNode =
-      openNodeId() !== null
-        ? (nodesById().get(openNodeId()!) ?? null)
-        : activeContainer();
+    const activeSurfaceNode = currentPage();
     const onPageSurface =
       peekState() !== null ||
       (activeSurfaceNode !== null &&
         !isLayoutSurface(activeSurfaceNode) &&
-        (openNodeId() !== null || containerTab() === "layout"));
+        containerTab() === "layout");
     const scope = resolveShortcutScope({
       typing: isTypingTarget(e.target),
       overlayOpen: hasOpenModal() || intakeFormId() !== null,
@@ -775,22 +761,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (scope === "blocked") return;
     const inCollection = scope === "collection";
 
-    // Backspace moves up to parent (Peek -> Container, Page -> Container, Settings/Expanded Collection -> Container, Nested Container -> Parent Container)
+    // Backspace steps out of the automations or base view, then out of an expanded
+    // collection, then up to the parent page. Text pages handle it in NodePageView.
     if (e.key === "Backspace" && !e.shiftKey) {
       if (!onPageSurface) {
-        if (openNodeId() !== null) {
-          const curNode = activeSurfaceNode;
-          const parent =
-            curNode?.parent_id != null ? (nodesById().get(curNode.parent_id) ?? null) : null;
-          e.preventDefault();
-          e.stopPropagation();
-          if (parent && !isStandaloneHub(parent)) {
-            setOpenNodeId(parent.id);
-          } else {
-            setOpenNodeId(null);
-          }
-          return;
-        }
         if (containerTab() !== "layout") {
           e.preventDefault();
           e.stopPropagation();
@@ -803,15 +777,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
           setExpandedBlockId(null);
           return;
         }
-        const cur = activeContainer();
-        if (cur && cur.parent_id !== null) {
-          const parent = nodes().find((n) => n.id === cur.parent_id);
-          if (parent) {
-            e.preventDefault();
-            e.stopPropagation();
-            openContainer(parent);
-            return;
-          }
+        if (openParentPage()) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
         }
       }
     }
@@ -847,7 +816,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.key === "/" &&
       activeSurfaceNode &&
       isLayoutSurface(activeSurfaceNode) &&
-      (openNodeId() !== null || containerTab() === "layout") &&
+      containerTab() === "layout" &&
       expandedBlockId() === null &&
       peekState() === null
     ) {
@@ -856,17 +825,15 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
 
-    // A page open over its hub, even one shown as a layout, must not run the hub's own
-    // shortcuts: they would create docs, items or containers, switch the hub's tabs, or
-    // leave the page. Only the layout's own keys stay: Shift+C/D/B/O/H add a block to
-    // this page, and e toggles its layout editing.
-    // Items and docs shown as a layout open as the active container, so test the node kind.
-    const pageOverHub =
-      openNodeId() !== null || (activeSurfaceNode !== null && !isStandaloneHub(activeSurfaceNode));
+    // A page that is not a hub, even one shown as a layout, must not run the hub's own
+    // shortcuts: they would create docs, items or containers or switch the hub's tabs.
+    // Only the layout's own keys stay: Shift+C/D/B/O/H add a block to this page, and e
+    // toggles its layout editing.
+    const pageOverHub = activeSurfaceNode !== null && !isStandaloneHub(activeSurfaceNode);
     if (pageOverHub && !(e.shiftKey ? PAGE_BLOCK_KEYS.has(low) : low === "e")) return;
 
     // Tab switching: 1-4
-    if (!e.shiftKey && activeContainer()) {
+    if (!e.shiftKey && currentPage()) {
       if (e.key === "1") {
         e.preventDefault();
         setContainerTab("layout");
@@ -876,7 +843,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         e.preventDefault();
         setContainerTab("layout");
         setSettingsSection("models");
-        setNodeSettingsId(activeContainer()!.id);
+        setNodeSettingsId(currentPage()!.id);
         return;
       }
       if (e.key === "3") {
@@ -887,7 +854,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (e.key === "4") {
         e.preventDefault();
         setContainerTab("layout");
-        setNodeSettingsId(activeContainer()!.id);
+        setNodeSettingsId(currentPage()!.id);
         return;
       }
     }
@@ -903,43 +870,34 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       stepContainer(1);
       return;
     }
-    if (!e.shiftKey && low === "u") {
-      const cur = activeContainer();
-      if (cur && cur.parent_id !== null) {
-        const parent = nodes().find((n) => n.id === cur.parent_id);
-        if (parent) {
-          e.preventDefault();
-          openContainer(parent);
-          return;
-        }
-      }
+    if (!e.shiftKey && low === "u" && openParentPage()) {
+      e.preventDefault();
+      return;
     }
 
-    // Shift + key: quick-add a block to the layout on screen. A layout page opened over its
-    // hub is that layout; switching the hub to its layout tab would close the page, so the
-    // tab only changes when no page is open.
+    // Shift + key: quick-add a block to the layout on screen.
     const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "doc", b: "button", o: "container", h: "hoist" };
-    if (e.shiftKey && activeContainer() && expandedBlockId() === null && ADD_KIND[low]) {
+    if (e.shiftKey && currentPage() && expandedBlockId() === null && ADD_KIND[low]) {
       e.preventDefault();
       const host = layoutHost();
-      if (openNodeId() === null) setContainerTab("layout");
+      setContainerTab("layout");
       openAddBlock(ADD_KIND[low], host ? { hostId: host.id } : {});
       return;
     }
 
     // Single-key quick actions
     if (!e.shiftKey) {
-      if (low === "n" && activeContainer()) {
+      if (low === "n" && currentPage()) {
         e.preventDefault();
         void instantCreateDoc(undefined, undefined, layoutHost());
         return;
       }
-      if (low === "i" && activeContainer()) {
+      if (low === "i" && currentPage()) {
         e.preventDefault();
-        void instantCreateItem(undefined, activeContainer());
+        void instantCreateItem(undefined, currentPage());
         return;
       }
-      if (low === "e" && activeContainer() && containerTab() === "layout" && expandedBlockId() === null) {
+      if (low === "e" && currentPage() && containerTab() === "layout" && expandedBlockId() === null) {
         e.preventDefault();
         setEditLayout(!editLayout());
         return;
@@ -948,8 +906,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         e.preventDefault();
         setModalError("");
         setContainerModal({
-          parentId: activeContainer()?.id ?? null,
-          parentLabel: activeContainer()?.title ?? workspace()?.name ?? "Workspace",
+          parentId: currentPage()?.id ?? null,
+          parentLabel: currentPage()?.title ?? workspace()?.name ?? "Workspace",
         });
         return;
       }

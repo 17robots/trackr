@@ -21,6 +21,7 @@ import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { isCollectionPage, explicitView, templateView } from "../pageView";
 
 // Page, layout and collection-item template actions: save as template, create
@@ -35,8 +36,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     allBlocks,
     setAllBlocks,
     formsByModel,
-    openNodeId,
-    setOpenNodeId,
+    setTabs,
     openNode,
     openNodeFromCollection,
     commitBlock,
@@ -423,9 +423,12 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         cfgDirty = true;
       }
       if (tpl.nodeId) {
-        await client().deleteNode(ws.id, tpl.nodeId);
-        setNodes((prev) => prev.filter((n) => n.id !== tpl.nodeId));
-        if (openNodeId() === tpl.nodeId) setOpenNodeId(null);
+        const tplNodeId = tpl.nodeId;
+        const tplParentId = nodes().find((n) => n.id === tplNodeId)?.parent_id ?? null;
+        await client().deleteNode(ws.id, tplNodeId);
+        setNodes((prev) => prev.filter((n) => n.id !== tplNodeId));
+        setTabs((prev) => moveTabsOffPages(prev, new Set([tplNodeId]), (id) =>
+          id === tplNodeId ? tplParentId : nodes().find((n) => n.id === id)?.parent_id));
       } else {
         const remaining = parseCollectionTemplates(cfg).filter((x) => x.id !== tpl.id);
         if (remaining.length > 0) cfg.item_templates_json = JSON.stringify(remaining);
@@ -553,8 +556,7 @@ interface TemplateActionDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   setAllBlocks: Setter<ContainerBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
-  openNodeId: Accessor<number | null>;
-  setOpenNodeId: (next: number | null) => void;
+  setTabs: Setter<WorkspaceTab[]>;
   openNode: (n: TrackrNode) => void;
   openNodeFromCollection: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;

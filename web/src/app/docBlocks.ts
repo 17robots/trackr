@@ -32,7 +32,7 @@ export interface DocBlockDeps {
   handleRunReportById: (reportId: number) => Promise<void>;
   openDailyNote: () => Promise<void>;
   openNode: (n: TrackrNode) => void;
-  activeContainer: Accessor<TrackrNode | null>;
+  currentPage: Accessor<TrackrNode | null>;
   setModalError: Setter<string>;
   setContainerModal: Setter<ContainerModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
@@ -42,7 +42,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   const {
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    handleRunReportById, openDailyNote, openNode, activeContainer,
+    handleRunReportById, openDailyNote, openNode, currentPage,
     setModalError, setContainerModal, setCreateModal,
   } = deps;
 
@@ -314,7 +314,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       if (target) openNode(target);
       return;
     }
-    const host = nodesById().get(blk.container_id) ?? activeContainer();
+    const host = nodesById().get(blk.container_id) ?? currentPage();
     if (!host) return;
     setModalError("");
     if (cfg.kind === "container") {

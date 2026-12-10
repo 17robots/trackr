@@ -351,9 +351,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
         setFormsByModelId(loadedById);
 
+        // The page open last (any page), else the first top-level hub.
         const rootContainer =
-          (preferredContainerId !== undefined
-            ? nRes.nodes.find((n) => n.id === preferredContainerId && isStandaloneHub(n))
+          (preferredContainerId !== undefined && liveIds.has(preferredContainerId)
+            ? nRes.nodes.find((n) => n.id === preferredContainerId)
             : undefined) ??
           nRes.nodes.find((n) => isStandaloneHub(n) && n.parent_id === null) ??
           nRes.nodes.find((n) => isStandaloneHub(n)) ??
@@ -361,18 +362,14 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           null;
 
         if (rootContainer) {
-          saveLastSession({
-            url: normUrl,
-            workspaceId: ws.id,
-            containerId: rootContainer.id,
-          });
           const savedTabs = loadSavedTabsState(normUrl, ws.id);
           const restored =
             savedTabs &&
             reconcileSavedTabs(
               savedTabs,
               liveIds,
-              new Set(allBlocks().map((b) => b.id)),
+              new Map(nRes.nodes.map((n) => [n.id, n.parent_id])),
+              new Map(allBlocks().map((b) => [b.id, b.container_id])),
               rootContainer.id,
             );
           if (restored) {

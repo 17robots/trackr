@@ -21,10 +21,9 @@ export interface SidebarProps {
   pinnedIds: number[];
   recentIds: number[];
   expanded: Record<number, boolean>;
-  activeContainerId: number | null;
+  currentPageId: number | null;
   containerTab: ContainerTab;
   expandedBlockId: number | null;
-  openNodeId: number | null;
   sidebarRenameId: number | null;
   sidebarRenameDraft: string;
   trashCount: number;
@@ -154,8 +153,7 @@ export function Sidebar(props: SidebarProps) {
     return map;
   });
 
-  const isActiveContainer = createKeySelector(() => props.activeContainerId);
-  const isActiveOpenNode = createKeySelector(() => props.openNodeId);
+  const isActivePage = createKeySelector(() => props.currentPageId);
   const isRenamingId = createKeySelector(() => props.sidebarRenameId);
   const isExpandedBlock = createKeySelector(() => props.expandedBlockId);
 
@@ -198,10 +196,9 @@ export function Sidebar(props: SidebarProps) {
       kids().length > 0 || pageDbBlocks().length > 0 || pageNodes().length > 0;
     const isExp = () => (q ? hasChildren() : Boolean(props.expanded[container.id]));
     const isActive = () =>
-      isActiveContainer(container.id) &&
+      isActivePage(container.id) &&
       props.containerTab === "layout" &&
-      props.expandedBlockId === null &&
-      props.openNodeId === null;
+      props.expandedBlockId === null;
 
     const isRenaming = () => isRenamingId(container.id);
     const dropPos = () =>
@@ -407,10 +404,9 @@ export function Sidebar(props: SidebarProps) {
               {(entry) => {
                 const dbBlk = entry.block;
                 const isBlkActive = () =>
-                  isActiveContainer(container.id) &&
+                  isActivePage(container.id) &&
                   props.containerTab === "layout" &&
-                  isExpandedBlock(dbBlk.id) &&
-                  props.openNodeId === null;
+                  isExpandedBlock(dbBlk.id);
                 return (
                   <button
                     class={[
@@ -476,7 +472,7 @@ export function Sidebar(props: SidebarProps) {
             </For>
             <For each={pageNodes()}>
               {(pNode) => {
-                const isNodeActive = () => isActiveOpenNode(pNode.id);
+                const isNodeActive = () => isActivePage(pNode.id);
                 const fallbackIc = () => pageIcon(pNode);
                 return (
                   <button
@@ -587,10 +583,7 @@ export function Sidebar(props: SidebarProps) {
             </div>
             <For each={pinnedNodes()}>
               {(fav) => {
-                const isAct = () =>
-                  isStandaloneHub(fav)
-                    ? isActiveContainer(fav.id) && props.openNodeId === null
-                    : isActiveOpenNode(fav.id);
+                const isAct = () => isActivePage(fav.id);
                 return (
                   <div
                     data-sidebar-node-id={fav.id}
@@ -752,7 +745,7 @@ export function Sidebar(props: SidebarProps) {
               {(hit) => (
                 <button
                   type="button"
-                  class={isActiveOpenNode(hit.id) ? "tree-item active" : "tree-item"}
+                  class={isActivePage(hit.id) ? "tree-item active" : "tree-item"}
                   title={`Open "${hit.title}" · Ctrl/⌘-click for new tab`}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey) {

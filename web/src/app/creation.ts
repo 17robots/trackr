@@ -37,8 +37,8 @@ export interface CreationDeps {
   defaultPageTemplateId: Accessor<string>;
   pageTemplates: () => PageTemplate[];
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  activeContainer: Accessor<TrackrNode | null>;
-  openContainer: (c: TrackrNode) => void;
+  currentPage: Accessor<TrackrNode | null>;
+  openNode: (n: TrackrNode) => void;
   setCreateModal: Setter<CreateModalState | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -53,7 +53,7 @@ export function createCreationActions(deps: CreationDeps) {
   const {
     activeLayoutHostNode, workspace, setModalError, setContainerModal, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
-    pageTemplates, patchActiveTab, activeContainer, openContainer, setCreateModal, addBlockHostId,
+    pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
     takeOptimisticId, markLocalMutation,
   } = deps;
@@ -231,9 +231,9 @@ export function createCreationActions(deps: CreationDeps) {
       setNodes((prev) => [...prev, docNode]);
 
       patchActiveTab({
+        containerId: docNode.id,
         containerTab: "layout",
         expandedBlockId: null,
-        openNodeId: docNode.id,
       });
       showToast(`Created "${docTitle}"`);
     } catch (e) {
@@ -283,9 +283,9 @@ export function createCreationActions(deps: CreationDeps) {
       setNodes((prev) => [...prev, docNode]);
 
       patchActiveTab({
+        containerId: docNode.id,
         containerTab: "layout",
         expandedBlockId: null,
-        openNodeId: docNode.id,
       });
       showToast(`Created diagram "${diagramTitle}"`);
     } catch (e) {
@@ -300,17 +300,17 @@ export function createCreationActions(deps: CreationDeps) {
       const created = await client().createNode(ws.id, {
         title: title.trim(),
         kind: "container",
-        parent_id: activeContainer()?.id ?? null,
+        parent_id: currentPage()?.id ?? null,
       });
       setNodes((prev) => [...prev, created]);
-      openContainer(created);
+      openNode(created);
       showToast(`Created page "${created.title}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
 
-  async function instantCreateItem(title?: string, host: TrackrNode | null = activeContainer()) {
+  async function instantCreateItem(title?: string, host: TrackrNode | null = currentPage()) {
     const cur = host;
     if (!cur) return;
     if (title?.trim()) {
@@ -395,7 +395,7 @@ export function createCreationActions(deps: CreationDeps) {
     templateNodeId?: number;
   }) {
     const ws = workspace();
-    const cur = activeContainer();
+    const cur = currentPage();
     if (!ws || !cur || !opts.title.trim()) return;
     const cleanTitle = opts.title.trim();
     const targetParent = opts.parentId ?? cur.id;
