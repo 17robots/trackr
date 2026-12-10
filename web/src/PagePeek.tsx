@@ -16,7 +16,8 @@ import {
   type TrackrNode,
 } from "./api";
 import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
-import { ensureEmbedMarkersInBody } from "./docEmbeds";
+import { bodyRows, normalizeBlockMarkers } from "./docEmbeds";
+import { topLevelOf } from "./canvas/canvasModel";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
@@ -339,23 +340,32 @@ export function PagePeek(props: PagePeekProps) {
   const isTemplate = () => isTemplateNode(node());
   const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
 
-  const textBody = createMemo(() => ensureEmbedMarkersInBody(node().body_md, props.docBlocks ?? []));
+  const textBody = createMemo(() => normalizeBlockMarkers(node().body_md, topLevelOf(props.docBlocks ?? [])));
   const layoutItems = createMemo(() => peekLayoutItems(pageBlocks(), props.allNodes, props.allBlocks ?? []));
   const collectionRows = createMemo(() =>
     peekCollectionRows(node(), pageBlocks(), props.allNodes, props.allBlocks ?? [], props.formsByModel),
   );
   const canvasSummary = createMemo(() => peekCanvasSummary(node().body_md));
 
-  function embedChip(blockId: number) {
-    const blk = (props.allBlocks ?? []).find((b) => b.id === blockId);
-    if (!blk) return null;
-    const item = peekBlockItem(blk, props.allNodes, props.allBlocks ?? []);
+  // A row of blocks shows as one chip per block, in reading order.
+  function embedChips(lead: number) {
+    const row = bodyRows(textBody()).find((r) => r.lead === lead);
+    const ids = row ? row.row.flatMap((c) => c.ids) : [lead];
     return (
-      <div class="page-peek-item page-peek-embed">
-        <span class="page-peek-item-icon">{item.icon}</span>
-        <span class="page-peek-item-title">{item.title}</span>
-        <span class="page-peek-item-meta">{item.meta}</span>
-      </div>
+      <For each={ids}>
+        {(blockId) => {
+          const blk = (props.allBlocks ?? []).find((b) => b.id === blockId);
+          if (!blk) return null;
+          const item = peekBlockItem(blk, props.allNodes, props.allBlocks ?? []);
+          return (
+            <div class="page-peek-item page-peek-embed">
+              <span class="page-peek-item-icon">{item.icon}</span>
+              <span class="page-peek-item-title">{item.title}</span>
+              <span class="page-peek-item-meta">{item.meta}</span>
+            </div>
+          );
+        }}
+      </For>
     );
   }
 
@@ -527,7 +537,7 @@ export function PagePeek(props: PagePeekProps) {
                     readOnly={true}
                     allNodes={props.allNodes}
                     blobBaseUrl={props.blobBaseUrl}
-                    renderEmbed={(id) => embedChip(id)}
+                    renderEmbed={(id) => embedChips(id)}
                     onModeChange={() => openFull()}
                     onOpenWikilink={props.onOpenWikilink}
                     onClickTag={props.onClickTag}

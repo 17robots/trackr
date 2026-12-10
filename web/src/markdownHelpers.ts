@@ -1,4 +1,4 @@
-import { EMBED_MARKER_RE } from "./docEmbeds";
+import { formatBlockRow, isBlockMarkerLine, markerLead, parseBlockLine, removeBlockFromBody } from "./docEmbeds";
 
 /* ============================================================================
  * Callouts (> [!note]- Custom Title)
@@ -372,7 +372,7 @@ export function extractDocumentHeadings(md: string): HeadingItem[] {
       continue;
     }
     if (inComment) continue;
-    if (EMBED_MARKER_RE.test(trimmed)) continue;
+    if (isBlockMarkerLine(trimmed)) continue;
     const m = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (m) {
       const text = m[2].trim();
@@ -820,9 +820,9 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
     const line = lines[i];
     const trimmed = line.trim();
 
-    const embedM = trimmed.match(EMBED_MARKER_RE);
-    if (embedM) {
-      blocks.push({ kind: "embed", blockId: Number(embedM[1]) });
+    const lead = markerLead(trimmed);
+    if (lead !== null) {
+      blocks.push({ kind: "embed", blockId: lead });
       i++;
       continue;
     }
@@ -1085,13 +1085,22 @@ export function computeSelectionWrap(
  * ============================================================================ */
 
 /**
- * Replaces the `:::trackr-embed <id>:::` marker line with `text` (appended when the marker
- * is missing). `text` is inserted literally, so `$$` math or `$&` in a note survive.
+ * Puts `text` where a block was: in place of its marker line when it was alone in
+ * its row, else just below its row (which keeps the other blocks). Appended when
+ * the body never names the block.
  */
 export function replaceEmbedMarkerWithText(body: string, blockId: number, text: string): string {
-  const markerRe = new RegExp(`^:::trackr-embed\\s+${blockId}:::$`, "m");
-  if (markerRe.test(body)) return body.replace(markerRe, () => text);
-  return body.trim() ? `${body.trimEnd()}\n\n${text}` : text;
+  const lines = body.split("\n");
+  const at = lines.findIndex((l) => parseBlockLine(l)?.some((c) => c.ids.includes(blockId)));
+  if (at < 0) return body.trim() ? `${body.trimEnd()}\n\n${text}` : text;
+  const row = parseBlockLine(lines[at])!;
+  if (row.length === 1 && row[0].ids.length === 1) {
+    lines[at] = text;
+    return lines.join("\n");
+  }
+  const rest = parseBlockLine(removeBlockFromBody(lines[at], blockId));
+  lines.splice(at, 1, rest ? formatBlockRow(rest) : "", "", text);
+  return lines.join("\n");
 }
 
 /** Characters that end or split a `[[wikilink]]` target, so a page title can't use them. */

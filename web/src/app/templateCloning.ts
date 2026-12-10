@@ -8,6 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
+import { formatBlockRow, parseBlockLine } from "../docEmbeds";
 
 function makeUniqueCollectionTag(prefix = "col"): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -116,17 +117,21 @@ export function remapClonedBlockRefs(
 }
 
 /**
- * Rewrite `:::trackr-embed <oldId>:::` markers inside Markdown body using `blockIdMap`.
+ * Rewrites the block ids in a body's block marker lines using `blockIdMap`.
  */
 export function remapEmbedMarkersInBody(
   bodyMd: string,
   blockIdMap: Map<number, number>,
 ): string {
   if (!bodyMd || blockIdMap.size === 0) return bodyMd;
-  return bodyMd.replace(/:::trackr-embed\s+(\d+):::/g, (full, rawId: string) => {
-    const mapped = blockIdMap.get(Number(rawId));
-    return mapped !== undefined ? `:::trackr-embed ${mapped}:::` : full;
-  });
+  return bodyMd
+    .split("\n")
+    .map((line) => {
+      const row = parseBlockLine(line);
+      if (!row) return line;
+      return formatBlockRow(row.map((c) => ({ ...c, ids: c.ids.map((id) => blockIdMap.get(id) ?? id) })));
+    })
+    .join("\n");
 }
 
 interface CloneBlocksResult {

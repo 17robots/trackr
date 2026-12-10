@@ -1,6 +1,6 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
-import { EMBED_MARKER_RE } from "../docEmbeds";
+import { isBlockMarkerLine } from "../docEmbeds";
 import { extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
 import { isLayoutOrCollection, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
@@ -54,7 +54,7 @@ export function resolveTransclusionData(
   const excerptLines = rawBody
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l && !EMBED_MARKER_RE.test(l) && !/^!\[\[/.test(l) && !/^%%/.test(l))
+    .filter((l) => l && !isBlockMarkerLine(l) && !/^!\[\[/.test(l) && !/^%%/.test(l))
     .slice(0, 8);
   return { exists: true, resolvedTitle: titleLabel, excerptLines };
 }

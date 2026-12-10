@@ -7,7 +7,6 @@ import type { LayoutActions } from "./layoutActions";
 import { isCollectionPage } from "../pageView";
 import { isPageTile } from "../pageTile";
 import { runPageKey, type PageKeyActions } from "../pageKeys";
-import { reportIdOfButton } from "../reports";
 
 // Window-level keyboard handling for a layout page: Escape to dismiss, block
 // focus navigation (arrows, hjkl, gg/G), Alt+arrow moves, Enter to open, z/Space
@@ -101,24 +100,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       }
       return;
     }
-    if (b.kind === "button") {
-      const action = cfg.action || "create";
-      if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
-        props.onRunAutomation(Number(cfg.automation_id));
-      } else if (reportIdOfButton(cfg) > 0) {
-        props.onRunReportById?.(reportIdOfButton(cfg));
-      } else if (action === "daily") {
-        props.onOpenDailyNote?.();
-      } else if (action === "open" && Number(cfg.target_node_id || 0) > 0) {
-        const target = props.allNodes.find((n) => n.id === Number(cfg.target_node_id));
-        if (target) props.onOpenNode(target);
-      } else {
-        props.onCreateChild({
-          kind: (cfg.kind as "container" | "doc" | "item") || "item",
-          model: cfg.model || undefined,
-        });
-      }
-    }
+    if (b.kind === "button") props.onRunButtonBlock(b);
   }
 
   function handleCanvasKeyDown(e: KeyboardEvent) {

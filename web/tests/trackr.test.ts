@@ -706,69 +706,97 @@ Architecture overview.`,
   });
 });
 
-describe("Inline document embed flow (docEmbeds)", () => {
-  test("splitBodyByEmbeds, insertEmbedInSegment, joinBodyWithEmbeds, and stripEmbedMarker round-trip cleanly", async () => {
+describe("Block rows in the text (docEmbeds)", () => {
+  const blk = (id: number, x: number, y: number, w: number) => ({
+    id,
+    workspace_id: 1,
+    container_id: 5,
+    kind: "collection",
+    config_dcf: "",
+    x,
+    y,
+    w,
+    h: 2,
+  });
+  const body = "A\n\n:::trackr-embed 1:::\n\nB\n\n:::trackr-embed 2:::\n\nC";
+
+  test("a row marker writes and reads back; one full-width block keeps the embed form", async () => {
+    const { formatBlockRow, parseBlockLine, isBlockMarkerLine } = await import("../src/docEmbeds");
+    const row = [{ w: 6, ids: [12, 13] }, { w: 6, ids: [14] }];
+    expect(formatBlockRow(row)).toBe(":::trackr-row 6:12,13 6:14:::");
+    expect(parseBlockLine(":::trackr-row 6:12,13 6:14:::")).toEqual(row);
+    expect(formatBlockRow([{ w: 12, ids: [7] }])).toBe(":::trackr-embed 7:::");
+    expect(parseBlockLine(":::trackr-embed 7:::")).toEqual([{ w: 12, ids: [7] }]);
+    expect(isBlockMarkerLine(":::trackr-row 6:1 6:2:::")).toBe(true);
+    expect(parseBlockLine("Some text")).toBeNull();
+  });
+
+  test("the reader is forgiving: unknown ids go, widths rebalance, more than 4 columns clamp, duplicates keep the first", async () => {
+    const { bodyRows, sanitizeRow } = await import("../src/docEmbeds");
+    const valid = (id: number) => [1, 2, 3].includes(id);
+    // An unknown id is dropped from its stack; a column left empty goes and the rest even out.
+    expect(bodyRows("x\n:::trackr-row 6:1,99 6:2:::", valid)[0].row).toEqual([{ w: 6, ids: [1] }, { w: 6, ids: [2] }]);
+    expect(bodyRows(":::trackr-row 4:1 4:99 4:2:::", valid)[0].row).toEqual([{ w: 6, ids: [1] }, { w: 6, ids: [2] }]);
+    // Widths that don't sum to 12 are made even; widths that do are kept.
+    expect(bodyRows(":::trackr-row 5:1 5:2:::", valid)[0].row).toEqual([{ w: 6, ids: [1] }, { w: 6, ids: [2] }]);
+    expect(bodyRows(":::trackr-row 8:1 4:2:::", valid)[0].row).toEqual([{ w: 8, ids: [1] }, { w: 4, ids: [2] }]);
+    // A fifth column stacks into the fourth.
+    const five = [1, 2, 3, 4, 5].map((id) => ({ w: 2, ids: [id] }));
+    expect(sanitizeRow(five, () => true, new Set())).toEqual([
+      { w: 3, ids: [1] },
+      { w: 3, ids: [2] },
+      { w: 3, ids: [3] },
+      { w: 3, ids: [4, 5] },
+    ]);
+    // A block named twice is kept the first time only; a line left with nothing goes.
+    const dup = bodyRows(":::trackr-row 1 2 1:::\n:::trackr-embed 2:::", valid);
+    expect(dup.map((r) => r.row)).toEqual([[{ w: 6, ids: [1] }, { w: 6, ids: [2] }]]);
+    // No widths at all reads as even columns.
+    expect(bodyRows(":::trackr-row 1 2 3:::", valid)[0].row.map((c) => c.w)).toEqual([4, 4, 4]);
+  });
+
+  test("blocks the body doesn't name are appended, grouped by their grid when they have one", async () => {
+    const { normalizeBlockMarkers } = await import("../src/docEmbeds");
+    const blocks = [blk(1, 0, 0, 6), blk(2, 6, 0, 6), blk(3, 0, 1, 12)];
+    expect(normalizeBlockMarkers("Intro", blocks)).toBe(
+      "Intro\n\n:::trackr-row 6:1 6:2:::\n\n:::trackr-embed 3:::\n",
+    );
+    // Named blocks stay where they are; a row naming an unknown block is cleaned up.
+    expect(normalizeBlockMarkers("Intro\n\n:::trackr-row 5:1,99 5:2:::\n\nOutro", blocks)).toBe(
+      "Intro\n\n:::trackr-row 6:1 6:2:::\n\nOutro\n\n:::trackr-embed 3:::\n",
+    );
+    // A marker for a block that is gone is dropped.
+    expect(normalizeBlockMarkers("Intro\n\n:::trackr-embed 999:::", [blk(1, 0, 0, 12)])).toBe(
+      "Intro\n\n:::trackr-embed 1:::\n",
+    );
+  });
+
+  test("drops, resizes and removals rewrite the rows and rebalance their columns", async () => {
     const {
-      splitBodyByEmbeds,
-      joinBodyWithEmbeds,
-      insertEmbedInSegment,
-      stripEmbedMarker,
+      dropBlockOnBlock,
+      dropBlockAtLine,
+      resizeRowColumns,
+      equalizeRow,
+      removeBlockFromBody,
+      insertBlockRowAfter,
       stripAllEmbedMarkers,
-      ensureEmbedMarkersInBody,
+      markedBlockIds,
     } = await import("../src/docEmbeds");
-
-    const blk1 = {
-      id: 10,
-      workspace_id: 1,
-      container_id: 5,
-      kind: "collection",
-      config_dcf: "title: Items",
-      x: 0,
-      y: 0,
-      w: 12,
-      h: 5,
-    };
-    const blk2 = {
-      id: 20,
-      workspace_id: 1,
-      container_id: 5,
-      kind: "container",
-      config_dcf: "title: Notes",
-      x: 0,
-      y: 5,
-      w: 12,
-      h: 2,
-    };
-
-    // Legacy doc with unplaced block appends it with an editable tail segment
-    const legacy = splitBodyByEmbeds("Intro text", [blk1]);
-    expect(legacy.embedIds).toEqual([10]);
-    expect(legacy.textSegments).toEqual(["Intro text", ""]);
-
-    // Typing below the embed persists marker + tail cleanly
-    const withTail = joinBodyWithEmbeds(legacy.embedIds, ["Intro text", "Notes below"]);
-    expect(withTail).toBe("Intro text\n\n:::trackr-embed 10:::\n\nNotes below");
-
-    // Inserting a second embed mid-paragraph splits right at cursor
-    const withMid = insertEmbedInSegment(withTail, [blk1, blk2], 0, 20, {
-      before: "Intro",
-      after: "text",
-    });
-    const parsedMid = splitBodyByEmbeds(withMid, [blk1, blk2]);
-    expect(parsedMid.embedIds).toEqual([20, 10]);
-    expect(parsedMid.textSegments).toEqual(["Intro", "text", "Notes below"]);
-
-    // Stripping a removed block merges surrounding text cleanly
-    const afterRemove = stripEmbedMarker(withMid, 20);
-    expect(afterRemove).not.toContain(":::trackr-embed 20:::");
-    expect(afterRemove).toContain(":::trackr-embed 10:::");
-
-    // stripAllEmbedMarkers leaves pure prose
-    expect(stripAllEmbedMarkers(withTail)).toBe("Intro text\n\nNotes below");
-
-    // ensureEmbedMarkersInBody appends unplaced blocks + trailing writable newline and drops orphans
-    const ensured = ensureEmbedMarkersInBody("Intro\n\n:::trackr-embed 999:::", [blk1]);
-    expect(ensured).toBe("Intro\n\n:::trackr-embed 10:::\n");
+    const two = dropBlockOnBlock(body, 2, 1, "right");
+    expect(two).toBe("A\n\n:::trackr-row 6:1 6:2:::\n\nB\n\nC");
+    expect(dropBlockOnBlock(body, 2, 1, "below")).toBe(
+      "A\n\n:::trackr-embed 1:::\n\n:::trackr-embed 2:::\n\nB\n\nC",
+    );
+    const resized = resizeRowColumns(two, 1, 0, 8, 4);
+    expect(resized).toBe("A\n\n:::trackr-row 8:1 4:2:::\n\nB\n\nC");
+    expect(equalizeRow(resized, 1)).toBe(two);
+    expect(removeBlockFromBody(two, 2)).toBe("A\n\n:::trackr-embed 1:::\n\nB\n\nC");
+    expect(dropBlockAtLine(two, 2, 0)).toBe(":::trackr-embed 2:::\n\nA\n\n:::trackr-embed 1:::\n\nB\n\nC");
+    expect(insertBlockRowAfter(two, 1, 3)).toBe(
+      "A\n\n:::trackr-row 6:1 6:2:::\n\n:::trackr-embed 3:::\n\nB\n\nC",
+    );
+    expect(stripAllEmbedMarkers(two)).toBe("A\n\nB\n\nC");
+    expect(markedBlockIds(two)).toEqual([1, 2]);
   });
 });
 

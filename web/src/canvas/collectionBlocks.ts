@@ -15,7 +15,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { parseCsvList } from "../gridLayout";
-import type { GridCanvasProps } from "../GridCanvas";
+import type { BlockSurfaceProps } from "./blockSurface";
 import { isCollectionPage, type PageView } from "../pageView";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 
@@ -23,7 +23,7 @@ import { isPageTile, pageTileTargetId } from "../pageTile";
 // form options, paste targets, collapse and display toggles. Extracted from
 // GridCanvas.
 
-export type CreateChildOpts = Parameters<GridCanvasProps["onCreateChild"]>[0];
+export type CreateChildOpts = Parameters<BlockSurfaceProps["onCreateChild"]>[0];
 
 /** A collection's item templates: template nodes bound to the block, then templates in its config. */
 export function collectionItemTemplates(
@@ -235,7 +235,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
 export type CollectionBlockActions = ReturnType<typeof createCollectionBlockActions>;
 
 interface CollectionBlockDeps {
-  props: GridCanvasProps;
+  props: BlockSurfaceProps;
   cfgOf: (b: ContainerBlock) => Record<string, string>;
   nodesByIdMap: Accessor<Map<number, TrackrNode>>;
 }

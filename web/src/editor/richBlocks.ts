@@ -1,6 +1,6 @@
 import { StateField, type EditorSelection, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { EMBED_MARKER_RE } from "../docEmbeds";
+import { isBlockMarkerLine } from "../docEmbeds";
 import {
   CALLOUT_HEAD_RE,
   followWikilink,
@@ -200,7 +200,7 @@ function buildRichBlockDecorations(
     const line = doc.line(ln);
     const trimmed = line.text.trim();
 
-    if (EMBED_MARKER_RE.test(trimmed)) {
+    if (isBlockMarkerLine(trimmed)) {
       ln++;
       continue;
     }

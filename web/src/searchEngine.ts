@@ -1,5 +1,5 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
-import { EMBED_MARKER_RE } from "./docEmbeds";
+import { isBlockMarkerLine } from "./docEmbeds";
 import { pageViewOf, type PageView } from "./pageView";
 
 export interface SearchMatchLine {
@@ -135,7 +135,7 @@ export function searchWorkspaceMatches(
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const trimmed = line.trim();
-        if (EMBED_MARKER_RE.test(trimmed)) continue;
+        if (isBlockMarkerLine(trimmed)) continue;
         const hm = trimmed.match(/^#{1,6}\s+(.+)$/);
         if (hm) currentHeading = hm[1].trim();
 

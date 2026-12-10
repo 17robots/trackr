@@ -1,6 +1,6 @@
 import { Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
-import { EMBED_MARKER_RE } from "../docEmbeds";
+import { markerLead } from "../docEmbeds";
 import type { EditorAutocomplete } from "./autocomplete";
 import {
   duplicateLinesDown,
@@ -49,6 +49,8 @@ export function createEditorKeymap(
   },
 ) {
   const { vimStatus, find, cancelPendingSave, markClean } = deps;
+  // The block row a marker line holds, by its lead block, or null.
+  const leadOf = (text: string) => markerLead(text, (id) => (props.embedBlockIds ?? []).includes(id));
   const { enterEmbedSlot, focusAroundEmbed, focusAtBottomOfEditor } = deps.embeds;
   const {
     wikiSuggest,
@@ -77,9 +79,9 @@ export function createEditorKeymap(
           const curLine = doc.lineAt(sel.head);
           if (curLine.number < doc.lines) {
             const nextLine = doc.line(curLine.number + 1);
-            const em = nextLine.text.trim().match(EMBED_MARKER_RE);
-            if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-              focusAroundEmbed(Number(em[1]), "below");
+            const em = leadOf(nextLine.text);
+            if (em !== null) {
+              focusAroundEmbed(em, "below");
               return true;
             }
           }
@@ -101,16 +103,16 @@ export function createEditorKeymap(
           if (!sel.empty) return false;
           const doc = view.state.doc;
           const curLine = doc.lineAt(sel.head);
-          const curEm = curLine.text.trim().match(EMBED_MARKER_RE);
-          if (curEm && (props.embedBlockIds ?? []).includes(Number(curEm[1]))) {
-            enterEmbedSlot(Number(curEm[1]), "start");
+          const curEm = leadOf(curLine.text);
+          if (curEm !== null) {
+            enterEmbedSlot(curEm, "start");
             return true;
           }
           if (curLine.number < doc.lines) {
             const nextLine = doc.line(curLine.number + 1);
-            const em = nextLine.text.trim().match(EMBED_MARKER_RE);
-            if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-              enterEmbedSlot(Number(em[1]), "start");
+            const em = leadOf(nextLine.text);
+            if (em !== null) {
+              enterEmbedSlot(em, "start");
               return true;
             }
           }
@@ -125,16 +127,16 @@ export function createEditorKeymap(
           if (!sel.empty) return false;
           const doc = view.state.doc;
           const curLine = doc.lineAt(sel.head);
-          const curEm = curLine.text.trim().match(EMBED_MARKER_RE);
-          if (curEm && (props.embedBlockIds ?? []).includes(Number(curEm[1]))) {
-            enterEmbedSlot(Number(curEm[1]), "end");
+          const curEm = leadOf(curLine.text);
+          if (curEm !== null) {
+            enterEmbedSlot(curEm, "end");
             return true;
           }
           if (curLine.number > 1) {
             const prevLine = doc.line(curLine.number - 1);
-            const em = prevLine.text.trim().match(EMBED_MARKER_RE);
-            if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-              enterEmbedSlot(Number(em[1]), "end");
+            const em = leadOf(prevLine.text);
+            if (em !== null) {
+              enterEmbedSlot(em, "end");
               return true;
             }
           }
@@ -161,9 +163,9 @@ export function createEditorKeymap(
             const curLine = doc.lineAt(sel.head);
             if (props.mode === "live" && curLine.number < doc.lines) {
               const nextLine = doc.line(curLine.number + 1);
-              const m = nextLine.text.trim().match(EMBED_MARKER_RE);
-              if (m && (props.embedBlockIds ?? []).includes(Number(m[1]))) {
-                enterEmbedSlot(Number(m[1]), "start");
+              const m = leadOf(nextLine.text);
+              if (m !== null) {
+                enterEmbedSlot(m, "start");
                 return true;
               }
             }
@@ -196,9 +198,9 @@ export function createEditorKeymap(
             const curLine = doc.lineAt(sel.head);
             if (props.mode === "live" && curLine.number > 1) {
               const prevLine = doc.line(curLine.number - 1);
-              const em = prevLine.text.trim().match(EMBED_MARKER_RE);
-              if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-                enterEmbedSlot(Number(em[1]), "end");
+              const em = leadOf(prevLine.text);
+              if (em !== null) {
+                enterEmbedSlot(em, "end");
                 return true;
               }
             }
@@ -238,9 +240,9 @@ export function createEditorKeymap(
             const line = doc.lineAt(sel.head);
             if (sel.head === line.from && line.number > 1) {
               const prevLine = doc.line(line.number - 1);
-              const em = prevLine.text.trim().match(EMBED_MARKER_RE);
-              if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-                enterEmbedSlot(Number(em[1]), "end");
+              const em = leadOf(prevLine.text);
+              if (em !== null) {
+                enterEmbedSlot(em, "end");
                 return true;
               }
             }
@@ -257,9 +259,9 @@ export function createEditorKeymap(
             const line = doc.lineAt(sel.head);
             if (sel.head === line.to && line.number < doc.lines) {
               const nextLine = doc.line(line.number + 1);
-              const em = nextLine.text.trim().match(EMBED_MARKER_RE);
-              if (em && (props.embedBlockIds ?? []).includes(Number(em[1]))) {
-                enterEmbedSlot(Number(em[1]), "start");
+              const em = leadOf(nextLine.text);
+              if (em !== null) {
+                enterEmbedSlot(em, "start");
                 return true;
               }
             }

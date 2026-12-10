@@ -1,28 +1,19 @@
-import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   encodeFlatDcf,
   isTemplateNode,
   parseFlatDcf,
-  type Attachment,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
-  type ContainerBlock,
   type Model,
-  type ModelForm,
   type PageTemplate,
-  type PropValue,
   type SavedBaseView,
   type TrackrNode,
 } from "./api";
 import { CollectionViews } from "./CollectionViews";
-import { BlockContextMenu } from "./canvas/BlockContextMenu";
-import { createBlockRenderers } from "./canvas/blockRenderers";
+import { createBlockSurface, type BlockArrangement, type BlockSurfaceProps } from "./canvas/blockSurface";
 import { CanvasAddBar } from "./canvas/CanvasAddBar";
-import { createCanvasDragDrop } from "./canvas/canvasDragDrop";
 import { createCanvasKeyboard } from "./canvas/canvasKeyboard";
 import { createCanvasModel } from "./canvas/canvasModel";
-import { createCollectionBaseRenderer } from "./canvas/collectionBase";
-import { createCollectionBlockActions } from "./canvas/collectionBlocks";
 import { createLayoutActions } from "./canvas/layoutActions";
 import { findBlockCoords } from "./canvas/layoutOps";
 import { slashInsertItems as buildSlashInsertItems } from "./canvas/slashInsertItems";
@@ -40,29 +31,11 @@ import { PageMenu } from "./PageMenu";
 import { siblingStep, type PageKeyActions } from "./pageKeys";
 import { loadPropsCollapsed, PagePropertiesPanel, savePropsCollapsed } from "./PagePropertiesPanel";
 
-export interface GridCanvasProps {
-  page: TrackrNode;
-  blocks: ContainerBlock[];
-  allBlocks: ContainerBlock[];
-  allNodes: TrackrNode[];
-  formsByModel: Record<string, ModelForm>;
+export interface GridCanvasProps extends BlockSurfaceProps {
   collectionFields?: CollectionFieldSpec[];
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
-  editMode: boolean; // true = unlocked (default), false = locked
   defaultFullWidth?: boolean;
-  paneActive?: boolean;
   expandedBlockId: number | null;
-  onExpandBlock: (blockId: number | null) => void;
-  onOpenNode: (node: TrackrNode) => void;
-  onOpenCollectionNode?: (
-    node: TrackrNode,
-    block: ContainerBlock,
-    mode: OpenDisplayMode,
-    rowOrder?: number[],
-  ) => void;
-  onOpenNodeNewTab?: (node: TrackrNode) => void;
-  onOpenBlockNewTab?: (block: ContainerBlock) => void;
-  onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
   onQuickNewDoc?: (sectionId?: number) => void;
   onQuickNewCanvas?: (sectionId?: number) => void;
   onOpenPageSettings?: () => void;
@@ -83,112 +56,17 @@ export interface GridCanvasProps {
   onUseTemplate?: () => void;
   onDoneTemplate?: () => void;
   onMaterializeAutoBase?: (views: SavedBaseView[], activeViewId: string) => void;
-  onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
-  onSaveDocBlock: (block: ContainerBlock, body: string) => void;
-  /** Saves the page's text. */
-  onUpdateBody: (node: TrackrNode, body: string) => void;
-  onCommitBlock: (block: ContainerBlock) => void;
-  onCommitBlocks?: (blocks: ContainerBlock[], label?: string) => void;
-  onEditBlock: (block: ContainerBlock) => void;
-  onDeleteBlock: (blockId: number) => void;
   onAddBlockKind: (kind: AddBlockKind, sectionId?: number) => void;
   onCreateFullPageDb?: () => void;
-  onCreateChild: (opts: {
-    kind: "container" | "doc" | "item";
-    parentId?: number;
-    parentLabel?: string;
-    model?: string;
-    collectionFields?: CollectionFieldSpec[];
-    extraFields?: string[];
-    initialProps?: Record<string, PropValue>;
-    itemTemplates?: CollectionItemTemplate[];
-    defaultTemplateId?: string;
-    startBlank?: boolean;
-    collectionBlockId?: number;
-    initialView?: PageView;
-  }) => void;
-  onQuickCreate: (opts: {
-    title: string;
-    kind: "container" | "doc" | "item";
-    parentId?: number;
-    model?: string;
-    models?: string[];
-    body_md?: string;
-    props?: Record<string, PropValue>;
-    templateNodeId?: number;
-  }) => Promise<void>;
-  onQuickRename: (node: TrackrNode, title: string) => void;
-  onDeleteNode?: (node: TrackrNode) => void;
-  onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
-  onRunAutomation: (automationId: number) => void;
   onRunReportById?: (reportId: number) => void;
-  onEditModel?: (modelName: string, autoAddField?: boolean) => void;
-  onAddExtraField?: (block: ContainerBlock, fieldName: string) => void;
-  onUpsertCollectionField?: (
-    block: ContainerBlock,
-    spec: CollectionFieldSpec,
-    prevName?: string,
-    choiceRenames?: Record<string, string>,
-  ) => void;
-  onRenameExtraField?: (block: ContainerBlock, oldName: string, newName: string) => void;
-  onDeleteExtraField?: (block: ContainerBlock, fieldName: string) => void;
-  pageTemplates?: PageTemplate[];
   defaultPageTemplateId?: string;
   onSetDefaultPageTemplate?: (tplId: string | null) => void;
   onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
   onNewPageTemplate?: () => void;
   onEditPageTemplate?: (tpl: PageTemplate) => void;
   onDeletePageTemplate?: (tpl: PageTemplate) => void;
-  onDuplicateNode?: (node: TrackrNode) => void;
-  vimMode?: boolean;
-  blobBaseUrl?: string;
-  onUploadFile?: (file: File, nodeId?: number) => Promise<Attachment | null>;
-  onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
-  onPasteNodes?: (opts: {
-    parentId?: number;
-    view?: PageView;
-    model?: string;
-    collectionTag?: string;
-    defaultProps?: Record<string, PropValue>;
-    overrideProps?: Record<string, PropValue>;
-  }) => Promise<TrackrNode[]>;
-  copiedItemCount?: number;
-  onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onMoveToCollection?: (node: TrackrNode) => void;
   onOpenQuickCapture?: () => void;
-  onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
-  onCreateItemFromTemplate?: (
-    block: ContainerBlock,
-    tpl: CollectionItemTemplate,
-    extraProps?: Record<string, PropValue>,
-  ) => void;
-  onNewCollectionTemplate?: (block: ContainerBlock) => void;
-  onEditCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
-  onQuickInsertBlock?: (
-    preset:
-      | "tasks"
-      | "notes"
-      | "checklist"
-      | "button_new"
-      | "button_daily"
-      | "section"
-      | "container",
-    sectionId?: number,
-  ) => void;
-  onPromoteCollectionToModel?: (block: ContainerBlock) => void;
-  onMoveCollectionBlock?: (block: ContainerBlock) => void;
-  /** Turns a collection block into its own collection page. */
-  onPromoteCollectionBlock?: (block: ContainerBlock) => void;
-  onMovePageNode?: (container: TrackrNode) => void;
-  onOpenDailyNote?: () => void;
-  onDropNodesOnPage?: (
-    nodeIds: number[],
-    targetPageId: number,
-    opts?: { sectionId?: number },
-  ) => void;
-  onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
   slashMenuTrigger?: number;
   /** The pages [ and ] step through. */
   siblingNodes?: TrackrNode[];
@@ -340,18 +218,8 @@ export function GridCanvas(props: GridCanvasProps) {
     },
   );
 
-  // Floating 3-dot / right-click block context menu
-  const [blockMenu, setBlockMenu] = createSignal<{
-    block: ContainerBlock;
-    left: number;
-    top: number;
-  } | null>(null);
-
   function closeMenuOnDocPointer(e: PointerEvent) {
     const t = e.target as HTMLElement | null;
-    if (blockMenu() !== null && (!t || !t.closest(".block-context-menu, .block-dots-btn"))) {
-      setBlockMenu(null);
-    }
     if (slashInsertOpen() && (!t || !t.closest(".slash-insert-popover, .slash-trigger-chip"))) {
       setSlashInsertOpen(false);
     }
@@ -360,6 +228,7 @@ export function GridCanvas(props: GridCanvasProps) {
     }
   }
 
+  const canvasModel = createCanvasModel(props);
   const [focusedBlockId, setFocusedBlockId] = createSignal<number | null>(null);
   const isBlockFocused = createKeySelector(focusedBlockId);
   // Any block or property highlight replaces the title highlight.
@@ -382,7 +251,7 @@ export function GridCanvas(props: GridCanvasProps) {
     rowLeadIds,
     visibleGridRows,
     orderedVisibleBlocks,
-  } = createCanvasModel(props);
+  } = canvasModel;
 
   function focusBlockById(id: number | null) {
     if (id !== null) setFocusedPropSlot(-1);
@@ -440,14 +309,6 @@ export function GridCanvas(props: GridCanvasProps) {
     };
   };
 
-  const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
-  const {
-    linkedPageForBlock,
-    collectionBlockForPage,
-    toggleCollectionPageMode,
-    togglePageInlineMode,
-  } = collections;
-
   const layout = createLayoutActions({
     props,
     layoutRows,
@@ -456,37 +317,33 @@ export function GridCanvas(props: GridCanvasProps) {
     blocksInSection,
     focusBlockById,
   });
-  const {
-    moveBlockToSection,
-    moveFocusedBlockVertical,
-    moveFocusedBlockHorizontal,
-    makeBlockFullWidth,
-    equalizeRowColumns,
-  } = layout;
 
-  function openBlockMenuAt(block: ContainerBlock, left: number, top: number) {
-    setBlockMenu({
-      block,
-      left: Math.max(12, Math.min(left, window.innerWidth - 225)),
-      top: Math.max(12, Math.min(top, window.innerHeight - 230)),
-    });
-  }
-
-  function openBlockMenuFromButton(block: ContainerBlock, ev: MouseEvent) {
-    ev.stopPropagation();
-    if (blockMenu()?.block.id === block.id) {
-      setBlockMenu(null);
-      return;
-    }
-    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-    openBlockMenuAt(block, rect.right - 210, rect.bottom + 4);
-  }
-
-  function openBlockMenuFromContext(block: ContainerBlock, ev: MouseEvent) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    openBlockMenuAt(block, ev.clientX, ev.clientY);
-  }
+  // The layout's grid: its rows are groups of blocks by y, columns by x.
+  const arrangement: BlockArrangement = {
+    place: (blockId) => {
+      const rows = layoutRows();
+      const pos = findBlockCoords(rows, blockId);
+      if (!pos) return null;
+      const neighbor = rows[pos.rowIdx > 0 ? pos.rowIdx - 1 : pos.rowIdx + 1];
+      return {
+        rowIdx: pos.rowIdx,
+        rowCount: rows.length,
+        colIdx: pos.colIdx,
+        colCount: rows[pos.rowIdx].length,
+        neighborCols: neighbor ? neighbor.length : null,
+      };
+    },
+    dropOnBlock: layout.applyBlockDrop,
+    moveVertical: layout.moveFocusedBlockVertical,
+    moveHorizontal: layout.moveFocusedBlockHorizontal,
+    makeFullWidth: layout.makeBlockFullWidth,
+    equalizeRow: (b) => {
+      const pos = findBlockCoords(layoutRows(), b.id);
+      if (pos) layout.equalizeRowColumns(pos.rowIdx);
+    },
+    moveToSection: layout.moveBlockToSection,
+    remove: (blockId) => props.onDeleteBlock(blockId),
+  };
 
   const [slashInsertOpen, setSlashInsertOpen] = createSignal(false);
   const [slashFloating, setSlashFloating] = createSignal(false);
@@ -650,18 +507,6 @@ export function GridCanvas(props: GridCanvasProps) {
       : null,
   );
 
-  const { draggingBlockId, clearDragState, renderGutterGrip, renderLayoutRows } =
-    createCanvasDragDrop({
-      props,
-      layoutRows,
-      rowLeadIds,
-      blocksByIdMap,
-      isBlockFocused,
-      setFocusedBlockId,
-      layout,
-      renderBlockInner: (blockId, initialBlock) => renderBlockInner(blockId, initialBlock),
-    });
-
   // j on a collection's last row (or k on its first) leaves for the next block up or
   // down, as collections embedded in docs leave for the text around them.
   function collectionBlockExit(id: number, dir: 1 | -1) {
@@ -680,37 +525,55 @@ export function GridCanvas(props: GridCanvasProps) {
     return undefined;
   }
 
-  const { renderCollectionBase } = createCollectionBaseRenderer({
+  const surface = createBlockSurface({
     props,
-    cfgOf,
-    resolvedCollectionNodesMap,
+    model: canvasModel,
+    arrangement,
+    isBlockFocused,
+    setFocusedBlockId,
     isFullPageDb,
-    openBlockMenuAt,
-    openBlockMenuFromButton,
-    collections,
+    expandedBlock,
     blockExit: collectionBlockExit,
     pageKeys: () => pageKeyActions(),
   });
+  const { collections, blockMenu, setBlockMenu, renderCollectionBase, renderExpandedBlock } = surface;
 
-  const { renderBlockInner, renderExpandedBlock } = createBlockRenderers({
-    props,
-    blocksByIdMap,
-    nodesByIdMap,
-    resolvedCollectionNodesMap,
-    cfgOf,
-    blocksInSection,
-    isBlockFocused,
-    setFocusedBlockId,
-    expandedBlock,
-    openBlockMenuFromButton,
-    openBlockMenuFromContext,
-    renderCollectionBase,
-    collections,
-    moveBlockToSection,
-    draggingBlockId,
-    clearDragState,
-    renderGutterGrip,
-  });
+  // The grid: a drop gap above each row, the row, and a last gap below them all.
+  function renderLayoutRows() {
+    return (
+      <div class="notion-canvas">
+        {surface.renderRowGap(() => 0, (src) => layout.applyRowGapDrop(src, 0))}
+        <For each={rowLeadIds()}>
+          {(_leadId, rowIdx) => {
+            const columns = createMemo(() =>
+              (layoutRows()[rowIdx()] ?? []).map((col) => ({ w: col[0].w, ids: col.map((b) => b.id) })),
+            );
+            return (
+              <>
+                {surface.renderRow(columns, {
+                  dropOnBlock: layout.applyBlockDrop,
+                  dropAtColumnEnd: (src, colIdx) => layout.applyColTailDrop(src, rowIdx(), colIdx),
+                  resize: (colIdx, leftW, rightW) => {
+                    const row = layoutRows()[rowIdx()];
+                    if (!row?.[colIdx + 1]) return;
+                    layout.commitMany(
+                      [
+                        ...row[colIdx].map((b) => ({ ...b, w: leftW })),
+                        ...row[colIdx + 1].map((b) => ({ ...b, w: rightW })),
+                      ],
+                      "Resize columns",
+                    );
+                  },
+                  equalize: () => layout.equalizeRowColumns(rowIdx()),
+                })}
+                {surface.renderRowGap(() => rowIdx() + 1, (src) => layout.applyRowGapDrop(src, rowIdx() + 1))}
+              </>
+            );
+          }}
+        </For>
+      </div>
+    );
+  }
 
   // The page keys (pageKeys.ts) as a layout page does them: its text is the page text
   // above the blocks, and a new child page gets a tile here.
@@ -1100,41 +963,7 @@ export function GridCanvas(props: GridCanvasProps) {
       {(expId) => renderExpandedBlock(expId)}
     </Show>
 
-    {/* Floating 3-Dot / Right-Click Block Context Menu (Inline <-> Full Page, Open in Tab, Settings, Delete) */}
-    <Show when={blockMenu()}>
-      {(bm) => (
-        <BlockContextMenu
-          block={bm().block}
-          left={bm().left}
-          top={bm().top}
-          blocks={props.blocks}
-          allBlocks={props.allBlocks}
-          isFullPageDb={isFullPageDb()}
-          layoutRows={layoutRows()}
-          cfgOf={cfgOf}
-          linkedPageForBlock={linkedPageForBlock}
-          collectionBlockForPage={collectionBlockForPage}
-          findBlockCoords={findBlockCoords}
-          onClose={() => setBlockMenu(null)}
-          onCommitBlock={props.onCommitBlock}
-          onPromoteCollectionToModel={props.onPromoteCollectionToModel}
-          onToggleCollectionPageMode={toggleCollectionPageMode}
-          onTogglePageInlineMode={togglePageInlineMode}
-          onOpenNodeNewTab={props.onOpenNodeNewTab}
-          onOpenDocTile={props.onOpenDocTile}
-          onOpenBlockNewTab={props.onOpenBlockNewTab}
-          onMoveBlockToSection={moveBlockToSection}
-          onMoveVertical={moveFocusedBlockVertical}
-          onMoveHorizontal={moveFocusedBlockHorizontal}
-          onMakeFullWidth={makeBlockFullWidth}
-          onEqualizeRowColumns={equalizeRowColumns}
-          onMoveCollectionBlock={props.onMoveCollectionBlock}
-          onMovePageNode={props.onMovePageNode}
-          onEditBlock={props.onEditBlock}
-          onDeleteBlock={props.onDeleteBlock}
-        />
-      )}
-    </Show>
+    <surface.Menu />
       {/* Floating / Quick Insert Menu (triggered via `/` key anywhere on a Container!) */}
       <Show when={slashInsertOpen() && slashFloating()}>
         <SlashInsertPopover

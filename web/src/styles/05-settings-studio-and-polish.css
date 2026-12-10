@@ -4197,6 +4197,16 @@ tr.row-drag-over,
   padding-top: 8px;
 }
 
+/* A tile blended into the text: no frame, its head only on hover. */
+.notion-inline-doc-card.is-seamless .notion-inline-doc-head {
+  border-bottom: none;
+  opacity: 0.55;
+}
+
+.notion-inline-doc-card.is-seamless:hover .notion-inline-doc-head {
+  opacity: 1;
+}
+
 .doc-embedded-node-card.is-seamless {
   border-color: transparent;
   background: transparent;

@@ -1,5 +1,6 @@
 import { For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
+import { stripAllEmbedMarkers } from "../docEmbeds";
 
 export interface CardsViewProps {
   visibleNodes: TrackrNode[];
@@ -90,12 +91,11 @@ export function CardsView(props: CardsViewProps) {
               <Show
                 when={
                   props.showExcerpt &&
-                  n.body_md.replace(/^:::trackr-embed\s+\d+:::$/gm, "").trim().length > 0
+                  stripAllEmbedMarkers(n.body_md).length > 0
                 }
               >
                 <div class="base-card-excerpt">
-                  {n.body_md
-                    .replace(/^:::trackr-embed\s+\d+:::$/gm, "")
+                  {stripAllEmbedMarkers(n.body_md)
                     .replace(/^#+\s*/gm, "")
                     .trim()
                     .slice(0, 120)}

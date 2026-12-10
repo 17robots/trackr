@@ -732,9 +732,9 @@ function evalItemsBlockData(
   return { rows, error };
 }
 
-/** Page bodies can hold `:::trackr-embed N:::` placeholder lines; they mean nothing outside Trackr. */
+/** Page bodies hold `:::trackr-embed N:::` and `:::trackr-row …:::` block lines; they mean nothing outside Trackr. */
 function stripEmbedLines(md: string): string {
-  return md.replace(/^:::trackr-embed[^\n]*:::[ \t]*$\n?/gm, "");
+  return md.replace(/^:::trackr-(?:embed|row)\b[^\n]*:::[ \t]*$\n?/gm, "");
 }
 
 export function renderStudioDocument(

@@ -1,7 +1,7 @@
 // Props shared by every place that shows a page, page settings, an empty
 // tab or a layout canvas; each call site adds its own navigation.
 
-import type { Accessor, Setter } from "solid-js";
+import { merge, type Accessor, type Setter } from "solid-js";
 import {
   isTemplateNode,
   type Attachment,
@@ -22,6 +22,7 @@ import type { AutomationsPageProps } from "../AutomationsView";
 import type { PaletteMode } from "../CommandPalette";
 import type { PageSettingsTab, PageSettingsViewProps } from "../PageSettingsView";
 import type { GridCanvasProps } from "../GridCanvas";
+import type { BlockHandlers } from "../canvas/blockSurface";
 import type { NodePageViewProps } from "../NodePageView";
 import type { PeekEditKey } from "../PagePeek";
 import { pageViewOf, type PageView } from "../pageView";
@@ -143,7 +144,6 @@ export interface PagePropsDeps {
   handleSaveDocBlock: (b: ContainerBlock, body: string) => Promise<void>;
   commitBlocks: (updates: ContainerBlock[], label?: string) => Promise<void>;
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
-  triggerAutomationById: (id: number) => void;
   addExtraFieldToBlock: (b: ContainerBlock, fieldName: string) => void;
   handlePromoteCollectionToModel: (block: ContainerBlock) => Promise<void>;
   defaultPageTemplateId: Accessor<string>;
@@ -187,7 +187,7 @@ export function createPageProps(deps: PagePropsDeps) {
     instantCreateDoc, setNewPageModal, openDailyNote, editLayout, setEditLayout,
     openCollectionInNewTab, openDocTileAsPage, openWikilink, instantCreateCanvasDiagram,
     handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
-    openAddBlock, triggerAutomationById, addExtraFieldToBlock, handlePromoteCollectionToModel,
+    openAddBlock, addExtraFieldToBlock, handlePromoteCollectionToModel,
     defaultPageTemplateId, setDefaultPageTemplate, handleCreateDocFromTemplate,
     handleNewPageTemplate, handleEditPageTemplate, handleDeletePageTemplate, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
@@ -264,30 +264,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocSection: handleAddDocSection,
       onAddDocButton: handleAddDocButton,
       onAddDocCanvas: handleAddDocCanvas,
-      onRunButtonBlock: handleRunButtonBlock,
-      onCommitBlock: (b: ContainerBlock) => void commitBlock(b),
-      onEditBlock: (b: ContainerBlock) => setEditBlockModal(b),
-      onMoveBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
-      onDeleteBlock: (id: number) => void handleDeleteBlock(id),
-      onQuickCreateItem: handleQuickCreate,
-      onDeleteItem: (n: TrackrNode) => void handleDeletePageNode(n),
-      onDuplicateItem: (n: TrackrNode) => void handleDuplicateNode(n),
-      onUpsertCollectionField: ((b, spec, prevName, choiceRenames) =>
-        void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies NodePageViewProps["onUpsertCollectionField"],
-      onRenameExtraField: (b: ContainerBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
-      onDeleteExtraField: (b: ContainerBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
-      onCreateItemFromTemplate: ((b, tpl) => void handleCreateItemFromTemplate(b, tpl)) satisfies NodePageViewProps["onCreateItemFromTemplate"],
-      onNewCollectionTemplate: (b: ContainerBlock) => void handleNewCollectionTemplate(b),
-      onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies NodePageViewProps["onEditCollectionTemplate"],
-      onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies NodePageViewProps["onDeleteCollectionTemplate"],
-      onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies NodePageViewProps["onSaveCollectionTemplates"],
-      onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
-      onDropNodesOnPage: (ids: number[], cid: number) => void handleDropNodesOnPage(ids, cid),
       onDropNodesToHostPage: ((ids, host) => handleDropNodesToHostPage(ids, host)) satisfies NodePageViewProps["onDropNodesToHostPage"],
-      onOpenCreateModal: ((opts) => {
-        setModalError("");
-        setCreateModal(opts);
-      }) satisfies NodePageViewProps["onOpenCreateModal"],
+      blockHandlers: sharedBlockProps(node),
     } satisfies Partial<NodePageViewProps>;
   }
 
@@ -373,65 +351,25 @@ export function createPageProps(deps: PagePropsDeps) {
   // GridCanvas props shared by the main and split panes. Everything here acts
   // on `host`, the node that pane shows. Each pane adds its own navigation,
   // focus and expanded-block state at the call site.
-  function sharedCanvasProps(host: () => TrackrNode) {
+  // The block handlers every page's blocks use, on layout pages and in the
+  // rows of a text page. Everything here acts on `host`.
+  function sharedBlockProps(host: () => TrackrNode) {
     return {
-      get page() { return host(); },
-      get siblingNodes() { return siblingsForNode(host()); },
-      onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
-      get defaultFullWidth() { return collectionDefaultFullWidthForNode(host()); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
       get formsByModel() { return formsForScope(host().id); },
-      get collectionFields() { return collectionFieldsForNode(host()); },
-      get onAddCollectionProperty() {
-        return owningCollectionsForNode(host()).length > 0
-          ? handleAddCollectionPropertyFromPage
-          : undefined;
-      },
       onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
-      onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
-      onListAttachments: handleListAttachments,
-      onDeleteAttachment: handleDeleteAttachment,
-      onClickTag: openTagSearch,
-      onPromoteChecklistLine: ((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies GridCanvasProps["onPromoteChecklistLine"],
-      onAddDocCollection: handleAddDocCollection,
-      onAddDocContainer: handleAddDocContainer,
-      onCreateSubPage: handleCreateSubPageInNode,
-      onAddDocButton: handleAddDocButton,
-      onAddDocCanvas: handleAddDocCanvas,
-      onSaveAsTemplate: () => void handleSavePageAsTemplate(host()),
-      get templateContextLabel() { return templateContextLabelForNode(host()); },
-      get isDefaultTemplate() { return isTemplateNodeDefault(host()); },
-      onToggleDefaultTemplate: () => void handleToggleDefaultTemplateNode(host()),
-      onUseTemplate: () => void handleUseTemplateNode(host()),
-      get editMode() { return editLayout(); },
-      onToggleEditMode: () => setEditLayout(!editLayout()),
       get vimMode() { return vimMode(); },
-      get isPinned() { return pinnedIds().includes(host().id); },
-      onTogglePin: () => togglePin(host().id, host().title),
-      get settingsCount() { return workflowCountForNode(host().id); },
-      get availableModels() { return modelsForScope(host().id); },
-      onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
       onOpenNodeNewTab: openNodeInNewTab,
       onOpenBlockNewTab: openCollectionInNewTab,
       onOpenDocTile: (blk: ContainerBlock, inNewTab: boolean) => void openDocTileAsPage(blk, inNewTab),
       onOpenWikilink: (t: string, inNewTab?: boolean) => void openWikilink(t, inNewTab),
-      onQuickNewDoc: (secId?: number) => void instantCreateDoc(undefined, secId, host()),
-      onQuickNewCanvas: (secId?: number) => void instantCreateCanvasDiagram(undefined, secId, host()),
-      onQuickInsertBlock: ((preset, sid) => void handleQuickInsertBlock(preset, sid, host())) satisfies GridCanvasProps["onQuickInsertBlock"],
-      onMaterializeAutoBase: (nextViews: SavedBaseView[], nextActiveId: string) =>
-        void handleMaterializeAutoBase(nextViews, nextActiveId, host()),
+      onQuickInsertBlock: ((preset, sid) => void handleQuickInsertBlock(preset, sid, host())) satisfies BlockHandlers["onQuickInsertBlock"],
       onSaveDocBlock: (b: ContainerBlock, body: string) => void handleSaveDocBlock(b, body),
       onCommitBlock: (b: ContainerBlock) => void commitBlock(b),
-      onCommitBlocks: ((bs, lbl) => void commitBlocks(bs, lbl)) satisfies GridCanvasProps["onCommitBlocks"],
+      onCommitBlocks: ((bs, lbl) => void commitBlocks(bs, lbl)) satisfies BlockHandlers["onCommitBlocks"],
       onEditBlock: (b: ContainerBlock) => setEditBlockModal(b),
       onDeleteBlock: (id: number) => void handleDeleteBlock(id),
-      onAddBlockKind: ((k, secId) => openAddBlock(k, { hostId: host().id, sectionId: secId })) satisfies GridCanvasProps["onAddBlockKind"],
-      onCreateFullPageDb: () => {
-        const target = host();
-        setModalError("");
-        setNewPageModal({ parentId: target.id, parentLabel: target.title, initialView: "collection" });
-      },
       onCreateChild: ((opts) => {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;
@@ -454,50 +392,96 @@ export function createPageProps(deps: PagePropsDeps) {
             initialView: opts.initialView,
           });
         }
-      }) satisfies GridCanvasProps["onCreateChild"],
+      }) satisfies BlockHandlers["onCreateChild"],
       onDeleteNode: (n: TrackrNode) => void handleDeletePageNode(n),
       get blobBaseUrl() { return activeUrl(); },
       onUploadFile: handleUploadFile,
       onQuickCreate: handleQuickCreate,
       onQuickRename: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
       onQuickPropChange: handleQuickPropChange,
-      onRunAutomation: triggerAutomationById,
-      onRunReportById: (id: number) => void handleRunReportById(id),
-      onOpenDailyNote: () => void openDailyNote(),
-      onEditModel: ((mName, autoAdd) => openModelEditorByName(mName, autoAdd, host().id)) satisfies GridCanvasProps["onEditModel"],
+      onEditModel: ((mName, autoAdd) => openModelEditorByName(mName, autoAdd, host().id)) satisfies BlockHandlers["onEditModel"],
       onAddExtraField: addExtraFieldToBlock,
       onUpsertCollectionField: ((b, spec, prevName, choiceRenames) =>
-        void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies GridCanvasProps["onUpsertCollectionField"],
+        void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies BlockHandlers["onUpsertCollectionField"],
       onRenameExtraField: (b: ContainerBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
       onDeleteExtraField: (b: ContainerBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
       onPromoteCollectionToModel: (b: ContainerBlock) => void handlePromoteCollectionToModel(b),
       get pageTemplates() { return pageTemplates(); },
+      onCreateItemFromTemplate: ((b, tpl, extraProps) =>
+        void handleCreateItemFromTemplate(b, tpl, extraProps)) satisfies BlockHandlers["onCreateItemFromTemplate"],
+      onNewCollectionTemplate: (b: ContainerBlock) => void handleNewCollectionTemplate(b),
+      onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies BlockHandlers["onEditCollectionTemplate"],
+      onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies BlockHandlers["onDeleteCollectionTemplate"],
+      onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies BlockHandlers["onSaveCollectionTemplates"],
+      onDuplicateNode: (n: TrackrNode) => void handleDuplicateNode(n),
+      onCopyNodes: handleCopyNodes,
+      onPasteNodes: handlePasteNodes,
+      get copiedItemCount() { return itemClipboard()?.items.length ?? 0; },
+      onMoveNode: (n: TrackrNode, targetCid: number) => void handleMoveNode(n, targetCid),
+      onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
+      onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
+      onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
+      onMovePageNode: (c: TrackrNode) => setMoveNodeTarget(c),
+      onDropNodesOnPage: ((ids, cid, opts) => void handleDropNodesOnPage(ids, cid, opts)) satisfies BlockHandlers["onDropNodesOnPage"],
+      onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
+      onRunButtonBlock: handleRunButtonBlock,
+    } satisfies BlockHandlers;
+  }
+
+  function sharedCanvasProps(host: () => TrackrNode) {
+    return merge(sharedBlockProps(host), {
+      get page() { return host(); },
+      get siblingNodes() { return siblingsForNode(host()); },
+      onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
+      get defaultFullWidth() { return collectionDefaultFullWidthForNode(host()); },
+      get collectionFields() { return collectionFieldsForNode(host()); },
+      get onAddCollectionProperty() {
+        return owningCollectionsForNode(host()).length > 0
+          ? handleAddCollectionPropertyFromPage
+          : undefined;
+      },
+      onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
+      onListAttachments: handleListAttachments,
+      onDeleteAttachment: handleDeleteAttachment,
+      onClickTag: openTagSearch,
+      onPromoteChecklistLine: ((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies GridCanvasProps["onPromoteChecklistLine"],
+      onAddDocCollection: handleAddDocCollection,
+      onAddDocContainer: handleAddDocContainer,
+      onCreateSubPage: handleCreateSubPageInNode,
+      onAddDocButton: handleAddDocButton,
+      onAddDocCanvas: handleAddDocCanvas,
+      onSaveAsTemplate: () => void handleSavePageAsTemplate(host()),
+      get templateContextLabel() { return templateContextLabelForNode(host()); },
+      get isDefaultTemplate() { return isTemplateNodeDefault(host()); },
+      onToggleDefaultTemplate: () => void handleToggleDefaultTemplateNode(host()),
+      onUseTemplate: () => void handleUseTemplateNode(host()),
+      get editMode() { return editLayout(); },
+      onToggleEditMode: () => setEditLayout(!editLayout()),
+      get isPinned() { return pinnedIds().includes(host().id); },
+      onTogglePin: () => togglePin(host().id, host().title),
+      get settingsCount() { return workflowCountForNode(host().id); },
+      get availableModels() { return modelsForScope(host().id); },
+      onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
+      onQuickNewDoc: (secId?: number) => void instantCreateDoc(undefined, secId, host()),
+      onQuickNewCanvas: (secId?: number) => void instantCreateCanvasDiagram(undefined, secId, host()),
+      onMaterializeAutoBase: (nextViews: SavedBaseView[], nextActiveId: string) =>
+        void handleMaterializeAutoBase(nextViews, nextActiveId, host()),
+      onAddBlockKind: ((k, secId) => openAddBlock(k, { hostId: host().id, sectionId: secId })) satisfies GridCanvasProps["onAddBlockKind"],
+      onCreateFullPageDb: () => {
+        const target = host();
+        setModalError("");
+        setNewPageModal({ parentId: target.id, parentLabel: target.title, initialView: "collection" });
+      },
+      onRunReportById: (id: number) => void handleRunReportById(id),
       get defaultPageTemplateId() { return defaultPageTemplateId(); },
       onSetDefaultPageTemplate: setDefaultPageTemplate,
       onCreateDocFromTemplate: (tpl: PageTemplate) => void handleCreateDocFromTemplate(tpl, host()),
       onNewPageTemplate: () => void handleNewPageTemplate(),
       onEditPageTemplate: (tpl: PageTemplate) => void handleEditPageTemplate(tpl),
       onDeletePageTemplate: (tpl: PageTemplate) => void handleDeletePageTemplate(tpl),
-      onCreateItemFromTemplate: ((b, tpl, extraProps) =>
-        void handleCreateItemFromTemplate(b, tpl, extraProps)) satisfies GridCanvasProps["onCreateItemFromTemplate"],
-      onNewCollectionTemplate: (b: ContainerBlock) => void handleNewCollectionTemplate(b),
-      onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies GridCanvasProps["onEditCollectionTemplate"],
-      onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies GridCanvasProps["onDeleteCollectionTemplate"],
-      onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies GridCanvasProps["onSaveCollectionTemplates"],
-      onDuplicateNode: (n: TrackrNode) => void handleDuplicateNode(n),
-      onCopyNodes: handleCopyNodes,
-      onPasteNodes: handlePasteNodes,
-      get copiedItemCount() { return itemClipboard()?.items.length ?? 0; },
-      onMoveNode: (n: TrackrNode, targetCid: number) => void handleMoveNode(n, targetCid),
       onMoveToCollection: (n: TrackrNode) => setMoveNodeTarget(n),
       onOpenQuickCapture: () => setQuickCaptureOpen(true),
-      onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
-      onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
-      onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
-      onMovePageNode: (c: TrackrNode) => setMoveNodeTarget(c),
-      onDropNodesOnPage: ((ids, cid, opts) => void handleDropNodesOnPage(ids, cid, opts)) satisfies GridCanvasProps["onDropNodesOnPage"],
-      onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
-    } satisfies Partial<GridCanvasProps>;
+    } satisfies Partial<GridCanvasProps>);
   }
 
   return {

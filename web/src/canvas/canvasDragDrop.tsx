@@ -1,74 +1,75 @@
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { parseFlatDcf, type ContainerBlock } from "../api";
-import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
-import type { GridCanvasProps } from "../GridCanvas";
-import type { DropZone, LayoutColumn, LayoutRow } from "../gridLayout";
+import { activeNodeDrag, BLOCK_DRAG_TYPE, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
+import type { DropZone } from "../gridLayout";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { createKeySelector } from "../reactive";
-import type { LayoutActions } from "./layoutActions";
+import type { BlockSurfaceProps } from "./blockSurface";
 
-// Block drag-and-drop and column resizing on the Layout canvas: the drag and
-// drop-hint state, the gutter grip, and the rows/columns grid with its drop
-// targets (block edges, row gaps, column tails) and column dividers.
-// Node drags from collections onto blocks and row gaps are handled here too.
-// Extracted from GridCanvas.
+/** One column of a block row: its width out of 12 and its stack of blocks. */
+export interface RowColumnSpec {
+  w: number;
+  ids: number[];
+}
+
+/** What a row does when blocks are dropped on it or its gutters are dragged. */
+export interface RowOps {
+  dropOnBlock: (srcId: number, targetId: number, zone: DropZone) => void;
+  dropAtColumnEnd: (srcId: number, colIdx: number) => void;
+  /** Sets the widths of columns colIdx and colIdx + 1. */
+  resize: (colIdx: number, leftW: number, rightW: number) => void;
+  equalize: () => void;
+}
+
+// Block rows and their drag and drop, for layout pages and text pages alike: the
+// drag and drop-hint state, the gutter grip, a row's columns with their drop
+// targets (block edges, column tails) and the dividers that resize them, and the
+// full-width drop gaps between a layout's rows. Node drags from collections onto
+// blocks and gaps are handled here too.
 export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
-  const {
-    props,
-    layoutRows,
-    rowLeadIds,
-    blocksByIdMap,
-    isBlockFocused,
-    setFocusedBlockId,
-    layout,
-    renderBlockInner,
-  } = deps;
-  const { commitMany, applyBlockDrop, applyRowGapDrop, applyColTailDrop, equalizeRowColumns } =
-    layout;
+  const { props, blocksByIdMap, isBlockFocused, setFocusedBlockId, renderBlockInner } = deps;
 
-  // Drag-and-drop block reordering + multi-block Notion columns + between-row full-width drop
   const [draggingBlockId, setDraggingBlockId] = createSignal<number | null>(null);
   const [dropHint, setDropHint] = createSignal<{ targetId: number; zone: DropZone } | null>(null);
   const [nodeDropBlockId, setNodeDropBlockId] = createSignal<number | null>(null);
-  const [rowGapHint, setRowGapHint] = createSignal<number | null>(null);
-  const [colTailHint, setColTailHint] = createSignal<{ rowIdx: number; colIdx: number } | null>(
-    null,
-  );
+  const [gapHint, setGapHint] = createSignal<number | null>(null);
+  // The column whose empty tail a drag is over, by its first block.
+  const [colTailHint, setColTailHint] = createSignal<number | null>(null);
 
-  // Live horizontal column width resize preview (keyed by first block id in each column)
+  // Live column widths while a divider is dragged, keyed by each column's first block.
   const [widthOverrides, setWidthOverrides] = createSignal<Record<number, number>>({});
   const isBlockDragging = createKeySelector(draggingBlockId);
 
   function clearDragState() {
     setDraggingBlockId(null);
     setDropHint(null);
-    setRowGapHint(null);
+    setGapHint(null);
     setColTailHint(null);
   }
 
   function startColResize(
     ev: PointerEvent,
     rowEl: HTMLElement | null,
-    leftCol: LayoutColumn,
-    rightCol: LayoutColumn,
+    left: RowColumnSpec,
+    right: RowColumnSpec,
+    commit: (leftW: number, rightW: number) => void,
   ) {
-    if (!props.editMode || ev.button !== 0 || !rowEl || !leftCol[0] || !rightCol[0]) return;
+    if (!props.editMode || ev.button !== 0 || !rowEl || !left.ids[0] || !right.ids[0]) return;
     ev.preventDefault();
     const startX = ev.clientX;
     const rowWidth = Math.max(200, rowEl.getBoundingClientRect().width);
     const unitPx = rowWidth / 12;
-    const origLeft = Math.max(2, leftCol[0].w);
-    const origRight = Math.max(2, rightCol[0].w);
+    const origLeft = Math.max(2, left.w);
+    const origRight = Math.max(2, right.w);
     const pairSum = origLeft + origRight;
-    const leftKey = leftCol[0].id;
-    const rightKey = rightCol[0].id;
+    const leftKey = left.ids[0];
+    const rightKey = right.ids[0];
 
     const onMove = (e: PointerEvent) => {
       const deltaUnits = Math.round((e.clientX - startX) / unitPx);
       const nextLeft = Math.max(2, Math.min(pairSum - 2, origLeft + deltaUnits));
-      const nextRight = pairSum - nextLeft;
-      setWidthOverrides({ [leftKey]: nextLeft, [rightKey]: nextRight });
+      setWidthOverrides({ [leftKey]: nextLeft, [rightKey]: pairSum - nextLeft });
     };
 
     const onUp = () => {
@@ -83,13 +84,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
         finalRight !== undefined &&
         (finalLeft !== origLeft || finalRight !== origRight)
       ) {
-        commitMany(
-          [
-            ...leftCol.map((b) => ({ ...b, w: finalLeft })),
-            ...rightCol.map((b) => ({ ...b, w: finalRight })),
-          ],
-          "Resize columns",
-        );
+        commit(finalLeft, finalRight);
       }
     };
 
@@ -97,11 +92,11 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     window.addEventListener("pointerup", onUp);
   }
 
-  function widthForCol(col: LayoutColumn): number {
-    const first = col[0];
-    if (!first) return 12;
-    const ov = widthOverrides()[first.id];
-    return ov !== undefined ? ov : Math.max(1, first.w);
+  function widthForCol(col: RowColumnSpec): number {
+    const first = col.ids[0];
+    if (first === undefined) return 12;
+    const ov = widthOverrides()[first];
+    return ov !== undefined ? ov : Math.max(1, col.w);
   }
 
   function renderGutterGrip(blockId: number) {
@@ -112,9 +107,10 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
           draggable="true"
           title="Drag to move or drop beside another block for columns"
           onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
           onDragStart={(e) => {
             setDraggingBlockId(blockId);
-            e.dataTransfer?.setData("application/x-trackr-block", String(blockId));
+            e.dataTransfer?.setData(BLOCK_DRAG_TYPE, String(blockId));
             if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
           }}
           onDragEnd={() => {
@@ -127,325 +123,203 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  // PURE NOTION VERTICAL PAGE FLOW + TRUE MULTI-BLOCK FLEX COLUMNS (ZERO GRID!)
-  function renderLayoutRows() {
+  /** A full-width drop strip between rows; `key` tells the strips apart. */
+  function renderRowGap(key: () => number, onBlockDrop: (srcId: number) => void) {
     return (
-      <div class="notion-canvas">
-        {/* Top full-width drop strip (only interactive while dragging) */}
-        <div
-          class={
-            draggingBlockId() !== null || activeNodeDrag() !== null
-              ? rowGapHint() === 0
-                ? "notion-row-gap active hovered"
-                : "notion-row-gap active"
-              : "notion-row-gap"
+      <div
+        class={
+          draggingBlockId() !== null || activeNodeDrag() !== null
+            ? gapHint() === key()
+              ? "notion-row-gap active hovered"
+              : "notion-row-gap active"
+            : "notion-row-gap"
+        }
+        onDragOver={(e) => {
+          if (draggingBlockId() === null && activeNodeDrag() === null) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          setDropHint(null);
+          setColTailHint(null);
+          if (gapHint() !== key()) setGapHint(key());
+        }}
+        onDragLeave={() => {
+          if (gapHint() === key()) setGapHint(null);
+        }}
+        onDrop={(e) => {
+          const draggedIds = readDraggedNodeIds(e);
+          if (draggedIds.length > 0 && draggingBlockId() === null && props.onDropNodesOnPage) {
+            e.preventDefault();
+            setGapHint(null);
+            clearNodeDrag();
+            props.onDropNodesOnPage(draggedIds, props.page.id);
+            return;
           }
-          onDragOver={(e) => {
-            if (draggingBlockId() === null && activeNodeDrag() === null) return;
-            e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-            setDropHint(null);
-            setColTailHint(null);
-            if (rowGapHint() !== 0) setRowGapHint(0);
-          }}
-          onDragLeave={() => {
-            if (rowGapHint() === 0) setRowGapHint(null);
-          }}
-          onDrop={(e) => {
-            const draggedIds = readDraggedNodeIds(e);
-            if (
-              draggedIds.length > 0 &&
-              draggingBlockId() === null &&
-              props.onDropNodesOnPage
-            ) {
-              e.preventDefault();
-              setRowGapHint(null);
-              clearNodeDrag();
-              props.onDropNodesOnPage(draggedIds, props.page.id);
-              return;
-            }
-            const srcId = draggingBlockId();
-            if (srcId === null) return;
-            e.preventDefault();
-            clearDragState();
-            applyRowGapDrop(srcId, 0);
-          }}
-        />
+          const srcId = draggingBlockId();
+          if (srcId === null) return;
+          e.preventDefault();
+          clearDragState();
+          onBlockDrop(srcId);
+        }}
+      />
+    );
+  }
 
-        <For each={rowLeadIds()}>
-          {(_leadId, rowIdx) => {
-            let rowEl: HTMLDivElement | undefined;
-            const row = () => layoutRows()[rowIdx()] ?? [];
-            const colLeadIds = createMemo(() => row().map((c) => c[0].id));
-            const canSplitRow = () => {
-              const srcId = draggingBlockId();
-              const r = row();
-              if (r.length < 4) return true;
-              return (
-                srcId !== null &&
-                r.some((col) => col.length === 1 && col[0].id === srcId)
-              );
-            };
+  // Node drags (rows picked up in a collection) onto a collection block or a page tile.
+  function nodeDropTarget(blockId: number): ContainerBlock | null {
+    const nd = activeNodeDrag();
+    const blk = blocksByIdMap().get(blockId);
+    if (!nd || nd.nodeIds.length === 0 || draggingBlockId() !== null || !blk) return null;
+    if ((blk.kind === "collection" || blk.kind === "hoist") && nd.sourceBlockId !== blockId) {
+      return props.onDropNodesToCollectionBlock ? blk : null;
+    }
+    return isPageTile(blk) && props.onDropNodesOnPage ? blk : null;
+  }
+
+  /** A row of 1 to 4 columns, each a stack of blocks, with its drop zones and dividers. */
+  function renderRow(columns: Accessor<RowColumnSpec[]>, ops: RowOps): JSX.Element {
+    let rowEl: HTMLDivElement | undefined;
+    const colKeys = createMemo(() => columns().map((c) => c.ids[0] ?? 0));
+    // A fifth column can't be made, unless the dragged block is a column of its own here.
+    const canSplitRow = () => {
+      const srcId = draggingBlockId();
+      const r = columns();
+      if (r.length < 4) return true;
+      return srcId !== null && r.some((col) => col.ids.length === 1 && col.ids[0] === srcId);
+    };
+
+    return (
+      <div ref={rowEl} class={columns().length > 1 ? "notion-row multi-col" : "notion-row"}>
+        <For each={colKeys()}>
+          {(colKey, colIdx) => {
+            const col = () => columns()[colIdx()] ?? { w: 12, ids: [] };
+            const colBlockIds = createMemo(() => col().ids);
+            const isTailHovered = () => colTailHint() === colKey;
 
             return (
               <>
                 <div
-                  ref={rowEl}
-                  class={row().length > 1 ? "notion-row multi-col" : "notion-row"}
+                  class={isTailHovered() ? "notion-col tail-drop" : "notion-col"}
+                  style={columns().length > 1 ? { flex: `${widthForCol(col())} 1 0%` } : { flex: "1 1 100%" }}
+                  onDragOver={(e) => {
+                    // Empty space below a column's blocks drops at the end of that column.
+                    const srcId = draggingBlockId();
+                    if (srcId === null || columns().length <= 1) return;
+                    if (e.target !== e.currentTarget) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropHint(null);
+                    setGapHint(null);
+                    if (colTailHint() !== colKey) setColTailHint(colKey);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null) && isTailHovered()) {
+                      setColTailHint(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    const srcId = draggingBlockId();
+                    if (srcId === null || !isTailHovered()) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const c = colIdx();
+                    clearDragState();
+                    ops.dropAtColumnEnd(srcId, c);
+                  }}
                 >
-                  <For each={colLeadIds()}>
-                    {(_colLeadId, colIdx) => {
-                      const col = () => row()[colIdx()] ?? [];
-                      const colBlockIds = createMemo(() => col().map((b) => b.id));
-                      const isTailHovered = () =>
-                        colTailHint()?.rowIdx === rowIdx() &&
-                        colTailHint()?.colIdx === colIdx();
+                  <For each={colBlockIds()}>
+                    {(blockId) => {
+                      const initialBlk = blocksByIdMap().get(blockId);
+                      const hintZone = () => (dropHint()?.targetId === blockId ? dropHint()!.zone : null);
+                      const isFocused = () => isBlockFocused(blockId) && props.paneActive !== false;
 
                       return (
-                        <>
+                        <Show when={initialBlk}>
                           <div
-                            class={
-                              isTailHovered()
-                                ? "notion-col tail-drop"
-                                : "notion-col"
-                            }
-                            style={
-                              row().length > 1
-                                ? { flex: `${widthForCol(col())} 1 0%` }
-                                : { flex: "1 1 100%" }
-                            }
+                            data-block-id={blockId}
+                            class={`notion-block${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
+                            onClick={() => setFocusedBlockId(blockId)}
                             onDragOver={(e) => {
-                              // If dragging over empty vertical space below blocks in a multi-col column, drop at column tail!
+                              if (nodeDropTarget(blockId)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                                if (nodeDropBlockId() !== blockId) setNodeDropBlockId(blockId);
+                                return;
+                              }
                               const srcId = draggingBlockId();
-                              if (srcId === null || row().length <= 1) return;
-                              if (e.target !== e.currentTarget) return;
+                              if (srcId === null || srcId === blockId) return;
                               e.preventDefault();
-                              setDropHint(null);
-                              setRowGapHint(null);
-                              const cur = colTailHint();
-                              if (!cur || cur.rowIdx !== rowIdx() || cur.colIdx !== colIdx()) {
-                                setColTailHint({ rowIdx: rowIdx(), colIdx: colIdx() });
+                              e.stopPropagation();
+                              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                              setGapHint(null);
+                              setColTailHint(null);
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                              const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+                              let zone: DropZone;
+                              if (canSplitRow() && relX < 0.16) zone = "left";
+                              else if (canSplitRow() && relX > 0.84) zone = "right";
+                              else if (relY < 0.5) zone = "above";
+                              else zone = "below";
+                              const cur = dropHint();
+                              if (!cur || cur.targetId !== blockId || cur.zone !== zone) {
+                                setDropHint({ targetId: blockId, zone });
                               }
                             }}
                             onDragLeave={(e) => {
-                              if (
-                                !e.currentTarget.contains(e.relatedTarget as Node | null) &&
-                                isTailHovered()
-                              ) {
-                                setColTailHint(null);
+                              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                if (dropHint()?.targetId === blockId) setDropHint(null);
+                                if (nodeDropBlockId() === blockId) setNodeDropBlockId(null);
                               }
                             }}
                             onDrop={(e) => {
+                              const target = nodeDropTarget(blockId);
+                              const draggedIds = readDraggedNodeIds(e);
+                              if (target && draggedIds.length > 0) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setNodeDropBlockId(null);
+                                clearNodeDrag();
+                                if (target.kind === "collection" || target.kind === "hoist") {
+                                  props.onDropNodesToCollectionBlock?.(draggedIds, target);
+                                } else {
+                                  const pageId = pageTileTargetId(parseFlatDcf(target.config_dcf));
+                                  if (pageId > 0) props.onDropNodesOnPage?.(draggedIds, pageId);
+                                }
+                                return;
+                              }
                               const srcId = draggingBlockId();
-                              if (srcId === null || !isTailHovered()) return;
+                              const hint = dropHint();
+                              if (srcId === null || !hint || hint.targetId !== blockId) return;
                               e.preventDefault();
-                              const r = rowIdx();
-                              const c = colIdx();
+                              e.stopPropagation();
                               clearDragState();
-                              applyColTailDrop(srcId, r, c);
+                              ops.dropOnBlock(srcId, blockId, hint.zone);
                             }}
                           >
-                            <For each={colBlockIds()}>
-                              {(blockId) => {
-                                const initialBlk = blocksByIdMap().get(blockId);
-                                const isDragging = () => isBlockDragging(blockId);
-                                const hintZone = () =>
-                                  dropHint()?.targetId === blockId ? dropHint()!.zone : null;
-                                const isFocused = () =>
-                                  isBlockFocused(blockId) && props.paneActive !== false;
-
-                                return (
-                                  <Show when={initialBlk}>
-                                    <div
-                                      data-block-id={blockId}
-                                      class={`notion-block${isDragging() ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
-                                      onClick={() => setFocusedBlockId(blockId)}
-                                      onDragOver={(e) => {
-                                        const nd = activeNodeDrag();
-                                        const liveBlk = props.blocks.find((b) => b.id === blockId);
-                                        if (nd && nd.nodeIds.length > 0 && draggingBlockId() === null && liveBlk) {
-                                          if (
-                                            (liveBlk.kind === "collection" || liveBlk.kind === "hoist") &&
-                                            nd.sourceBlockId !== blockId &&
-                                            props.onDropNodesToCollectionBlock
-                                          ) {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                                            if (nodeDropBlockId() !== blockId) setNodeDropBlockId(blockId);
-                                            return;
-                                          }
-                                          if (
-                                            isPageTile(liveBlk) &&
-                                            props.onDropNodesOnPage
-                                          ) {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                                            if (nodeDropBlockId() !== blockId) setNodeDropBlockId(blockId);
-                                            return;
-                                          }
-                                        }
-                                        const srcId = draggingBlockId();
-                                        if (srcId === null || srcId === blockId) return;
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                                        setRowGapHint(null);
-                                        setColTailHint(null);
-                                        const rect = e.currentTarget.getBoundingClientRect();
-                                        const relX =
-                                          (e.clientX - rect.left) / Math.max(1, rect.width);
-                                        const relY =
-                                          (e.clientY - rect.top) / Math.max(1, rect.height);
-                                        let zone: DropZone;
-                                        if (canSplitRow() && relX < 0.16) zone = "left";
-                                        else if (canSplitRow() && relX > 0.84) zone = "right";
-                                        else if (relY < 0.5) zone = "above";
-                                        else zone = "below";
-                                        const cur = dropHint();
-                                        if (
-                                          !cur ||
-                                          cur.targetId !== blockId ||
-                                          cur.zone !== zone
-                                        ) {
-                                          setDropHint({ targetId: blockId, zone });
-                                        }
-                                      }}
-                                      onDragLeave={(e) => {
-                                        if (
-                                          !e.currentTarget.contains(
-                                            e.relatedTarget as Node | null,
-                                          )
-                                        ) {
-                                          if (dropHint()?.targetId === blockId) {
-                                            setDropHint(null);
-                                          }
-                                          if (nodeDropBlockId() === blockId) {
-                                            setNodeDropBlockId(null);
-                                          }
-                                        }
-                                      }}
-                                      onDrop={(e) => {
-                                        const liveBlk = props.blocks.find((b) => b.id === blockId);
-                                        const draggedIds = readDraggedNodeIds(e);
-                                        if (
-                                          draggedIds.length > 0 &&
-                                          draggingBlockId() === null &&
-                                          liveBlk
-                                        ) {
-                                          if (
-                                            (liveBlk.kind === "collection" || liveBlk.kind === "hoist") &&
-                                            activeNodeDrag()?.sourceBlockId !== blockId &&
-                                            props.onDropNodesToCollectionBlock
-                                          ) {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            setNodeDropBlockId(null);
-                                            clearNodeDrag();
-                                            props.onDropNodesToCollectionBlock(draggedIds, liveBlk);
-                                            return;
-                                          }
-                                          if (
-                                            isPageTile(liveBlk) &&
-                                            props.onDropNodesOnPage
-                                          ) {
-                                            const cid = pageTileTargetId(parseFlatDcf(liveBlk.config_dcf));
-                                            if (cid > 0) {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              setNodeDropBlockId(null);
-                                              clearNodeDrag();
-                                              props.onDropNodesOnPage(draggedIds, cid);
-                                              return;
-                                            }
-                                          }
-                                        }
-                                        const srcId = draggingBlockId();
-                                        const hint = dropHint();
-                                        if (srcId === null || !hint || hint.targetId !== blockId) {
-                                          return;
-                                        }
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        clearDragState();
-                                        applyBlockDrop(srcId, blockId, hint.zone);
-                                      }}
-                                    >
-                                      {renderGutterGrip(blockId)}
-                                      {renderBlockInner(blockId, initialBlk!)}
-                                    </div>
-                                  </Show>
-                                );
-                              }}
-                            </For>
+                            {renderGutterGrip(blockId)}
+                            {renderBlockInner(blockId, initialBlk!)}
                           </div>
-
-                          {/* Subtle Notion draggable divider between side-by-side columns */}
-                          <Show when={colIdx() < row().length - 1}>
-                            <div
-                              class={
-                                props.editMode
-                                  ? "notion-col-divider"
-                                  : "notion-col-divider locked"
-                              }
-                              title="Drag to adjust column widths · Double-click to equalize"
-                              onPointerDown={(e) =>
-                                startColResize(e, rowEl ?? null, col(), row()[colIdx() + 1])
-                              }
-                              onDblClick={(e) => {
-                                e.stopPropagation();
-                                if (props.editMode) equalizeRowColumns(rowIdx());
-                              }}
-                            />
-                          </Show>
-                        </>
+                        </Show>
                       );
                     }}
                   </For>
                 </div>
 
-                {/* Full-width drop strip below each row (drag out of columns onto a new full-width row!) */}
-                <div
-                  class={
-                    draggingBlockId() !== null || activeNodeDrag() !== null
-                      ? rowGapHint() === rowIdx() + 1
-                        ? "notion-row-gap active hovered"
-                        : "notion-row-gap active"
-                      : "notion-row-gap"
-                  }
-                  onDragOver={(e) => {
-                    if (draggingBlockId() === null && activeNodeDrag() === null) return;
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                    setDropHint(null);
-                    setColTailHint(null);
-                    if (rowGapHint() !== rowIdx() + 1) setRowGapHint(rowIdx() + 1);
-                  }}
-                  onDragLeave={() => {
-                    if (rowGapHint() === rowIdx() + 1) setRowGapHint(null);
-                  }}
-                  onDrop={(e) => {
-                    const draggedIds = readDraggedNodeIds(e);
-                    if (
-                      draggedIds.length > 0 &&
-                      draggingBlockId() === null &&
-                      props.onDropNodesOnPage
-                    ) {
-                      e.preventDefault();
-                      setRowGapHint(null);
-                      clearNodeDrag();
-                      props.onDropNodesOnPage(draggedIds, props.page.id);
-                      return;
-                    }
-                    const srcId = draggingBlockId();
-                    if (srcId === null) return;
-                    e.preventDefault();
-                    const targetIdx = rowIdx() + 1;
-                    clearDragState();
-                    applyRowGapDrop(srcId, targetIdx);
-                  }}
-                />
+                <Show when={colIdx() < columns().length - 1}>
+                  <div
+                    class={props.editMode ? "notion-col-divider" : "notion-col-divider locked"}
+                    title="Drag to adjust column widths · Double-click to equalize"
+                    onPointerDown={(e) => {
+                      const c = colIdx();
+                      startColResize(e, rowEl ?? null, col(), columns()[c + 1], (l, r) => ops.resize(c, l, r));
+                    }}
+                    onDblClick={(e) => {
+                      e.stopPropagation();
+                      if (props.editMode) ops.equalize();
+                    }}
+                  />
+                </Show>
               </>
             );
           }}
@@ -454,16 +328,13 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  return { draggingBlockId, clearDragState, renderGutterGrip, renderLayoutRows };
+  return { draggingBlockId, clearDragState, renderGutterGrip, renderRow, renderRowGap };
 }
 
 interface CanvasDragDropDeps {
-  props: GridCanvasProps;
-  layoutRows: Accessor<LayoutRow[]>;
-  rowLeadIds: Accessor<number[]>;
+  props: BlockSurfaceProps;
   blocksByIdMap: Accessor<Map<number, ContainerBlock>>;
   isBlockFocused: (id: number) => boolean;
   setFocusedBlockId: (id: number | null) => void;
-  layout: LayoutActions;
   renderBlockInner: (blockId: number, initialBlock: ContainerBlock) => JSX.Element;
 }

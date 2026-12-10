@@ -3607,9 +3607,8 @@ table.md-table tbody tr:hover td {
   box-shadow: 0 0 0 1px var(--accent-border);
 }
 
-.cm-embed-slot:focus > .doc-embedded-collection-card,
-.cm-embed-slot:focus .doc-embedded-collection-card {
-  border-color: var(--accent);
+.cm-embed-slot:focus > .doc-embedded-inline-slot {
+  border-radius: 8px;
   box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 1px var(--accent);
 }
 

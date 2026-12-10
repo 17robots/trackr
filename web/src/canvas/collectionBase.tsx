@@ -16,7 +16,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { CollectionViews } from "../CollectionViews";
-import type { GridCanvasProps } from "../GridCanvas";
+import type { BlockSurfaceProps } from "./blockSurface";
 import { parseCsvList } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
 import { shallowArrayEqual } from "../reactive";
@@ -24,10 +24,10 @@ import type { CollectionBlockActions } from "./collectionBlocks";
 import { type PageView } from "../pageView";
 import type { PageKeyActions } from "../pageKeys";
 
-// Renders a collection block's body on the Layout canvas: the CollectionViews
+// Renders a collection block's body on any page: the CollectionViews
 // with its header, actions and create/paste/template wiring, or the collapsed
 // bar. Used for inline collections, inline database containers, the
-// full-page database and the expanded block view. Extracted from GridCanvas.
+// full-page database and the expanded block view.
 export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
   const {
     props,
@@ -507,7 +507,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
 }
 
 interface CollectionBaseDeps {
-  props: GridCanvasProps;
+  props: BlockSurfaceProps;
   cfgOf: (b: ContainerBlock) => Record<string, string>;
   resolvedCollectionNodesMap: Accessor<Map<number, TrackrNode[]>>;
   isFullPageDb: () => boolean;
@@ -520,5 +520,5 @@ interface CollectionBaseDeps {
    */
   blockExit: (blockId: number, dir: 1 | -1) => (() => void) | undefined;
   /** The host page's keys, for a collection that is the page's whole body. */
-  pageKeys: () => PageKeyActions;
+  pageKeys?: () => PageKeyActions;
 }

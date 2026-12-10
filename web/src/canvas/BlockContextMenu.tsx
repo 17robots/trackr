@@ -6,10 +6,10 @@ import {
   type ContainerBlock,
   type TrackrNode,
 } from "../api";
-import type { LayoutRow } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
 import { collectionRowView, isCollectionPage, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
-import { isPageTile } from "../pageTile";
+import { isPageTile, pageTileDisplay, withTileDisplay, type TileDisplaySetting } from "../pageTile";
+import type { BlockArrangement } from "./blockSurface";
 
 export interface BlockContextMenuProps {
   block: ContainerBlock;
@@ -18,14 +18,10 @@ export interface BlockContextMenuProps {
   blocks: ContainerBlock[];
   allBlocks: ContainerBlock[];
   isFullPageDb: boolean;
-  layoutRows: LayoutRow[];
+  arrangement: BlockArrangement;
   cfgOf: (b: ContainerBlock) => Record<string, string>;
   linkedPageForBlock: (cfg: Record<string, string>) => TrackrNode | null;
   collectionBlockForPage: (containerId: number) => ContainerBlock | null;
-  findBlockCoords: (
-    rows: LayoutRow[],
-    blockId: number,
-  ) => { rowIdx: number; colIdx: number; stackIdx: number } | null;
   onClose: () => void;
   onCommitBlock: (block: ContainerBlock) => void;
   onPromoteCollectionToModel?: (block: ContainerBlock) => void;
@@ -34,15 +30,9 @@ export interface BlockContextMenuProps {
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
   onOpenBlockNewTab?: (block: ContainerBlock) => void;
-  onMoveBlockToSection: (block: ContainerBlock, sectionId: number | null) => void;
-  onMoveVertical: (block: ContainerBlock, dir: -1 | 1) => void;
-  onMoveHorizontal: (block: ContainerBlock, dir: -1 | 1) => void;
-  onMakeFullWidth: (block: ContainerBlock) => void;
-  onEqualizeRowColumns: (rowIdx: number) => void;
   onMoveCollectionBlock?: (block: ContainerBlock) => void;
   onMovePageNode?: (container: TrackrNode) => void;
   onEditBlock: (block: ContainerBlock) => void;
-  onDeleteBlock: (blockId: number) => void;
 }
 
 export function BlockContextMenu(props: BlockContextMenuProps) {
@@ -269,21 +259,51 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
       </Show>
 
       <Show when={isTile() && !isLinkedDb() && !props.isFullPageDb}>
-        <button
-          type="button"
-          class="popover-item"
-          onClick={() => {
+        {(() => {
+          const shown = () => pageTileDisplay(cfg());
+          const setDisplay = (display: TileDisplaySetting) => {
             const target = b();
-            const isInline = cfg().display === "inline";
             props.onClose();
-            const nextCfg = parseFlatDcf(target.config_dcf);
-            nextCfg.display = isInline ? "" : "inline";
-            props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(nextCfg) });
-          }}
-        >
-          <span>{cfg().display === "inline" ? "⊟" : "¶"}</span>
-          <span>{cfg().display === "inline" ? "Show as a link" : "Show page text inline"}</span>
-        </button>
+            props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(withTileDisplay(target, display)) });
+          };
+          return (
+            <>
+              <button
+                type="button"
+                class="popover-item"
+                onClick={() => setDisplay(shown() === "link" ? "inline" : "")}
+              >
+                <span>{shown() === "link" ? "¶" : "⊟"}</span>
+                <span>{shown() === "link" ? "Show page text inline" : "Show as a link"}</span>
+              </button>
+              <Show when={shown() !== "link"}>
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => setDisplay(shown() === "seamless" ? "inline" : "seamless")}
+                >
+                  <span>{shown() === "seamless" ? "⊞" : "¶"}</span>
+                  <span>{shown() === "seamless" ? "Show in a card" : "Blend into the text"}</span>
+                </button>
+              </Show>
+              <Show when={props.arrangement.mergeTile && linkedCont()}>
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => {
+                    const target = b();
+                    const page = linkedCont();
+                    props.onClose();
+                    if (page) props.arrangement.mergeTile?.(target, page);
+                  }}
+                >
+                  <span>↙</span>
+                  <span>Merge text into this page</span>
+                </button>
+              </Show>
+            </>
+          );
+        })()}
       </Show>
 
       <Show when={(isCol() && !props.isFullPageDb) || isTile()}>
@@ -321,7 +341,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   onClick={() => {
                     const target = b();
                     props.onClose();
-                    props.onMoveBlockToSection(target, null);
+                    props.arrangement.moveToSection(target, null);
                   }}
                 >
                   <span>↑</span>
@@ -337,7 +357,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                     onClick={() => {
                       const target = b();
                       props.onClose();
-                      props.onMoveBlockToSection(target, sec.id);
+                      props.arrangement.moveToSection(target, sec.id);
                     }}
                   >
                     <span>▾</span>
@@ -352,17 +372,15 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
 
       <Show when={!props.isFullPageDb && !cfg().section_id}>
         {(() => {
-          const rows = () => props.layoutRows;
-          const pos = () => props.findBlockCoords(rows(), b().id);
-          const rowLen = () => (pos() ? rows()[pos()!.rowIdx].length : 1);
+          const pos = () => props.arrangement.place(b().id);
+          const rowLen = () => pos()?.colCount ?? 1;
+          const rowCount = () => pos()?.rowCount ?? 0;
           const canPair = () => {
             const p = pos();
-            if (!p || rowLen() > 1) return false;
-            const neighborIdx = p.rowIdx > 0 ? p.rowIdx - 1 : p.rowIdx + 1;
-            return Boolean(rows()[neighborIdx] && rows()[neighborIdx].length < 4);
+            return Boolean(p && rowLen() <= 1 && p.neighborCols !== null && p.neighborCols < 4);
           };
           return (
-            <Show when={pos() !== null && (rows().length > 1 || rowLen() > 1)}>
+            <Show when={pos() !== null && (rowCount() > 1 || rowLen() > 1)}>
               <div class="popover-divider" />
               <Show when={pos()!.rowIdx > 0}>
                 <button
@@ -371,7 +389,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   onClick={() => {
                     const target = b();
                     props.onClose();
-                    props.onMoveVertical(target, -1);
+                    props.arrangement.moveVertical(target, -1);
                   }}
                 >
                   <span>↑</span>
@@ -379,14 +397,14 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   <span class="muted" style="margin-left: auto; font-size: 11px">Alt+↑</span>
                 </button>
               </Show>
-              <Show when={pos()!.rowIdx < rows().length - 1}>
+              <Show when={pos()!.rowIdx < rowCount() - 1}>
                 <button
                   type="button"
                   class="popover-item"
                   onClick={() => {
                     const target = b();
                     props.onClose();
-                    props.onMoveVertical(target, 1);
+                    props.arrangement.moveVertical(target, 1);
                   }}
                 >
                   <span>↓</span>
@@ -401,7 +419,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   onClick={() => {
                     const target = b();
                     props.onClose();
-                    props.onMoveHorizontal(target, 1);
+                    props.arrangement.moveHorizontal(target, 1);
                   }}
                 >
                   <span>◫</span>
@@ -417,7 +435,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                     onClick={() => {
                       const target = b();
                       props.onClose();
-                      props.onMoveHorizontal(target, -1);
+                      props.arrangement.moveHorizontal(target, -1);
                     }}
                   >
                     <span>←</span>
@@ -432,7 +450,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                     onClick={() => {
                       const target = b();
                       props.onClose();
-                      props.onMoveHorizontal(target, 1);
+                      props.arrangement.moveHorizontal(target, 1);
                     }}
                   >
                     <span>→</span>
@@ -446,7 +464,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   onClick={() => {
                     const target = b();
                     props.onClose();
-                    props.onMakeFullWidth(target);
+                    props.arrangement.makeFullWidth(target);
                   }}
                 >
                   <span>⤢</span>
@@ -456,9 +474,9 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   type="button"
                   class="popover-item"
                   onClick={() => {
-                    const p = pos();
+                    const target = b();
                     props.onClose();
-                    if (p) props.onEqualizeRowColumns(p.rowIdx);
+                    props.arrangement.equalizeRow(target);
                   }}
                 >
                   <span>⊞</span>
@@ -524,7 +542,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
           onClick={() => {
             const target = b();
             props.onClose();
-            props.onDeleteBlock(target.id);
+            props.arrangement.remove(target.id);
           }}
         >
           <span>×</span>

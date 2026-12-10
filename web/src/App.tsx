@@ -1601,7 +1601,7 @@ export function App() {
     instantCreateDoc, setNewPageModal, openDailyNote, editLayout, setEditLayout,
     openCollectionInNewTab, openDocTileAsPage, openWikilink, instantCreateCanvasDiagram,
     handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
-    openAddBlock, triggerAutomationById, addExtraFieldToBlock, handlePromoteCollectionToModel,
+    openAddBlock, addExtraFieldToBlock, handlePromoteCollectionToModel,
     defaultPageTemplateId, setDefaultPageTemplate, handleCreateDocFromTemplate,
     handleNewPageTemplate, handleEditPageTemplate, handleDeletePageTemplate, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,

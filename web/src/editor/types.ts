@@ -24,11 +24,20 @@ export interface ObsidianEditorProps {
   onUploadFile?: (file: File) => Promise<Attachment | null>;
   /** Finishes an upload in a page the editor no longer shows: swap `placeholder` for `replacement` there. */
   onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
+  /** The blocks the text's marker lines may name; each marker line shows as a block row, keyed by its first block. */
   embedBlockIds?: number[];
   renderEmbed?: (
     blockId: number,
     nav: { exitUp: () => void; exitDown: () => void },
   ) => SolidElement;
+  /** A key on a selected block row (moving between its blocks); true when the row used it. */
+  onRowKey?: (leadId: number, e: KeyboardEvent) => boolean;
+  /** A block row was selected, from the text above ("start") or below ("end"), or on block `cellId`. */
+  onRowSelect?: (leadId: number, edge: "start" | "end", cellId?: number) => void;
+  /** The block in a selected row that Enter, Space and z act on. */
+  rowCell?: (leadId: number) => number | null;
+  /** A block dragged onto the text goes on its own full-width row before body line `line` (0-based). */
+  onDropBlockAtLine?: (blockId: number, line: number) => void;
   onEmbedCollection?: (
     viewType?: "table" | "board" | "calendar",
   ) => Promise<number | null> | void;

@@ -1,204 +1,480 @@
 import type { ContainerBlock } from "./api";
+import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
+
+// The blocks in a page's body. A line `:::trackr-row W:ID,ID W:ID:::` is a row of
+// 1 to 4 columns, each W wide out of 12 and holding a stack of blocks top to
+// bottom; `:::trackr-embed ID:::` is a row of one full-width block. Readers are
+// forgiving: unknown ids are dropped, a block named twice is kept the first time,
+// columns past the fourth join the fourth, and widths that don't add up to 12
+// are made even. Blocks the body never names go at the end, in their old grid
+// rows when they have them.
 
 export const EMBED_MARKER_RE = /^:::trackr-embed\s+(\d+):::$/;
+const ROW_MARKER_RE = /^:::trackr-row\b(.*):::$/;
+const MAX_COLUMNS = 4;
+
+/** One column of a row: its width out of 12 and its blocks, top to bottom. */
+export interface RowColumn {
+  w: number;
+  ids: number[];
+}
+export type BlockRow = RowColumn[];
 
 export function formatEmbedMarker(blockId: number): string {
   return `:::trackr-embed ${blockId}:::`;
 }
 
-interface ParsedDocFlow {
-  /** Ordered embedded block IDs appearing in the document flow. */
-  embedIds: number[];
-  /** Always has length === embedIds.length + 1 (text segment before each embed, plus trailing segment). */
-  textSegments: string[];
+/** The marker line for a row; a single full-width block keeps the embed form. */
+export function formatBlockRow(row: BlockRow): string {
+  if (row.length === 1 && row[0].ids.length === 1 && row[0].w === 12) return formatEmbedMarker(row[0].ids[0]);
+  return `:::trackr-row ${row.map((c) => `${c.w}:${c.ids.join(",")}`).join(" ")}:::`;
+}
+
+/** The row a marker line holds, as written (no id checks), or null for any other line. */
+export function parseBlockLine(text: string): BlockRow | null {
+  const t = text.trim();
+  const em = t.match(EMBED_MARKER_RE);
+  if (em) return [{ w: 12, ids: [Number(em[1])] }];
+  const rm = t.match(ROW_MARKER_RE);
+  if (!rm) return null;
+  const row: BlockRow = [];
+  for (const tok of rm[1].trim().split(/\s+/).filter(Boolean)) {
+    const colon = tok.indexOf(":");
+    const wRaw = colon >= 0 ? tok.slice(0, colon) : "";
+    const ids = (colon >= 0 ? tok.slice(colon + 1) : tok)
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => /^\d+$/.test(x))
+      .map(Number)
+      .filter((n) => n > 0);
+    row.push({ w: /^\d+$/.test(wRaw) ? Number(wRaw) : 0, ids });
+  }
+  return row;
+}
+
+export function isBlockMarkerLine(text: string): boolean {
+  return parseBlockLine(text) !== null;
+}
+
+/** The first block a marker line names that passes `valid` (any when left out), or null. */
+export function markerLead(text: string, valid?: (id: number) => boolean): number | null {
+  const row = parseBlockLine(text);
+  if (!row) return null;
+  for (const col of row) for (const id of col.ids) if (!valid || valid(id)) return id;
+  return null;
+}
+
+/** Widths as written when they are 1..12 and add up to 12, else even ones. */
+function settleWidths(row: BlockRow): BlockRow {
+  const ok =
+    row.length > 1 &&
+    row.every((c) => Number.isInteger(c.w) && c.w >= 1 && c.w <= 12) &&
+    row.reduce((acc, c) => acc + c.w, 0) === 12;
+  if (ok) return row;
+  const ws = evenWidths(row.length);
+  return row.map((c, i) => ({ ...c, w: ws[i] }));
 }
 
 /**
- * Splits a document's `body_md` into interleaved Markdown text segments and embedded block IDs.
- * - Valid `:::trackr-embed <id>:::` lines whose block exists in `docBlocks` split the text inline.
- * - Any `docBlocks` not yet referenced by a marker in `body_md` are appended at the end
- *   (preserving backwards compatibility with existing docs & imported Obsidian hubs).
- * - Markers referencing deleted/moved blocks are silently omitted so no broken syntax leaks.
+ * A row as it reads: unknown and already seen ids dropped (`seen` gains the kept
+ * ones), empty columns dropped, columns past the fourth stacked into the fourth,
+ * widths settled. Null when nothing is left.
  */
-export function splitBodyByEmbeds(bodyMd: string, docBlocks: ContainerBlock[]): ParsedDocFlow {
-  const validIds = new Set(docBlocks.map((b) => b.id));
-  const embedIds: number[] = [];
+export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen: Set<number>): BlockRow | null {
+  const cols: BlockRow = [];
+  for (const c of raw) {
+    const ids: number[] = [];
+    for (const id of c.ids) {
+      if (!valid(id) || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    if (ids.length > 0) cols.push({ w: c.w, ids });
+  }
+  if (cols.length === 0) return null;
+  if (cols.length > MAX_COLUMNS) {
+    const extra = cols.splice(MAX_COLUMNS);
+    cols[MAX_COLUMNS - 1] = { ...cols[MAX_COLUMNS - 1], ids: [...cols[MAX_COLUMNS - 1].ids, ...extra.flatMap((c) => c.ids)] };
+    return settleWidths(cols.map((c) => ({ ...c, w: 0 })));
+  }
+  return settleWidths(cols);
+}
+
+/** Rows for blocks the body doesn't name: their old grid rows, so nothing moves. */
+export function rowsFromGrid(blocks: ContainerBlock[]): BlockRow[] {
   const seen = new Set<number>();
-  const textSegments: string[] = [];
-
-  if (docBlocks.length === 0) {
-    // Strip any orphaned embed markers cleanly if all blocks were removed
-    const cleaned = bodyMd
-      .split("\n")
-      .filter((line) => !EMBED_MARKER_RE.test(line.trim()))
-      .join("\n");
-    return { embedIds: [], textSegments: [cleaned] };
+  const out: BlockRow[] = [];
+  for (const row of groupIntoLayout(blocks)) {
+    const raw = row.map((col) => ({ w: Math.max(0, col[0]?.w ?? 0), ids: col.map((b) => b.id) }));
+    const clean = sanitizeRow(raw, () => true, seen);
+    if (clean) out.push(clean);
   }
-
-  const lines = bodyMd.split("\n");
-  let buf: string[] = [];
-
-  const trimBoundaryBlankLines = (chunk: string, isFirst: boolean, isLast: boolean): string => {
-    let s = chunk;
-    if (!isFirst) s = s.replace(/^\n+/, "");
-    if (!isLast) s = s.replace(/\n+$/, "");
-    return s;
-  };
-
-  for (const line of lines) {
-    const m = line.trim().match(EMBED_MARKER_RE);
-    if (m) {
-      const id = Number(m[1]);
-      if (validIds.has(id) && !seen.has(id)) {
-        seen.add(id);
-        textSegments.push(buf.join("\n"));
-        buf = [];
-        embedIds.push(id);
-      }
-      // If unknown or duplicate marker, skip it cleanly
-      continue;
-    }
-    buf.push(line);
-  }
-  textSegments.push(buf.join("\n"));
-
-  // Trim separator blank lines around markers so editors stay crisp
-  for (let i = 0; i < textSegments.length; i += 1) {
-    textSegments[i] = trimBoundaryBlankLines(
-      textSegments[i],
-      i === 0,
-      i === textSegments.length - 1,
-    );
-  }
-
-  // Append any unplaced blocks (e.g. legacy / imported docs) after the last segment
-  for (const b of docBlocks) {
-    if (!seen.has(b.id)) {
-      seen.add(b.id);
-      embedIds.push(b.id);
-      textSegments.push("");
-    }
-  }
-
-  return { embedIds, textSegments };
+  return out;
 }
 
-/**
- * Joins interleaved text segments and embed IDs back into a single portable `body_md` string.
- * Omits trailing markers only if there are no embeds; preserves exact inline order for all embeds
- * whenever any text exists after an embed or when markers were explicitly placed.
- */
-export function joinBodyWithEmbeds(embedIds: number[], textSegments: string[]): string {
-  if (embedIds.length === 0) {
-    return textSegments[0] ?? "";
-  }
-  const parts: string[] = [];
-  for (let i = 0; i < embedIds.length; i += 1) {
-    const seg = (textSegments[i] ?? "").replace(/\n+$/, "");
-    if (seg.length > 0 || i > 0) {
-      if (seg.length > 0) parts.push(seg);
-    }
-    parts.push(formatEmbedMarker(embedIds[i]));
-  }
-  const tail = (textSegments[embedIds.length] ?? "").replace(/^\n+/, "");
-  if (tail.length > 0) {
-    parts.push(tail);
-  }
-  return parts.join("\n\n");
+/** A row in the body: its marker line (0-based), its lead block (the first) and its columns. */
+export interface BodyRow {
+  line: number;
+  lead: number;
+  row: BlockRow;
 }
 
-/**
- * Splits a specific text segment at a cursor split (`before`, `after`) and inserts `newBlockId` right there.
- */
-export function insertEmbedInSegment(
-  bodyMd: string,
-  docBlocks: ContainerBlock[],
-  segmentIndex: number,
-  newBlockId: number,
-  split?: { before: string; after: string },
-): string {
-  const existingBlocks = docBlocks.filter((b) => b.id !== newBlockId);
-  const parsed = splitBodyByEmbeds(bodyMd, existingBlocks);
-  const idx = Math.max(0, Math.min(segmentIndex, parsed.textSegments.length - 1));
-  const nextEmbeds = [...parsed.embedIds];
-  const nextSegments = [...parsed.textSegments];
-
-  const before = split ? split.before : nextSegments[idx];
-  const after = split ? split.after : "";
-
-  nextEmbeds.splice(idx, 0, newBlockId);
-  nextSegments.splice(idx, 1, before, after);
-  return joinBodyWithEmbeds(nextEmbeds, nextSegments);
+/** The rows of a body in reading order, read the forgiving way against `valid` ids. */
+export function bodyRows(bodyMd: string, valid?: (id: number) => boolean): BodyRow[] {
+  const seen = new Set<number>();
+  const out: BodyRow[] = [];
+  bodyMd.split("\n").forEach((text, line) => {
+    const raw = parseBlockLine(text);
+    if (!raw) return;
+    const row = sanitizeRow(raw, valid ?? (() => true), seen);
+    if (row) out.push({ line, lead: row[0].ids[0], row });
+  });
+  return out;
 }
 
-/** Removes a block's embed marker from `body_md` cleanly without leaving extra blank lines. */
-export function stripEmbedMarker(bodyMd: string, blockId: number): string {
-  const target = formatEmbedMarker(blockId);
-  const lines = bodyMd.split("\n");
-  const out: string[] = [];
-  let removed = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].trim() === target) {
-      removed = true;
-      // Avoid leaving a double blank line where the marker used to sit
-      if (out.length > 0 && out[out.length - 1] === "" && lines[i + 1] === "") {
-        out.pop();
-      }
-      continue;
-    }
-    out.push(lines[i]);
-  }
-  if (!removed) return bodyMd;
-  return out.join("\n").replace(/^\n+|\n+$/g, "");
+/** The block ids a body's markers name, in reading order. */
+export function markedBlockIds(bodyMd: string): number[] {
+  return bodyRows(bodyMd).flatMap((r) => r.row.flatMap((c) => c.ids));
 }
 
-/** Removes all `:::trackr-embed N:::` lines for clean word-count / card snippets. */
+/** Removes every block marker line, for word counts, snippets and exports. */
 export function stripAllEmbedMarkers(bodyMd: string): string {
   return bodyMd
     .split("\n")
-    .filter((l) => !EMBED_MARKER_RE.test(l.trim()))
+    .filter((l) => !isBlockMarkerLine(l))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
 /**
- * Ensures every block in `docBlocks` appears as a `:::trackr-embed <id>:::` line in `bodyMd`
- * (and drops any orphaned markers whose block no longer exists). Appends a trailing empty line
- * after trailing embeds so the user can always click or arrow below them in the single editor.
+ * The body as the editor shows it: every marker line written the clean way (lines
+ * left with no known block dropped), and the page's blocks the body doesn't name
+ * appended as rows. A trailing marker gets a blank line below it, so there is
+ * always somewhere to type after the last block.
  */
-export function ensureEmbedMarkersInBody(bodyMd: string, docBlocks: ContainerBlock[]): string {
-  const validIds = new Set(docBlocks.map((b) => b.id));
+export function normalizeBlockMarkers(bodyMd: string, blocks: ContainerBlock[]): string {
+  const validIds = new Set(blocks.map((b) => b.id));
+  const valid = (id: number) => validIds.has(id);
   const seen = new Set<number>();
   const kept: string[] = [];
-
   for (const line of bodyMd.split("\n")) {
-    const m = line.trim().match(EMBED_MARKER_RE);
-    if (m) {
-      const id = Number(m[1]);
-      if (validIds.has(id) && !seen.has(id)) {
-        seen.add(id);
-        kept.push(formatEmbedMarker(id));
-      }
+    const raw = parseBlockLine(line);
+    if (!raw) {
+      kept.push(line);
       continue;
     }
-    kept.push(line);
+    const row = sanitizeRow(raw, valid, seen);
+    if (row) kept.push(formatBlockRow(row));
   }
-
   let out = kept.join("\n");
-  const missing = docBlocks.filter((b) => !seen.has(b.id));
+  const missing = blocks.filter((b) => !seen.has(b.id));
   if (missing.length > 0) {
     const trimmed = out.replace(/\n+$/, "");
-    const markers = missing.map((b) => formatEmbedMarker(b.id)).join("\n\n");
+    const markers = rowsFromGrid(missing).map(formatBlockRow).join("\n\n");
     out = trimmed.length > 0 ? `${trimmed}\n\n${markers}\n` : `${markers}\n`;
-  } else if (docBlocks.length > 0) {
-    // If the very last line is an embed marker, guarantee a blank writable line below it
-    const lastLine = out.split("\n").pop()?.trim() ?? "";
-    if (EMBED_MARKER_RE.test(lastLine)) {
-      out = `${out}\n`;
-    }
+  } else if (blocks.length > 0) {
+    const lastLine = out.split("\n").pop() ?? "";
+    if (isBlockMarkerLine(lastLine)) out = `${out}\n`;
   }
   return out;
+}
+
+// ---- Moving blocks between rows, columns and stacks in the body text ----
+
+type BodyEntry = string | BlockRow | null;
+
+interface BlockSpot {
+  entry: number;
+  col: number;
+  stack: number;
+}
+
+function loadEntries(bodyMd: string): BodyEntry[] {
+  return bodyMd.split("\n").map((text) => {
+    const row = parseBlockLine(text);
+    if (!row) return text;
+    const cols = row.filter((c) => c.ids.length > 0).map((c) => ({ w: c.w, ids: [...c.ids] }));
+    return cols.length > 0 ? cols : text;
+  });
+}
+
+function findSpot(entries: BodyEntry[], id: number): BlockSpot | null {
+  for (let e = 0; e < entries.length; e += 1) {
+    const row = entries[e];
+    if (!Array.isArray(row)) continue;
+    for (let c = 0; c < row.length; c += 1) {
+      const s = row[c].ids.indexOf(id);
+      if (s >= 0) return { entry: e, col: c, stack: s };
+    }
+  }
+  return null;
+}
+
+function findLead(entries: BodyEntry[], lead: number): number {
+  return entries.findIndex((row) => Array.isArray(row) && row[0]?.ids[0] === lead);
+}
+
+function evenRow(row: BlockRow): void {
+  const ws = evenWidths(row.length);
+  row.forEach((c, i) => {
+    c.w = ws[i];
+  });
+}
+
+/** Takes a block out of its row: an emptied column goes (the rest even out), an emptied row goes. */
+function takeBlock(entries: BodyEntry[], id: number): boolean {
+  const spot = findSpot(entries, id);
+  if (!spot) return false;
+  const row = entries[spot.entry] as BlockRow;
+  row[spot.col].ids.splice(spot.stack, 1);
+  if (row[spot.col].ids.length === 0) {
+    row.splice(spot.col, 1);
+    if (row.length === 0) entries[spot.entry] = null;
+    else evenRow(row);
+  }
+  return true;
+}
+
+function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: string): string {
+  const out: string[] = [];
+  const nextLive = (i: number): BodyEntry | undefined => {
+    for (let k = i + 1; k < entries.length; k += 1) if (entries[k] !== null) return entries[k];
+    return undefined;
+  };
+  const blank = (x: BodyEntry | undefined) => typeof x === "string" && x.trim() === "";
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (e === null) {
+      // A removed row takes one of the blank lines around it with it.
+      const next = nextLive(i);
+      if (out.length > 0 && out[out.length - 1].trim() === "" && (next === undefined || blank(next))) out.pop();
+      continue;
+    }
+    if (typeof e === "string") {
+      if (e.trim() === "" && out.length === 0 && entries.slice(0, i).some((x) => x === null)) continue;
+      out.push(e);
+      continue;
+    }
+    if (fresh.has(e)) {
+      if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
+      out.push(formatBlockRow(e));
+      const next = nextLive(i);
+      if (next !== undefined && !blank(next)) out.push("");
+      continue;
+    }
+    out.push(formatBlockRow(e));
+  }
+  let text = out.join("\n");
+  if (!original.startsWith("\n")) text = text.replace(/^\n+/, "");
+  return text;
+}
+
+function edit(bodyMd: string, change: (entries: BodyEntry[], fresh: Set<BlockRow>) => boolean): string {
+  const entries = loadEntries(bodyMd);
+  const fresh = new Set<BlockRow>();
+  if (!change(entries, fresh)) return bodyMd;
+  return serializeEntries(entries, fresh, bodyMd);
+}
+
+function insertFreshRow(entries: BodyEntry[], fresh: Set<BlockRow>, at: number, id: number): void {
+  const row: BlockRow = [{ w: 12, ids: [id] }];
+  fresh.add(row);
+  entries.splice(Math.max(0, Math.min(entries.length, at)), 0, row);
+}
+
+/**
+ * Drops block `srcId` on an edge of block `targetId`, as the layout grid does:
+ * left or right makes it a column beside the target (a full row of 4 takes it
+ * on a new row below instead); above or below stacks it in the target's column,
+ * or puts it on its own row when the target is alone in its row.
+ */
+export function dropBlockOnBlock(bodyMd: string, srcId: number, targetId: number, zone: DropZone): string {
+  if (srcId === targetId) return bodyMd;
+  return edit(bodyMd, (entries, fresh) => {
+    if (!findSpot(entries, targetId) || !takeBlock(entries, srcId)) return false;
+    const t = findSpot(entries, targetId)!;
+    const row = entries[t.entry] as BlockRow;
+    if (zone === "left" || zone === "right") {
+      if (row.length < MAX_COLUMNS) {
+        row.splice(zone === "left" ? t.col : t.col + 1, 0, { w: 0, ids: [srcId] });
+        evenRow(row);
+      } else {
+        insertFreshRow(entries, fresh, t.entry + 1, srcId);
+      }
+      return true;
+    }
+    if (row.length > 1 || row[t.col].ids.length > 1) {
+      row[t.col].ids.splice(zone === "above" ? t.stack : t.stack + 1, 0, srcId);
+    } else {
+      insertFreshRow(entries, fresh, zone === "above" ? t.entry : t.entry + 1, srcId);
+    }
+    return true;
+  });
+}
+
+/** Moves block `srcId` onto its own full-width row before body line `line` (0-based; past the end appends). */
+export function dropBlockAtLine(bodyMd: string, srcId: number, line: number): string {
+  return edit(bodyMd, (entries, fresh) => {
+    if (!takeBlock(entries, srcId)) return false;
+    insertFreshRow(entries, fresh, line, srcId);
+    return true;
+  });
+}
+
+/** Moves block `srcId` onto its own full-width row just above or below the row led by `lead`. */
+export function dropBlockBesideRow(bodyMd: string, srcId: number, lead: number, side: "above" | "below"): string {
+  return edit(bodyMd, (entries, fresh) => {
+    const at = findLead(entries, lead);
+    if (at < 0 || !takeBlock(entries, srcId)) return false;
+    insertFreshRow(entries, fresh, side === "above" ? at : at + 1, srcId);
+    return true;
+  });
+}
+
+/** Moves block `srcId` to the bottom of column `col` of the row led by `lead`. */
+export function dropBlockAtColumnEnd(bodyMd: string, srcId: number, lead: number, col: number): string {
+  return edit(bodyMd, (entries) => {
+    const at = findLead(entries, lead);
+    const anchor = at >= 0 ? (entries[at] as BlockRow)[col]?.ids[0] : undefined;
+    if (anchor === undefined || anchor === srcId || !takeBlock(entries, srcId)) return false;
+    const spot = findSpot(entries, anchor);
+    if (!spot) return false;
+    (entries[spot.entry] as BlockRow)[spot.col].ids.push(srcId);
+    return true;
+  });
+}
+
+/** Sets the widths of columns `left` and `left + 1` of the row led by `lead`. */
+export function resizeRowColumns(bodyMd: string, lead: number, left: number, leftW: number, rightW: number): string {
+  return edit(bodyMd, (entries) => {
+    const at = findLead(entries, lead);
+    if (at < 0) return false;
+    const row = entries[at] as BlockRow;
+    if (!row[left] || !row[left + 1] || leftW < 1 || rightW < 1) return false;
+    row[left].w = leftW;
+    row[left + 1].w = rightW;
+    if (row.reduce((acc, c) => acc + c.w, 0) !== 12) evenRow(row);
+    return true;
+  });
+}
+
+/** Gives every column of the row led by `lead` the same width. */
+export function equalizeRow(bodyMd: string, lead: number): string {
+  return edit(bodyMd, (entries) => {
+    const at = findLead(entries, lead);
+    if (at < 0) return false;
+    evenRow(entries[at] as BlockRow);
+    return true;
+  });
+}
+
+/** Takes a block out of the body; its column and row go when it was the last one in them. */
+export function removeBlockFromBody(bodyMd: string, blockId: number): string {
+  return edit(bodyMd, (entries) => takeBlock(entries, blockId));
+}
+
+/** Puts block `newId` on its own full-width row just below the row led by `lead`. */
+export function insertBlockRowAfter(bodyMd: string, lead: number, newId: number): string {
+  return edit(bodyMd, (entries, fresh) => {
+    const at = findLead(entries, lead);
+    if (at < 0) return false;
+    insertFreshRow(entries, fresh, at + 1, newId);
+    return true;
+  });
+}
+
+/** The marker lines of the rows next to entry `at`, nearest first. */
+function neighborRow(entries: BodyEntry[], at: number, dir: -1 | 1): number {
+  for (let e = at + dir; e >= 0 && e < entries.length; e += dir) if (Array.isArray(entries[e])) return e;
+  return -1;
+}
+
+/**
+ * Alt+↑ / Alt+↓ and the menu's Move up / down: within a stack first, then out of a
+ * shared row onto its own row; a block alone on its row trades places with the
+ * row above or below it (the text between stays where it is).
+ */
+export function moveBlockVertically(bodyMd: string, id: number, dir: -1 | 1): string {
+  return edit(bodyMd, (entries, fresh) => {
+    const spot = findSpot(entries, id);
+    if (!spot) return false;
+    const row = entries[spot.entry] as BlockRow;
+    const stack = row[spot.col].ids;
+    const to = spot.stack + dir;
+    if (to >= 0 && to < stack.length) {
+      [stack[spot.stack], stack[to]] = [stack[to], stack[spot.stack]];
+      return true;
+    }
+    if (row.length > 1 || stack.length > 1) {
+      takeBlock(entries, id);
+      insertFreshRow(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, id);
+      return true;
+    }
+    const other = neighborRow(entries, spot.entry, dir);
+    if (other < 0) return false;
+    [entries[spot.entry], entries[other]] = [entries[other], entries[spot.entry]];
+    return true;
+  });
+}
+
+/**
+ * Alt+← / Alt+→ and the menu's column moves: a column trades places with its
+ * neighbor (a stacked block moves into the next column); past the edge a stacked
+ * block becomes a new column while there is room. A block alone on its row goes
+ * beside the row above (or below, for the first row).
+ */
+export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): string {
+  const entries0 = loadEntries(bodyMd);
+  const spot0 = findSpot(entries0, id);
+  if (!spot0) return bodyMd;
+  const row0 = entries0[spot0.entry] as BlockRow;
+  if (row0.length === 1 && row0[0].ids.length === 1) {
+    const above = neighborRow(entries0, spot0.entry, -1);
+    const other = above >= 0 ? above : neighborRow(entries0, spot0.entry, 1);
+    if (other < 0) return bodyMd;
+    const target = entries0[other] as BlockRow;
+    if (target.length >= MAX_COLUMNS) return bodyMd;
+    const edgeId = dir < 0 ? target[0].ids[0] : target[target.length - 1].ids[0];
+    return dropBlockOnBlock(bodyMd, id, edgeId, dir < 0 ? "left" : "right");
+  }
+  return edit(bodyMd, (entries, fresh) => {
+    const spot = findSpot(entries, id)!;
+    const row = entries[spot.entry] as BlockRow;
+    const to = spot.col + dir;
+    if (to >= 0 && to < row.length) {
+      if (row[spot.col].ids.length === 1) {
+        [row[spot.col], row[to]] = [row[to], row[spot.col]];
+      } else {
+        row[spot.col].ids.splice(spot.stack, 1);
+        row[to].ids.push(id);
+      }
+      return true;
+    }
+    if (row[spot.col].ids.length > 1 && row.length < MAX_COLUMNS) {
+      row[spot.col].ids.splice(spot.stack, 1);
+      if (dir < 0) row.unshift({ w: 0, ids: [id] });
+      else row.push({ w: 0, ids: [id] });
+      evenRow(row);
+      return true;
+    }
+    takeBlock(entries, id);
+    insertFreshRow(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, id);
+    return true;
+  });
+}
+
+/** Takes block `id` out of its shared row onto its own full-width row below it. */
+export function makeBlockFullWidth(bodyMd: string, id: number): string {
+  return edit(bodyMd, (entries, fresh) => {
+    const spot = findSpot(entries, id);
+    if (!spot) return false;
+    const row = entries[spot.entry] as BlockRow;
+    if (row.length === 1 && row[0].ids.length === 1) return false;
+    takeBlock(entries, id);
+    insertFreshRow(entries, fresh, spot.entry + 1, id);
+    return true;
+  });
 }
 
 // Matches equal lines of a and b in order (a longest common subsequence), as
@@ -285,7 +561,7 @@ export function mergeProseWithPreservedEmbeds(
 ): string {
   const cleanProse = stripAllEmbedMarkers(nextProse).trimEnd();
   const oldLines = originalBodyMd.split("\n");
-  const isMarker = (l: string) => EMBED_MARKER_RE.test(l.trim());
+  const isMarker = (l: string) => isBlockMarkerLine(l);
   if (!oldLines.some(isMarker)) return cleanProse;
   // Saving the same prose again leaves the stored text exactly as it was.
   if (cleanProse === stripAllEmbedMarkers(originalBodyMd)) return originalBodyMd;

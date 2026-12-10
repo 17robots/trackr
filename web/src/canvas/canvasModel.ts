@@ -6,13 +6,24 @@ import {
   type TrackrNode,
 } from "../api";
 import { groupIntoLayout } from "../gridLayout";
-import type { GridCanvasProps } from "../GridCanvas";
 
-// Derived, read-only state for the Layout canvas: lookup maps, parsed block
-// configs, section membership and the row/column grid the canvas renders and
-// navigates. Extracted from GridCanvas; the memos are created in their
-// original order.
-export function createCanvasModel(props: GridCanvasProps) {
+/** The blocks not inside one of the given sections; a section draws its own blocks. */
+export function topLevelOf(
+  blocks: ContainerBlock[],
+  cfgOf: (b: ContainerBlock) => Record<string, string> = (b) => parseFlatDcf(b.config_dcf),
+): ContainerBlock[] {
+  const sections = new Set(blocks.filter((b) => b.kind === "section").map((b) => b.id));
+  return blocks.filter((b) => b.kind === "section" || !sections.has(Number(cfgOf(b).section_id || 0)));
+}
+
+// Derived, read-only state for a page's blocks: lookup maps, parsed block
+// configs, section membership and the layout grid a layout page renders and
+// navigates. The memos are created in their original order.
+export function createCanvasModel(props: {
+  blocks: ContainerBlock[];
+  allBlocks: ContainerBlock[];
+  allNodes: TrackrNode[];
+}) {
   const nodesByIdMap = createMemo(() => {
     const m = new Map<number, TrackrNode>();
     for (const n of props.allNodes) m.set(n.id, n);
@@ -70,15 +81,7 @@ export function createCanvasModel(props: GridCanvasProps) {
     return map;
   });
 
-  const topLevelBlocks = createMemo(() => {
-    const validSecs = sectionIdSet();
-    const cfgMap = parsedConfigMap();
-    return props.blocks.filter((b) => {
-      if (b.kind === "section") return true;
-      const sid = Number((cfgMap.get(b.id)?.section_id) || 0);
-      return !(sid > 0 && validSecs.has(sid));
-    });
-  });
+  const topLevelBlocks = createMemo(() => topLevelOf(props.blocks, cfgOf));
 
   function blocksInSection(sectionId: number): ContainerBlock[] {
     return blocksBySectionMap().get(sectionId) ?? [];
@@ -131,9 +134,12 @@ export function createCanvasModel(props: GridCanvasProps) {
     cfgOf,
     sectionIdSet,
     blocksInSection,
+    topLevelBlocks,
     layoutRows,
     rowLeadIds,
     visibleGridRows,
     orderedVisibleBlocks,
   };
 }
+
+export type CanvasModel = ReturnType<typeof createCanvasModel>;

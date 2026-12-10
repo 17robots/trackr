@@ -14,7 +14,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { stripEmbedMarker } from "../docEmbeds";
+import { removeBlockFromBody } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
@@ -350,7 +350,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       // Strip inline embed marker from old host document's body_md if present
       const oldHost = nodesById().get(liveBlock.container_id);
       if (oldHost) {
-        const cleanedOldBody = stripEmbedMarker(oldHost.body_md, liveBlock.id);
+        const cleanedOldBody = removeBlockFromBody(oldHost.body_md, liveBlock.id);
         if (cleanedOldBody !== oldHost.body_md) {
           const updatedOldHost = await client().updateNode(ws.id, oldHost.id, {
             body_md: cleanedOldBody,

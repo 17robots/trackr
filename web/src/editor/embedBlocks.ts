@@ -1,9 +1,10 @@
 import { StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { EMBED_MARKER_RE } from "../docEmbeds";
+import { markerLead } from "../docEmbeds";
 
-// Inline embed slots: `:::trackr-embed N:::` marker lines are replaced by a
-// block widget whose DOM is a host element the editor portals the embed into.
+// Block rows in the text: each block marker line (`:::trackr-embed N:::` or
+// `:::trackr-row …:::`) is replaced by a block widget whose DOM is a host element
+// the editor portals the row into, keyed by the row's first block.
 
 class EmbedSlotWidget extends WidgetType {
   readonly blockId: number;
@@ -46,10 +47,8 @@ function buildEmbedBlockDecorations(
   const seen = new Set<number>();
   for (let ln = 1; ln <= doc.lines; ln += 1) {
     const line = doc.line(ln);
-    const m = line.text.trim().match(EMBED_MARKER_RE);
-    if (!m) continue;
-    const id = Number(m[1]);
-    if (!validSet.has(id) || seen.has(id)) continue;
+    const id = markerLead(line.text, (x) => validSet.has(x));
+    if (id === null || seen.has(id)) continue;
     seen.add(id);
     ranges.push(
       Decoration.replace({

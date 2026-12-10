@@ -1,5 +1,8 @@
 import { createSignal } from "solid-js";
 
+/** The drag data type of a block picked up by its grip (its id). */
+export const BLOCK_DRAG_TYPE = "application/x-trackr-block";
+
 interface DraggedItemsPayload {
   nodeIds: number[];
   sourceBlockId: number | null;

@@ -1,18 +1,20 @@
 // A page's body: its Markdown text in the page editor, with the attachments
 // strip, the checklist bar, the history and the embed menu. Every page draws
-// this same body. A text page shows its blocks inline at their embed markers.
+// this same body. A text page shows its blocks in rows at their marker lines.
 // A layout page has its blocks in the grid below, a collection page its rows
 // and a canvas page its diagram, so their body shows the prose only and keeps
 // the markers (and a canvas page's diagram) in place when it saves.
 
-import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   computeBacklinks,
+  encodeFlatDcf,
   formatFileSize,
   isImageMime,
   isTemplateNode,
   isTrashedNode,
+  parseFlatDcf,
   resolveBlobUrl,
   type Attachment,
   type BaseViewStyle,
@@ -24,12 +26,31 @@ import {
 } from "./api";
 import type { ObsidianMode } from "./ObsidianEditor";
 import {
-  ensureEmbedMarkersInBody,
+  bodyRows,
+  dropBlockAtColumnEnd,
+  dropBlockAtLine,
+  dropBlockOnBlock,
+  equalizeRow,
   formatEmbedMarker,
+  insertBlockRowAfter,
+  makeBlockFullWidth,
   mergeProseWithPreservedEmbeds,
+  moveBlockHorizontally,
+  moveBlockVertically,
+  normalizeBlockMarkers,
+  removeBlockFromBody,
+  resizeRowColumns,
   stripAllEmbedMarkers,
-  stripEmbedMarker,
+  type BodyRow,
 } from "./docEmbeds";
+import {
+  createBlockSurface,
+  type BlockArrangement,
+  type BlockHandlers,
+  type BlockSurfaceProps,
+} from "./canvas/blockSurface";
+import { createCanvasModel } from "./canvas/canvasModel";
+import type { RowColumnSpec } from "./canvas/canvasDragDrop";
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
@@ -38,9 +59,6 @@ import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 
-const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
-  export: "DocEmbeddedBlock",
-});
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
   export: "PageHistoryModal",
@@ -62,8 +80,8 @@ export function checklistStatsOf(md: string): { done: number; total: number } {
   return { done, total };
 }
 
-// The block and embed handlers a text page's inline blocks use; a layout page
-// passes the creators only, to add blocks to its grid.
+// The block creators the text's menus use; a layout page passes them too, to add
+// blocks to its grid.
 type BodyBlockHandlers = Partial<Pick<
   NodePageViewProps,
   | "onAddDocCollection"
@@ -74,28 +92,7 @@ type BodyBlockHandlers = Partial<Pick<
   | "onAddDocSection"
   | "onAddDocButton"
   | "onAddDocCanvas"
-  | "onRunButtonBlock"
-  | "onCommitBlock"
-  | "onExpandDocBlock"
-  | "onEditBlock"
-  | "onMoveBlock"
-  | "onDeleteBlock"
-  | "onQuickCreateItem"
-  | "onUpdateProp"
-  | "onDeleteItem"
-  | "onDuplicateItem"
-  | "onUpsertCollectionField"
-  | "onRenameExtraField"
-  | "onDeleteExtraField"
-  | "onCreateItemFromTemplate"
-  | "onNewCollectionTemplate"
-  | "onEditCollectionTemplate"
-  | "onDeleteCollectionTemplate"
-  | "onSaveCollectionTemplates"
-  | "onDropNodesToCollectionBlock"
-  | "onDropNodesOnPage"
   | "onDropNodesToHostPage"
-  | "onOpenCreateModal"
 >>;
 
 export interface PageBodyProps extends BodyBlockHandlers {
@@ -107,8 +104,13 @@ export interface PageBodyProps extends BodyBlockHandlers {
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
   pageTemplates?: PageTemplate[];
-  /** The blocks a text page draws at their markers. */
+  /** The blocks a text page draws in rows at their markers. */
   docBlocks?: ContainerBlock[];
+  /** The handlers a text page's blocks use; without them its blocks aren't drawn. */
+  blockHandlers?: BlockHandlers;
+  /** The block shown on its own over the page, if any. */
+  expandedBlockId?: number | null;
+  onExpandBlock?: (blockId: number | null) => void;
   paneActive?: boolean;
   vimMode?: boolean;
   scrollToHeading?: string | null;
@@ -202,9 +204,10 @@ export function createPageBody(props: PageBodyProps) {
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
   let bodyEl: HTMLDivElement | undefined;
   let attachInputEl: HTMLInputElement | undefined;
-  // The editor had the cursor when focus last left it for an overlay (a modal or the
-  // palette), so a block added from there goes where the cursor was.
-  let cursorKept = false;
+  // Where a block added from outside the text goes: below the row last selected, at
+  // the text cursor, or (null) at the end. Kept while focus is away in an overlay (a
+  // modal or the palette).
+  let addAt: { row: number } | "cursor" | null = null;
 
   const loaded = createDraftOwner(
     () => props.node,
@@ -215,18 +218,20 @@ export function createPageBody(props: PageBodyProps) {
       setEmbedMenuOpen(false);
       setNoteModeMenuOpen(false);
       setAttLightbox(null);
-      cursorKept = false;
+      addAt = null;
+      setRowSel(null);
       void refreshAttachments(nodeId);
     },
   );
 
   const docBlocks = () => (proseOnly() ? [] : (props.docBlocks ?? []));
-  const docBlockIds = createMemo(() => docBlocks().map((b) => b.id), { equals: shallowArrayEqual });
-  const docBlockById = createMemo(() => {
-    const m = new Map<number, ContainerBlock>();
-    for (const b of docBlocks()) m.set(b.id, b);
-    return m;
+  const model = createCanvasModel({
+    get blocks() { return docBlocks(); },
+    get allBlocks() { return props.allBlocks ?? []; },
+    get allNodes() { return props.allNodes; },
   });
+  // The blocks the text places in rows; a section's blocks show inside it.
+  const docBlockIds = createMemo(() => model.topLevelBlocks().map((b) => b.id), { equals: shallowArrayEqual });
 
   // The stored text without a canvas page's diagram.
   const storedProse = (body: string) => (canvas() ? splitCanvasBody(body).prose : body);
@@ -248,7 +253,7 @@ export function createPageBody(props: PageBodyProps) {
   const editorText = createMemo(() => {
     const d = draft();
     if (proseOnly()) return d ?? stripAllEmbedMarkers(storedProse(props.node.body_md));
-    return ensureEmbedMarkersInBody(d ?? props.node.body_md, docBlocks());
+    return normalizeBlockMarkers(d ?? props.node.body_md, model.topLevelBlocks());
   });
   const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
 
@@ -398,13 +403,19 @@ export function createPageBody(props: PageBodyProps) {
     if (props.node.body_md !== next) props.onUpdateBody(props.node, next);
   }
 
-  // A block added from outside the body goes at the cursor, else at the end of the text.
+  // A block added from outside the body goes on a new row below the selected row, or
+  // at the cursor, else at the end of the text.
   function placeBlockMarker(blockId: number) {
     if (proseOnly()) return;
+    const at = addAt;
+    if (at !== null && at !== "cursor") {
+      save(insertBlockRowAfter(removeBlockFromBody(editorText(), blockId), at.row, blockId));
+      return;
+    }
     const host = editorHost();
     if (host && noteMode() !== "preview") {
       host.dispatchEvent(
-        new CustomEvent("trackr:editor-insert-embed", { detail: { blockId, atCursor: cursorKept } }),
+        new CustomEvent("trackr:editor-insert-embed", { detail: { blockId, atCursor: at === "cursor" } }),
       );
       return;
     }
@@ -486,17 +497,167 @@ export function createPageBody(props: PageBodyProps) {
 
   function removeEmbeddedBlock(blockId: number) {
     const cur = editorText();
-    const cleaned = stripEmbedMarker(cur, blockId);
+    const cleaned = removeBlockFromBody(cur, blockId);
     if (cleaned !== cur) save(cleaned);
-    props.onDeleteBlock?.(blockId);
+    props.blockHandlers?.onDeleteBlock(blockId);
   }
 
   function flattenEmbeddedNodeBlock(blockId: number, targetNode: TrackrNode) {
     const cleanTargetBody = stripAllEmbedMarkers(targetNode.body_md || "").trim();
     const inlinedText = cleanTargetBody ? `### ${targetNode.title}\n\n${cleanTargetBody}` : `### ${targetNode.title}`;
     save(replaceEmbedMarkerWithText(editorText(), blockId, inlinedText));
-    props.onDeleteBlock?.(blockId);
+    props.blockHandlers?.onDeleteBlock(blockId);
   }
+
+  // --- Block rows: the text's marker lines, drawn by the block surface ---
+
+  const rows = createMemo(() => bodyRows(editorText(), (id) => docBlockIds().includes(id)));
+  const rowOfBlock = (id: number): BodyRow | null =>
+    rows().find((r) => r.row.some((c) => c.ids.includes(id))) ?? null;
+  // The selected row and the block in it that the keys act on.
+  const [rowSel, setRowSel] = createSignal<{ lead: number; cell: number } | null>(null);
+  const navs = new Map<number, { exitUp: () => void; exitDown: () => void }>();
+
+  function selectCell(lead: number, cell: number) {
+    setRowSel({ lead, cell });
+    addAt = { row: lead };
+    queueMicrotask(() => bodyEl?.querySelector(`[data-block-id="${cell}"]`)?.scrollIntoView({ block: "nearest" }));
+  }
+
+  /** Hands the keys to the row holding block `id`, on that block. */
+  function selectBlock(id: number, edge: "start" | "end") {
+    editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-select-block", { detail: { blockId: id, edge } }));
+  }
+
+  function onRowSelect(lead: number, edge: "start" | "end", cellId?: number) {
+    const r = rows().find((x) => x.lead === lead);
+    if (!r) return;
+    const first = r.row[0].ids;
+    const cell = cellId !== undefined && rowOfBlock(cellId)?.lead === lead
+      ? cellId
+      : edge === "end" ? first[first.length - 1] : first[0];
+    selectCell(lead, cell);
+  }
+
+  // j/k move through a column's stack and h/l across columns; at the edge of the
+  // row the keys fall through and leave it.
+  function onRowKey(lead: number, e: KeyboardEvent): boolean {
+    if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    const r = rows().find((x) => x.lead === lead);
+    if (!r) return false;
+    const sel = rowSel();
+    const cell = sel?.lead === lead ? sel.cell : lead;
+    const c = r.row.findIndex((col) => col.ids.includes(cell));
+    if (c < 0) return false;
+    const s = r.row[c].ids.indexOf(cell);
+    const stack = r.row[c].ids;
+    let next: number | undefined;
+    if (e.key === "j" || e.key === "ArrowDown") next = stack[s + 1];
+    else if (e.key === "k" || e.key === "ArrowUp") next = stack[s - 1];
+    else if (e.key === "h" || e.key === "ArrowLeft") {
+      const col = r.row[c - 1]?.ids;
+      next = col?.[Math.min(s, col.length - 1)];
+    } else if (e.key === "l" || e.key === "ArrowRight") {
+      const col = r.row[c + 1]?.ids;
+      next = col?.[Math.min(s, col.length - 1)];
+    }
+    if (next === undefined) return false;
+    selectCell(lead, next);
+    return true;
+  }
+
+  const rowCell = (lead: number) => {
+    const sel = rowSel();
+    return sel?.lead === lead ? sel.cell : lead;
+  };
+
+  // The rows live in the text, so every change to them is a change to the text.
+  const arrangement: BlockArrangement = {
+    place: (blockId) => {
+      const all = rows();
+      const i = all.findIndex((r) => r.row.some((c) => c.ids.includes(blockId)));
+      if (i < 0) return null;
+      const neighbor = all[i > 0 ? i - 1 : i + 1];
+      return {
+        rowIdx: i,
+        rowCount: all.length,
+        colIdx: all[i].row.findIndex((c) => c.ids.includes(blockId)),
+        colCount: all[i].row.length,
+        neighborCols: neighbor ? neighbor.row.length : null,
+      };
+    },
+    dropOnBlock: (src, target, zone) => save(dropBlockOnBlock(editorText(), src, target, zone)),
+    moveVertical: (b, dir) => save(moveBlockVertically(editorText(), b.id, dir)),
+    moveHorizontal: (b, dir) => save(moveBlockHorizontally(editorText(), b.id, dir)),
+    makeFullWidth: (b) => save(makeBlockFullWidth(editorText(), b.id)),
+    equalizeRow: (b) => {
+      const r = rowOfBlock(b.id);
+      if (r) save(equalizeRow(editorText(), r.lead));
+    },
+    moveToSection: (b, sectionId) => {
+      const handlers = props.blockHandlers;
+      if (!handlers || b.kind === "section") return;
+      const cfg = parseFlatDcf(b.config_dcf);
+      if (sectionId === null) {
+        // Out of a section: its own row below the section's row.
+        const prev = Number(cfg.section_id || 0);
+        delete cfg.section_id;
+        handlers.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
+        const secRow = prev > 0 ? rowOfBlock(prev) : null;
+        if (secRow) save(insertBlockRowAfter(removeBlockFromBody(editorText(), b.id), secRow.lead, b.id));
+        return;
+      }
+      cfg.section_id = String(sectionId);
+      const nextY = model.blocksInSection(sectionId).reduce((m, x) => Math.max(m, x.y + 1), 0);
+      save(removeBlockFromBody(editorText(), b.id));
+      handlers.onCommitBlock({ ...b, y: nextY, config_dcf: encodeFlatDcf(cfg) });
+    },
+    remove: removeEmbeddedBlock,
+    mergeTile: (b, target) => flattenEmbeddedNodeBlock(b.id, target),
+  };
+
+  const handlers = props.blockHandlers;
+  const surface = handlers
+    ? createBlockSurface({
+        props: merge(handlers, {
+          get page() { return props.node; },
+          get blocks() { return docBlocks(); },
+          editMode: true,
+          get paneActive() { return props.paneActive; },
+          onExpandBlock: (id: number | null) => props.onExpandBlock?.(id),
+          onOpenNode: (n: TrackrNode) => props.onOpenNode(n),
+        }) as BlockSurfaceProps,
+        model,
+        arrangement,
+        // The highlight marks a block inside a row of several; a lone block's row shows it.
+        isBlockFocused: (id) => {
+          const sel = rowSel();
+          if (sel?.cell !== id) return false;
+          const r = rowOfBlock(id);
+          return Boolean(r && r.row.flatMap((c) => c.ids).length > 1);
+        },
+        setFocusedBlockId: (id) => {
+          const r = id === null ? null : rowOfBlock(id);
+          if (r && id !== null) selectCell(r.lead, id);
+        },
+        isFullPageDb: () => false,
+        expandedBlock: createMemo(() => docBlocks().find((b) => b.id === props.expandedBlockId) ?? null),
+        // Past a collection's edge: the next block in its stack, else out of the row.
+        blockExit: (blockId, dir) => () => {
+          const r = rowOfBlock(blockId);
+          if (!r) return;
+          const stack = r.row.find((c) => c.ids.includes(blockId))!.ids;
+          const next = stack[stack.indexOf(blockId) + dir];
+          if (next !== undefined) {
+            selectBlock(next, dir === 1 ? "start" : "end");
+            return;
+          }
+          const nav = navs.get(r.lead);
+          if (dir === 1) nav?.exitDown();
+          else nav?.exitUp();
+        },
+      })
+    : null;
 
   const checklist = createMemo(() => checklistStatsOf(displayBody()));
   const openChecklistItems = () => {
@@ -565,7 +726,8 @@ export function createPageBody(props: PageBodyProps) {
     if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
     const page = bodyEl.closest(".node-page-shell, .notion-page-root");
     if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
-    cursorKept = false;
+    addAt = null;
+    setRowSel(null);
   }
 
   onSettled(() => {
@@ -588,49 +750,22 @@ export function createPageBody(props: PageBodyProps) {
 
   const canEmbed = () => !isTemplate() && !isCanvasPageNode(props.node);
 
-  function renderEmbedBlock(blockId: number, nav: { exitUp: () => void; exitDown: () => void }): JSX.Element {
+  function renderRow(lead: number, nav: { exitUp: () => void; exitDown: () => void }): JSX.Element {
+    navs.set(lead, nav);
+    const columns: Accessor<RowColumnSpec[]> = createMemo(
+      () => rows().find((r) => r.lead === lead)?.row ?? [],
+      { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+    );
     return (
-      <Show when={docBlockById().get(blockId)}>
-        {(blk) => (
-          <div class="doc-embedded-inline-slot">
-            <DocEmbeddedBlock
-              hostNode={props.node}
-              block={blk()}
-              allBlocks={props.allBlocks ?? []}
-              allNodes={props.allNodes}
-              formsByModel={props.formsByModel}
-              onExitUp={nav.exitUp}
-              onExitDown={nav.exitDown}
-              onCommitBlock={props.onCommitBlock!}
-              onExpandBlock={props.onExpandDocBlock}
-              onEditBlock={props.onEditBlock}
-              onMoveBlock={props.onMoveBlock}
-              onDeleteBlock={props.onDeleteBlock ? removeEmbeddedBlock : undefined}
-              onOpenNode={props.onOpenNode}
-              onOpenNodeNewTab={props.onOpenNodeNewTab}
-              onOpenWikilink={props.onOpenWikilink}
-              onQuickCreate={props.onQuickCreateItem}
-              onQuickRename={props.onUpdateTitle}
-              onQuickPropChange={(n, k, v) => props.onUpdateProp?.(n, k, v)}
-              onUpdateNodeBody={props.onUpdateBody}
-              onDeleteNode={props.onDeleteItem}
-              onDuplicateNode={props.onDuplicateItem}
-              onUpsertCollectionField={props.onUpsertCollectionField}
-              onRenameExtraField={props.onRenameExtraField}
-              onDeleteExtraField={props.onDeleteExtraField}
-              onCreateItemFromTemplate={props.onCreateItemFromTemplate}
-              onNewCollectionTemplate={props.onNewCollectionTemplate}
-              onEditCollectionTemplate={props.onEditCollectionTemplate}
-              onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
-              onSaveCollectionTemplates={props.onSaveCollectionTemplates}
-              onDropNodesToCollectionBlock={props.onDropNodesToCollectionBlock}
-              onDropNodesOnPage={props.onDropNodesOnPage}
-              onFlattenNodeBlock={flattenEmbeddedNodeBlock}
-              onRunButtonBlock={props.onRunButtonBlock}
-              onOpenCreateModal={props.onOpenCreateModal}
-            />
-          </div>
-        )}
+      <Show when={surface && columns().length > 0}>
+        <div class="doc-embedded-inline-slot">
+          {surface!.renderRow(columns, {
+            dropOnBlock: arrangement.dropOnBlock,
+            dropAtColumnEnd: (src, col) => save(dropBlockAtColumnEnd(editorText(), src, lead, col)),
+            resize: (col, leftW, rightW) => save(resizeRowColumns(editorText(), lead, col, leftW, rightW)),
+            equalize: () => save(equalizeRow(editorText(), lead)),
+          })}
+        </div>
       </Show>
     );
   }
@@ -816,8 +951,12 @@ export function createPageBody(props: PageBodyProps) {
           data-doc-seg={0}
           data-item-slot={props.slot}
           onClick={() => props.onFocusBody?.()}
-          onFocusIn={() => {
-            cursorKept = true;
+          onFocusIn={(e) => {
+            // A row's slot sets addAt itself when it is selected.
+            if (!(e.target instanceof Element && e.target.closest(".cm-embed-slot"))) {
+              addAt = "cursor";
+              setRowSel(null);
+            }
             props.onFocusBody?.();
           }}
           onFocusOut={onEditorFocusOut}
@@ -841,7 +980,13 @@ export function createPageBody(props: PageBodyProps) {
               pageTemplates={props.pageTemplates}
               blobBaseUrl={props.blobBaseUrl}
               embedBlockIds={docBlockIds()}
-              renderEmbed={props.onCommitBlock && !proseOnly() ? renderEmbedBlock : undefined}
+              renderEmbed={surface && !proseOnly() ? renderRow : undefined}
+              onRowKey={onRowKey}
+              onRowSelect={onRowSelect}
+              rowCell={rowCell}
+              onDropBlockAtLine={
+                surface && !proseOnly() ? (id, line) => save(dropBlockAtLine(editorText(), id, line)) : undefined
+              }
               onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
               onFinishUploadInNode={finishUploadInNode}
               onEmbedCollection={
@@ -986,6 +1131,8 @@ export function createPageBody(props: PageBodyProps) {
             </div>
           )}
         </Show>
+
+        <Show when={surface}>{(sf) => sf().Menu()}</Show>
 
         <Show when={historyOpen()}>
           <Loading fallback={null}>
@@ -1272,7 +1419,8 @@ export function createPageBody(props: PageBodyProps) {
     clearText,
     hasProse,
     blockCount: () => docBlockIds().length,
-    removeEmbeddedBlock,
+    /** The expanded block's own view, for a text page. */
+    renderExpandedBlock: (id: Accessor<number>) => surface?.renderExpandedBlock(id),
     noteMode,
     setNoteMode,
     menusOpen: () => embedMenuOpen() || noteModeMenuOpen(),

@@ -19,7 +19,8 @@ import {
 } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import { EMBED_MARKER_RE } from "./docEmbeds";
+import { isBlockMarkerLine, markerLead, parseBlockLine } from "./docEmbeds";
+import { BLOCK_DRAG_TYPE } from "./dragTransfer";
 import {
   computeSelectionWrap,
   extractDocumentHeadings,
@@ -284,6 +285,10 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     }, 600);
   }
 
+  function isBlockDrag(e: DragEvent): boolean {
+    return !!props.onDropBlockAtLine && !!e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE);
+  }
+
   function flushSave() {
     if (saveTimer !== undefined) {
       window.clearTimeout(saveTimer);
@@ -484,6 +489,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
           dragover: (e) => {
             const t = e.target as HTMLElement | null;
+            if (isBlockDrag(e) && !t?.closest(".cm-embed-slot")) {
+              e.preventDefault();
+              e.dataTransfer!.dropEffect = "move";
+              return true;
+            }
             if (
               activeNodeDrag() &&
               props.onDropNodesIntoEditor &&
@@ -510,6 +520,19 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           drop: (e, view) => {
             setDropActive(false);
             const t = e.target as HTMLElement | null;
+            // A block dragged out of a row onto the text gets its own row at that line.
+            if (isBlockDrag(e) && !t?.closest(".cm-embed-slot")) {
+              e.preventDefault();
+              e.stopPropagation();
+              const blockId = Number(e.dataTransfer!.getData(BLOCK_DRAG_TYPE));
+              if (!Number.isFinite(blockId) || blockId <= 0) return true;
+              const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+              const line = view.state.doc.lineAt(pos);
+              const box = view.lineBlockAt(pos);
+              const lowerHalf = e.clientY - view.documentTop > box.top + box.height / 2;
+              props.onDropBlockAtLine!(blockId, lowerHalf ? line.number : line.number - 1);
+              return true;
+            }
             if (activeNodeDrag() && !t?.closest(".cm-embed-slot")) {
               const ids = readDraggedNodeIds(e);
               if (ids.length > 0 && props.onDropNodesIntoEditor) {
@@ -615,6 +638,20 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         insertEmbedMarkerAt(detail.blockId, { from: pos, to: pos });
       }
     };
+    // Selects the row holding a block (after a move gave the row a new lead, or a block
+    // inside a row hands the keys back).
+    const onSelectBlock = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ blockId?: number; edge?: "start" | "end" }>).detail;
+      if (!detail?.blockId || !cmView) return;
+      const doc = cmView.state.doc;
+      for (let ln = 1; ln <= doc.lines; ln += 1) {
+        const text = doc.line(ln).text;
+        if (!parseBlockLine(text)?.some((c) => c.ids.includes(detail.blockId!))) continue;
+        const lead = markerLead(text, (id) => (props.embedBlockIds ?? []).includes(id));
+        if (lead !== null) enterEmbedSlot(lead, detail.edge ?? "start", detail.blockId);
+        return;
+      }
+    };
     let pendingVimG = 0;
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
@@ -709,6 +746,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       if (props.mode !== "live") return;
       const validIds = props.embedBlockIds ?? [];
+      const isValid = (id: number) => validIds.includes(id);
       if (validIds.length === 0) {
         if (wantDown && curLine.number === doc.lines && props.onExitDown) {
           const downPos = cmView.moveVertically(sel, true);
@@ -725,10 +763,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       const matchEmbedId = (ln: number): number | null => {
         if (ln < 1 || ln > doc.lines) return null;
-        const m = doc.line(ln).text.trim().match(EMBED_MARKER_RE);
-        if (!m) return null;
-        const id = Number(m[1]);
-        return validIds.includes(id) ? id : null;
+        return markerLead(doc.line(ln).text, isValid);
       };
 
       const curId = matchEmbedId(curLine.number);
@@ -774,11 +809,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     wrap?.addEventListener("keydown", onCaptureKeyDown, { capture: true });
     host?.addEventListener("trackr:editor-focus-edge", onFocusEdge);
     host?.addEventListener("trackr:editor-insert-embed", onInsertEmbed);
+    host?.addEventListener("trackr:editor-select-block", onSelectBlock);
     return () => {
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
       host?.removeEventListener("trackr:editor-focus-edge", onFocusEdge);
       host?.removeEventListener("trackr:editor-insert-embed", onInsertEmbed);
+      host?.removeEventListener("trackr:editor-select-block", onSelectBlock);
       destroyCodeMirror();
     };
   });
@@ -1059,7 +1096,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                 (() => {
                   const trimmed = props.value.trimEnd();
                   const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
-                  return EMBED_MARKER_RE.test(lastLine);
+                  return isBlockMarkerLine(lastLine);
                 })()
               }
             >

@@ -5,7 +5,6 @@ import {
   type Attachment,
   type BaseViewStyle,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
   type ContainerBlock,
   type Model,
   type ModelForm,
@@ -13,9 +12,6 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
-const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
-  export: "DocEmbeddedBlock",
-});
 import { runPageKey, type PageKeyActions } from "./pageKeys";
 import {
   downloadCanvasFile,
@@ -28,6 +24,7 @@ import { viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { createDraftOwner, createPageBody } from "./PageBody";
+import type { BlockHandlers } from "./canvas/blockSurface";
 import {
   loadPropsCollapsed,
   pageCustomKeys,
@@ -119,56 +116,13 @@ export interface NodePageViewProps {
   onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
   onAddDocButton?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   onAddDocCanvas?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
-  onRunButtonBlock?: (block: ContainerBlock) => void;
   /** Switches the page to another view (the view picker). */
   onChangeView?: (node: TrackrNode, view: PageView) => void;
   onOpenNodeSettings?: (node: TrackrNode) => void;
   nodeWorkflowCount?: number;
-  onCommitBlock?: (block: ContainerBlock) => void;
-  onEditBlock?: (block: ContainerBlock) => void;
-  onMoveBlock?: (block: ContainerBlock) => void;
-  onDeleteBlock?: (blockId: number) => void;
-  onQuickCreateItem?: (opts: {
-    title: string;
-    kind: "container" | "doc" | "item";
-    parentId?: number;
-    model?: string;
-    models?: string[];
-    body_md?: string;
-    props?: Record<string, PropValue>;
-    templateNodeId?: number;
-  }) => Promise<void>;
-  onDeleteItem?: (node: TrackrNode) => void;
-  onDuplicateItem?: (node: TrackrNode) => void;
-  onUpsertCollectionField?: (
-    block: ContainerBlock,
-    spec: CollectionFieldSpec,
-    prevName?: string,
-    choiceRenames?: Record<string, string>,
-  ) => void;
-  onRenameExtraField?: (block: ContainerBlock, oldName: string, newName: string) => void;
-  onDeleteExtraField?: (block: ContainerBlock, fieldName: string) => void;
-  onCreateItemFromTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onNewCollectionTemplate?: (block: ContainerBlock) => void;
-  onEditCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
-  onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
-  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number) => void;
+  /** The handlers the page's blocks use. */
+  blockHandlers?: BlockHandlers;
   onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
-  onOpenCreateModal?: (opts: {
-    parentId: number;
-    parentLabel: string;
-    defaultKind: "doc" | "item";
-    collectionModel?: string;
-    collectionFields?: CollectionFieldSpec[];
-    extraFields?: string[];
-    initialProps?: Record<string, PropValue>;
-    itemTemplates?: CollectionItemTemplate[];
-    defaultTemplateId?: string;
-    startBlank?: boolean;
-    collectionBlockId?: number;
-  }) => void;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
   /** Makes a child page (n); tiled when the page shows as a layout and got a tile for it. */
@@ -230,28 +184,13 @@ export function NodePageView(props: NodePageViewProps) {
     get onAddDocSection() { return props.onAddDocSection; },
     get onAddDocButton() { return props.onAddDocButton; },
     get onAddDocCanvas() { return props.onAddDocCanvas; },
-    get onRunButtonBlock() { return props.onRunButtonBlock; },
-    get onCommitBlock() { return props.onCommitBlock; },
-    get onExpandDocBlock() { return props.onExpandDocBlock; },
-    get onEditBlock() { return props.onEditBlock; },
-    get onMoveBlock() { return props.onMoveBlock; },
-    get onDeleteBlock() { return props.onDeleteBlock; },
-    get onQuickCreateItem() { return props.onQuickCreateItem; },
-    get onUpdateProp() { return props.onUpdateProp; },
-    get onDeleteItem() { return props.onDeleteItem; },
-    get onDuplicateItem() { return props.onDuplicateItem; },
-    get onUpsertCollectionField() { return props.onUpsertCollectionField; },
-    get onRenameExtraField() { return props.onRenameExtraField; },
-    get onDeleteExtraField() { return props.onDeleteExtraField; },
-    get onCreateItemFromTemplate() { return props.onCreateItemFromTemplate; },
-    get onNewCollectionTemplate() { return props.onNewCollectionTemplate; },
-    get onEditCollectionTemplate() { return props.onEditCollectionTemplate; },
-    get onDeleteCollectionTemplate() { return props.onDeleteCollectionTemplate; },
-    get onSaveCollectionTemplates() { return props.onSaveCollectionTemplates; },
-    get onDropNodesToCollectionBlock() { return props.onDropNodesToCollectionBlock; },
-    get onDropNodesOnPage() { return props.onDropNodesOnPage; },
+    get blockHandlers() { return props.blockHandlers; },
+    get expandedBlockId() { return props.expandedDocBlockId ?? null; },
+    onExpandBlock: (id) => {
+      const blk = id === null ? null : (props.docBlocks ?? []).find((b) => b.id === id);
+      props.onExpandDocBlock?.(blk ?? null);
+    },
     get onDropNodesToHostPage() { return props.onDropNodesToHostPage; },
-    get onOpenCreateModal() { return props.onOpenCreateModal; },
     onExitUp: () => {
       if (notesSlotIdx() <= 1 && titleInputEl) {
         setFocusedSlot(0);
@@ -456,7 +395,7 @@ export function NodePageView(props: NodePageViewProps) {
           t.tagName === "TEXTAREA" ||
           t.tagName === "SELECT" ||
           t.isContentEditable ||
-          t.closest("[contenteditable='true'], .cm-editor, .doc-embedded-collection-card .base-wrap, .doc-embedded-container-main")),
+          t.closest("[contenteditable='true'], .cm-editor")),
     );
 
     // Alt+← / Alt+→: step to the previous / next sibling page (works anytime).
@@ -955,99 +894,8 @@ export function NodePageView(props: NodePageViewProps) {
 
   return (
     <Show
-      when={!expandedDocBlock() || !props.onCommitBlock}
-      fallback={(() => {
-        const blk = () => expandedDocBlock()!;
-        const blkTitle = () => {
-          const m = blk().config_dcf.match(/^title:\s*(.+)$/m);
-          return m ? m[1].trim().replace(/^["']|["']$/g, "") : "Collection";
-        };
-        return (
-          <div class="expanded-block">
-            <div class="expanded-header">
-              <div class="row" style="gap: 10px">
-                <button
-                  type="button"
-                  class="ghost-tool"
-                  onClick={() => props.onExpandDocBlock?.(null)}
-                >
-                  ← Back to {props.node.title}
-                </button>
-                <strong style="font-size: 14px">{blkTitle()}</strong>
-                <span class="subtle-tag">collection</span>
-              </div>
-              <div class="row" style="gap: 8px">
-                <Show when={props.onMoveBlock}>
-                  <button
-                    type="button"
-                    class="ghost-tool"
-                    title="Move collection to another page"
-                    onClick={() => props.onMoveBlock?.(blk())}
-                  >
-                    ⇄ Move
-                  </button>
-                </Show>
-                <Show when={props.onEditBlock}>
-                  <button
-                    type="button"
-                    class="ghost-tool"
-                    onClick={() => props.onEditBlock?.(blk())}
-                  >
-                    ≡ Settings
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  class="icon-btn"
-                  title="Exit full page (Esc)"
-                  onClick={() => props.onExpandDocBlock?.(null)}
-                >
-                  ↙
-                </button>
-              </div>
-            </div>
-            <div class="expanded-body flush">
-              <Loading fallback={<div class="muted" style="padding: 12px">Loading…</div>}>
-                <DocEmbeddedBlock
-                  hostNode={props.node}
-                  block={blk()}
-                  allBlocks={props.allBlocks ?? []}
-                  allNodes={props.allNodes}
-                  formsByModel={props.formsByModel}
-                  fullPage={true}
-                  onCommitBlock={props.onCommitBlock!}
-                  onEditBlock={props.onEditBlock}
-                  onMoveBlock={props.onMoveBlock}
-                  onDeleteBlock={
-                    props.onDeleteBlock
-                      ? (id) => {
-                          props.onExpandDocBlock?.(null);
-                          body.removeEmbeddedBlock(id);
-                        }
-                      : undefined
-                  }
-                  onOpenNode={props.onOpenNode}
-                  onOpenNodeNewTab={props.onOpenNodeNewTab}
-                  onOpenWikilink={props.onOpenWikilink}
-                  onQuickCreate={props.onQuickCreateItem}
-                  onQuickRename={props.onUpdateTitle}
-                  onQuickPropChange={props.onUpdateProp}
-                  onDeleteNode={props.onDeleteItem}
-                  onDuplicateNode={props.onDuplicateItem}
-                  onUpsertCollectionField={props.onUpsertCollectionField}
-                  onRenameExtraField={props.onRenameExtraField}
-                  onDeleteExtraField={props.onDeleteExtraField}
-                  onCreateItemFromTemplate={props.onCreateItemFromTemplate}
-                  onNewCollectionTemplate={props.onNewCollectionTemplate}
-                  onEditCollectionTemplate={props.onEditCollectionTemplate}
-                  onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
-                  onSaveCollectionTemplates={props.onSaveCollectionTemplates}
-                />
-              </Loading>
-            </div>
-          </div>
-        );
-      })()}
+      when={!expandedDocBlock() || !props.blockHandlers}
+      fallback={body.renderExpandedBlock(() => expandedDocBlock()!.id)}
     >
     <div
       ref={(el) => {

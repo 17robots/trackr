@@ -7,7 +7,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getNodeTitleSet, resolveBlobUrl } from "../api";
-import { EMBED_MARKER_RE } from "../docEmbeds";
+import { isBlockMarkerLine } from "../docEmbeds";
 import {
   CALLOUT_HEAD_RE,
   extractFootnoteDefs,
@@ -126,7 +126,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       const out = inView ? decos : offscreen;
       offscreen.length = 0;
       const trimmed = text.trim();
-      if (EMBED_MARKER_RE.test(trimmed)) {
+      if (isBlockMarkerLine(trimmed)) {
         activeCalloutTone = null;
         inMdTable = false;
         continue;

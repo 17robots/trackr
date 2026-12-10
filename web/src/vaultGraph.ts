@@ -312,7 +312,7 @@ export function findUnlinkedMentions(
 
   // Ranges inside a doc body that must NOT be treated as unlinked mentions
   const excludedPattern =
-    /```[\s\S]*?```|`[^`\n]+`|\[\[[^\]\n]+\]\]|https?:\/\/\S+|:::trackr-embed\s+\d+:::/g;
+    /```[\s\S]*?```|`[^`\n]+`|\[\[[^\]\n]+\]\]|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::/g;
 
   const results: UnlinkedMention[] = [];
   for (const n of allNodes) {

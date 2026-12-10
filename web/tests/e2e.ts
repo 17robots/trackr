@@ -5192,7 +5192,7 @@ async function run() {
       })()`);
       assert(opened === `#node/${c.id}`, `a container tile opens its page: ${opened}`);
 
-      // A text page draws an older container embed as a page card too.
+      // A text page draws an older container embed as a page tile too.
       const text = (await post(`${wsPath}/nodes`, { title: "T108 Text", kind: "page", body_md: "" })) as { id: number };
       const embed = (await post(`${wsPath}/containers/${text.id}/blocks`, {
         kind: "container", config_dcf: encodeFlatDcf({ title: "T108 Container", container_id: String(c.id) }), x: 0, y: 0, w: 12, h: 2,
@@ -5200,10 +5200,10 @@ async function run() {
       await api("PATCH", `${wsPath}/nodes/${text.id}`, { body_md: `Intro\n\n:::trackr-embed ${embed.id}:::\n` });
       await openPage(text.id);
       const card = await cdp.eval(`(async () => {
-        for (let i = 0; i < 40 && !document.querySelector('.doc-embedded-node-card .doc-embedded-container-title'); i++) await new Promise(r => setTimeout(r, 100));
-        return document.querySelector('.doc-embedded-node-card .doc-embedded-container-title')?.textContent.trim() ?? '';
+        for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .page-tile .notion-page-title'); i++) await new Promise(r => setTimeout(r, 100));
+        return document.querySelector('.cm-embed-slot .page-tile .notion-page-title')?.textContent.trim() ?? '';
       })()`);
-      assert(card === "T108 Container", `the embed draws as a page card: ${card}`);
+      assert(card === "T108 Container", `the embed draws as a page tile: ${card}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -5889,6 +5889,189 @@ async function run() {
         text.backlinks.includes("Backlinks (1)") && text.mentions.includes("L120 Source") && !text.footer && text.inText,
         `a text page keeps its links under its text: ${JSON.stringify(text)}`,
       );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Rows of blocks in the text: a text page with collections A and B (and C) in the body.
+    const rowPage = async (title: string, body: (ids: number[]) => string, count = 2) => {
+      const page = (await post(`${wsPath}/nodes`, { title, kind: "page", body_md: "" })) as { id: number };
+      const ids: number[] = [];
+      for (let i = 0; i < count; i++) ids.push(await collectionBlock(page.id, `${title} ${"ABC"[i]}`, i));
+      await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: body(ids) });
+      await openPage(page.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 50 && document.querySelectorAll('.cm-embed-slot [data-block-id]').length < ${count}; i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 300));
+      })()`);
+      return { id: page.id, ids };
+    };
+    const rowState = () => cdp.eval(`(() => [...document.querySelectorAll('.cm-embed-slot .notion-row')].map((row) =>
+      [...row.querySelectorAll(':scope > .notion-col')].map((col) => ({
+        flex: col.style.flex.split(' ')[0],
+        ids: [...col.querySelectorAll(':scope > [data-block-id]')].map((el) => Number(el.getAttribute('data-block-id'))),
+      }))))()`) as Promise<{ flex: string; ids: number[] }[][]>;
+    const focusLine = (line: number) => cdp.eval(`(() => {
+      const c = document.querySelector('.page-editor-wrap .cm-content');
+      const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+      if (!v) return false;
+      v.focus();
+      v.dispatch({ selection: { anchor: v.state.doc.line(${line}).to } });
+      return true;
+    })()`);
+
+    await test("121. [Rows] Dragging a block beside another on a text page makes a two-column row that stays after a reload", async () => {
+      const { id, ids: [a, b] } = await rowPage("R121", ([a, b]) => `R121 intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-embed ${b}:::\n\nR121 outro`);
+      const dropped = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const grip = document.querySelector('.cm-embed-slot [data-block-id="${b}"] > .notion-gutter-grip');
+        const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
+        if (!grip || !target) return 'missing';
+        const dt = new DataTransfer();
+        grip.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        await sleep(50);
+        const r = target.getBoundingClientRect();
+        const at = { clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 };
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+        await sleep(50);
+        const hint = target.className;
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+        grip.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        return hint;
+      })()`);
+      assert(String(dropped).includes("drop-right"), `the right edge of a block is a drop zone: ${dropped}`);
+      const row = `:::trackr-row 6:${a} 6:${b}:::`;
+      const body = await until("the body has the row", () => nodeBody(id), (x) => x.includes(row));
+      assert(body.indexOf("R121 intro") < body.indexOf(row) && body.indexOf(row) < body.indexOf("R121 outro"), `the row stays between the paragraphs: ${JSON.stringify(body)}`);
+      await openPage(id);
+      const drawn = await until("the row draws after a reload", rowState, (rows) => rows.length === 1);
+      assert(
+        JSON.stringify(drawn) === JSON.stringify([[{ flex: "6", ids: [a] }, { flex: "6", ids: [b] }]]),
+        `after a reload the two blocks sit side by side: ${JSON.stringify(drawn)}`,
+      );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("122. [Rows] Text typed between two rows saves between their markers", async () => {
+      const { id, ids: [a, b] } = await rowPage("R122", ([a, b]) => `:::trackr-embed ${a}:::\n\n\n\n:::trackr-embed ${b}:::\n`);
+      await until("both rows draw", rowState, (rows) => rows.length === 2);
+      assert((await focusLine(3)) === true, "the editor mounts");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", windowsVirtualKeyCode: 73, text: "i" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI", windowsVirtualKeyCode: 73 });
+      await Bun.sleep(150);
+      await cdp.send("Input.insertText", { text: "R122 between the rows" });
+      await Bun.sleep(150);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      const body = await until("the text saves", () => nodeBody(id), (x) => x.includes("R122 between the rows"));
+      const first = body.indexOf(`:::trackr-embed ${a}:::`);
+      const typed = body.indexOf("R122 between the rows");
+      const second = body.indexOf(`:::trackr-embed ${b}:::`);
+      assert(first >= 0 && first < typed && typed < second, `the text sits between the rows: ${JSON.stringify(body)}`);
+      assert(!/^R122 between the rows:::/m.test(body) && !body.includes(":::R122"), `the markers stay whole: ${JSON.stringify(body)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("123. [Rows] Dragging the gutter between two columns resizes them and saves the widths", async () => {
+      const { id, ids: [a, b] } = await rowPage("R123", ([a, b]) => `R123 intro\n\n:::trackr-row 6:${a} 6:${b}:::\n\nR123 outro`);
+      const moved = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const divider = document.querySelector('.cm-embed-slot .notion-col-divider');
+        const row = divider?.closest('.notion-row');
+        if (!divider || !row) return 'missing';
+        const d = divider.getBoundingClientRect();
+        const unit = row.getBoundingClientRect().width / 12;
+        const x = d.left + d.width / 2;
+        const y = d.top + d.height / 2;
+        divider.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }));
+        await sleep(30);
+        window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x + unit * 2, clientY: y }));
+        await sleep(60);
+        const live = [...row.querySelectorAll(':scope > .notion-col')].map((c) => c.style.flex.split(' ')[0]).join('/');
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x + unit * 2, clientY: y }));
+        return live;
+      })()`);
+      assert(moved === "8/4", `the columns follow the drag: ${moved}`);
+      const body = await until("the widths save", () => nodeBody(id), (x) => x.includes(`:::trackr-row 8:${a} 4:${b}:::`));
+      assert(body.includes("R123 intro") && body.includes("R123 outro"), `the text around the row stays: ${JSON.stringify(body)}`);
+      const drawn = await until("the row redraws", rowState, (rows) => rows[0]?.[0]?.flex === "8");
+      assert(drawn[0][1].flex === "4", `the row draws the new widths: ${JSON.stringify(drawn)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("124. [Rows] j and k walk the text and down a column's stack; h and l move between a row's columns", async () => {
+      const { ids: [a, b, c] } = await rowPage(
+        "R124",
+        ([a, b, c]) => `R124 top\n\n:::trackr-row 6:${a},${c} 6:${b}:::\n\nR124 bottom`,
+        3,
+      );
+      assert((await focusLine(1)) === true, "the editor mounts");
+      const key = async (k: string) => {
+        const code = "Key" + k.toUpperCase();
+        const vk = k.toUpperCase().charCodeAt(0);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: k });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(160);
+        const where = String(await cdp.eval(FOCUS_DESC));
+        const cell = await cdp.eval(`document.querySelector('.cm-embed-slot [data-block-id].kbd-focused')?.getAttribute('data-block-id') ?? ''`);
+        return where === "card" ? `card:${cell}` : where;
+      };
+      const trail: string[] = [];
+      for (const k of ["j", "j", "j", "j", "k", "k", "l", "h", "l", "j"]) trail.push(await key(k));
+      // Down through the blank line into the row and its first column's stack, out below
+      // it; k from below comes back to the end of the first column; h and l cross columns.
+      const want = [
+        "page:2",
+        `card:${a}`,
+        `card:${c}`,
+        "page:4",
+        `card:${c}`,
+        `card:${a}`,
+        `card:${b}`,
+        `card:${a}`,
+        `card:${b}`,
+        "page:4",
+      ];
+      assert(JSON.stringify(trail) === JSON.stringify(want), `j/k/h/l through the row: ${JSON.stringify(trail)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("125. [Rows] Shift+C adds a block at the text cursor, or on its own row under the selected row", async () => {
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const { id, ids: [a, b] } = await rowPage("R125", ([a, b]) => `R125 one\nR125 two\n\n:::trackr-row 6:${a} 6:${b}:::\n\nR125 last`);
+      assert((await focusLine(1)) === true, "the editor mounts");
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await pressShift("C");
+      assert((await submitAddBlock("R125 At cursor")) === "ok", "Shift+C opens Add block");
+      const atCursor = await until("the block lands at the cursor", () => pageBlockIds(id), (list) => list.length === 3);
+      const made = atCursor.find((x) => x !== a && x !== b)!;
+      const body = await until("the marker saves", () => nodeBody(id), (x) => x.includes(`:::trackr-embed ${made}:::`));
+      const marker = `:::trackr-embed ${made}:::`;
+      assert(
+        body.indexOf("R125 one") < body.indexOf(marker) && body.indexOf(marker) < body.indexOf("R125 two"),
+        `the block goes in the text at the cursor: ${JSON.stringify(body)}`,
+      );
+
+      // With the row selected, the new block goes on its own row just below it.
+      const rowLine = (await nodeBody(id)).split("\n").findIndex((l) => l.startsWith(":::trackr-row")) + 1;
+      await focusLine(rowLine - 2);
+      let sel = false;
+      for (let i = 0; i < 3 && !sel; i++) {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74, text: "j" });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 });
+        await Bun.sleep(160);
+        sel = (await cdp.eval(FOCUS_DESC)) === "card";
+      }
+      assert(sel === true, "j selects the row");
+      await pressShift("C");
+      assert((await submitAddBlock("R125 Under row")) === "ok", "Shift+C on a selected row opens Add block");
+      const all = await until("the second block is made", () => pageBlockIds(id), (list) => list.length === 4);
+      const under = all.find((x) => ![a, b, made].includes(x))!;
+      const after = await until("its marker saves", () => nodeBody(id), (x) => x.includes(`:::trackr-embed ${under}:::`));
+      const row = `:::trackr-row 6:${a} 6:${b}:::`;
+      assert(
+        after.indexOf(row) < after.indexOf(`:::trackr-embed ${under}:::`) && after.indexOf(`:::trackr-embed ${under}:::`) < after.indexOf("R125 last"),
+        `the block goes on its own row under the selected row: ${JSON.stringify(after)}`,
+      );
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
