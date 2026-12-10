@@ -18,7 +18,7 @@ import { stripEmbedMarker } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
+import { isCollectionPage, isRow } from "../pageView";
 import { PAGE_TILE, pageTileTarget } from "../pageTile";
 
 export interface NodeMoveDeps {
@@ -60,8 +60,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
     const ws = workspace();
     if (!ws) return;
-    const targetContainerId = col.containerId;
-    if (descendantIdSet(node.id, rawNodes()).has(targetContainerId)) {
+    const targetPageId = col.containerId;
+    if (descendantIdSet(node.id, rawNodes()).has(targetPageId)) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
       return;
     }
@@ -102,7 +102,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       // Move the node itself (never copy + delete): its sub-pages, embedded
       // blocks, attachments and relations stay attached to the same id.
       const updated = await client().updateNode(ws.id, node.id, {
-        ...(node.parent_id !== targetContainerId ? { parent_id: targetContainerId } : {}),
+        ...(node.parent_id !== targetPageId ? { parent_id: targetPageId } : {}),
         models: nextModels,
         props: nextProps,
       });
@@ -113,10 +113,11 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  async function movePlainPage(node: TrackrNode, targetContainer: TrackrNode | null) {
+  /** Moves a collection row out of its collection and under another page. */
+  async function moveRowUnder(node: TrackrNode, target: TrackrNode | null) {
     const ws = workspace();
     if (!ws) return;
-    const targetId = targetContainer?.id ?? null;
+    const targetId = target?.id ?? null;
     if (targetId !== null && descendantIdSet(node.id, rawNodes()).has(targetId)) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
       return;
@@ -153,12 +154,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       );
       setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
 
-      if (isLayoutPage(targetContainer) && !isRow(finalNode)) {
+      if (isLayoutPage(target) && !isRow(finalNode)) {
         const targetBlks = allBlocks().filter(
-          (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
+          (b) => b.container_id === target.id && isCanvasBlock(b),
         );
         const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-        const docBlk = await client().upsertBlock(ws.id, targetContainer.id, {
+        const docBlk = await client().upsertBlock(ws.id, target.id, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({ title: finalNode.title, node_id: String(finalNode.id) }),
           x: 0,
@@ -169,10 +170,10 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         setAllBlocks((prev) => [...prev, docBlk]);
       }
 
-      if (targetContainer) setExpanded((prev) => ({ ...prev, [targetContainer.id]: true }));
+      if (target) setExpanded((prev) => ({ ...prev, [target.id]: true }));
       showToast(
-        targetContainer
-          ? `Moved "${finalNode.title}" into ${targetContainer.title}`
+        target
+          ? `Moved "${finalNode.title}" into ${target.title}`
           : `Moved "${finalNode.title}" to top level`,
       );
     } catch (e) {
@@ -180,24 +181,25 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  async function handleReparentContainer(container: TrackrNode, targetParentId: number | null) {
+  /** Moves a page under another page, taking its tile along. */
+  async function reparentPage(page: TrackrNode, targetParentId: number | null) {
     const ws = workspace();
-    if (!ws || container.parent_id === targetParentId) return;
+    if (!ws || page.parent_id === targetParentId) return;
     if (targetParentId !== null) {
-      const forbidden = descendantIdSet(container.id, rawNodes());
+      const forbidden = descendantIdSet(page.id, rawNodes());
       if (forbidden.has(targetParentId)) {
         showToast("Cannot move a page inside itself or one of its descendants");
         return;
       }
     }
     try {
-      const updated = await client().updateNode(ws.id, container.id, {
+      const updated = await client().updateNode(ws.id, page.id, {
         parent_id: targetParentId,
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
       // Move or clean up any tile of the page on the old parent's canvas
-      const oldTiles = allBlocks().filter((b) => pageTileTarget(b) === container.id);
+      const oldTiles = allBlocks().filter((b) => pageTileTarget(b) === page.id);
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
       const shouldPlaceTileOnTarget = isLayoutPage(targetNode);
@@ -216,7 +218,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
           const tileCfg = parseFlatDcf(firstTile.config_dcf);
           delete tileCfg.section_id;
           delete tileCfg.container_id;
-          tileCfg.node_id = String(container.id);
+          tileCfg.node_id = String(page.id);
           const movedTile = await client().upsertBlock(ws.id, targetParentId, {
             id: firstTile.id,
             kind: PAGE_TILE,
@@ -244,8 +246,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         const createdTile = await client().upsertBlock(ws.id, targetParentId, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({
-            title: container.title,
-            node_id: String(container.id),
+            title: page.title,
+            node_id: String(page.id),
           }),
           x: 0,
           y: nextY,
@@ -260,8 +262,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       }
       showToast(
         targetNode
-          ? `Moved "${container.title}" into ${targetNode.title}`
-          : `Moved "${container.title}" to top level`,
+          ? `Moved "${page.title}" into ${targetNode.title}`
+          : `Moved "${page.title}" to top level`,
       );
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -271,11 +273,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
   /** Moves any page under another page, or to the top level for null. */
   async function movePageUnder(node: TrackrNode, target: TrackrNode | null) {
     if (target && target.id === node.id) return;
-    if (isStandaloneHub(node)) {
-      await handleReparentContainer(node, target?.id ?? null);
+    // A row also leaves its collection; any other page just changes parent.
+    if (isRow(node)) {
+      await moveRowUnder(node, target);
       return;
     }
-    await movePlainPage(node, target);
+    await reparentPage(node, target?.id ?? null);
   }
 
   async function handleMoveCollectionBlock(block: ContainerBlock, targetParentId: number) {
@@ -364,8 +367,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       setTabs(
         (prev) => prev.map((t) => {
           if (t.expandedBlockId !== movedBlock.id) return t;
-          if (isStandaloneHub(targetNode)) return { ...t, containerId: targetNode.id };
-          return { ...t, containerId: targetNode.id, expandedBlockId: null };
+          return { ...t, containerId: targetNode.id };
         }),
       );
 
@@ -379,7 +381,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  function handleSidebarContainerDrop(
+  function handleSidebarPageDrop(
     srcId: number,
     targetId: number,
     pos: "before" | "inside" | "after",
@@ -418,5 +420,5 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  return { handleAssignNodeToCollection, movePageUnder, handleMoveCollectionBlock, handleSidebarContainerDrop };
+  return { handleAssignNodeToCollection, movePageUnder, handleMoveCollectionBlock, handleSidebarPageDrop };
 }

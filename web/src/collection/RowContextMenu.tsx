@@ -14,7 +14,7 @@ export interface RowContextMenuProps {
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPaste?: () => void;
   onDuplicateNode?: (node: TrackrNode) => void;
-  onMoveNode?: (node: TrackrNode, targetContainerId: number) => void;
+  onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onDeleteNode?: (node: TrackrNode) => void;
 }
 

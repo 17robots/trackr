@@ -2,7 +2,7 @@ import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { EMBED_MARKER_RE } from "../docEmbeds";
 import { extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
-import { isHub, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { isLayoutOrCollection, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 /** What an `![[Page]]` transclusion shows: resolved title and a short excerpt. */
 export function resolveTransclusionData(
@@ -37,12 +37,13 @@ export function resolveTransclusionData(
     }
     return { exists: true, resolvedTitle: titleLabel, excerptLines: lines };
   }
-  if (isHub(node)) {
+  // A layout or collection embeds as a list of its pages.
+  if (isLayoutOrCollection(node)) {
     const kids = allNodes.filter(
       (n) => n.parent_id === node.id && !isTrashedNode(n) && !isTemplateNode(n),
     );
     const lines: string[] = [
-      `${pageIcon(node)} ${VIEW_LABELS[pageViewOf(node)]} · ${kids.length} ${kids.length === 1 ? "item" : "items"}`,
+      `${pageIcon(node)} ${VIEW_LABELS[pageViewOf(node)]} · ${kids.length} ${kids.length === 1 ? "page" : "pages"}`,
       ...kids.slice(0, 6).map((k) => `• [[${k.title}]]`),
     ];
     return { exists: true, resolvedTitle: titleLabel, excerptLines: lines };

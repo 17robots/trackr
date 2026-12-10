@@ -70,7 +70,7 @@ export interface VaultConnectionDeps {
   setSplitRatio: Setter<number>;
   setActivePane: Setter<"primary" | "split">;
   openNode: (n: TrackrNode) => void;
-  ensureBlocksForSpace: (_wsId: number, _container: TrackrNode, _nodeList: TrackrNode[], _blockList: ContainerBlock[]) => Promise<void>;
+  ensureBlocksForPage: (_wsId: number, _container: TrackrNode, _nodeList: TrackrNode[], _blockList: ContainerBlock[]) => Promise<void>;
   getCachedClient: () => TrackrClient;
   setCachedClient: (c: TrackrClient) => void;
   setEventCursorReady: (ready: boolean) => void;
@@ -86,7 +86,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
-    setSplitTabId, setSplitRatio, setActivePane, openNode, ensureBlocksForSpace, getCachedClient,
+    setSplitTabId, setSplitRatio, setActivePane, openNode, ensureBlocksForPage, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
   } = deps;
 
@@ -211,7 +211,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  async function refreshContainerBlocks(wsId: number, containerId: number) {
+  async function refreshPageBlocks(wsId: number, containerId: number) {
     try {
       const res = await client().listBlocks(wsId, containerId);
       setAllBlocks((prev) => [
@@ -250,7 +250,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  async function connectTo(url: string, preferredWsId?: number, preferredContainerId?: number) {
+  async function connectTo(url: string, preferredWsId?: number, preferredPageId?: number) {
     const normUrl = normalizeVaultUrl(url);
     if (!normUrl) {
       setConnecting(false);
@@ -352,15 +352,15 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         setFormsByModelId(loadedById);
 
         // The page open last, else the first top-level page.
-        const rootContainer =
-          (preferredContainerId !== undefined && liveIds.has(preferredContainerId)
-            ? nRes.nodes.find((n) => n.id === preferredContainerId)
+        const rootPage =
+          (preferredPageId !== undefined && liveIds.has(preferredPageId)
+            ? nRes.nodes.find((n) => n.id === preferredPageId)
             : undefined) ??
           nRes.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
           nRes.nodes[0] ??
           null;
 
-        if (rootContainer) {
+        if (rootPage) {
           const savedTabs = loadSavedTabsState(normUrl, ws.id);
           const restored =
             savedTabs &&
@@ -369,7 +369,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               liveIds,
               new Map(nRes.nodes.map((n) => [n.id, n.parent_id])),
               new Map(allBlocks().map((b) => [b.id, b.container_id])),
-              rootContainer.id,
+              rootPage.id,
             );
           if (restored) {
             setTabs(restored.tabs);
@@ -382,7 +382,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             setTabs([
               {
                 id,
-                containerId: rootContainer.id,
+                containerId: rootPage.id,
                 containerTab: "layout",
                 expandedBlockId: null,
                 openNodeId: null,
@@ -413,7 +413,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               }
             }
           }
-          void ensureBlocksForSpace(ws.id, rootContainer, nRes.nodes, allBlocks());
+          void ensureBlocksForPage(ws.id, rootPage, nRes.nodes, allBlocks());
         } else {
           setTabs([]);
           setActiveTabId("");
@@ -430,6 +430,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
   return {
     addAndConnectVault, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
-    handleDeleteWorkspace, refreshContainerBlocks, reloadWorkspaceData, connectTo,
+    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   };
 }

@@ -4,6 +4,7 @@
 // webhook Outputs and Integrations) into version-2 automations.
 
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock } from "../api";
+import type { PageView } from "../pageView";
 import type { ReportParamDef } from "../reportStudio";
 
 export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule";
@@ -57,11 +58,14 @@ export interface AutomationStep {
   kind: StepKind;
   // create_item / import_url: where items go
   containerId?: number;
-  /** create_item: inside the container step N (1-based) created; wins over containerId. */
+  /** create_item: inside the page step N (1-based) created; wins over containerId. */
   containerStep?: number;
   collection?: string;
   model?: string;
-  nodeKind?: "item" | "doc" | "container";
+  /** create_item: the new page's view; unset takes the default where it lands. */
+  view?: PageView;
+  /** create_item: the older spelling of view, read once (container meant layout). */
+  nodeKind?: string;
   // create_item / update_item
   title?: string;
   body?: string;
@@ -178,12 +182,20 @@ export function parseAutomationBlock(block: ContainerBlock): Automation | null {
       enabled: p.enabled !== false,
       trigger: p.trigger && TRIGGER_META[p.trigger.kind] ? p.trigger : { kind: "manual" },
       inputs: Array.isArray(p.inputs) ? p.inputs : [],
-      steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]) : [],
+      steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]).map(withStepView) : [],
       ...(typeof p.migratedFrom === "number" ? { migratedFrom: p.migratedFrom } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** A step with the older nodeKind turned into a view, so it saves as view. */
+function withStepView(s: AutomationStep): AutomationStep {
+  if (s.nodeKind === undefined) return s;
+  const { nodeKind, ...rest } = s;
+  if (rest.view || nodeKind !== "container") return rest;
+  return { ...rest, view: "layout" };
 }
 
 export function encodeAutomationConfig(def: AutomationDraft): string {
@@ -498,7 +510,7 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
         if (isContainer && num("templateId")) notes.push("its layout template is no longer applied");
         const step: AutomationStep = {
           kind: "create_item",
-          nodeKind: isContainer ? "container" : str("nodeKind") === "doc" ? "doc" : "item",
+          ...(isContainer ? { view: "layout" as const } : {}),
           title: tpl("title") || "New Page",
           body: tpl("body"),
           props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),

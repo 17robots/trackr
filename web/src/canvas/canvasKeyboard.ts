@@ -48,7 +48,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     layout,
   } = deps;
   const {
-    linkedContainerForBlock,
+    linkedPageForBlock,
     pasteIntoCollectionBlock,
     isCollapsibleCollectionBlock,
     triggerAddNewForCollectionBlock,
@@ -61,7 +61,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
   // A block that adds rows of its own: a collection, or a tile of a collection page.
   function isCollectionBlock(b: ContainerBlock): boolean {
     if (b.kind === "collection" || b.kind === "containers" || b.kind === "hoist") return true;
-    return isPageTile(b) && isCollectionPage(linkedContainerForBlock(cfgOf(b)));
+    return isPageTile(b) && isCollectionPage(linkedPageForBlock(cfgOf(b)));
   }
 
   function activateFocusedBlock(b: ContainerBlock, shiftKey = false) {
@@ -75,7 +75,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       return;
     }
     if (isPageTile(b)) {
-      const target = linkedContainerForBlock(cfg);
+      const target = linkedPageForBlock(cfg);
       if (props.onOpenDocTile) props.onOpenDocTile(b, false);
       else if (target) props.onOpenNode(target);
       else props.onExpandBlock(b.id);
@@ -201,7 +201,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
           (curBlk.kind === "collection" ||
             curBlk.kind === "containers" ||
             (isPageTile(curBlk) &&
-              isCollectionPage(linkedContainerForBlock(cfgOf(curBlk)))))
+              isCollectionPage(linkedPageForBlock(cfgOf(curBlk)))))
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -216,7 +216,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         if (curBlk) {
           e.preventDefault();
           if (isPageTile(curBlk)) {
-            const target = linkedContainerForBlock(cfgOf(curBlk));
+            const target = linkedPageForBlock(cfgOf(curBlk));
             if (props.onOpenDocTile) props.onOpenDocTile(curBlk, true);
             else if (target && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
             else if (target) props.onOpenNode(target);
@@ -227,7 +227,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
           }
         } else if (props.onOpenNodeNewTab) {
           e.preventDefault();
-          props.onOpenNodeNewTab(props.container);
+          props.onOpenNodeNewTab(props.page);
         }
       }
       return;
@@ -282,7 +282,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       const nextFull = !isFullWidth();
       const colDefault = props.defaultFullWidth === true;
       props.onQuickPropChange(
-        props.container,
+        props.page,
         "full_width",
         nextFull === colDefault ? "" : nextFull,
       );

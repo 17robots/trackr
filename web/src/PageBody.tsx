@@ -91,7 +91,7 @@ type BodyBlockHandlers = Partial<Pick<
   | "onDeleteCollectionTemplate"
   | "onSaveCollectionTemplates"
   | "onDropNodesToCollectionBlock"
-  | "onDropNodesToContainer"
+  | "onDropNodesOnPage"
   | "onDropNodesToHostPage"
   | "onOpenCreateModal"
 >>;
@@ -190,7 +190,7 @@ export function createPageBody(props: PageBodyProps) {
   const [noteModeMenuOpen, setNoteModeMenuOpen] = createSignal(false);
   const [promoteMenuOpen, setPromoteMenuOpen] = createSignal(false);
   const [embedMenuOpen, setEmbedMenuOpen] = createSignal(false);
-  const [embedContainerFilter, setEmbedContainerFilter] = createSignal("");
+  const [embedPageFilter, setEmbedPageFilter] = createSignal("");
   const [embedNodeFilter, setEmbedNodeFilter] = createSignal("");
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [attUploading, setAttUploading] = createSignal(false);
@@ -429,9 +429,9 @@ export function createPageBody(props: PageBodyProps) {
     return insertNewEmbed(await props.onAddDocCollection(props.node, opts), intoEditor);
   }
 
-  async function embedContainer(opts?: { containerId?: number; title?: string }, intoEditor = true) {
+  async function embedPage(opts?: { containerId?: number; title?: string }, intoEditor = true) {
     setEmbedMenuOpen(false);
-    setEmbedContainerFilter("");
+    setEmbedPageFilter("");
     if (!props.onAddDocContainer) return null;
     return insertNewEmbed(await props.onAddDocContainer(props.node, opts), intoEditor);
   }
@@ -502,7 +502,7 @@ export function createPageBody(props: PageBodyProps) {
   const backlinks = createMemo(() => computeBacklinks(props.node, props.allNodes, props.formsByModel));
 
   const embeddablePages = () => {
-    const q = embedContainerFilter().trim().toLowerCase();
+    const q = embedPageFilter().trim().toLowerCase();
     return props.allNodes
       .filter(
         (n) =>
@@ -614,7 +614,7 @@ export function createPageBody(props: PageBodyProps) {
               onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
               onSaveCollectionTemplates={props.onSaveCollectionTemplates}
               onDropNodesToCollectionBlock={props.onDropNodesToCollectionBlock}
-              onDropNodesToContainer={props.onDropNodesToContainer}
+              onDropNodesOnPage={props.onDropNodesOnPage}
               onFlattenNodeBlock={flattenEmbeddedNodeBlock}
               onRunButtonBlock={props.onRunButtonBlock}
               onOpenCreateModal={props.onOpenCreateModal}
@@ -836,8 +836,8 @@ export function createPageBody(props: PageBodyProps) {
               onEmbedCollection={
                 props.onAddDocCollection && canEmbed() ? (viewType) => embedCollection({ viewType }, false) : undefined
               }
-              onEmbedContainer={
-                props.onAddDocContainer && canEmbed() ? () => embedContainer({ title: "New Page" }, false) : undefined
+              onEmbedPage={
+                props.onAddDocContainer && canEmbed() ? () => embedPage({ title: "New Page" }, false) : undefined
               }
               onEmbedSubPage={
                 props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
@@ -1019,18 +1019,18 @@ export function createPageBody(props: PageBodyProps) {
                 <div class="popover-divider" />
                 <div class="popover-label">Page</div>
                 <div class="popover-list">
-                  <button type="button" class="popover-item" onClick={() => void embedContainer({ title: "New Page" })}>
+                  <button type="button" class="popover-item" onClick={() => void embedPage({ title: "New Page" })}>
                     <span class="base-view-icon">+</span>
                     <span class="popover-item-label">New sub-page</span>
                   </button>
                 </div>
-                <Show when={embeddablePages().length > 0 || embedContainerFilter() !== ""}>
+                <Show when={embeddablePages().length > 0 || embedPageFilter() !== ""}>
                   <input
                     class="input compact"
                     style="margin: 4px 6px 6px; width: calc(100% - 12px)"
                     placeholder="Link an existing page…"
-                    value={embedContainerFilter()}
-                    onInput={(e) => setEmbedContainerFilter(e.currentTarget.value)}
+                    value={embedPageFilter()}
+                    onInput={(e) => setEmbedPageFilter(e.currentTarget.value)}
                   />
                   <div class="popover-list" style="max-height: 150px; overflow-y: auto">
                     <For each={embeddablePages().slice(0, 20)}>
@@ -1038,7 +1038,7 @@ export function createPageBody(props: PageBodyProps) {
                         <button
                           type="button"
                           class="popover-item"
-                          onClick={() => void embedContainer({ containerId: c.id, title: c.title })}
+                          onClick={() => void embedPage({ containerId: c.id, title: c.title })}
                         >
                           <span class="base-view-icon">{pageIcon(c)}</span>
                           <span class="popover-item-label">{c.title}</span>

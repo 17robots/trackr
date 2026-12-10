@@ -4,8 +4,8 @@
 //   canvas      a free-form canvas
 //   collection  a full-page collection
 // The server keeps it in view_mode. Empty means the default for where the
-// page lives: its collection's row view, else layout for containers and text
-// for everything else.
+// page lives: its collection's row view, else layout for the older
+// "container" kind and text for everything else.
 
 import type { PropValue, TrackrNode } from "./api";
 
@@ -46,7 +46,7 @@ export function templateView(
   return explicitView({ view_mode: view, props });
 }
 
-/** A container whose whole page is one collection. */
+/** A page whose whole body is one collection. */
 export function isCollectionPage(n: Pick<TrackrNode, "view_mode"> | null | undefined): boolean {
   return asView(n?.view_mode) === "collection";
 }
@@ -66,26 +66,27 @@ export function isRow(n: RoleSource): boolean {
   return typeof tag === "string" && tag.trim().length > 0;
 }
 
-/**
- * A hub: a page that shows a layout or a collection. It is what used to be a
- * container: it lists in the sidebar tree, hosts blocks, and pages can move
- * into it. A collection row can be a hub too.
- */
-export function isHub(n: RoleSource): boolean {
-  if (!n) return false;
-  const v = explicitView(n);
-  if (v) return v === "layout" || v === "collection";
-  return n.kind === "container";
-}
-
-/** A hub that is not a row of some collection (it never lists as a row). */
-export function isStandaloneHub(n: RoleSource): boolean {
-  return isHub(n) && !isRow(n);
-}
-
 /** The view a page shows with when nothing else decides it. */
 export function pageViewOf(n: RoleSource): PageView {
   return explicitView(n) ?? (n?.kind === "container" ? "layout" : "text");
+}
+
+/** Whether a page's body is a grid of blocks or a list of rows rather than text. */
+export function isLayoutOrCollection(n: RoleSource): boolean {
+  if (!n) return false;
+  const v = pageViewOf(n);
+  return v === "layout" || v === "collection";
+}
+
+/**
+ * Whether a collection without a tag lists this child of its host. Rows
+ * always do; a child that is itself a layout or a collection shows its own
+ * blocks or rows, so it is left out unless the collection asks for those
+ * (the older item_kind "container").
+ */
+export function listsInUntaggedCollection(n: RoleSource, itemKind?: string): boolean {
+  if (itemKind === "container") return isLayoutOrCollection(n);
+  return isRow(n) || !isLayoutOrCollection(n);
 }
 
 const VIEW_ICONS: Record<PageView, string> = {
@@ -108,12 +109,14 @@ export function viewIcon(view: PageView): string {
 }
 
 /**
- * Whether a page fits a collection's old item_kind when the collection has no
- * tag and picks rows from its host's children: "container" takes hubs, the
- * rest take every other page.
+ * The view a collection's new rows take: item_surface holds a view (older
+ * blocks saved "grid" or "doc" there), else the older item_kind "container"
+ * meant layout rows. Null leaves the row on the default.
  */
-export function matchesItemKind(n: RoleSource, itemKind: string | undefined): boolean {
-  return itemKind === "container" ? isHub(n) : !isStandaloneHub(n);
+export function collectionRowView(cfg: { item_surface?: string; item_kind?: string }): PageView | null {
+  const v = surfaceToView(cfg.item_surface);
+  if (v) return v;
+  return cfg.item_kind === "container" ? "layout" : null;
 }
 
 /**
@@ -157,6 +160,9 @@ export const VIEW_NAMES: Record<PageView, string> = {
 
 /** The views a page can switch between, in picker order. */
 export const PAGE_VIEWS: readonly PageView[] = ["text", "layout", "canvas", "collection"];
+
+/** The views a collection can give its new rows; a row picks canvas or collection itself. */
+export const ROW_VIEWS: readonly PageView[] = ["text", "layout"];
 
 /** Whether a canvas body holds any cards. */
 function canvasHasCards(body: string): boolean {

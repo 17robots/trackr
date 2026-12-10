@@ -156,12 +156,12 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
             if (
               draggedIds.length > 0 &&
               draggingBlockId() === null &&
-              props.onDropNodesToContainer
+              props.onDropNodesOnPage
             ) {
               e.preventDefault();
               setRowGapHint(null);
               clearNodeDrag();
-              props.onDropNodesToContainer(draggedIds, props.container.id);
+              props.onDropNodesOnPage(draggedIds, props.page.id);
               return;
             }
             const srcId = draggingBlockId();
@@ -277,7 +277,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                           }
                                           if (
                                             isPageTile(liveBlk) &&
-                                            props.onDropNodesToContainer
+                                            props.onDropNodesOnPage
                                           ) {
                                             e.preventDefault();
                                             e.stopPropagation();
@@ -348,7 +348,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                           }
                                           if (
                                             isPageTile(liveBlk) &&
-                                            props.onDropNodesToContainer
+                                            props.onDropNodesOnPage
                                           ) {
                                             const cid = pageTileTargetId(parseFlatDcf(liveBlk.config_dcf));
                                             if (cid > 0) {
@@ -356,7 +356,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                               e.stopPropagation();
                                               setNodeDropBlockId(null);
                                               clearNodeDrag();
-                                              props.onDropNodesToContainer(draggedIds, cid);
+                                              props.onDropNodesOnPage(draggedIds, cid);
                                               return;
                                             }
                                           }
@@ -430,12 +430,12 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                     if (
                       draggedIds.length > 0 &&
                       draggingBlockId() === null &&
-                      props.onDropNodesToContainer
+                      props.onDropNodesOnPage
                     ) {
                       e.preventDefault();
                       setRowGapHint(null);
                       clearNodeDrag();
-                      props.onDropNodesToContainer(draggedIds, props.container.id);
+                      props.onDropNodesOnPage(draggedIds, props.page.id);
                       return;
                     }
                     const srcId = draggingBlockId();

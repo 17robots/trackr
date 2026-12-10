@@ -410,3 +410,31 @@ fn test_automation_run_pruning_is_per_workspace() {
   b_count := orm.one_sql<IdRow>(arena, &eng.db, "SELECT COUNT(*) AS id FROM automation_runs WHERE workspace_id = {}", b.id) catch { break IdRow{} }
   testing.expect(b_count.id == RunHistoryLimit, "a workspace keeps its newest runs up to the limit")
 }
+
+fn test_item_triggers_treat_every_page_alike_except_templates() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  lock := sync.mutex()
+  ws := ensure_workspace(arena, eng, "alike", "Alike") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Host", actor: "test" }) catch { break Node{} }
+  testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 0, "cursor starts at the newest event")
+  _ = add_automation(arena, eng, ws.id, host.id, "{\"version\": 2, \"name\": \"Stamp\", \"trigger\": {\"kind\": \"item_created\", \"containerId\": 0}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"seen\": \"yes\"}}]}")
+
+  layout := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), view_mode: "layout", title: "Sub layout", actor: "web" }) catch { break Node{} }
+  text := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Sub text", actor: "web" }) catch { break Node{} }
+  tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true" }]
+  tpl := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Template", props: tpl_props[..], actor: "web" }) catch { break Node{} }
+
+  testing.expect(dispatch_events(arena, eng, &lock, ws.id) == 2, "the layout page and the text page both match")
+  testing.expect(bytes.equal(prop_of(arena, eng, layout.id, "seen"), "yes"), "a layout page counts like any page")
+  testing.expect(bytes.equal(prop_of(arena, eng, text.id, "seen"), "yes"), "a text page matches")
+  testing.expect(prop_of(arena, eng, tpl.id, "seen").len == 0, "a saved template is skipped")
+}

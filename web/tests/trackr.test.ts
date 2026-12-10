@@ -1300,7 +1300,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     const { createTabManager } = await import("../src/app/useTabManager");
     createRoot((dispose) => {
       const tm = createTabManager({
-        getFallbackContainerId: () => 10,
+        getFallbackPageId: () => 10,
         getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
       });
       tm.setCurrentPageId(10);
@@ -1368,6 +1368,19 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(decoded).not.toContain("Deleted.md");
   });
 
+  test("buildWorkspaceZip makes a folder for any page with children, whatever its view", () => {
+    const notes = makeNode({ id: 1, title: "Notes", kind: "page", view_mode: "text", parent_id: null, body_md: "Notes body" });
+    const child = makeNode({ id: 2, title: "Child", kind: "page", view_mode: "text", parent_id: 1, body_md: "child" });
+    const board = makeNode({ id: 3, title: "Board", kind: "page", view_mode: "layout", parent_id: null });
+    const tpl = makeNode({ id: 4, title: "Tpl", kind: "page", parent_id: 3, props: { _page_template: "true" } });
+    const decoded = new TextDecoder().decode(buildWorkspaceZip([notes, child, board, tpl], "Vault").bytes);
+    expect(decoded).toContain("Vault/Notes/Notes.md");
+    expect(decoded).toContain("Vault/Notes/Child.md");
+    // A layout page whose only child is a template has no pages under it.
+    expect(decoded).toContain("Vault/Board.md");
+    expect(decoded).not.toContain("Vault/Board/Board.md");
+  });
+
   test("fuzzyMatch scores exact > prefix > fuzzy subsequence and returns highlight indices", async () => {
     const { fuzzyMatch } = await import("../src/paletteHelpers");
     const exact = fuzzyMatch("godshards", "Godshards");
@@ -1405,14 +1418,14 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     const page = makeNode({ id: 10, title: "Erganhelm", kind: "doc", parent_id: null });
     const routed = parseQuickCaptureInput("New Lore @Erganhelm !high #canon tomorrow", [page], [], null, null);
     expect(routed.title).toBe("New Lore");
-    expect(routed.targetContainerId).toBe(10);
+    expect(routed.targetPageId).toBe(10);
     expect(routed.priority).toBe("high");
     expect(routed.tags).toEqual(["canon"]);
     expect(routed.due).toBeTruthy();
 
     const rootRouted = parseQuickCaptureInput("Top Note @workspace", [page], [], 10, null);
     expect(rootRouted.title).toBe("Top Note");
-    expect(rootRouted.targetContainerId).toBeNull();
+    expect(rootRouted.targetPageId).toBeNull();
   });
 
   test("formatSmartUrlPaste & computeSelectionWrap improve markdown editing ergonomics", async () => {
@@ -1440,7 +1453,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     const { createTabManager } = await import("../src/app/useTabManager");
     createRoot((dispose) => {
       const tm = createTabManager({
-        getFallbackContainerId: () => 1,
+        getFallbackPageId: () => 1,
         getPersistContext: () => ({ connected: false, workspaceId: 0, url: "" }),
       });
       tm.setCurrentPageId(10);
@@ -1539,10 +1552,10 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(cols).toEqual(["view", "priority", "type", "category"]);
   });
 
-  test("nodeInheritance resolves collection default surface (Page | Layout) & width with per-item overrides", async () => {
+  test("nodeInheritance resolves the collection's row view & width with per-item overrides", async () => {
     const {
       collectionDefaultFullWidthForNode,
-      collectionDefaultSurfaceForNode,
+      collectionRowViewForNode,
       effectiveFullWidthForNode,
       isLayoutSurfaceForNode,
     } = await import("../src/app/nodeInheritance");
@@ -1570,7 +1583,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       title: "Beta",
       props: { _collection: "hubs", _surface: "doc", full_width: false },
     });
-    expect(collectionDefaultSurfaceForNode(inherited, [colBlock])).toBe("grid");
+    expect(collectionRowViewForNode(inherited, [colBlock])).toBe("layout");
     expect(isLayoutSurfaceForNode(inherited, [colBlock])).toBe(true);
     expect(collectionDefaultFullWidthForNode(inherited, [colBlock])).toBe(true);
     expect(effectiveFullWidthForNode(inherited, [colBlock])).toBe(true);
@@ -1912,7 +1925,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
     );
   });
 
-  test("resolveTransclusionData excerpts a note, a heading section or a container", () => {
+  test("resolveTransclusionData excerpts a note, a heading section or a layout page", () => {
     const nodes = [
       makeNode({ id: 2, title: "Recipe", kind: "doc", body_md: "# Pie\n\nApples\n%% hidden %%\n## Crust\nFlour" }),
       makeNode({ id: 3, title: "Box", kind: "container" }),
@@ -1929,7 +1942,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
     expect(section.excerptLines).toContain("Flour");
     expect(section.excerptLines).not.toContain("Apples");
     expect(resolveTransclusionData("Box", "Box", nodes).excerptLines).toEqual([
-      "▣ Layout · 1 item",
+      "▣ Layout · 1 page",
       "• [[Kid]]",
     ]);
     expect(resolveTransclusionData("Nope", "Alias", nodes)).toEqual({
@@ -2230,6 +2243,17 @@ describe("Automations model (automations/model)", () => {
     expect(parsed?.containerId).toBe(7);
     expect(parsed?.trigger).toEqual({ kind: "prop_changed", prop: "status", to: "done" });
     expect(parseAutomationBlock(block(2, "automation", { automation_json: JSON.stringify({ name: "Old" }) }))).toBeNull();
+  });
+
+  test("a create step's older nodeKind reads as a view and saves as one", () => {
+    const steps = [
+      { kind: "create_item", title: "Project", nodeKind: "container" },
+      { kind: "create_item", title: "Note", nodeKind: "doc" },
+      { kind: "create_item", title: "Kept", nodeKind: "container", view: "canvas" },
+    ];
+    const json = JSON.stringify({ version: 2, name: "Nest", trigger: { kind: "manual" }, steps });
+    const parsed = parseAutomationBlock(block(3, "automation", { automation_json: json }));
+    expect(parsed?.steps.map((s) => [s.view, "nodeKind" in s])).toEqual([["layout", false], [undefined, false], ["canvas", false]]);
   });
 
   test("trigger descriptions read as sentences", () => {
@@ -2739,6 +2763,38 @@ describe("Page view switching (pageView)", () => {
     const { PAGE_VIEWS, VIEW_NAMES } = await import("../src/pageView");
     expect([...PAGE_VIEWS]).toEqual(["text", "layout", "canvas", "collection"]);
     expect(PAGE_VIEWS.map((v) => VIEW_NAMES[v])).toEqual(["Text", "Layout", "Canvas", "Collection"]);
+  });
+
+  test("isLayoutOrCollection, listsInUntaggedCollection and collectionRowView use views, not roles", async () => {
+    const { collectionRowView, isLayoutOrCollection, listsInUntaggedCollection } = await import("../src/pageView");
+    const text = makeNode({ id: 1, title: "Text", view_mode: "text" });
+    const layout = makeNode({ id: 2, title: "Layout", view_mode: "layout" });
+    const list = makeNode({ id: 3, title: "List", view_mode: "collection" });
+    const layoutRow = makeNode({ id: 4, title: "Row", view_mode: "layout", props: { _collection: "tasks" } });
+    const oldContainer = makeNode({ id: 5, title: "Old", kind: "container", view_mode: "" });
+    expect([text, layout, list, layoutRow, oldContainer].map(isLayoutOrCollection)).toEqual([false, true, true, true, true]);
+    // An untagged collection lists rows and text pages; a layout or collection child shows its own body.
+    expect([text, layout, list, layoutRow, oldContainer].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, false, true, false]);
+    // The older item_kind "container" asks for exactly those layout and collection pages.
+    expect([text, layout, list].map((n) => listsInUntaggedCollection(n, "container"))).toEqual([false, true, true]);
+    // item_surface holds a view; older blocks saved grid/doc, or only item_kind.
+    expect(collectionRowView({ item_surface: "layout" })).toBe("layout");
+    expect(collectionRowView({ item_surface: "grid" })).toBe("layout");
+    expect(collectionRowView({ item_surface: "doc" })).toBe("text");
+    expect(collectionRowView({ item_kind: "container" })).toBe("layout");
+    expect(collectionRowView({ item_surface: "text", item_kind: "container" })).toBe("text");
+    expect(collectionRowView({})).toBeNull();
+  });
+
+  test("relationCandidates: a page target takes every page", async () => {
+    const { relationCandidates } = await import("../src/api");
+    const nodes = [
+      makeNode({ id: 1, title: "Text", view_mode: "text" }),
+      makeNode({ id: 2, title: "Layout", view_mode: "layout" }),
+    ];
+    expect(relationCandidates(nodes, "page").map((n) => n.id)).toEqual([1, 2]);
+    expect(relationCandidates(nodes, "container").map((n) => n.id)).toEqual([2]);
+    expect(relationCandidates(nodes, "doc").map((n) => n.id)).toEqual([1]);
   });
 
   test("viewSwitchBlocked only guards canvas content", async () => {

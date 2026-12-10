@@ -14,7 +14,6 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeHtml } from "./escapeHtml";
 import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
 import { renderMathHtml } from "./mathRender";
-import { isHub } from "./pageView";
 
 /* ---------------- Files ---------------- */
 
@@ -620,17 +619,26 @@ export function buildWorkspaceZip(
     return parts;
   };
 
+  // A page with child pages becomes a folder that holds its own note too.
+  const skipped = (n: TrackrNode) =>
+    Boolean(n.props?._trashed || n.props?._page_template || n.props?._collection_template);
+  const parentIds = new Set<number>();
   for (const n of nodes) {
-    if (n.props?._trashed || n.props?._page_template || n.props?._collection_template) continue;
+    if (n.parent_id !== null && !skipped(n)) parentIds.add(n.parent_id);
+  }
+
+  for (const n of nodes) {
+    if (skipped(n)) continue;
     const trail = folderTrailFor(n);
     const baseName = sanitizeZipSegment(n.title);
     const dir = trail.length > 0 ? `${rootSlug}/${trail.join("/")}` : rootSlug;
+    const isFolder = parentIds.has(n.id);
     let candidate =
-      isHub(n) ? `${dir}/${baseName}/${baseName}.md` : `${dir}/${baseName}.md`;
+      isFolder ? `${dir}/${baseName}/${baseName}.md` : `${dir}/${baseName}.md`;
     let suffix = 2;
     while (usedPaths.has(candidate.toLowerCase())) {
       candidate =
-        isHub(n)
+        isFolder
           ? `${dir}/${baseName}/${baseName}-${suffix}.md`
           : `${dir}/${baseName}-${suffix}.md`;
       suffix++;

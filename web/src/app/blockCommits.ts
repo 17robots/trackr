@@ -16,7 +16,7 @@ export interface BlockCommitDeps {
   currentPage: Accessor<TrackrNode | null>;
   pushHistory: (entry: HistoryEntry) => void;
   setGlobalError: Setter<string>;
-  refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
+  refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
 }
@@ -24,7 +24,7 @@ export interface BlockCommitDeps {
 export function createBlockCommitActions(deps: BlockCommitDeps) {
   const {
     client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, currentPage, pushHistory,
-    setGlobalError, refreshContainerBlocks, nodes, setNodes,
+    setGlobalError, refreshPageBlocks, nodes, setNodes,
   } = deps;
 
   // Block saves go out one at a time per block, and a server response is only
@@ -82,12 +82,12 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
 
   async function applyBlocksState(
     wsId: number,
-    fallbackContainerId: number,
+    fallbackPageId: number,
     updates: ContainerBlock[],
   ) {
     const byId = new Map(updates.map((b) => [b.id, b]));
     setAllBlocks((prev) => prev.map((x) => byId.get(x.id) ?? x));
-    const pending = updates.map((b) => saveBlockInOrder(wsId, fallbackContainerId, b));
+    const pending = updates.map((b) => saveBlockInOrder(wsId, fallbackPageId, b));
     const saved = await Promise.all(pending.map((p) => p.done));
     const curMap = new Map(allBlocks().map((x) => [x.id, x]));
     const savedMap = new Map<number, ContainerBlock>();
@@ -122,7 +122,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
-      await refreshContainerBlocks(ws.id, fallbackHostId);
+      await refreshPageBlocks(ws.id, fallbackHostId);
     }
   }
 
@@ -147,7 +147,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
-      await refreshContainerBlocks(ws.id, hostId);
+      await refreshPageBlocks(ws.id, hostId);
     }
   }
 

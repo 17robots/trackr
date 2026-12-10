@@ -483,16 +483,15 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, raw: CreateNode) Node!io.IoE
   return try get_node(arena, eng, in.workspace_id, node_id)
 }
 
-// SQL that holds for a hub row `n` (see PageRole).
-const HubSql: str = "(n.view_mode IN ('layout', 'collection') AND NOT EXISTS (SELECT 1 FROM node_props hp WHERE hp.node_id = n.id AND hp.key = '_collection' AND hp.val_text <> ''))"
-
-// Whether n is a hub: a layout or collection page that is not a row of some
-// collection. Hubs are what used to be containers; export writes them as
-// folders and item triggers skip them.
-pub fn is_hub(arena: *mem.Arena, eng: *const Engine, n: Node) bool {
-  if !bytes.equal(n.view_mode, "layout") && !bytes.equal(n.view_mode, "collection") { return false }
-  return current_prop_text(arena, eng, n.id, "_collection").len == 0
+// Whether a page is a saved page or collection template (the web client marks
+// them with _page_template = "true" or _collection_template = a block id).
+pub fn is_template_page(arena: *mem.Arena, eng: *const Engine, node_id: i64) bool {
+  if bytes.equal(current_prop_text(arena, eng, node_id, "_page_template"), "true") { return true }
+  return bytes.trim(current_prop_text(arena, eng, node_id, "_collection_template")).len > 0
 }
+
+// SQL that holds when the row `n` has at least one child page.
+const HasChildrenSql: str = "EXISTS (SELECT 1 FROM nodes hc WHERE hc.parent_id = n.id)"
 
 pub fn get_node(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) Node!io.IoErr {
   return try orm.one_sql<Node>(
@@ -1088,12 +1087,13 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
     }
   }
 
-  if q.role.valid {
-    case q.role.value {
-      .Hub => { strings.push(&b, " AND ") }
-      .Leaf => { strings.push(&b, " AND NOT ") }
+  if q.has_children.valid {
+    if q.has_children.value {
+      strings.push(&b, " AND ")
+    } else {
+      strings.push(&b, " AND NOT ")
     }
-    strings.push(&b, HubSql)
+    strings.push(&b, HasChildrenSql)
   }
 
   if q.model.valid {

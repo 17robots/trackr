@@ -47,7 +47,7 @@ export interface ModalSubmitDeps {
   client: () => TrackrClient;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
   formsByModelId: Accessor<Record<number, ModelForm>>;
-  instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
+  instantiateTemplateIntoPage: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
   nodes: Accessor<TrackrNode[]>;
   openNode: (n: TrackrNode) => void;
@@ -70,7 +70,7 @@ export interface ModalSubmitDeps {
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoContainer, models, nodes, openNode, setAllBlocks,
+    instantiateTemplateIntoPage, models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromPageTemplate, tileOnLayoutParent,
@@ -160,7 +160,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         });
         addedBlocks.push(dbBlock);
       } else if (opts?.templateId) {
-        await instantiateTemplateIntoContainer(created.id, opts.templateId);
+        await instantiateTemplateIntoPage(created.id, opts.templateId);
       } else if (opts?.blueprintId) {
         const bp = opts.blueprintId;
         const newDocs: TrackrNode[] = [];

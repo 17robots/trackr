@@ -56,20 +56,20 @@ interface TrackrNode {
   updated_at: string;
 }
 
-// Every node is a page; a hub is a layout or collection page that is not a
-// collection row (what a container used to be).
-function isHub(n: TrackrNode): boolean {
-  if (n.view_mode === "layout" || n.view_mode === "collection") {
-    return !(typeof n.props._collection === "string" && n.props._collection !== "");
-  }
-  return n.kind === "container";
+// The has-children filter an older kind filter asks for: hub and container
+// kept pages that hold other pages, leaf, doc and item kept the rest, and
+// page keeps every page.
+function kindFilterHasChildren(kind: unknown): boolean | undefined {
+  if (kind === "hub" || kind === "container") return true;
+  if (kind === "leaf" || kind === "doc" || kind === "item") return false;
+  return undefined;
 }
 
-// The kind filters agents may send: hub (or the older container) keeps hubs;
-// page, doc and item keep the rest.
-function matchesKind(n: TrackrNode, kind: string): boolean {
-  if (kind === "hub" || kind === "container") return isHub(n);
-  return !isHub(n);
+// The view a page shows: its own, else the older kind's (container was a
+// layout page), else text.
+function viewOf(n: TrackrNode): string {
+  if (n.view_mode) return n.view_mode;
+  return n.kind === "container" ? "layout" : "text";
 }
 
 interface ContainerBlock {
@@ -282,12 +282,13 @@ const TOOLS = [
   {
     name: "trackr_list_nodes",
     description:
-      "List pages in a workspace with optional filters. kind=hub keeps layout and collection pages that are not collection rows; kind=page keeps the rest. Returns compact summaries (use trackr_get_node for full body_md).",
+      "List pages in a workspace with optional filters. view keeps pages with that view; has_children=true keeps pages that have child pages and false keeps the rest. Returns compact summaries (use trackr_get_node for full body_md).",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
-        kind: { type: "string", enum: ["hub", "page", "container", "doc", "item"] },
+        view: { type: "string", enum: ["text", "layout", "canvas", "collection"] },
+        has_children: { type: "boolean" },
         parent_id: { type: "integer" },
         model: { type: "string" },
         title_contains: { type: "string" },
@@ -321,11 +322,6 @@ const TOOLS = [
         workspace_id: { type: ["integer", "string"] },
         title: { type: "string" },
         view: { type: "string", enum: ["text", "layout", "canvas", "collection"] },
-        kind: {
-          type: "string",
-          enum: ["page", "container", "doc", "item"],
-          description: "Older spelling; container means view=layout.",
-        },
         parent_id: { type: "integer", description: "Parent page ID." },
         body_md: { type: "string", default: "" },
         models: { type: "array", items: { type: "string" } },
@@ -390,14 +386,14 @@ const TOOLS = [
   {
     name: "trackr_query_collection",
     description:
-      "Run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), kind, model, or exact property match.",
+      "Run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), has_children, model, or exact property match.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
         scope: { type: "string", enum: ["global", "subtree", "local"], default: "global" },
         container_id: { type: "integer" },
-        kind: { type: "string", enum: ["hub", "leaf", "container", "doc", "item"] },
+        has_children: { type: "boolean" },
         model: { type: "string" },
         prop_key: { type: "string" },
         prop_eq: { type: "string" },
@@ -563,7 +559,13 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(
         `/api/v1/workspaces/${wsId}/nodes`,
       );
-      const kind = args.kind as string | undefined;
+      const view = typeof args.view === "string" ? args.view : "";
+      // kind is the older filter, still accepted.
+      const hasChildren = typeof args.has_children === "boolean"
+        ? args.has_children
+        : kindFilterHasChildren(args.kind);
+      const parents = new Set<number>();
+      for (const n of nodes) if (n.parent_id !== null) parents.add(n.parent_id);
       const parentId = args.parent_id as number | undefined;
       const model = args.model as string | undefined;
       const titleContains = typeof args.title_contains === "string"
@@ -574,7 +576,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
 
       const filtered = nodes.filter((n) => {
         if (!includeTrashed && isTrashed(n)) return false;
-        if (kind && !matchesKind(n, kind)) return false;
+        if (view && viewOf(n) !== view) return false;
+        if (hasChildren !== undefined && parents.has(n.id) !== hasChildren) return false;
         if (parentId !== undefined && n.parent_id !== parentId) return false;
         if (model && !n.models.includes(model)) return false;
         if (titleContains && !n.title.toLowerCase().includes(titleContains)) return false;
@@ -587,7 +590,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         nodes: filtered.slice(0, limit).map((n) => ({
           id: n.id,
           kind: n.kind,
-          view: n.view_mode,
+          view: viewOf(n),
           title: n.title,
           parent_id: n.parent_id,
           models: n.models,
@@ -735,7 +738,9 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         limit: Number(args.limit || 100),
       };
       if (typeof args.container_id === "number") payload.container_id = args.container_id;
-      if (typeof args.kind === "string") payload.kind = args.kind;
+      if (typeof args.has_children === "boolean") payload.has_children = args.has_children;
+      // kind is the older filter; the server still reads it.
+      else if (typeof args.kind === "string") payload.kind = args.kind;
       if (typeof args.model === "string") payload.model = args.model;
       if (typeof args.prop_key === "string") payload.prop_key = args.prop_key;
       if (typeof args.prop_eq === "string") payload.prop_eq = args.prop_eq;

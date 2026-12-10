@@ -21,7 +21,7 @@ export function createEditorAutocomplete(
     | "pageTemplates"
     | "onUploadFile"
     | "onEmbedCollection"
-    | "onEmbedContainer"
+    | "onEmbedPage"
     | "onEmbedSubPage"
     | "onEmbedColumns"
     | "onEmbedSection"
@@ -178,7 +178,7 @@ export function createEditorAutocomplete(
             ),
           ]
         : []),
-      ...(props.onEmbedContainer
+      ...(props.onEmbedPage
         ? [
             embedItem(
               "embed_container",
@@ -186,7 +186,7 @@ export function createEditorAutocomplete(
               "Nested layout page",
               "▣",
               "container folder subpage space embed nested",
-              () => props.onEmbedContainer?.(),
+              () => props.onEmbedPage?.(),
             ),
           ]
         : []),

@@ -151,17 +151,17 @@ fn test_workspace_models_nodes_and_collections() {
   }
   testing.expect(hyped_tasks.len == 1, "ad-hoc prop filter returns 1 task")
 
-  // 4. Collection of Containers query (all Containers with model = project)
+  // 4. Pages with child pages and model = project
   project_containers := query_collection(arena, eng, CollectionQuery{
     workspace_id: ws.id,
     scope: .Global,
-    role: orm.some<PageRole>(.Hub),
+    has_children: orm.some<bool>(true),
     model: orm.some<str>("project"),
   }) catch {
     testing.expect(false, "collection of containers query failed")
     return
   }
-  testing.expect(project_containers.len == 2, "found both project containers")
+  testing.expect(project_containers.len == 2, "found both project pages that have children")
 
   // 5. Snap-to-grid Container Blocks
   blk := upsert_block(arena, eng, UpsertBlock{

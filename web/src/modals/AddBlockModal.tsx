@@ -15,7 +15,7 @@ import { focusInput } from "./dcfFields";
 export function AddBlockModal(props: {
   initialKind: AddBlockKind;
   models: Model[];
-  subContainers: TrackrNode[];
+  subPages: TrackrNode[];
   /** Pages a collection can gather rows from. */
   sourcePages: TrackrNode[];
   allCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
@@ -193,7 +193,7 @@ export function AddBlockModal(props: {
     } else if (k === "page") {
       const picked = Number(existingPageId() || 0);
       if (picked > 0) {
-        const found = props.subContainers.find((c) => c.id === picked);
+        const found = props.subPages.find((c) => c.id === picked);
         blockTitle = found?.title || blockTitle || "Page";
         cfg = { title: blockTitle, node_id: String(picked) };
       } else {
@@ -260,7 +260,7 @@ export function AddBlockModal(props: {
           <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
         </div>
 
-        <Show when={kind() === "page" && props.subContainers.length > 0}>
+        <Show when={kind() === "page" && props.subPages.length > 0}>
           <div class="field">
             <label><span>Page</span></label>
             <select
@@ -269,7 +269,7 @@ export function AddBlockModal(props: {
               onChange={(e) => setExistingPageId(e.currentTarget.value)}
             >
               <option value="">Create a new page...</option>
-              <For each={props.subContainers}>
+              <For each={props.subPages}>
                 {(c) => <option value={String(c.id)}>Link existing: {c.title}</option>}
               </For>
             </select>

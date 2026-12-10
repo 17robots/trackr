@@ -452,7 +452,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           document.activeElement.blur();
         }
         refs.root?.blur();
-        // Lets a hub select this collection's block again, one level up.
+        // Lets the host page select this collection's block again, one level up.
         refs.root?.dispatchEvent(new CustomEvent("trackr:collection-exit-escape", { bubbles: true }));
         return;
       }

@@ -280,7 +280,7 @@ export function createCreationActions(deps: CreationDeps) {
         props: initProps,
       });
 
-      // Place it as a clean Notion page row right on the current Space canvas (or inside focused Section)!
+      // Place it as a page tile on the current layout page (or inside the focused section).
       const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
       const docCfg: Record<string, string> = {
         title: docTitle,

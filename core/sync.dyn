@@ -66,7 +66,7 @@ struct ExportNames {
 }
 
 fn name_reserved(parent_id: i64, lower: str) bool {
-  if bytes.equal(lower, "_container.dcf") { return true }
+  if bytes.equal(lower, "_container.dcf") || bytes.equal(lower, "_page") { return true }
   return parent_id == 0 && (bytes.equal(lower, "models") || bytes.equal(lower, "workspace.dcf"))
 }
 
@@ -316,7 +316,8 @@ pub fn export_workspace_dir(
     report.models_synced += 1
   }
 
-  // 3. Export Containers as directories + _container.dcf
+  // 3. A page with child pages becomes a folder: _container.dcf keeps its
+  // id, title and view, and _page.md its properties and body.
   nodes := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
@@ -324,12 +325,14 @@ pub fn export_workspace_dir(
   })
   names := build_export_names(arena, nodes)
 
-  hubs := array.make_in<bool>(arena)
-  for n in nodes { array.push(&hubs, is_hub(arena, eng, n)) }
+  parents := map.make_in<i64, bool>(arena)
+  for n in nodes {
+    if n.parent_id.valid { map.insert(&parents, n.parent_id.value, true) }
+  }
 
   for i in 0..nodes.len {
     n := nodes[i]
-    if hubs.items[i] {
+    if map.contains(&parents, n.id) {
       rel := container_rel_path(arena, nodes, &names, n.id)
       cdir := strings.format(arena, "{}/{}", dir_path, rel)
       try fs.make_directory_all(cdir)
@@ -338,14 +341,15 @@ pub fn export_workspace_dir(
       strings.push_format(&cb, "title = {}\n", dcf_str_lit(arena, n.title))
       strings.push_format(&cb, "view_mode = {}\n", dcf_str_lit(arena, n.view_mode))
       try fs.write_all(strings.format(arena, "{}/_container.dcf", cdir), strings.bytes(&cb))
+      try fs.write_all(strings.format(arena, "{}/_page.md", cdir), format_node_markdown(arena, eng, n))
       report.nodes_exported += 1
     }
   }
 
-  // 4. Export Docs & Items as plain .md files inside their parent Container folder
+  // 4. Every other page is a .md file in its parent's folder.
   for i in 0..nodes.len {
     n := nodes[i]
-    if hubs.items[i] { continue }
+    if map.contains(&parents, n.id) { continue }
     target_dir := dir_path
     if n.parent_id.valid {
       rel := container_rel_path(arena, nodes, &names, n.parent_id.value)
@@ -377,12 +381,16 @@ fn parse_prop_value(key: str, raw_val: str) PropInput {
   return PropInput{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_num)), val_dcf: v }
 }
 
+// Imports one Markdown file as a page under parent_container_id. A folder's
+// _page.md passes folder_page_id, the page the folder stands for, and
+// updates that page instead.
 fn import_markdown_file(
   arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
   parent_container_id: orm.Null<i64>,
+  folder_page_id: i64,
   fallback_title: str,
   content: str,
   report: *SyncReport,
@@ -498,7 +506,9 @@ fn import_markdown_file(
   // Update the node the id names when it exists. Ids from a folder this
   // workspace did not export only count when the title matches too, so a
   // note from another database never overwrites an unrelated one.
-  if node_id > 0 {
+  if folder_page_id > 0 {
+    node_id = folder_page_id
+  } else if node_id > 0 {
     existing := get_node(arena, eng, workspace_id, node_id) catch { break Node{} }
     if existing.id == 0 || (!trust_ids && !bytes.equal(existing.title, title)) {
       node_id = 0
@@ -538,26 +548,23 @@ fn ensure_container_by_title(
   workspace_id: i64,
   parent_id: orm.Null<i64>,
   title: str,
+  view: str,
   report: *SyncReport,
 ) Node!io.IoErr {
-  all := try query_collection(arena, eng, CollectionQuery{
+  siblings := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
-    scope: .Global,
-    role: orm.some<PageRole>(.Hub),
+    scope: .Local,
+    container_id: parent_id,
     limit: NoLimit,
   })
-  for n in all {
-    same_parent := (!parent_id.valid && !n.parent_id.valid) ||
-      (parent_id.valid && n.parent_id.valid && parent_id.value == n.parent_id.value)
-    if same_parent && bytes.equal(n.title, title) {
-      return n
-    }
+  for n in siblings {
+    if bytes.equal(n.title, title) { return n }
   }
   created := try create_node(arena, eng, CreateNode{
     workspace_id: workspace_id,
     parent_id: parent_id,
     title: title,
-    view_mode: "layout",
+    view_mode: view,
     actor: "sync",
   })
   report.nodes_created += 1
@@ -568,6 +575,7 @@ struct ContainerMeta {
   found: bool,
   id: i64,
   title: str,
+  view: str,
 }
 
 // id and title from a folder's _container.dcf, when it has one.
@@ -580,11 +588,13 @@ fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
     found: true,
     id: dcf.int64(dcf.get(root, "id")),
     title: dcf.text(dcf.get(root, "title")),
+    view: dcf.text(dcf.get(root, "view_mode")),
   }
 }
 
-// The container a folder stands for: the one its _container.dcf names when
-// it still exists here, else one titled by that file (or the folder name).
+// The page a folder stands for: the one its _container.dcf names when it
+// still exists here, else one titled by that file (or the folder name).
+// A folder without _container.dcf (made by hand) becomes a layout page.
 fn import_container(
   arena: *mem.Arena,
   eng: *Engine,
@@ -598,11 +608,20 @@ fn import_container(
   if meta.id > 0 {
     existing := get_node(arena, eng, workspace_id, meta.id) catch { break Node{} }
     same := trust_ids || bytes.equal(existing.title, meta.title)
-    if existing.id > 0 && same && is_hub(arena, eng, existing) { return existing }
+    if existing.id > 0 && same { return existing }
   }
   title := dir_name
   if bytes.trim(meta.title).len > 0 { title = meta.title }
-  return try ensure_container_by_title(arena, eng, workspace_id, parent_id, title, report)
+  view := normalize_view(meta.view)
+  if !meta.found { view = "layout" }
+  return try ensure_container_by_title(arena, eng, workspace_id, parent_id, title, view, report)
+}
+
+// A folder's _page.md (its page's properties and body), or "" without one.
+fn read_folder_page(arena: *mem.Arena, dir: str) str {
+  path := strings.format(arena, "{}/_page.md", dir)
+  if !fs.exists(path) { return "" }
+  return fs.read_all(arena, path, 4 * mem.MiB) catch { return "" }
 }
 
 fn walk_import_dir(
@@ -629,11 +648,17 @@ fn walk_import_dir(
       // hand is recognised by its _container.dcf.
       if is_root && bytes.equal(name, "models") && !meta.found { continue }
       cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
+      page_raw := read_folder_page(arena, full)
+      if page_raw.len > 0 {
+        try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, cont.id, cont.title, page_raw, report)
+      }
       try walk_import_dir(arena, eng, workspace_id, trust_ids, full, orm.some<i64>(cont.id), false, report)
     } else if bytes.ends_with(name, ".md") {
+      // A folder's own page, read with the folder above.
+      if !is_root && bytes.equal(name, "_page.md") { continue }
       raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }
       stem := name[..name.len - 3]
-      try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, stem, raw, report)
+      try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, 0, stem, raw, report)
     }
   }
 }

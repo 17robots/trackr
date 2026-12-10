@@ -82,7 +82,7 @@ export interface DocEmbeddedBlockProps {
   onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
   onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
-  onDropNodesToContainer?: (nodeIds: number[], targetContainerId: number) => void;
+  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number) => void;
   onFlattenNodeBlock?: (blockId: number, node: TrackrNode) => void;
   onRunButtonBlock?: (block: ContainerBlock) => void;
   onOpenCreateModal?: (opts: {
@@ -138,7 +138,7 @@ export function DocEmbeddedBlock(props: DocEmbeddedBlockProps) {
       onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
       onSaveCollectionTemplates={props.onSaveCollectionTemplates}
       onDropNodesToCollectionBlock={props.onDropNodesToCollectionBlock}
-      onDropNodesToContainer={props.onDropNodesToContainer}
+      onDropNodesOnPage={props.onDropNodesOnPage}
       onFlattenNodeBlock={props.onFlattenNodeBlock}
       onRunButtonBlock={props.onRunButtonBlock}
       onOpenCreateModal={props.onOpenCreateModal}
@@ -195,7 +195,7 @@ export interface DocEmbeddedCollectionsProps {
   onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
   onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
-  onDropNodesToContainer?: (nodeIds: number[], targetContainerId: number) => void;
+  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number) => void;
   onFlattenNodeBlock?: (blockId: number, node: TrackrNode) => void;
   onRunButtonBlock?: (block: ContainerBlock) => void;
   onOpenCreateModal?: (opts: {
@@ -247,19 +247,19 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
             // --- Page tile of a collection page: its rows can show inline ---
             const tileTargetId = isPageTile(initialBlock) ? pageTileTargetId(cfg()) : 0;
             if (tileTargetId > 0 && isCollectionPage(nodesById().get(tileTargetId))) {
-              const linkedContainer = createMemo(() => {
+              const linkedPage = createMemo(() => {
                 const cid = pageTileTargetId(cfg());
                 return cid > 0 ? (nodesById().get(cid) ?? null) : null;
               });
               const containerTitle = () =>
-                linkedContainer()?.title || cfg().title || "Page";
+                linkedPage()?.title || cfg().title || "Page";
               const containerIcon = () => {
-                const raw = linkedContainer()?.props.icon;
+                const raw = linkedPage()?.props.icon;
                 if (typeof raw === "string" && raw.trim()) return raw.trim();
-                return isCollectionPage(linkedContainer()) ? "⊞" : "▣";
+                return isCollectionPage(linkedPage()) ? "⊞" : "▣";
               };
               const primaryDbBlock = createMemo(() => {
-                const cont = linkedContainer();
+                const cont = linkedPage();
                 if (!cont) return null;
                 return (
                   props.allBlocks.find(
@@ -271,7 +271,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
               });
               const childNodes = createMemo(
                 () => {
-                  const cont = linkedContainer();
+                  const cont = linkedPage();
                   if (!cont) return [];
                   return props.allNodes.filter(
                     (n) =>
@@ -342,13 +342,13 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   data-item-slot={slotNum()}
                   onDragOver={(e) => {
                     const nd = activeNodeDrag();
-                    const cont = linkedContainer();
+                    const cont = linkedPage();
                     if (
                       !nd ||
                       nd.nodeIds.length === 0 ||
                       nd.sourceBlockId === blockId ||
                       !cont ||
-                      !props.onDropNodesToContainer
+                      !props.onDropNodesOnPage
                     ) {
                       return;
                     }
@@ -363,19 +363,19 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                     }
                   }}
                   onDrop={(e) => {
-                    const cont = linkedContainer();
+                    const cont = linkedPage();
                     const ids = readDraggedNodeIds(e);
                     if (
                       ids.length > 0 &&
                       cont &&
                       activeNodeDrag()?.sourceBlockId !== blockId &&
-                      props.onDropNodesToContainer
+                      props.onDropNodesOnPage
                     ) {
                       e.preventDefault();
                       e.stopPropagation();
                       setDropHoverBlockId(null);
                       clearNodeDrag();
-                      props.onDropNodesToContainer(ids, cont.id);
+                      props.onDropNodesOnPage(ids, cont.id);
                     }
                   }}
                   onClick={() => {
@@ -384,7 +384,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   }}
                 >
                   <Show
-                    when={isInline() && linkedContainer()}
+                    when={isInline() && linkedPage()}
                     fallback={
                       <div class="doc-embedded-container-compact">
                         <button
@@ -407,7 +407,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             }
                           }}
                           onClick={(e) => {
-                            const cont = linkedContainer();
+                            const cont = linkedPage();
                             if (!cont) return;
                             if ((e.metaKey || e.ctrlKey) && props.onOpenNodeNewTab) {
                               e.preventDefault();
@@ -424,7 +424,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           </span>
                         </button>
                         <div class="row" style="gap: 4px; flex-shrink: 0">
-                          <Show when={linkedContainer()}>
+                          <Show when={linkedPage()}>
                             <button
                               type="button"
                               class="ghost-tool"
@@ -438,7 +438,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                               class="ghost-tool"
                               title={`Open "${containerTitle()}"`}
                               onClick={() => {
-                                const cont = linkedContainer();
+                                const cont = linkedPage();
                                 if (cont) props.onOpenNode(cont);
                               }}
                             >
@@ -471,7 +471,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                   >
                     <CollectionViews
                       sourceBlockId={blockId}
-                      exportName={dbCfg().title || linkedContainer()?.title || undefined}
+                      exportName={dbCfg().title || linkedPage()?.title || undefined}
                       keyboardActive={Boolean(props.fullPage)}
                       nodes={dbItems()}
                       allNodes={props.allNodes}
@@ -494,7 +494,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                             class="doc-col-title-btn"
                             title={`Open "${containerTitle()}"`}
                             onClick={() => {
-                              const cont = linkedContainer();
+                              const cont = linkedPage();
                               if (cont) props.onOpenNode(cont);
                             }}
                           >
@@ -513,13 +513,13 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           >
                             ⊟
                           </button>
-                          <Show when={linkedContainer()}>
+                          <Show when={linkedPage()}>
                             <button
                               type="button"
                               class="ghost-tool"
                               title={`Open "${containerTitle()}" full page`}
                               onClick={() => {
-                                const cont = linkedContainer();
+                                const cont = linkedPage();
                                 if (cont) props.onOpenNode(cont);
                               }}
                             >
@@ -549,7 +549,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                         </div>
                       }
                       onAddNew={
-                        props.onOpenCreateModal && linkedContainer()
+                        props.onOpenCreateModal && linkedPage()
                           ? (initialProps) => {
                               const nextProps: Record<string, PropValue> = {
                                 ...(initialProps ?? {}),
@@ -559,7 +559,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                                 nextProps._collection = tag;
                               }
                               props.onOpenCreateModal!({
-                                parentId: linkedContainer()!.id,
+                                parentId: linkedPage()!.id,
                                 parentLabel: containerTitle(),
                                 defaultKind: "item",
                                 collectionModel: dbPrimaryModel() || undefined,
@@ -571,7 +571,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                           : undefined
                       }
                       onQuickCreate={
-                        props.onQuickCreate && linkedContainer()
+                        props.onQuickCreate && linkedPage()
                           ? (itemTitle, initialProps, extra) => {
                               const nextProps: Record<string, PropValue> = {
                                 ...(initialProps ?? {}),
@@ -584,7 +584,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                               return props.onQuickCreate!({
                                 title: itemTitle,
                                 kind: "item",
-                                parentId: linkedContainer()!.id,
+                                parentId: linkedPage()!.id,
                                 model: dbPrimaryModel() || undefined,
                                 models: models.length > 0 ? models : undefined,
                                 body_md: extra?.body_md,

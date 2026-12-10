@@ -78,7 +78,7 @@ export function QuickCaptureModal(props: {
   nodes?: TrackrNode[];
   collections: CaptureCollectionTarget[];
   pageTemplates?: PageTemplate[];
-  defaultContainerId: number | null;
+  defaultPageId: number | null;
   defaultCollectionBlockId?: number | null;
   workspaceName?: string;
   onClose: () => void;
@@ -115,12 +115,12 @@ export function QuickCaptureModal(props: {
     saveCreateMorePref(next);
   };
 
-  // Destination state: a Collection block, a Parent Page/Hub, or Workspace Root (null)
+  // Destination state: a Collection block, a parent page, or Workspace Root (null)
   const [chosenColId, setChosenColId] = createSignal<number | null>(
     props.defaultCollectionBlockId ?? null,
   );
   const [chosenParentId, setChosenParentId] = createSignal<number | null>(
-    props.defaultContainerId ?? props.containers[0]?.id ?? null,
+    props.defaultPageId ?? props.containers[0]?.id ?? null,
   );
 
   // Selected template (null = Blank; undefined = inherit collection default if any)
@@ -183,7 +183,7 @@ export function QuickCaptureModal(props: {
   };
 
   const activeParentNode = (): TrackrNode | null => {
-    const pid = parsed().targetContainerId;
+    const pid = parsed().targetPageId;
     if (pid === null) return null;
     return nodesById().get(pid) ?? null;
   };
@@ -505,7 +505,7 @@ export function QuickCaptureModal(props: {
         body_md: finalBody,
         kind: nodeKind,
         createKind: mode,
-        containerId: col ? col.containerId : p.targetContainerId,
+        containerId: col ? col.containerId : p.targetPageId,
         collectionBlockId: col ? col.block.id : null,
         props: mergedProps,
         models: tpl?.models,

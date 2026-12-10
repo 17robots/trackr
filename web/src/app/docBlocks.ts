@@ -55,11 +55,11 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     if (!ws) return null;
     try {
       markLocalMutation();
-      let targetContainer: TrackrNode | null = null;
+      let targetPage: TrackrNode | null = null;
       if (opts?.containerId) {
-        targetContainer = nodesById().get(opts.containerId) ?? null;
+        targetPage = nodesById().get(opts.containerId) ?? null;
       }
-      if (!targetContainer) {
+      if (!targetPage) {
         const title = (opts?.title || "Sub-page").trim() || "Sub-page";
         const created = await client().createNode(ws.id, {
           title,
@@ -67,7 +67,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
           parent_id: hostNode.id,
           view_mode: "layout",
         });
-        targetContainer = created;
+        targetPage = created;
         setRawNodes((prev) => [...prev, created]);
       }
       const existing = docBlocksForNode(hostNode.id);
@@ -75,17 +75,17 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const created = await client().upsertBlock(ws.id, hostNode.id, {
         kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({
-          title: targetContainer.title,
-          node_id: String(targetContainer.id),
-          inline: isCollectionPage(targetContainer) ? "true" : "false",
+          title: targetPage.title,
+          node_id: String(targetPage.id),
+          inline: isCollectionPage(targetPage) ? "true" : "false",
         }),
         x: 0,
         y: nextY,
         w: 12,
-        h: isCollectionPage(targetContainer) ? 6 : 2,
+        h: isCollectionPage(targetPage) ? 6 : 2,
       });
       setAllBlocks((prev) => [...prev, created]);
-      showToast(`Embedded page "${targetContainer.title}"`);
+      showToast(`Embedded page "${targetPage.title}"`);
       return created;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));

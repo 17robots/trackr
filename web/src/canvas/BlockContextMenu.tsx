@@ -8,7 +8,7 @@ import {
 } from "../api";
 import type { LayoutRow } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
-import { isCollectionPage } from "../pageView";
+import { collectionRowView, isCollectionPage, ROW_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { isPageTile } from "../pageTile";
 
 export interface BlockContextMenuProps {
@@ -20,8 +20,8 @@ export interface BlockContextMenuProps {
   isFullPageDb: boolean;
   layoutRows: LayoutRow[];
   cfgOf: (b: ContainerBlock) => Record<string, string>;
-  linkedContainerForBlock: (cfg: Record<string, string>) => TrackrNode | null;
-  dbBlockForContainer: (containerId: number) => ContainerBlock | null;
+  linkedPageForBlock: (cfg: Record<string, string>) => TrackrNode | null;
+  collectionBlockForPage: (containerId: number) => ContainerBlock | null;
   findBlockCoords: (
     rows: LayoutRow[],
     blockId: number,
@@ -30,7 +30,7 @@ export interface BlockContextMenuProps {
   onCommitBlock: (block: ContainerBlock) => void;
   onPromoteCollectionToModel?: (block: ContainerBlock) => void;
   onToggleCollectionPageMode: (block: ContainerBlock, toPage: boolean) => void;
-  onToggleContainerInlineMode: (block: ContainerBlock, toInline: boolean) => void;
+  onTogglePageInlineMode: (block: ContainerBlock, toInline: boolean) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
   onOpenBlockNewTab?: (block: ContainerBlock) => void;
@@ -40,7 +40,7 @@ export interface BlockContextMenuProps {
   onMakeFullWidth: (block: ContainerBlock) => void;
   onEqualizeRowColumns: (rowIdx: number) => void;
   onMoveCollectionBlock?: (block: ContainerBlock) => void;
-  onMoveContainerNode?: (container: TrackrNode) => void;
+  onMovePageNode?: (container: TrackrNode) => void;
   onEditBlock: (block: ContainerBlock) => void;
   onDeleteBlock: (blockId: number) => void;
 }
@@ -52,13 +52,13 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     b().kind === "collection" || b().kind === "hoist" || b().kind === "containers";
   const isColPage = () => isCol() && cfg().display === "page";
   const isTile = () => isPageTile(b());
-  const linkedCont = () => (isTile() ? props.linkedContainerForBlock(cfg()) : null);
+  const linkedCont = () => (isTile() ? props.linkedPageForBlock(cfg()) : null);
   const isLinkedDb = () => isCollectionPage(linkedCont());
   const isLinkedDbInline = () => isLinkedDb() && cfg().inline === "true";
 
   const colTargetBlock = (): ContainerBlock | null => {
     if (isCol()) return b();
-    if (isLinkedDb() && linkedCont()) return props.dbBlockForContainer(linkedCont()!.id);
+    if (isLinkedDb() && linkedCont()) return props.collectionBlockForPage(linkedCont()!.id);
     return null;
   };
 
@@ -91,19 +91,17 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
   };
 
-  const currentItemSurface = (): "doc" | "grid" => {
+  const currentRowView = (): PageView => {
     const tb = colTargetBlock();
-    if (!tb) return "doc";
-    const c = props.cfgOf(tb);
-    if (c.item_surface === "grid" || c.item_surface === "doc") return c.item_surface;
-    return c.item_kind === "container" ? "grid" : "doc";
+    return (tb && collectionRowView(props.cfgOf(tb))) || "text";
   };
 
-  const setCollectionItemSurface = (nextSurface: "doc" | "grid") => {
+  // item_surface now holds the view itself; older blocks saved "doc" or "grid".
+  const setCollectionRowView = (view: PageView) => {
     const tb = colTargetBlock();
     if (!tb) return;
     const nextCfg = parseFlatDcf(tb.config_dcf);
-    nextCfg.item_surface = nextSurface;
+    nextCfg.item_surface = view;
     props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
   };
 
@@ -181,24 +179,19 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             Default view
           </div>
           <div class="doc-mode-pills" style="width: 100%">
-            <button
-              type="button"
-              style="flex: 1"
-              class={currentItemSurface() === "doc" ? "ghost-pill active" : "ghost-pill"}
-              title="Open entries in text-first Page view by default"
-              onClick={() => setCollectionItemSurface("doc")}
-            >
-              ¶ Page
-            </button>
-            <button
-              type="button"
-              style="flex: 1"
-              class={currentItemSurface() === "grid" ? "ghost-pill active" : "ghost-pill"}
-              title="Open entries in Layout view by default"
-              onClick={() => setCollectionItemSurface("grid")}
-            >
-              ▣ Layout
-            </button>
+            <For each={ROW_VIEWS}>
+              {(view) => (
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={currentRowView() === view ? "ghost-pill active" : "ghost-pill"}
+                  title={`Open entries in the ${VIEW_NAMES[view]} view by default`}
+                  onClick={() => setCollectionRowView(view)}
+                >
+                  {viewIcon(view)} {VIEW_NAMES[view]}
+                </button>
+              )}
+            </For>
           </div>
         </div>
         <div class="popover-divider" />
@@ -267,7 +260,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             const target = b();
             const toInline = !isLinkedDbInline();
             props.onClose();
-            props.onToggleContainerInlineMode(target, toInline);
+            props.onTogglePageInlineMode(target, toInline);
           }}
         >
           <span>{isLinkedDbInline() ? "⊞" : "⊟"}</span>
@@ -480,7 +473,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
       <Show
         when={
           (isCol() && props.onMoveCollectionBlock && !props.isFullPageDb) ||
-          (linkedCont() !== null && props.onMoveContainerNode)
+          (linkedCont() !== null && props.onMovePageNode)
         }
       >
         <button
@@ -490,8 +483,8 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             const target = b();
             const cont = linkedCont();
             props.onClose();
-            if (cont && props.onMoveContainerNode) {
-              props.onMoveContainerNode(cont);
+            if (cont && props.onMovePageNode) {
+              props.onMovePageNode(cont);
             } else if (isCol() && props.onMoveCollectionBlock) {
               props.onMoveCollectionBlock(target);
             }
@@ -511,7 +504,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             const cont = linkedCont();
             props.onClose();
             if (isLinkedDbInline() && cont) {
-              const inner = props.dbBlockForContainer(cont.id);
+              const inner = props.collectionBlockForPage(cont.id);
               props.onEditBlock(inner ?? target);
             } else {
               props.onEditBlock(target);

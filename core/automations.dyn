@@ -642,10 +642,12 @@ fn inside_container(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, no
   return false
 }
 
-// Whether an item event falls inside a trigger's scope (container, collection, model).
+// Whether a page event falls inside a trigger's scope (parent page,
+// collection, model). Every page counts the same; only saved templates are
+// left out, since they are patterns rather than pages anyone works on.
 pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool {
   node := get_node(arena, eng, workspace_id, node_id) catch { return false }
-  if is_hub(arena, eng, node) { return false }
+  if is_template_page(arena, eng, node.id) { return false }
   container_id := json.get<i64>(trigger, "containerId") catch 0
   if container_id > 0 {
     if json.get<bool>(trigger, "directChildren") catch false {
@@ -839,7 +841,7 @@ fn create_parent(r: *Runner, step: *const json.Value) i64 {
   }
   made := r.step_items.items[#cast(usize, n - 1)]
   if !made.valid {
-    log_step(r, "create_item", false, strings.format(r.arena, "Step {} did not create a container", n))
+    log_step(r, "create_item", false, strings.format(r.arena, "Step {} did not create a page", n))
     return 0
   }
   return made.id

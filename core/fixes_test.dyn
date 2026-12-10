@@ -147,6 +147,7 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
     return
   }
   dots := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: ".." }) catch { break Node{} }
+  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(dots.id), title: "In dots" }) catch { break Node{} }
   models_box := create_node(arena, eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "models" }) catch { break Node{} }
   inner := create_node(arena, eng, CreateNode{
     workspace_id: ws.id,
@@ -406,7 +407,7 @@ fn test_page_collections_become_pages() {
   other := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(main.id), title: "Loose note" }) catch { break Node{} }
   cfg := "title = \"My Day\"\nscope = local\ncollection_tag = col_day\nview = calendar\ndisplay = page"
   blk := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: main.id, kind: "collection", config_dcf: cfg, x: 1, y: 2, w: 3, h: 0 }, "test") catch { break ContainerBlock{} }
-  hubs_before := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, role: orm.some<PageRole>(.Hub), limit: NoLimit }) catch []
+  parents_before := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
 
   promote_page_collections(arena, eng) catch { testing.expect(false, "promotion failed") }
 
@@ -422,8 +423,8 @@ fn test_page_collections_become_pages() {
   testing.expect(links.len == 1 && bytes.equal(links[0].kind, "page") && links[0].x == 1 && links[0].y == 2, "a page tile keeps the block's spot on the host")
   testing.expect(has_text(links[0].config_dcf, strings.format(arena, "node_id = {}", page.id)), "the tile points at the page")
   testing.expect(!has_text(links[0].config_dcf, "container_id"), "the tile names its page with node_id only")
-  hubs_after := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, role: orm.some<PageRole>(.Hub), limit: NoLimit }) catch []
-  testing.expect(hubs_after.len == hubs_before.len + 1, "the new page is a hub")
+  parents_after := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
+  testing.expect(parents_after.len == parents_before.len + 1, "the new page holds the moved rows")
 
   // A second open finds nothing left to promote.
   promote_page_collections(arena, eng) catch { testing.expect(false, "second promotion failed") }
@@ -463,4 +464,108 @@ fn test_page_tiles_become_one_kind() {
   testing.expect(bytes.equal(e.kind, "page") && bytes.equal(e.config_dcf, "title = Last\nnode_id = 10"), "a last-line container_id is renamed too")
   c := get_block(arena, eng, ws.id, col.id) catch { break ContainerBlock{} }
   testing.expect(bytes.equal(c.kind, "collection") && bytes.equal(c.config_dcf, "title = Tasks\nsource_containers = 9"), "other blocks are left alone")
+}
+
+fn test_has_children_filter_and_older_kind_spelling() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+
+  // A text page with a child, a layout page without one, and the child.
+  notes := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
+  board := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch { break Node{} }
+  child := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child" }) catch { break Node{} }
+
+  with := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
+  testing.expect(with.len == 1 && with[0].id == notes.id, "has_children keeps only the text page that has a child")
+  without := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(false), limit: NoLimit }) catch []
+  saw_board := false
+  saw_child := false
+  for n in without {
+    if n.id == board.id { saw_board = true }
+    if n.id == child.id { saw_child = true }
+  }
+  testing.expect(without.len == 2 && saw_board && saw_child, "no children keeps the childless layout page and the child")
+  every := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, limit: NoLimit }) catch []
+  testing.expect(every.len == 3, "no filter keeps every page")
+
+  // kind=hub|leaf (and container, doc, item) still filter, by children now.
+  hub := kind_filter_has_children("hub")
+  container := kind_filter_has_children("container")
+  leaf := kind_filter_has_children("leaf")
+  item := kind_filter_has_children("item")
+  testing.expect(hub.valid && hub.value && container.valid && container.value, "hub and container ask for pages with children")
+  testing.expect(leaf.valid && !leaf.value && item.valid && !item.value, "leaf and item ask for pages without children")
+  testing.expect(!kind_filter_has_children("page").valid && !kind_filter_has_children("").valid, "page and nothing keep every page")
+}
+
+fn test_sync_exports_any_page_with_children_as_a_folder() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := "/tmp/trackr_core_sync_folder_page_test"
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  defer {
+    _ = fs.remove_tree_in(arena, dir) catch {}
+  }
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "x", "Export") catch { break Workspace{} }
+  mood: [1]PropInput = [PropInput{ key: "mood", val_type: .String, val_text: "calm" }]
+  notes := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes", body_md: "Notes body", props: mood[..] }) catch { break Node{} }
+  child := create_node(arena, eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child", body_md: "child body" }) catch { break Node{} }
+  board := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch { break Node{} }
+  testing.expect(child.id > 0 && board.id > 0, "fixtures created")
+
+  _ = export_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "export failed")
+    return
+  }
+  testing.expect(fs.exists(strings.format(arena, "{}/Notes/_container.dcf", dir)), "a text page with children becomes a folder")
+  testing.expect(!fs.exists(strings.format(arena, "{}/Notes.md", dir)), "the folder page is not also a file beside it")
+  page_md := read_folder_page(arena, strings.format(arena, "{}/Notes", dir))
+  testing.expect(has_text(page_md, "Notes body") && has_text(page_md, "mood: calm"), "_page.md keeps the folder page's body and properties")
+  meta := read_container_meta(arena, strings.format(arena, "{}/Notes", dir))
+  testing.expect(meta.id == notes.id && bytes.equal(meta.view, notes.view_mode), "_container.dcf keeps the id and the view")
+  testing.expect(fs.exists(strings.format(arena, "{}/Notes/Child.md", dir)), "the child is a file in the folder")
+  testing.expect(fs.exists(strings.format(arena, "{}/Board.md", dir)) && !fs.exists(strings.format(arena, "{}/Board", dir)), "a layout page without children is a file")
+
+  // Importing over the same database restores the folder page's body.
+  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: notes.id, body_md: orm.some<str>("clobbered") }) catch { break Node{} }
+  _ = import_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "import failed")
+    return
+  }
+  back := get_node(arena, eng, ws.id, notes.id) catch { break Node{} }
+  testing.expect(bytes.equal(back.body_md, "Notes body\n") && bytes.equal(back.view_mode, notes.view_mode), "the folder page reads back from _page.md and keeps its view")
+  kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(notes.id), limit: NoLimit }) catch []
+  testing.expect(kids.len == 1 && kids[0].id == child.id, "_page.md is not imported as a child page")
+
+  // A fresh database makes the folder a text page with that body.
+  other := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(other)
+  ows := ensure_workspace(arena, other, "y", "Other") catch { break Workspace{} }
+  _ = import_workspace_dir(arena, other, ows.id, dir) catch {
+    testing.expect(false, "import into a fresh database failed")
+    return
+  }
+  roots := query_collection(arena, other, CollectionQuery{ workspace_id: ows.id, scope: .Local, limit: NoLimit }) catch []
+  made := Node{}
+  for n in roots {
+    if bytes.equal(n.title, "Notes") { made = n }
+  }
+  testing.expect(made.id > 0 && !bytes.equal(made.view_mode, "layout") && bytes.equal(made.body_md, "Notes body\n"), "the imported folder is a text page with its body, not a layout")
+  under := query_collection(arena, other, CollectionQuery{ workspace_id: ows.id, scope: .Local, container_id: orm.some<i64>(made.id), limit: NoLimit }) catch []
+  testing.expect(under.len == 1 && bytes.equal(under[0].title, "Child"), "the child lands under it")
 }

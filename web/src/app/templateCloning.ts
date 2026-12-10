@@ -258,7 +258,7 @@ export async function cloneNodeLayoutBlocks(opts: {
  * Instantiate saved ContainerTemplate specs onto `targetNodeId` with fresh isolated
  * collection tags and remapped `section_id` / `source_collections` references.
  */
-export async function instantiateTemplateSpecsToContainer(opts: {
+export async function instantiateTemplateSpecsToPage(opts: {
   client: TrackrClient;
   workspaceId: number;
   targetNodeId: number;

@@ -94,7 +94,7 @@ export interface CollectionProps {
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
-  onMoveNode?: (node: TrackrNode, targetContainerId: number) => void;
+  onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
   itemTemplates?: CollectionItemTemplate[];
   defaultTemplateId?: string;

@@ -8,7 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
-import { explicitView, surfaceToView, isStandaloneHub, matchesItemKind } from "../pageView";
+import { collectionRowView, explicitView, listsInUntaggedCollection, type PageView } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
 /**
@@ -30,17 +30,17 @@ export function owningCollectionsForNode(
       (b) => b.kind === "collection" && parseFlatDcf(b.config_dcf).collection_tag === colTag,
     );
   }
-  // Standalone container documents (with a canvas doc tile or without a matching doc-collection)
-  // should never inherit properties from unrelated item tables in the same container.
-  if (!isStandaloneHub(node)) {
-    const hasDocTile = allBlocks.some((b) => pageTileTarget(b) === node.id);
-    if (hasDocTile) return [];
+  // A page shown as a tile on its parent stands on its own: it never takes
+  // fields from an untagged collection on the same page.
+  if (listsInUntaggedCollection(node)) {
+    const hasTile = allBlocks.some((b) => pageTileTarget(b) === node.id);
+    if (hasTile) return [];
   }
   return allBlocks.filter((b) => {
     if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
     const cfg = parseFlatDcf(b.config_dcf);
     if ((cfg.collection_tag || "").trim()) return false;
-    if (!matchesItemKind(node, cfg.item_kind)) return false;
+    if (!listsInUntaggedCollection(node, cfg.item_kind)) return false;
     const modelsFilter = (cfg.models || cfg.model || "")
       .split(",")
       .map((s) => s.trim())
@@ -70,24 +70,23 @@ export function collectionFieldsForNode(
   return out;
 }
 
-export function collectionDefaultSurfaceForNode(
+/** The view the collection a page is a row of gives its rows, or null. */
+export function collectionRowViewForNode(
   node: TrackrNode | null | undefined,
   allBlocks: ContainerBlock[],
   sourceBlockId?: number,
-): "doc" | "grid" | null {
+): PageView | null {
   if (!node) return null;
   if (sourceBlockId) {
     const srcBlk = allBlocks.find((b) => b.id === sourceBlockId);
     if (srcBlk) {
-      const v = surfaceToView(parseFlatDcf(srcBlk.config_dcf).item_surface);
-      if (v === "layout") return "grid";
-      if (v === "text") return "doc";
+      const v = collectionRowView(parseFlatDcf(srcBlk.config_dcf));
+      if (v) return v;
     }
   }
   for (const blk of owningCollectionsForNode(node, allBlocks)) {
-    const v = surfaceToView(parseFlatDcf(blk.config_dcf).item_surface);
-    if (v === "layout") return "grid";
-    if (v === "text") return "doc";
+    const v = collectionRowView(parseFlatDcf(blk.config_dcf));
+    if (v) return v;
   }
   return null;
 }
@@ -100,9 +99,8 @@ export function isLayoutSurfaceForNode(
   if (isCanvasPageNode(node)) return false;
   const v = explicitView(node);
   if (v) return v === "layout" || v === "collection";
-  const colSurface = collectionDefaultSurfaceForNode(node, allBlocks, sourceBlockId);
-  if (colSurface === "grid") return true;
-  if (colSurface === "doc") return false;
+  const rowView = collectionRowViewForNode(node, allBlocks, sourceBlockId);
+  if (rowView) return rowView === "layout" || rowView === "collection";
   return node.kind === "container";
 }
 
@@ -176,10 +174,10 @@ export function siblingsForNode(
   const colTag = (cfg.collection_tag || "").trim() || String(node.props._collection ?? "").trim();
   const modelFilter = (cfg.model || "").trim();
   return nodes.filter((n) => {
-    if (isStandaloneHub(n) || isTemplateNode(n)) return false;
+    if (!listsInUntaggedCollection(n) || isTemplateNode(n)) return false;
     if (n.parent_id !== node.parent_id) return false;
     if (colTag) return String(n.props._collection ?? "").trim() === colTag;
-    if (!matchesItemKind(n, cfg.item_kind)) return false;
+    if (!listsInUntaggedCollection(n, cfg.item_kind)) return false;
     if (modelFilter) return n.models.includes(modelFilter);
     return true;
   });

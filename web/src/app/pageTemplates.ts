@@ -13,12 +13,12 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { instantiateTemplateSpecsToContainer } from "./templateCloning";
+import { instantiateTemplateSpecsToPage } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView } from "../pageView";
 import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
 
-export interface ContainerTemplateDeps {
+export interface PageTemplateDeps {
   currentPage: Accessor<TrackrNode | null>;
   workspace: Accessor<Workspace | null>;
   rootPages: Accessor<TrackrNode[]>;
@@ -28,18 +28,18 @@ export interface ContainerTemplateDeps {
   setAllBlocks: Setter<ContainerBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   allBlocks: Accessor<ContainerBlock[]>;
-  refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
+  refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
   templates: Accessor<ContainerTemplate[]>;
   setNodes: (next: NodesUpdate) => void;
 }
 
-export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
+export function createPageTemplateActions(deps: PageTemplateDeps) {
   const {
     currentPage, workspace, rootPages, nodes, canvasBlocksForNode, client, setAllBlocks,
-    showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
+    showToast, allBlocks, refreshPageBlocks, templates, setNodes,
   } = deps;
 
-  async function saveCurrentContainerAsTemplate(
+  async function saveCurrentPageAsTemplate(
     name: string,
     description = "",
     source: TrackrNode | null = currentPage(),
@@ -47,8 +47,8 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
     const ws = workspace();
     const cur = source;
     // Saved layout templates are kept on the first top-level page.
-    const hostContainer = rootPages()[0] ?? cur;
-    if (!ws || !cur || !hostContainer) return;
+    const hostPage = rootPages()[0] ?? cur;
+    if (!ws || !cur || !hostPage) return;
     const cleanName = name.trim() || `${cur.title} Template`;
     const specs: TemplateBlockSpec[] = canvasBlocksForNode(cur.id).map((b) => {
       const cfg = parseFlatDcf(b.config_dcf);
@@ -82,7 +82,7 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
         h: b.h,
       };
     });
-    const saved = await client().upsertBlock(ws.id, hostContainer.id, {
+    const saved = await client().upsertBlock(ws.id, hostPage.id, {
       kind: "template",
       config_dcf: encodeTemplateConfig({
         name: cleanName,
@@ -107,15 +107,15 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
       await client().deleteBlock(ws.id, blk.container_id, blk.id);
       showToast(`Deleted template "${tpl.name}"`);
     } catch {
-      await refreshContainerBlocks(ws.id, blk.container_id);
+      await refreshPageBlocks(ws.id, blk.container_id);
     }
   }
 
-  async function instantiateTemplateIntoContainer(containerId: number, templateId: number) {
+  async function instantiateTemplateIntoPage(containerId: number, templateId: number) {
     const ws = workspace();
     const tpl = templates().find((t) => t.id === templateId);
     if (!ws || !tpl) return;
-    const cloned = await instantiateTemplateSpecsToContainer({
+    const cloned = await instantiateTemplateSpecsToPage({
       client: client(),
       workspaceId: ws.id,
       targetNodeId: containerId,
@@ -126,6 +126,6 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
   }
 
   return {
-    saveCurrentContainerAsTemplate, deleteTemplate, instantiateTemplateIntoContainer,
+    saveCurrentPageAsTemplate, deleteTemplate, instantiateTemplateIntoPage,
   };
 }

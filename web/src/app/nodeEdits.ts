@@ -42,7 +42,7 @@ export interface NodeEditDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   setNodeSettingsId: Setter<number | null>;
   setExpandedBlockId: (next: number | null) => void;
-  collectionDefaultSurfaceForNode: (node: TrackrNode | null | undefined, sourceBlockId?: number) => "doc" | "grid" | null;
+  collectionRowViewForNode: (node: TrackrNode | null | undefined, sourceBlockId?: number) => PageView | null;
   setExpanded: Setter<Record<number, boolean>>;
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   focusedTab: () => WorkspaceTab | null;
@@ -59,7 +59,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   const {
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
-    nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
+    nodesById, setNodeSettingsId, setExpandedBlockId, collectionRowViewForNode, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
   } = deps;
@@ -236,8 +236,9 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     setExpandedBlockId(null);
     // A row that matches its collection's row view keeps the default; any
     // other page states its view.
-    const colSurface = collectionDefaultSurfaceForNode(node);
-    const savedSurface = colSurface && target === colSurface ? "" : target;
+    const rowView = collectionRowViewForNode(node);
+    const targetView: PageView = target === "grid" ? "layout" : "text";
+    const savedSurface = rowView === targetView ? "" : target;
     if (target === "grid") {
       if (savedSurface === "grid") {
         const parentContId = nearestTreeParentId(node);

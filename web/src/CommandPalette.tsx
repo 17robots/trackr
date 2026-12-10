@@ -113,7 +113,7 @@ export function CommandPaletteModal(props: {
   automations: Automation[];
   templates: ContainerTemplate[];
   pageTemplates?: PageTemplate[];
-  hasActiveContainer: boolean;
+  hasActivePage: boolean;
   editLayout: boolean;
   sidebarCollapsed: boolean;
   themes: { id: string; label: string }[];
@@ -673,7 +673,7 @@ export function CommandPaletteModal(props: {
         run: props.onCopyActivePageLink,
       });
     }
-    if (props.hasActiveContainer) {
+    if (props.hasActivePage) {
       cmds.push({
         id: "cmd:new-doc",
         group: "Create",
@@ -747,7 +747,7 @@ export function CommandPaletteModal(props: {
       },
     );
 
-    if (props.hasActiveContainer) {
+    if (props.hasActivePage) {
       const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string) => ({
         id: `cmd:add-block-${kind}`,
         group: "Create",

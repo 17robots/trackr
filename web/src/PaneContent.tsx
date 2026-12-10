@@ -10,12 +10,12 @@ import type { CreateModalState, PeekState } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
 import type { AutomationsPageProps } from "./AutomationsView";
 import { CollectionViews } from "./CollectionViews";
-import type { ContainerSettingsTab } from "./ContainerSettingsView";
+import type { PageSettingsTab } from "./PageSettingsView";
 import { DailyDueStrip } from "./DailyDueStrip";
 import { todayIso } from "./dates";
 import { EmptyTabView } from "./EmptyTabView";
 import { GridCanvas } from "./GridCanvas";
-import { ContainerSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
+import { PageSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
 import type { PageView } from "./pageView";
 import { shallowArrayEqual } from "./reactive";
@@ -44,7 +44,7 @@ export interface PaneContentCtx {
   allBlocks: Accessor<ContainerBlock[]>;
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
-  setSettingsSection: Setter<ContainerSettingsTab>;
+  setSettingsSection: Setter<PageSettingsTab>;
   isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
   canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
@@ -65,7 +65,7 @@ export interface PaneContentCtx {
   handleQuickCreate: (opts: { title: string; kind: "container" | "doc" | "item"; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
   handleQuickRename: (node: TrackrNode, nextTitle: string) => Promise<void>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
-  handlePasteNodes: (opts: { parentId?: number; kind?: "container" | "doc" | "item"; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
+  handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
 }
@@ -132,7 +132,7 @@ export function PaneContent(props: PaneContentProps) {
       }
     };
   };
-  const openSettings = (n: TrackrNode, section: ContainerSettingsTab) => {
+  const openSettings = (n: TrackrNode, section: PageSettingsTab) => {
     focusPane();
     ctx.setSettingsSection(section);
     ctx.setNodeSettingsId(n.id);
@@ -219,14 +219,14 @@ export function PaneContent(props: PaneContentProps) {
 
       <Match when={page() !== null && ctx.nodeSettingsId() === page()?.id}>
         <Loading fallback={loadingState("Loading page settings...")}>
-          <ContainerSettingsView
+          <PageSettingsView
             {...ctx.sharedSettingsProps(cur)}
-            onBackToContainer={() => ctx.setNodeSettingsId(null)}
+            onBackToPage={() => ctx.setNodeSettingsId(null)}
             onOpenAutomations={() => {
               ctx.setNodeSettingsId(null);
               props.patchTab({ containerTab: "automations" });
             }}
-            onDeleteContainer={async () => {
+            onDeletePage={async () => {
               const target = cur();
               ctx.setNodeSettingsId(null);
               await ctx.handleDeletePageNode(target);
@@ -246,7 +246,7 @@ export function PaneContent(props: PaneContentProps) {
           onChangeView={(v) => switchView(cur(), v)}
           onChangeDisplayMode={peekOverParent()}
           onDoneTemplate={() => openParent(cur())}
-          onOpenContainerSettings={() => openSettings(cur(), "general")}
+          onOpenPageSettings={() => openSettings(cur(), "general")}
           onOpenLocalGraph={() => ctx.openGraphView(cur().id, props.split ? { inSplit: true } : undefined)}
           paneActive={paneActive()}
           expandedBlockId={tab().expandedBlockId}
@@ -375,7 +375,6 @@ function ModelBase(props: {
         onPasteNodes={(overrideProps) =>
           ctx.handlePasteNodes({
             parentId: props.cur().id,
-            kind: "item",
             model: model(),
             overrideProps,
           })

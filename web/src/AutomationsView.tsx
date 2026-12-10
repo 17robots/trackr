@@ -32,6 +32,7 @@ import {
 } from "./automations/model";
 import { writeClipboardText } from "./clipboardText";
 import type { ContainerReportKind } from "./reports";
+import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "./pageView";
 
 /* --- Shared bits --- */
 
@@ -350,7 +351,7 @@ function validate(d: AutomationDraft, reports: ReportChoice[]): string | null {
     if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new page needs a title.`;
     if (s.kind === "create_item" && s.containerStep) {
       const host = before[s.containerStep - 1];
-      if (!host || host.kind !== "create_item" || host.nodeKind !== "container") return `${n}: step ${s.containerStep} no longer creates a layout page before it.`;
+      if (!host || host.kind !== "create_item") return `${n}: step ${s.containerStep} no longer creates a page before it.`;
     }
     if (s.kind === "update_item" && (s.target ?? "item") === "item" && !itemTrigger) return `${n}: no item starts this run; update the item an earlier step created instead.`;
     if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates a page to update.`;
@@ -635,13 +636,13 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
     });
   }
 
-  /** "Inside the container step N creates" choices for step i. */
+  /** "Inside the page step N creates" choices for step i. */
   const stepContainers = (i: number): PickOption[] =>
     s.steps
       .slice(0, i)
       .map((st, j) => ({ st, j }))
-      .filter(({ st }) => st.kind === "create_item" && st.nodeKind === "container")
-      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The layout page step ${j + 1} creates` }));
+      .filter(({ st }) => st.kind === "create_item")
+      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The page step ${j + 1} creates` }));
 
   function setStep(i: number, fn: (st: EditStep) => void) {
     setS((st) => {
@@ -1078,14 +1079,10 @@ function StepFields(props: {
         <div class="field-grid">
           <TextField label="Title" value={st().title ?? ""} placeholder="{{input.title}}" onInput={(v) => props.set((s) => void (s.title = v))} />
           <Select
-            label="Kind"
-            value={st().nodeKind ?? "item"}
-            options={[
-              { value: "item", label: "Item" },
-              { value: "doc", label: "Page" },
-              { value: "container", label: "Layout page" },
-            ]}
-            onChange={(v) => props.set((s) => void (s.nodeKind = v as EditStep["nodeKind"]))}
+            label="View"
+            value={st().view ?? "text"}
+            options={PAGE_VIEWS.map((v) => ({ value: v, label: VIEW_NAMES[v] }))}
+            onChange={(v) => props.set((s) => void (s.view = v as PageView))}
           />
         </div>
         <TextField label="Body" hint="Markdown, optional" multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />

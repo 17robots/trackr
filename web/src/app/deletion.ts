@@ -17,7 +17,7 @@ import {
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
-import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
+import { isCollectionPage, isRow, listsInUntaggedCollection } from "../pageView";
 import { isPageTile, PAGE_TILE, pageTileTarget } from "../pageTile";
 
 export interface DeletionDeps {
@@ -37,7 +37,7 @@ export interface DeletionDeps {
   trashedNodes: Accessor<TrackrNode[]>;
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean; }) => Promise<boolean>;
   currentPage: Accessor<TrackrNode | null>;
-  refreshContainerBlocks: (wsId: number, containerId: number) => Promise<void>;
+  refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
   isLayoutSurface: (n: TrackrNode) => boolean;
 }
 
@@ -45,7 +45,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   const {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, currentPage, refreshContainerBlocks, isLayoutSurface,
+    askConfirm, currentPage, refreshPageBlocks, isLayoutSurface,
   } = deps;
 
   // The live (not yet trashed) subtree under rootId, root included.
@@ -215,7 +215,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       await untrashNodes(ws.id, ids, []);
       for (const id of ids) {
         const updated = rawNodes().find((n) => n.id === id);
-        if (!updated || isRow(updated) || isStandaloneHub(updated) || updated.parent_id === null) continue;
+        if (!updated || isRow(updated) || updated.parent_id === null) continue;
         // Only layout pages show their child pages as tiles.
         const parentCont = nodes().find(
           (n) => n.id === updated.parent_id && isLayoutSurface(n),
@@ -307,15 +307,15 @@ export function createDeletionActions(deps: DeletionDeps) {
     const ws = workspace();
     const prevBlocks = allBlocks();
     const deleted = prevBlocks.find((b) => b.id === blockId);
-    const hostContainerId = deleted?.container_id ?? currentPage()?.id ?? null;
-    if (!ws || hostContainerId === null || !deleted) return;
+    const hostPageId = deleted?.container_id ?? currentPage()?.id ?? null;
+    if (!ws || hostPageId === null || !deleted) return;
 
     // Collect this block + ALL nested child blocks if deleting a collapsible Section!
     const sectionChildBlocks =
       deleted.kind === "section"
         ? prevBlocks.filter(
             (b) =>
-              b.container_id === hostContainerId &&
+              b.container_id === hostPageId &&
               Number(parseFlatDcf(b.config_dcf).section_id || 0) === blockId,
           )
         : [];
@@ -375,7 +375,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         if (ownsItems && !tag && !otherColInHost) {
           for (const n of resolveCollectionNodes(blk, nodes(), prevBlocks)) {
             if (n.parent_id !== blk.container_id) continue;
-            if (!isStandaloneHub(n) && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
+            if (listsInUntaggedCollection(n) && !isEmbeddedElsewhere(n.id)) trashIds.add(n.id);
           }
         }
       }
@@ -473,7 +473,7 @@ export function createDeletionActions(deps: DeletionDeps) {
               const byId = new Map(restoredNodes.map((n) => [n.id, n]));
               setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
             }
-            const recreated = await client().upsertBlock(ws.id, hostContainerId, {
+            const recreated = await client().upsertBlock(ws.id, hostPageId, {
               kind: deleted.kind,
               config_dcf: deleted.config_dcf,
               x: deleted.x,
@@ -486,7 +486,7 @@ export function createDeletionActions(deps: DeletionDeps) {
           },
           redo: async () => {
             setAllBlocks((prev) => prev.filter((x) => x.id !== restoredId));
-            await client().deleteBlock(ws.id, hostContainerId, restoredId);
+            await client().deleteBlock(ws.id, hostPageId, restoredId);
             if (nodesToTrash.length > 0) {
               setRawNodes(
                 (prev) => prev.map((n) =>
@@ -508,7 +508,7 @@ export function createDeletionActions(deps: DeletionDeps) {
         });
       }
     } catch {
-      await refreshContainerBlocks(ws.id, hostContainerId);
+      await refreshPageBlocks(ws.id, hostPageId);
     }
   }
 

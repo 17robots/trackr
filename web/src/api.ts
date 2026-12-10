@@ -1,6 +1,6 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
-import { isHub, isStandaloneHub } from "./pageView";
+import { isLayoutOrCollection, listsInUntaggedCollection } from "./pageView";
 import { isPageTile, normalizePageTile, pageTileTargetId } from "./pageTile";
 
 export interface Workspace {
@@ -1071,7 +1071,7 @@ export function parseCsvStrings(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function descendantsOfContainer(allNodes: TrackrNode[], rootId: number): TrackrNode[] {
+function descendantsOfPage(allNodes: TrackrNode[], rootId: number): TrackrNode[] {
   const allowed = new Set<number>([rootId]);
   let changed = true;
   while (changed) {
@@ -1164,7 +1164,8 @@ export function resolveCollectionNodes(
   const byParent = getNodesByParentMap(allNodes);
 
   if (block.kind === "containers") {
-    const out = (byParent.get(block.container_id) ?? []).filter((n) => isHub(n));
+    // The older "containers" block lists the host's layout and collection pages.
+    const out = (byParent.get(block.container_id) ?? []).filter((n) => isLayoutOrCollection(n));
     blockCache?.set(cacheKey, out);
     return out;
   }
@@ -1198,7 +1199,7 @@ export function resolveCollectionNodes(
       const gathered = new Map<number, TrackrNode>();
       for (const cid of explicitContainers) {
         const subset = includeSubs
-          ? descendantsOfContainer(allNodes, cid)
+          ? descendantsOfPage(allNodes, cid)
           : (byParent.get(cid) ?? []);
         for (const n of subset) gathered.set(n.id, n);
       }
@@ -1206,7 +1207,7 @@ export function resolveCollectionNodes(
     } else if (scope === "global") {
       list = allNodes;
     } else if (scope === "subtree") {
-      list = descendantsOfContainer(allNodes, block.container_id);
+      list = descendantsOfPage(allNodes, block.container_id);
     } else {
       list = byParent.get(block.container_id) ?? [];
     }
@@ -1219,11 +1220,11 @@ export function resolveCollectionNodes(
     list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
 
     if (itemKind === "container") {
-      list = list.filter((n) => isHub(n));
+      list = list.filter((n) => listsInUntaggedCollection(n, itemKind));
     } else if (itemKind === "doc" || itemKind === "item") {
-      list = list.filter((n) => !isStandaloneHub(n) && (itemKind === "doc" || !pinnedDocIds.has(n.id)));
+      list = list.filter((n) => listsInUntaggedCollection(n) && (itemKind === "doc" || !pinnedDocIds.has(n.id)));
     } else if (models.length === 0) {
-      list = list.filter((n) => !isStandaloneHub(n) && !pinnedDocIds.has(n.id));
+      list = list.filter((n) => listsInUntaggedCollection(n) && !pinnedDocIds.has(n.id));
     } else {
       list = list.filter((n) => !pinnedDocIds.has(n.id));
     }
@@ -1482,9 +1483,11 @@ export function relationCandidates(
 ): TrackrNode[] {
   return allNodes.filter((n) => {
     if (excludeId !== undefined && n.id === excludeId) return false;
-    if (target === "any") return true;
-    if (target === "container") return isHub(n);
-    if (target === "doc" || target === "item" || target === "page") return !isStandaloneHub(n);
+    if (target === "any" || target === "page") return true;
+    // Older targets: container picked layout and collection pages, doc and
+    // item the pages a plain collection would list.
+    if (target === "container") return isLayoutOrCollection(n);
+    if (target === "doc" || target === "item") return listsInUntaggedCollection(n);
     return n.models.includes(target);
   });
 }

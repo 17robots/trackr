@@ -148,7 +148,7 @@ export interface NodePageViewProps {
   onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
   onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
-  onDropNodesToContainer?: (nodeIds: number[], targetContainerId: number) => void;
+  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number) => void;
   onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
   onOpenCreateModal?: (opts: {
     parentId: number;
@@ -243,7 +243,7 @@ export function NodePageView(props: NodePageViewProps) {
     get onDeleteCollectionTemplate() { return props.onDeleteCollectionTemplate; },
     get onSaveCollectionTemplates() { return props.onSaveCollectionTemplates; },
     get onDropNodesToCollectionBlock() { return props.onDropNodesToCollectionBlock; },
-    get onDropNodesToContainer() { return props.onDropNodesToContainer; },
+    get onDropNodesOnPage() { return props.onDropNodesOnPage; },
     get onDropNodesToHostPage() { return props.onDropNodesToHostPage; },
     get onOpenCreateModal() { return props.onOpenCreateModal; },
     onExitUp: () => {

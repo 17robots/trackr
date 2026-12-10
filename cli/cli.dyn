@@ -49,7 +49,7 @@ fn print_help() i32 {
   console.println("  trackr model list [DB] [--workspace W] [--json]")
   console.println("  trackr model add [DB] NAME [SCHEMA_DCF]      Register or update a model")
   console.println("  trackr search [DB] --query Q [--workspace W] [--limit N] [--json]")
-  console.println("  trackr node list [DB] [--kind hub|leaf] [--model M] [--workspace W] [--json]")
+  console.println("  trackr node list [DB] [--has-children|--no-children] [--model M] [--workspace W] [--json]")
   console.println("  trackr node get [DB] --id ID [--workspace W] [--json]")
   console.println("  trackr node add [DB] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
   console.println("  trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
@@ -509,8 +509,14 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       scope: .Global,
       limit: 200,
     }
-    kind_f := flag_value(rest, "--kind", "")
-    if kind_f.len > 0 { q.role = core.parse_page_role(kind_f) }
+    if has_flag(rest, "--has-children") {
+      q.has_children = orm.some<bool>(true)
+    } else if has_flag(rest, "--no-children") {
+      q.has_children = orm.some<bool>(false)
+    } else {
+      // --kind hub|leaf is the older spelling, kept working but not listed.
+      q.has_children = core.kind_filter_has_children(flag_value(rest, "--kind", ""))
+    }
     model_f := flag_value(rest, "--model", "")
     if model_f.len > 0 { q.model = orm.some<str>(model_f) }
 

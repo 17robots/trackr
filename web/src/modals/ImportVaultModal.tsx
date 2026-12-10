@@ -14,9 +14,9 @@ export interface ImportVaultModalProps {
   initialSource?: "obsidian" | "notion";
   client: TrackrClient;
   workspaceId: number;
-  currentContainer: TrackrNode | null;
+  currentPage: TrackrNode | null;
   onClose: () => void;
-  onCompleted: (createdContainerId: number | null, summary: string) => Promise<void> | void;
+  onCompleted: (createdPageId: number | null, summary: string) => Promise<void> | void;
 }
 
 const TEXT_EXT_RE = /\.(md|markdown|csv|base|canvas|txt)$/i;
@@ -29,9 +29,9 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
   const [includeTemplates, setIncludeTemplates] = createSignal(false);
   const [uploadAssets, setUploadAssets] = createSignal(true);
   const [destMode, setDestMode] = createSignal<"new" | "current">(
-    props.currentContainer ? "new" : "new",
+    props.currentPage ? "new" : "new",
   );
-  const [newContainerTitle, setNewContainerTitle] = createSignal("");
+  const [newPageTitle, setNewPageTitle] = createSignal("");
   const [plan, setPlan] = createSignal<ImportPlan | null>(null);
   const [readingFiles, setReadingFiles] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
@@ -51,8 +51,8 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         ? planObsidianImport(files, { includeTemplates: inclTpl })
         : planNotionImport(files);
     setPlan(next);
-    if (!newContainerTitle().trim()) {
-      setNewContainerTitle(next.rootName);
+    if (!newPageTitle().trim()) {
+      setNewPageTitle(next.rootName);
     }
   }
 
@@ -73,7 +73,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         loaded.push({ path: relPath, name: f.name, text, file: f });
       }
       setRawFiles(loaded);
-      setNewContainerTitle("");
+      setNewPageTitle("");
       recomputePlan(loaded);
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : String(e);
@@ -182,11 +182,11 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
     };
 
     try {
-      let targetContainerId = props.currentContainer?.id ?? null;
-      let createdContainerId: number | null = null;
+      let targetPageId = props.currentPage?.id ?? null;
+      let createdPageId: number | null = null;
 
-      if (destMode() === "new" || targetContainerId === null) {
-        const cTitle = newContainerTitle().trim() || p.rootName || "Imported Page";
+      if (destMode() === "new" || targetPageId === null) {
+        const cTitle = newPageTitle().trim() || p.rootName || "Imported Page";
         step(`Creating page "${cTitle}"`);
         const created = await props.client.createNode(props.workspaceId, {
           title: cTitle,
@@ -194,32 +194,32 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
           parent_id: null,
           view_mode: "layout",
         });
-        targetContainerId = created.id;
-        createdContainerId = created.id;
+        targetPageId = created.id;
+        createdPageId = created.id;
       }
 
       let nextBlockY = 0;
 
       // 1. Standalone collections (Notion CSV databases or flat Obsidian article folders)
       for (const col of p.standaloneCollections) {
-        await createCollectionBlockAndItems(targetContainerId, col, nextBlockY);
+        await createCollectionBlockAndItems(targetPageId, col, nextBlockY);
         nextBlockY += 7;
       }
 
-      // 2. Docs (including Hub Docs with embedded collections like Erganhelm & Summer 2026!)
+      // 2. Pages (including index notes with embedded collections)
       for (const d of p.docs) {
         step(`Importing "${d.title}"`);
         const body = await rewriteLocalAssetLinks(d.body_md, p.assetFiles, (a) => uploadAsset(a));
         const createdDoc = await props.client.createNode(props.workspaceId, {
           title: d.title,
           kind: "doc",
-          parent_id: targetContainerId,
+          parent_id: targetPageId,
           body_md: body,
           props: d.props,
         });
 
-        // Add a clean doc tile in the target container so hub docs are immediately visible!
-        await props.client.upsertBlock(props.workspaceId, targetContainerId, {
+        // Add a page tile on the target page so index notes show right away.
+        await props.client.upsertBlock(props.workspaceId, targetPageId, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({
             title: d.title,
@@ -242,7 +242,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
       }
 
       const summary = `Imported ${p.stats.docs + p.stats.items} pages and ${p.stats.collections} collections from ${p.source === "obsidian" ? "Obsidian" : "Notion"}`;
-      await props.onCompleted(createdContainerId, summary);
+      await props.onCompleted(createdPageId, summary);
       props.onClose();
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : String(e);
@@ -491,7 +491,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                       />
                       <span>Create new page</span>
                     </label>
-                    <Show when={props.currentContainer}>
+                    <Show when={props.currentPage}>
                       <label class="row" style="gap: 5px; font-size: 12.5px; cursor: pointer">
                         <input
                           type="radio"
@@ -500,17 +500,17 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                           disabled={importing()}
                           onChange={() => setDestMode("current")}
                         />
-                        <span>Into "{props.currentContainer!.title}"</span>
+                        <span>Into "{props.currentPage!.title}"</span>
                       </label>
                     </Show>
                   </div>
                   <Show when={destMode() === "new"}>
                     <input
                       class="input compact"
-                      value={newContainerTitle()}
+                      value={newPageTitle()}
                       disabled={importing()}
                       placeholder="New page name…"
-                      onInput={(e) => setNewContainerTitle(e.currentTarget.value)}
+                      onInput={(e) => setNewPageTitle(e.currentTarget.value)}
                     />
                   </Show>
                 </div>

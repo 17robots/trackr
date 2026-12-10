@@ -33,7 +33,7 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
 
   // Lexically scoped Models: add nullable `scope_node_id` to `models` and replace the old
   // workspace-only UNIQUE(workspace_id, name) constraint with partial unique indexes so two
-  // separate Hubs/Nodes can each define their own same-named model without colliding.
+  // separate pages can each define their own same-named model without colliding.
   if db.dialect == .Sqlite {
     has_scope_col := true
     _ = orm.exec_sql(arena, db, "SELECT scope_node_id FROM models LIMIT 1") catch {

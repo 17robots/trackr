@@ -10,7 +10,7 @@ import type { PaletteMode } from "../CommandPalette";
 import type { ContainerReportDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
 import { runVimWrite } from "../editor/vimWrite";
-import type { ContainerSettingsTab } from "../ContainerSettingsView";
+import type { PageSettingsTab } from "../PageSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
 import type {
   AddBlockKind,
@@ -75,7 +75,7 @@ export interface AppKeyDeps {
   toggleCurrentNodeSurface: () => void;
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
-  setSettingsSection: Setter<ContainerSettingsTab>;
+  setSettingsSection: Setter<PageSettingsTab>;
   autoModal: Accessor<AutoModalState | null>;
   setAutoModal: Setter<AutoModalState | null>;
   runAutoPrompt: Accessor<Automation | null>;

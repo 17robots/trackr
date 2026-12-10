@@ -41,7 +41,7 @@ import { siblingStep, type PageKeyActions } from "./pageKeys";
 import { loadPropsCollapsed, PagePropertiesPanel, savePropsCollapsed } from "./PagePropertiesPanel";
 
 export interface GridCanvasProps {
-  container: TrackrNode;
+  page: TrackrNode;
   blocks: ContainerBlock[];
   allBlocks: ContainerBlock[];
   allNodes: TrackrNode[];
@@ -65,7 +65,7 @@ export interface GridCanvasProps {
   onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
   onQuickNewDoc?: (sectionId?: number) => void;
   onQuickNewCanvas?: (sectionId?: number) => void;
-  onOpenContainerSettings?: () => void;
+  onOpenPageSettings?: () => void;
   onOpenLocalGraph?: () => void;
   onToggleEditMode?: () => void;
   isPinned?: boolean;
@@ -146,14 +146,14 @@ export interface GridCanvasProps {
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPasteNodes?: (opts: {
     parentId?: number;
-    kind?: "container" | "doc" | "item";
+    view?: PageView;
     model?: string;
     collectionTag?: string;
     defaultProps?: Record<string, PropValue>;
     overrideProps?: Record<string, PropValue>;
   }) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
-  onMoveNode?: (node: TrackrNode, targetContainerId: number) => void;
+  onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onMoveToCollection?: (node: TrackrNode) => void;
   onOpenQuickCapture?: () => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
@@ -181,11 +181,11 @@ export interface GridCanvasProps {
   onMoveCollectionBlock?: (block: ContainerBlock) => void;
   /** Turns a collection block into its own collection page. */
   onPromoteCollectionBlock?: (block: ContainerBlock) => void;
-  onMoveContainerNode?: (container: TrackrNode) => void;
+  onMovePageNode?: (container: TrackrNode) => void;
   onOpenDailyNote?: () => void;
-  onDropNodesToContainer?: (
+  onDropNodesOnPage?: (
     nodeIds: number[],
-    targetContainerId: number,
+    targetPageId: number,
     opts?: { sectionId?: number },
   ) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
@@ -262,7 +262,7 @@ export function GridCanvas(props: GridCanvasProps) {
   function propsInPath(): boolean {
     const wrap = canvasRootEl?.querySelector(".page-props-section");
     if (!(wrap instanceof HTMLElement)) return false;
-    return wrap.matches(".has-props, .props-collapsed") || isRow(props.container) || Boolean(props.onAddCollectionProperty);
+    return wrap.matches(".has-props, .props-collapsed") || isRow(props.page) || Boolean(props.onAddCollectionProperty);
   }
   function focusProperties(edge: "first" | "last" = "last"): boolean {
     if (!propsInPath()) return false;
@@ -286,7 +286,7 @@ export function GridCanvas(props: GridCanvasProps) {
   // The page text above the grid: the same body a text page has, with its blocks in the grid.
   const body = createPageBody({
     layout: true,
-    get node() { return props.container; },
+    get node() { return props.page; },
     get allNodes() { return props.allNodes; },
     get allBlocks() { return props.allBlocks; },
     get formsByModel() { return props.formsByModel; },
@@ -295,7 +295,7 @@ export function GridCanvas(props: GridCanvasProps) {
     get paneActive() { return props.paneActive; },
     get vimMode() { return props.vimMode; },
     get blobBaseUrl() { return props.blobBaseUrl; },
-    get currentTitle() { return titleDraft() ?? props.container.title; },
+    get currentTitle() { return titleDraft() ?? props.page.title; },
     get onClickTag() { return props.onClickTag; },
     onOpenNode: (n) => props.onOpenNode(n),
     get onOpenNodeNewTab() { return props.onOpenNodeNewTab; },
@@ -338,9 +338,9 @@ export function GridCanvas(props: GridCanvasProps) {
     if (isFullPageDb()) setCollectionBodyOpen(true);
     return body.focus(edge, vimInsert, 6);
   }
-  let lastPageId: number | null = props.container.id;
+  let lastPageId: number | null = props.page.id;
   createEffect(
-    () => props.container.id,
+    () => props.page.id,
     (nextId) => {
       if (nextId === lastPageId) return;
       lastPageId = nextId;
@@ -448,10 +448,10 @@ export function GridCanvas(props: GridCanvasProps) {
 
   const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
   const {
-    linkedContainerForBlock,
-    dbBlockForContainer,
+    linkedPageForBlock,
+    collectionBlockForPage,
     toggleCollectionPageMode,
-    toggleContainerInlineMode,
+    togglePageInlineMode,
   } = collections;
 
   const layout = createLayoutActions({
@@ -582,7 +582,7 @@ export function GridCanvas(props: GridCanvasProps) {
 
   const autoBaseNodes = createMemo(
     () =>
-      props.allNodes.filter((n) => n.parent_id === props.container.id && !isTemplateNode(n)),
+      props.allNodes.filter((n) => n.parent_id === props.page.id && !isTemplateNode(n)),
     { equals: shallowArrayEqual },
   );
 
@@ -606,7 +606,7 @@ export function GridCanvas(props: GridCanvasProps) {
       return props.allNodes
         .filter(
           (n) =>
-            n.parent_id === props.container.id &&
+            n.parent_id === props.page.id &&
             !isTemplateNode(n) &&
             !placedDocIds.has(n.id) &&
             !shownInLocalCollections.has(n.id),
@@ -636,12 +636,12 @@ export function GridCanvas(props: GridCanvasProps) {
   ];
 
   const isFullWidth = () => {
-    const raw = props.container.props.full_width;
+    const raw = props.page.props.full_width;
     if (raw === true || raw === "true") return true;
     if (raw === false || raw === "false") return false;
     return props.defaultFullWidth === true;
   };
-  const isFullPageDb = () => isCollectionPage(props.container);
+  const isFullPageDb = () => isCollectionPage(props.page);
   const primaryDbBlock = createMemo(
     () =>
       props.blocks.find(
@@ -650,9 +650,9 @@ export function GridCanvas(props: GridCanvasProps) {
   );
   const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
 
-  const parentContainer = createMemo(() =>
-    props.container.parent_id !== null
-      ? (nodesByIdMap().get(props.container.parent_id) ?? null)
+  const parentPage = createMemo(() =>
+    props.page.parent_id !== null
+      ? (nodesByIdMap().get(props.page.parent_id) ?? null)
       : null,
   );
 
@@ -737,7 +737,7 @@ export function GridCanvas(props: GridCanvasProps) {
           ? () => setModelPickerTick((t) => t + 1)
           : undefined,
       stepSibling: (delta) => {
-        const next = siblingStep(props.siblingNodes ?? [], props.container.id, delta);
+        const next = siblingStep(props.siblingNodes ?? [], props.page.id, delta);
         if (!next) return false;
         commitTitle();
         props.onOpenNode(next);
@@ -750,7 +750,7 @@ export function GridCanvas(props: GridCanvasProps) {
       },
       togglePin: props.onTogglePin,
       rename: () => void editTitle(),
-      deletePage: () => props.onDeleteNode?.(props.container),
+      deletePage: () => props.onDeleteNode?.(props.page),
       // A collection page's new child is a row, named in place on its New line.
       newChildPage: isFullPageDb()
         ? () => {
@@ -760,14 +760,14 @@ export function GridCanvas(props: GridCanvasProps) {
           }
         : props.onNewChildPage
         ? () => {
-            const parent = props.container;
+            const parent = props.page;
             void props.onNewChildPage?.(parent).then((made) => {
               if (made) props.onOpenNode(made.page);
             });
           }
         : undefined,
       openParent: () => {
-        const parent = parentContainer();
+        const parent = parentPage();
         if (parent) props.onOpenNode(parent);
       },
     };
@@ -845,22 +845,22 @@ export function GridCanvas(props: GridCanvasProps) {
     const d = titleCancelled ? null : titleDraft();
     titleCancelled = false;
     setTitleDraft(null);
-    if (d !== null && d.trim() && d.trim() !== props.container.title) {
-      props.onQuickRename(props.container, d.trim());
+    if (d !== null && d.trim() && d.trim() !== props.page.title) {
+      props.onQuickRename(props.page, d.trim());
     }
   }
 
   function renderHeader() {
     return (
       <PageHeader
-        node={props.container}
+        node={props.page}
         view={currentView()}
-        parent={parentContainer()}
+        parent={parentPage()}
         onBack={() => {
-          const parent = parentContainer();
+          const parent = parentPage();
           if (parent) props.onOpenNode(parent);
         }}
-        titleValue={titleDraft() !== null ? titleDraft()! : props.container.title}
+        titleValue={titleDraft() !== null ? titleDraft()! : props.page.title}
         titleRef={(el) => {
           titleInputEl = el;
         }}
@@ -888,8 +888,8 @@ export function GridCanvas(props: GridCanvasProps) {
         onModelAttached={() => {
           if (propsCollapsed()) togglePropsCollapsed();
         }}
-        onChangeView={props.onChangeView && !isTemplateNode(props.container) ? props.onChangeView : undefined}
-        viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
+        onChangeView={props.onChangeView && !isTemplateNode(props.page) ? props.onChangeView : undefined}
+        viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.page.body_md)}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin}
         barRight={
@@ -899,7 +899,7 @@ export function GridCanvas(props: GridCanvasProps) {
         }
         menu={
           <PageMenu
-            page={() => ({ ...props.container, title: titleDraft() ?? props.container.title, body_md: body.displayBody() })}
+            page={() => ({ ...props.page, title: titleDraft() ?? props.page.title, body_md: body.displayBody() })}
             view={currentView()}
             allNodes={props.allNodes}
             allBlocks={props.allBlocks}
@@ -909,9 +909,9 @@ export function GridCanvas(props: GridCanvasProps) {
               body.flush();
             }}
             onChangeView={props.onChangeView}
-            viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
-            onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.container) : undefined}
-            onOpenSettings={props.onOpenContainerSettings}
+            viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.page.body_md)}
+            onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.page) : undefined}
+            onOpenSettings={props.onOpenPageSettings}
             settingsCount={props.settingsCount}
             onOpenGraph={props.onOpenLocalGraph}
             onOpenHistory={body.openHistory}
@@ -926,7 +926,7 @@ export function GridCanvas(props: GridCanvasProps) {
             layoutLocked={props.editMode === false}
             onToggleLayoutLock={isFullPageDb() ? undefined : props.onToggleEditMode}
             onSaveAsTemplate={props.onSaveAsTemplate}
-            onDelete={props.onDeleteNode ? () => props.onDeleteNode?.(props.container) : undefined}
+            onDelete={props.onDeleteNode ? () => props.onDeleteNode?.(props.page) : undefined}
           />
         }
       />
@@ -936,13 +936,13 @@ export function GridCanvas(props: GridCanvasProps) {
   function setWidthPref(nextFull: boolean) {
     if (isFullWidth() === nextFull) return;
     const colDefault = props.defaultFullWidth === true;
-    props.onQuickPropChange(props.container, "full_width", nextFull === colDefault ? "" : nextFull);
+    props.onQuickPropChange(props.page, "full_width", nextFull === colDefault ? "" : nextFull);
   }
 
   function renderProps(layout: boolean) {
     return (
       <PagePropertiesPanel
-        node={props.container}
+        node={props.page}
         allNodes={props.allNodes}
         formsByModel={props.formsByModel}
         availableModels={props.availableModels}
@@ -1032,8 +1032,7 @@ export function GridCanvas(props: GridCanvasProps) {
                         props.onPasteNodes
                           ? (overrideProps) =>
                               props.onPasteNodes!({
-                                parentId: props.container.id,
-                                kind: "item",
+                                parentId: props.page.id,
                                 model: autoBaseModel() || undefined,
                                 overrideProps,
                               })
@@ -1067,7 +1066,7 @@ export function GridCanvas(props: GridCanvasProps) {
           ref={canvasRootEl}
           class={isFullWidth() ? "notion-page-root full-width" : "notion-page-root"}
         >
-          <Show when={isTemplateNode(props.container)}>
+          <Show when={isTemplateNode(props.page)}>
             <TemplateEditBanner
               templateContextLabel={props.templateContextLabel}
               isDefaultTemplate={props.isDefaultTemplate}
@@ -1124,14 +1123,14 @@ export function GridCanvas(props: GridCanvasProps) {
           isFullPageDb={isFullPageDb()}
           layoutRows={layoutRows()}
           cfgOf={cfgOf}
-          linkedContainerForBlock={linkedContainerForBlock}
-          dbBlockForContainer={dbBlockForContainer}
+          linkedPageForBlock={linkedPageForBlock}
+          collectionBlockForPage={collectionBlockForPage}
           findBlockCoords={findBlockCoords}
           onClose={() => setBlockMenu(null)}
           onCommitBlock={props.onCommitBlock}
           onPromoteCollectionToModel={props.onPromoteCollectionToModel}
           onToggleCollectionPageMode={toggleCollectionPageMode}
-          onToggleContainerInlineMode={toggleContainerInlineMode}
+          onTogglePageInlineMode={togglePageInlineMode}
           onOpenNodeNewTab={props.onOpenNodeNewTab}
           onOpenDocTile={props.onOpenDocTile}
           onOpenBlockNewTab={props.onOpenBlockNewTab}
@@ -1141,7 +1140,7 @@ export function GridCanvas(props: GridCanvasProps) {
           onMakeFullWidth={makeBlockFullWidth}
           onEqualizeRowColumns={equalizeRowColumns}
           onMoveCollectionBlock={props.onMoveCollectionBlock}
-          onMoveContainerNode={props.onMoveContainerNode}
+          onMovePageNode={props.onMovePageNode}
           onEditBlock={props.onEditBlock}
           onDeleteBlock={props.onDeleteBlock}
         />

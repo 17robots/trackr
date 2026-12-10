@@ -9,14 +9,6 @@ use orm "../deps/dyn_orm/orm"
 // and "item"; only "container" means anything now, the layout view.
 pub const PageKind: str = "page"
 
-// Which pages a query keeps. A hub is a layout or collection page that is
-// not itself a collection row (what a "container" used to be); every other
-// page is a leaf.
-pub enum PageRole {
-  Hub,
-  Leaf,
-}
-
 pub enum Scope {
   Local,
   Global,
@@ -39,12 +31,13 @@ pub fn legacy_kind_view(kind: str) str {
   return ""
 }
 
-// The role a kind filter asks for: "hub" or the older "container" keep hubs,
-// "leaf", "doc" and "item" keep the rest, and "page" or "" keep every page.
-pub fn parse_page_role(kind: str) orm.Null<PageRole> {
-  if bytes.equal(kind, "hub") || bytes.equal(kind, "container") { return orm.some<PageRole>(.Hub) }
-  if bytes.equal(kind, "leaf") || bytes.equal(kind, "doc") || bytes.equal(kind, "item") { return orm.some<PageRole>(.Leaf) }
-  return orm.none<PageRole>()
+// The has-children filter an older kind filter asks for: "hub" and
+// "container" kept the pages that hold other pages, "leaf", "doc" and "item"
+// kept the rest, and "page" or "" keep every page.
+pub fn kind_filter_has_children(kind: str) orm.Null<bool> {
+  if bytes.equal(kind, "hub") || bytes.equal(kind, "container") { return orm.some<bool>(true) }
+  if bytes.equal(kind, "leaf") || bytes.equal(kind, "doc") || bytes.equal(kind, "item") { return orm.some<bool>(false) }
+  return orm.none<bool>()
 }
 
 pub fn prop_type_str(t: PropType) str {
@@ -206,7 +199,8 @@ pub struct CollectionQuery {
   workspace_id: i64,
   scope: Scope,
   container_id: orm.Null<i64>,
-  role: orm.Null<PageRole>,
+  // Keeps only pages that have (true) or lack (false) child pages.
+  has_children: orm.Null<bool>,
   model: orm.Null<str>,
   prop_key: orm.Null<str>,
   prop_eq: orm.Null<str>,

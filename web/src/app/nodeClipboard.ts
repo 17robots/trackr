@@ -18,7 +18,7 @@ type NodePatch = {
   props?: Record<string, PropValue | null>;
 };
 import type { NodesUpdate } from "./workspaceHelpers";
-import { isStandaloneHub } from "../pageView";
+import { type PageView } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
 // Copy / cut / paste, duplicate, move and bulk delete of pages and items.
@@ -70,7 +70,8 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
 
   async function handlePasteNodes(opts: {
     parentId?: number;
-    kind?: "container" | "doc" | "item";
+    /** The view pasted pages take; they keep their own without one. */
+    view?: PageView;
     model?: string;
     collectionTag?: string;
     defaultProps?: Record<string, PropValue>;
@@ -98,18 +99,15 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       if (opts.collectionTag) {
         nextProps._collection = opts.collectionTag;
       }
-      const asHub = opts.kind === "container";
-      const srcHub = isStandaloneHub(src);
       const nextModels = opts.model ? [opts.model] : [...src.models];
       return {
         tempId: takeOptimisticId(),
         input: {
           title: src.title,
-          kind: asHub ? ("container" as const) : ("page" as const),
+          kind: "page" as const,
           parent_id: targetParentId,
           body_md: src.body_md,
-          // A hub pasted as a row (or a row as a hub) takes the default view.
-          view_mode: asHub === srcHub ? src.view_mode : "",
+          view_mode: opts.view ?? src.view_mode,
           models: nextModels,
           props: nextProps,
         },
@@ -281,7 +279,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         kind: "page",
         parent_id: node.parent_id,
         body_md: node.body_md,
-        view_mode: isStandaloneHub(node) ? "" : node.view_mode,
+        view_mode: node.view_mode,
         models: node.models,
         props: { ...node.props },
       });
@@ -292,17 +290,17 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     }
   }
 
-  async function handleMoveNode(node: TrackrNode, targetContainerId: number) {
+  async function handleMoveNode(node: TrackrNode, targetPageId: number) {
     const ws = workspace();
-    if (!ws || node.parent_id === targetContainerId) return;
+    if (!ws || node.parent_id === targetPageId) return;
     try {
       const updated = await client().updateNode(ws.id, node.id, {
-        parent_id: targetContainerId,
+        parent_id: targetPageId,
         props: { _collection: "" },
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      const targetSpace = nodes().find((n) => n.id === targetContainerId);
-      showToast(`Moved "${node.title}" to ${targetSpace?.title ?? "page"}`);
+      const targetPage = nodes().find((n) => n.id === targetPageId);
+      showToast(`Moved "${node.title}" to ${targetPage?.title ?? "page"}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }

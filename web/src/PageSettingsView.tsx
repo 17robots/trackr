@@ -15,20 +15,20 @@ import {
   type ImportedEntry,
 } from "./reports";
 
-export type ContainerSettingsTab =
+export type PageSettingsTab =
   | "general"
   | "models"
   | "import"
   | "automations"
   | "reports";
 
-export interface ContainerSettingsViewProps {
-  container: TrackrNode;
+export interface PageSettingsViewProps {
+  page: TrackrNode;
   workspaceId: number;
   apiBaseUrl: string;
-  section: ContainerSettingsTab;
-  onChangeSection: (s: ContainerSettingsTab) => void;
-  onBackToContainer: () => void;
+  section: PageSettingsTab;
+  onChangeSection: (s: PageSettingsTab) => void;
+  onBackToPage: () => void;
   onNotify?: (msg: string) => void;
 
   // Container context
@@ -40,13 +40,13 @@ export interface ContainerSettingsViewProps {
   formsByModel: Record<string, ModelForm>;
 
   // General & Templates
-  onRenameContainer: (nextTitle: string) => Promise<void>;
+  onRenamePage: (nextTitle: string) => Promise<void>;
   onToggleFullWidth: (fullWidth: boolean) => void;
-  onMoveContainer?: () => void;
+  onMovePage?: () => void;
   onSaveLayoutTemplate: (name: string) => Promise<void>;
   onDeleteLayoutTemplate: (tpl: ContainerTemplate) => Promise<void>;
   onExportBlueprint: () => Promise<void>;
-  onDeleteContainer: () => Promise<void>;
+  onDeletePage: () => Promise<void>;
 
   // Models
   onNewModel: () => void;
@@ -75,8 +75,8 @@ export interface ContainerSettingsViewProps {
   onStudioOpened?: () => void;
 }
 
-export function ContainerSettingsView(props: ContainerSettingsViewProps) {
-  const [titleDraft, setTitleDraft] = createSignal(props.container.title);
+export function PageSettingsView(props: PageSettingsViewProps) {
+  const [titleDraft, setTitleDraft] = createSignal(props.page.title);
   const [tplNameDraft, setTplNameDraft] = createSignal("");
 
   // Local collection blocks inside this container (for targeting Inputs & Integrations!)
@@ -94,7 +94,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
       });
 
   const isFullWidth = () =>
-    props.container.props.full_width === true || props.container.props.full_width === "true";
+    props.page.props.full_width === true || props.page.props.full_width === "true";
 
   const [bulkText, setBulkText] = createSignal("");
   const [bulkTargetCol, setBulkTargetCol] = createSignal("");
@@ -125,7 +125,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
     }
   }
 
-  const TABS: { id: ContainerSettingsTab; icon: string; label: string; count?: () => number }[] = [
+  const TABS: { id: PageSettingsTab; icon: string; label: string; count?: () => number }[] = [
     { id: "general", icon: "≡", label: "General" },
     { id: "models", icon: "❖", label: "Models", count: () => props.models.length },
     { id: "import", icon: "⇥", label: "Import" },
@@ -133,7 +133,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
       id: "automations",
       icon: "▷",
       label: "Automations",
-      count: () => props.automationProps.automations.filter((a) => a.containerId === props.container.id).length,
+      count: () => props.automationProps.automations.filter((a) => a.containerId === props.page.id).length,
     },
     { id: "reports", icon: "▤", label: "Reports", count: () => props.reports.length },
   ];
@@ -153,7 +153,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           return;
         }
         e.preventDefault();
-        props.onBackToContainer();
+        props.onBackToPage();
         return;
       }
     }
@@ -189,13 +189,13 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
       <div class="csettings-header">
         <div class="row" style="justify-content: space-between; width: 100%">
           <div class="row" style="gap: 10px">
-            <button type="button" class="ghost-tool" onClick={props.onBackToContainer}>
-              ← Back to {props.container.title}
+            <button type="button" class="ghost-tool" onClick={props.onBackToPage}>
+              ← Back to {props.page.title}
             </button>
             <span class="muted">/</span>
             <strong style="font-size: 14px">Page settings</strong>
           </div>
-          <span class="subtle-tag">▣ {props.container.title}</span>
+          <span class="subtle-tag">▣ {props.page.title}</span>
         </div>
 
         <div class="csettings-tabs">
@@ -237,7 +237,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                     type="button"
                     class="btn primary"
                     onClick={() => {
-                      if (titleDraft().trim()) void props.onRenameContainer(titleDraft().trim());
+                      if (titleDraft().trim()) void props.onRenamePage(titleDraft().trim());
                     }}
                   >
                     Save Name
@@ -259,8 +259,8 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                 style="justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 8px"
               >
                 <div class="row" style="gap: 8px">
-                  <Show when={props.onMoveContainer}>
-                    <button type="button" class="btn" onClick={() => props.onMoveContainer?.()}>
+                  <Show when={props.onMovePage}>
+                    <button type="button" class="btn" onClick={() => props.onMovePage?.()}>
                       ⇄ Move to parent…
                     </button>
                   </Show>
@@ -268,7 +268,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                     Export workspace.dcf
                   </button>
                 </div>
-                <button type="button" class="btn danger" onClick={() => void props.onDeleteContainer()}>
+                <button type="button" class="btn danger" onClick={() => void props.onDeletePage()}>
                   Delete page
                 </button>
               </div>
@@ -289,13 +289,13 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                   style="flex: 1"
                   value={tplNameDraft()}
                   onInput={(e) => setTplNameDraft(e.currentTarget.value)}
-                  placeholder={`Template name (e.g. ${props.container.title} Blueprint)...`}
+                  placeholder={`Template name (e.g. ${props.page.title} Blueprint)...`}
                 />
                 <button
                   type="button"
                   class="btn primary"
                   onClick={() => {
-                    const n = tplNameDraft().trim() || `${props.container.title} Template`;
+                    const n = tplNameDraft().trim() || `${props.page.title} Template`;
                     setTplNameDraft("");
                     void props.onSaveLayoutTemplate(n);
                   }}
@@ -334,7 +334,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
           <div class="csettings-stack">
             <div class="row" style="justify-content: space-between; gap: 10px">
               <div class="muted" style="font-size: 13px">
-                DCF schemas scoped to <strong>{props.container.title}</strong> (isolated to this
+                DCF schemas scoped to <strong>{props.page.title}</strong> (isolated to this
                 page so repeated workflows never collide) or shared workspace-wide.
               </div>
               <button type="button" class="btn primary" onClick={props.onNewModel}>
@@ -346,7 +346,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
               when={props.models.length > 0}
               fallback={
                 <div class="empty-state">
-                  <div>No models defined for {props.container.title} yet.</div>
+                  <div>No models defined for {props.page.title} yet.</div>
                   <button type="button" class="btn primary" onClick={props.onNewModel}>
                     + Create Scoped Model
                   </button>
@@ -360,14 +360,14 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                     const scopeLabel = () => {
                       const sid = m.scope_node_id ?? null;
                       if (sid === null) return "Global";
-                      if (sid === props.container.id) return "Scoped here";
+                      if (sid === props.page.id) return "Scoped here";
                       return (
                         props.allNodes.find((n) => n.id === sid)?.title ?? `Page #${sid}`
                       );
                     };
-                    const inContainerCount = () =>
+                    const inPageCount = () =>
                       props.allNodes.filter(
-                        (n) => n.parent_id === props.container.id && n.models.includes(m.name),
+                        (n) => n.parent_id === props.page.id && n.models.includes(m.name),
                       ).length;
                     const totalCount = () =>
                       props.allNodes.filter((n) => n.models.includes(m.name)).length;
@@ -382,7 +382,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                             </span>
                             <span
                               class={
-                                m.scope_node_id === props.container.id
+                                m.scope_node_id === props.page.id
                                   ? "pill accent"
                                   : "subtle-tag"
                               }
@@ -392,7 +392,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
                             </span>
                           </div>
                           <span class="muted" style="font-size: 12px">
-                            {inContainerCount()} here · {totalCount()} total
+                            {inPageCount()} here · {totalCount()} total
                           </span>
                         </div>
                         <div class="row" style="flex-wrap: wrap; gap: 4px">
@@ -465,7 +465,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
         <Show when={props.section === "import"}>
           <div class="csettings-stack">
             <div class="muted" style="font-size: 13px">
-              Paste rows to add them to <strong>{props.container.title}</strong>. For forms, webhooks and
+              Paste rows to add them to <strong>{props.page.title}</strong>. For forms, webhooks and
               imports from other apps, use the Automations tab.
             </div>
             {/* Quick CSV / JSON Bulk Importer */}
@@ -473,7 +473,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
               <div class="row" style="justify-content: space-between">
                 <strong>Quick CSV / JSON Import</strong>
                 <span class="muted" style="font-size: 12px">
-                  Paste rows to import directly into {props.container.title}
+                  Paste rows to import directly into {props.page.title}
                 </span>
               </div>
               <div class="field-grid">
@@ -538,7 +538,7 @@ export function ContainerSettingsView(props: ContainerSettingsViewProps) {
         {/* ================= 5. REPORTS ================= */}
         <Show when={props.section === "reports"}>
           <ReportsPanel
-            container={props.container}
+            container={props.page}
             reports={props.reports}
             allNodes={props.allNodes}
             allBlocks={resolvedAllBlocks()}

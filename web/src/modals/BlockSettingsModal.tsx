@@ -10,6 +10,7 @@ import {
 } from "../api";
 import type { Automation } from "../automations/model";
 import { isPageTile, pageTileTargetId } from "../pageTile";
+import { collectionRowView, ROW_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { REPORT_KIND_META, reportIdOfButton, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
@@ -38,13 +39,7 @@ export function BlockSettingsModal(props: {
   const [itemWidth, setItemWidth] = createSignal<"standard" | "full">(
     initial.item_width === "full" ? "full" : "standard",
   );
-  const [itemSurface, setItemSurface] = createSignal<"doc" | "grid">(
-    initial.item_surface === "grid" || initial.item_surface === "doc"
-      ? initial.item_surface
-      : initial.item_kind === "container"
-        ? "grid"
-        : "doc",
-  );
+  const [rowView, setRowView] = createSignal<PageView>(collectionRowView(initial) ?? "text");
   const [scope, setScope] = createSignal(
     isCustomInit ? "custom" : initial.scope || (props.block.kind === "hoist" ? "subtree" : "local"),
   );
@@ -122,7 +117,8 @@ export function BlockSettingsModal(props: {
       const mList = itemKind() === "container" ? [] : selectedModels();
       cfg.open_in = openIn();
       cfg.item_width = itemWidth();
-      cfg.item_surface = itemSurface();
+      // item_surface now holds the view itself; older blocks saved "doc" or "grid".
+      cfg.item_surface = rowView();
       cfg.scope = useCustom ? "none" : scope();
       cfg.source_containers = useCustom ? sourceContainers().join(",") : "";
       cfg.include_subtrees = useCustom && includeSubtrees() ? "true" : "";
@@ -262,29 +258,21 @@ export function BlockSettingsModal(props: {
           <div class="field">
             <label>
               <span>Default view</span>
-              <span>
-                {itemSurface() === "grid"
-                  ? "Layout view for all entries"
-                  : "Text-first Page view for all entries"}
-              </span>
+              <span>{VIEW_NAMES[rowView()]} view for all entries</span>
             </label>
             <div class="segmented" style="width: 100%">
-              <button
-                type="button"
-                style="flex: 1"
-                class={itemSurface() === "doc" ? "active" : ""}
-                onClick={() => setItemSurface("doc")}
-              >
-                ¶ Page
-              </button>
-              <button
-                type="button"
-                style="flex: 1"
-                class={itemSurface() === "grid" ? "active" : ""}
-                onClick={() => setItemSurface("grid")}
-              >
-                ▣ Layout
-              </button>
+              <For each={ROW_VIEWS}>
+                {(view) => (
+                  <button
+                    type="button"
+                    style="flex: 1"
+                    class={rowView() === view ? "active" : ""}
+                    onClick={() => setRowView(view)}
+                  >
+                    {viewIcon(view)} {VIEW_NAMES[view]}
+                  </button>
+                )}
+              </For>
             </div>
           </div>
           <div class="field">

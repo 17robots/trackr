@@ -27,7 +27,7 @@ import {
 import { createAutomationActions } from "./app/automationActions";
 import type { Automation } from "./automations/model";
 import type { PaletteMode } from "./CommandPalette";
-import type { ContainerSettingsTab } from "./ContainerSettingsView";
+import type { PageSettingsTab } from "./PageSettingsView";
 import { createAppKeyHandler } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
 import { createDocBlockActions } from "./app/docBlocks";
@@ -41,7 +41,7 @@ import { createNodeEditActions } from "./app/nodeEdits";
 import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
-import { createContainerTemplateActions } from "./app/containerTemplates";
+import { createPageTemplateActions } from "./app/pageTemplates";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
 import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
@@ -80,7 +80,7 @@ import { createTabManager } from "./app/useTabManager";
 import {
   collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
   collectionDefaultFullWidthForNode as resolveCollectionDefaultFullWidth,
-  collectionDefaultSurfaceForNode as resolveCollectionDefaultSurface,
+  collectionRowViewForNode as resolveCollectionRowView,
   collectionFieldsForNode as resolveCollectionFields,
   effectiveFullWidthForNode as resolveEffectiveFullWidth,
   isLayoutSurfaceForNode,
@@ -357,7 +357,7 @@ export function App() {
     closeGraphView,
     openVaultHealthView,
   } = createTabManager({
-    getFallbackContainerId: () => rootPages()[0]?.id ?? 0,
+    getFallbackPageId: () => rootPages()[0]?.id ?? 0,
     getPersistContext: () => ({
       connected: connected(),
       workspaceId: workspace()?.id ?? 0,
@@ -403,7 +403,7 @@ export function App() {
     });
   }
 
-  // Sync browser/PWA document title and URL hash (#node/<id>) with the active page/hub
+  // Sync browser/PWA document title and URL hash (#node/<id>) with the active page
   let suppressHashPush = false;
   createEffect(
     () => {
@@ -518,13 +518,13 @@ export function App() {
       return;
     }
     try {
-      let dailyContainer = nodes().find(
+      let dailyPage = nodes().find(
         (n) =>
           !isRow(n) &&
           !isTemplateNode(n) &&
           (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
       );
-      if (!dailyContainer) {
+      if (!dailyPage) {
         const created = await client().createNode(ws.id, {
           title: "Daily Notes",
           kind: "container",
@@ -533,7 +533,7 @@ export function App() {
           models: [],
           props: { icon: "◷" },
         });
-        dailyContainer = created;
+        dailyPage = created;
         setNodes((prev) => [...prev, created]);
       }
       const weekday = new Date().toLocaleDateString(undefined, {
@@ -544,15 +544,15 @@ export function App() {
       const created = await client().createNode(ws.id, {
         title: today,
         kind: "doc",
-        parent_id: dailyContainer.id,
+        parent_id: dailyPage.id,
         body_md: `# ${weekday}\n\n## Focus\n- [ ] \n\n## Notes\n`,
         models: [],
         props: { date: today },
       });
       const nextY = allBlocks()
-        .filter((b) => b.container_id === dailyContainer!.id)
+        .filter((b) => b.container_id === dailyPage!.id)
         .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-      const dailyBlk = await client().upsertBlock(ws.id, dailyContainer.id, {
+      const dailyBlk = await client().upsertBlock(ws.id, dailyPage.id, {
         kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({ title: today, node_id: String(created.id) }),
         x: 0,
@@ -688,7 +688,7 @@ export function App() {
     return count;
   }
 
-  const [settingsSection, setSettingsSection] = createSignal<ContainerSettingsTab>("general");
+  const [settingsSection, setSettingsSection] = createSignal<PageSettingsTab>("general");
 
   const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
   const runAutoPrompt = autoActions.runPrompt;
@@ -928,7 +928,7 @@ export function App() {
     workspace, showToast, markLocalMutation, client,
   });
 
-  const docBlocksByContainerId = createMemo(() => {
+  const docBlocksByPageId = createMemo(() => {
     const grouped = new Map<number, ContainerBlock[]>();
     for (const b of allBlocks()) {
       if (
@@ -955,7 +955,7 @@ export function App() {
 
   const EMPTY_DOC_BLOCKS: ContainerBlock[] = [];
   function docBlocksForNode(nodeId: number): ContainerBlock[] {
-    return docBlocksByContainerId().get(nodeId) ?? EMPTY_DOC_BLOCKS;
+    return docBlocksByPageId().get(nodeId) ?? EMPTY_DOC_BLOCKS;
   }
 
   function hasOpenModal(): boolean {
@@ -1197,7 +1197,7 @@ export function App() {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
     askConfirm, currentPage, isLayoutSurface,
-    refreshContainerBlocks: (wsId, containerId) => refreshContainerBlocks(wsId, containerId),
+    refreshPageBlocks: (wsId, containerId) => refreshPageBlocks(wsId, containerId),
   });
 
 
@@ -1248,7 +1248,7 @@ export function App() {
   }
 
   // Containers strictly render only their explicit blocks — never auto-inject removed items back!
-  async function ensureBlocksForSpace(
+  async function ensureBlocksForPage(
     _wsId: number,
     _container: TrackrNode,
     _nodeList: TrackrNode[],
@@ -1277,10 +1277,10 @@ export function App() {
   const collectionFieldsForNode = (node: TrackrNode) =>
     resolveCollectionFields(node, allBlocks());
 
-  const collectionDefaultSurfaceForNode = (
+  const collectionRowViewForNode = (
     node: TrackrNode | null | undefined,
     sourceBlockId?: number,
-  ) => resolveCollectionDefaultSurface(node, allBlocks(), sourceBlockId);
+  ) => resolveCollectionRowView(node, allBlocks(), sourceBlockId);
 
   const collectionDefaultFullWidthForNode = (
     node: TrackrNode | null | undefined,
@@ -1360,7 +1360,7 @@ export function App() {
     handleAssignNodeToCollection,
     movePageUnder,
     handleMoveCollectionBlock,
-    handleSidebarContainerDrop,
+    handleSidebarPageDrop,
   } = createNodeMoveActions({
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, rawNodes, setRawNodes,
@@ -1393,7 +1393,7 @@ export function App() {
 
   const {
     addAndConnectVault, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
-    handleDeleteWorkspace, refreshContainerBlocks, reloadWorkspaceData, connectTo,
+    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   } = createVaultConnectionActions({
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
     setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
@@ -1401,7 +1401,7 @@ export function App() {
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
-    setSplitTabId, setSplitRatio, setActivePane, ensureBlocksForSpace,
+    setSplitTabId, setSplitRatio, setActivePane, ensureBlocksForPage,
     openNode: (n) => openNode(n),
     getCachedClient: () => cachedClient,
     setCachedClient: (c) => {
@@ -1422,7 +1422,7 @@ export function App() {
     commitBlocks, commitBlock, handleSaveDocBlock,
   } = createBlockCommitActions({
     client, setAllBlocks, allBlocks, workspace, activeLayoutHostNode, currentPage, pushHistory,
-    setGlobalError, refreshContainerBlocks, nodes, setNodes,
+    setGlobalError, refreshPageBlocks, nodes, setNodes,
   });
 
   const {
@@ -1447,16 +1447,16 @@ export function App() {
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
-    nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
+    nodesById, setNodeSettingsId, setExpandedBlockId, collectionRowViewForNode, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
   });
 
   const {
-    saveCurrentContainerAsTemplate, deleteTemplate, instantiateTemplateIntoContainer,
-  } = createContainerTemplateActions({
+    saveCurrentPageAsTemplate, deleteTemplate, instantiateTemplateIntoPage,
+  } = createPageTemplateActions({
     currentPage, workspace, rootPages, nodes, canvasBlocksForNode, client, setAllBlocks,
-    showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
+    showToast, allBlocks, refreshPageBlocks, templates, setNodes,
   });
 
   const {
@@ -1548,7 +1548,7 @@ export function App() {
 
   const { submitNewPageModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoContainer, models, nodes, openNode, setAllBlocks,
+    instantiateTemplateIntoPage, models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates, tileOnLayoutParent,
     createFromPageTemplate: (tpl, parent, title) => handleCreateDocFromTemplate(tpl, parent, title),
@@ -1556,7 +1556,7 @@ export function App() {
 
   const {
     handleDropNodesToCollectionBlock,
-    handleDropNodesToContainer,
+    handleDropNodesOnPage,
     handleDropNodesToHostPage,
     handleDropNodesToUnfiled,
   } = createNodeDropActions({
@@ -1592,9 +1592,9 @@ export function App() {
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, handleCreateItemFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
-    handleDropNodesToCollectionBlock, handleDropNodesToContainer, handleDropNodesToHostPage,
+    handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
-    canvasBlocksForNode, templates, saveCurrentContainerAsTemplate, deleteTemplate, openBlueprint,
+    canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
     saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
@@ -1686,8 +1686,8 @@ export function App() {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
-    instantiateTemplateIntoContainer, handleCreateDocFromTemplate,
-    saveCurrentContainerAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
+    instantiateTemplateIntoPage, handleCreateDocFromTemplate,
+    saveCurrentPageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
@@ -1705,7 +1705,7 @@ export function App() {
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
-    extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesToContainer,
+    extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
     handleDropNodesToUnfiled,
   };
 
@@ -1768,12 +1768,12 @@ export function App() {
         onCancelRename={() => setSidebarRenameId(null)}
         onCommitRename={(c, next) => void handleQuickRename(c, next)}
         onOpenContextMenu={(page, left, top) => setPageMenu({ page, left, top })}
-        onPageDrop={handleSidebarContainerDrop}
+        onPageDrop={handleSidebarPageDrop}
         onDropNodesToPage={(ids, page) => {
           // Layout pages tile the rows and collection pages take them in;
           // other pages just become their parent.
           if (isLayoutSurface(page)) {
-            void handleDropNodesToContainer(ids, page.id);
+            void handleDropNodesOnPage(ids, page.id);
             return;
           }
           void (async () => {

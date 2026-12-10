@@ -21,8 +21,8 @@ export interface ParsedCapture {
   due?: string;
   priority?: "low" | "medium" | "high";
   tags: string[];
-  targetContainerId: number | null;
-  targetContainerTitle?: string;
+  targetPageId: number | null;
+  targetPageTitle?: string;
   targetCollectionBlockId: number | null;
   targetCollectionTitle?: string;
 }
@@ -177,19 +177,19 @@ export function parseQuickCaptureInput(
   let due: string | undefined;
   let priority: "low" | "medium" | "high" | undefined;
   const tags: string[] = [];
-  let targetContainerId = defaultParentId;
-  let targetContainerTitle: string | undefined;
+  let targetPageId = defaultParentId;
+  let targetPageTitle: string | undefined;
   let targetCollectionBlockId = defaultCollectionBlockId;
   let targetCollectionTitle: string | undefined;
 
-  // @CollectionName or @PageOrHubName routing (collections matched first, then pages/hubs)
+  // @CollectionName or @PageName routing (collections matched first, then pages)
   text = text.replace(/@([A-Za-z0-9_-]+)/g, (match, name: string) => {
     const low = name.toLowerCase();
     if (low === "workspace" || low === "root") {
       targetCollectionBlockId = null;
       targetCollectionTitle = undefined;
-      targetContainerId = null;
-      targetContainerTitle = "Workspace";
+      targetPageId = null;
+      targetPageTitle = "Workspace";
       return "";
     }
     const foundCol = collections.find(
@@ -201,8 +201,8 @@ export function parseQuickCaptureInput(
     if (foundCol) {
       targetCollectionBlockId = foundCol.block.id;
       targetCollectionTitle = foundCol.title;
-      targetContainerId = foundCol.containerId;
-      targetContainerTitle = foundCol.containerTitle;
+      targetPageId = foundCol.containerId;
+      targetPageTitle = foundCol.containerTitle;
       return "";
     }
     const found = parentNodes.find(
@@ -214,8 +214,8 @@ export function parseQuickCaptureInput(
     if (found) {
       targetCollectionBlockId = null;
       targetCollectionTitle = undefined;
-      targetContainerId = found.id;
-      targetContainerTitle = found.title;
+      targetPageId = found.id;
+      targetPageTitle = found.title;
       return "";
     }
     return match;
@@ -255,11 +255,11 @@ export function parseQuickCaptureInput(
     const col = collections.find((c) => c.block.id === targetCollectionBlockId);
     if (col) {
       targetCollectionTitle = col.title;
-      targetContainerId = col.containerId;
-      targetContainerTitle = col.containerTitle;
+      targetPageId = col.containerId;
+      targetPageTitle = col.containerTitle;
     }
-  } else if (!targetContainerTitle && targetContainerId !== null) {
-    targetContainerTitle = parentNodes.find((c) => c.id === targetContainerId)?.title;
+  } else if (!targetPageTitle && targetPageId !== null) {
+    targetPageTitle = parentNodes.find((c) => c.id === targetPageId)?.title;
   }
 
   return {
@@ -267,8 +267,8 @@ export function parseQuickCaptureInput(
     due,
     priority,
     tags,
-    targetContainerId,
-    targetContainerTitle,
+    targetPageId,
+    targetPageTitle,
     targetCollectionBlockId,
     targetCollectionTitle,
   };

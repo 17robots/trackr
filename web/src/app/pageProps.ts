@@ -1,4 +1,4 @@
-// Props shared by every place that shows a page, container settings, an empty
+// Props shared by every place that shows a page, page settings, an empty
 // tab or a layout canvas; each call site adds its own navigation.
 
 import type { Accessor, Setter } from "solid-js";
@@ -20,11 +20,11 @@ import {
 } from "../api";
 import type { AutomationsPageProps } from "../AutomationsView";
 import type { PaletteMode } from "../CommandPalette";
-import type { ContainerSettingsTab, ContainerSettingsViewProps } from "../ContainerSettingsView";
+import type { PageSettingsTab, PageSettingsViewProps } from "../PageSettingsView";
 import type { GridCanvasProps } from "../GridCanvas";
 import type { NodePageViewProps } from "../NodePageView";
 import type { PeekEditKey } from "../PagePeek";
-import { pageViewOf } from "../pageView";
+import { pageViewOf, type PageView } from "../pageView";
 import type { ContainerReportDef, ImportedEntry } from "../reports";
 import type {
   AddBlockKind,
@@ -101,17 +101,17 @@ export interface PagePropsDeps {
   handleDeleteCollectionTemplate: (b: ContainerBlock, tpl: CollectionItemTemplate) => Promise<void>;
   handleSaveCollectionTemplates: (b: ContainerBlock, nextTemplates: CollectionItemTemplate[]) => Promise<void>;
   handleDropNodesToCollectionBlock: (nodeIds: number[], targetBlock: ContainerBlock) => Promise<void>;
-  handleDropNodesToContainer: (nodeIds: number[], targetContainerId: number, opts?: { sectionId?: number; }) => Promise<void>;
+  handleDropNodesOnPage: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number; }) => Promise<void>;
   handleDropNodesToHostPage: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
   setModalError: Setter<string>;
   setCreateModal: Setter<CreateModalState | null>;
   workspace: Accessor<Workspace | null>;
-  settingsSection: Accessor<ContainerSettingsTab>;
-  setSettingsSection: Setter<ContainerSettingsTab>;
+  settingsSection: Accessor<PageSettingsTab>;
+  setSettingsSection: Setter<PageSettingsTab>;
   showToast: (msg: string, canUndo?: boolean) => void;
   canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   templates: Accessor<ContainerTemplate[]>;
-  saveCurrentContainerAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
+  saveCurrentPageAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
   deleteTemplate: (tpl: ContainerTemplate) => Promise<void>;
   openBlueprint: () => Promise<void>;
   setModelModal: Setter<ModelModalState | null>;
@@ -154,9 +154,9 @@ export interface PagePropsDeps {
   handleEditPageTemplate: (tpl: PageTemplate) => Promise<void>;
   handleDeletePageTemplate: (tpl: PageTemplate) => Promise<void>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
-  handlePasteNodes: (opts: { parentId?: number; kind?: "container" | "doc" | "item"; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
+  handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
-  handleMoveNode: (node: TrackrNode, targetContainerId: number) => Promise<void>;
+  handleMoveNode: (node: TrackrNode, targetPageId: number) => Promise<void>;
   handleBulkDeleteNodes: (targets: TrackrNode[]) => Promise<void>;
   handlePromoteCollectionBlock: (b: ContainerBlock) => Promise<void>;
 }
@@ -178,9 +178,9 @@ export function createPageProps(deps: PagePropsDeps) {
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, handleCreateItemFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
-    handleDropNodesToCollectionBlock, handleDropNodesToContainer, handleDropNodesToHostPage,
+    handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
-    canvasBlocksForNode, templates, saveCurrentContainerAsTemplate, deleteTemplate, openBlueprint,
+    canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
     saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
@@ -282,7 +282,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies NodePageViewProps["onDeleteCollectionTemplate"],
       onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies NodePageViewProps["onSaveCollectionTemplates"],
       onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
-      onDropNodesToContainer: (ids: number[], cid: number) => void handleDropNodesToContainer(ids, cid),
+      onDropNodesOnPage: (ids: number[], cid: number) => void handleDropNodesOnPage(ids, cid),
       onDropNodesToHostPage: ((ids, host) => handleDropNodesToHostPage(ids, host)) satisfies NodePageViewProps["onDropNodesToHostPage"],
       onOpenCreateModal: ((opts) => {
         setModalError("");
@@ -291,34 +291,34 @@ export function createPageProps(deps: PagePropsDeps) {
     } satisfies Partial<NodePageViewProps>;
   }
 
-  // ContainerSettingsView props shared by the page settings view and both
-  // panes' container settings. Everything here acts on `container`; each call
-  // site adds its own back, delete, browse and open navigation.
-  function sharedSettingsProps(container: () => TrackrNode) {
+  // PageSettingsView props shared by both panes' page settings. Everything
+  // here acts on `page`; each call site adds its own back, delete, browse and
+  // open navigation.
+  function sharedSettingsProps(page: () => TrackrNode) {
     return {
-      get container() { return container(); },
+      get page() { return page(); },
       get workspaceId() { return workspace()?.id ?? 1; },
       get apiBaseUrl() { return activeUrl(); },
       get section() { return settingsSection(); },
       onChangeSection: setSettingsSection,
       onNotify: showToast,
-      get canvasBlocks() { return canvasBlocksForNode(container().id); },
+      get canvasBlocks() { return canvasBlocksForNode(page().id); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
       get templates() { return templates(); },
-      get models() { return modelsForScope(container().id); },
-      get formsByModel() { return formsForScope(container().id); },
-      onRenameContainer: async (nextTitle: string) => {
-        await handleQuickRename(container(), nextTitle);
+      get models() { return modelsForScope(page().id); },
+      get formsByModel() { return formsForScope(page().id); },
+      onRenamePage: async (nextTitle: string) => {
+        await handleQuickRename(page(), nextTitle);
       },
-      onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(container(), "full_width", fw),
-      onMoveContainer: () => setMoveNodeTarget(container()),
+      onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(page(), "full_width", fw),
+      onMovePage: () => setMoveNodeTarget(page()),
       onSaveLayoutTemplate: async (name: string) => {
-        const target = container();
+        const target = page();
         // A layout keeps its blocks as a layout template; a text page its text as a page template.
         const view = pageViewOf(target);
         if (view === "layout" || view === "collection") {
-          await saveCurrentContainerAsTemplate(name, "", target);
+          await saveCurrentPageAsTemplate(name, "", target);
         } else {
           await handleSavePageAsTemplate(target);
         }
@@ -329,10 +329,10 @@ export function createPageProps(deps: PagePropsDeps) {
       onExportBlueprint: () => openBlueprint(),
       onNewModel: () => {
         setModalError("");
-        setModelModal({ open: true, initial: null, scopeNode: container() });
+        setModelModal({ open: true, initial: null, scopeNode: page() });
       },
       onEditModel: (m: Model) => {
-        const target = container();
+        const target = page();
         const sc = m.scope_node_id != null ? (nodesById().get(m.scope_node_id) ?? target) : target;
         setModalError("");
         setModelModal({ open: true, initial: m, scopeNode: sc });
@@ -344,8 +344,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onDeleteReport: deleteContainerReport,
       get openStudioFor() { return studioRequest(); },
       onStudioOpened: () => setStudioRequest(null),
-      automationProps: automationPageProps(() => container().id),
-    } satisfies Partial<ContainerSettingsViewProps>;
+      automationProps: automationPageProps(() => page().id),
+    } satisfies Partial<PageSettingsViewProps>;
   }
 
   // EmptyTabView props shared by both panes; each pane adds its own open and graph handlers.
@@ -375,7 +375,7 @@ export function createPageProps(deps: PagePropsDeps) {
   // focus and expanded-block state at the call site.
   function sharedCanvasProps(host: () => TrackrNode) {
     return {
-      get container() { return host(); },
+      get page() { return host(); },
       get siblingNodes() { return siblingsForNode(host()); },
       onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
       get defaultFullWidth() { return collectionDefaultFullWidthForNode(host()); },
@@ -494,8 +494,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
       onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
       onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
-      onMoveContainerNode: (c: TrackrNode) => setMoveNodeTarget(c),
-      onDropNodesToContainer: ((ids, cid, opts) => void handleDropNodesToContainer(ids, cid, opts)) satisfies GridCanvasProps["onDropNodesToContainer"],
+      onMovePageNode: (c: TrackrNode) => setMoveNodeTarget(c),
+      onDropNodesOnPage: ((ids, cid, opts) => void handleDropNodesOnPage(ids, cid, opts)) satisfies GridCanvasProps["onDropNodesOnPage"],
       onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
     } satisfies Partial<GridCanvasProps>;
   }

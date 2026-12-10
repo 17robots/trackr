@@ -112,20 +112,20 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     }
   }
 
-  async function handleDropNodesToContainer(
+  async function handleDropNodesOnPage(
     nodeIds: number[],
-    targetContainerId: number,
+    targetPageId: number,
     opts?: { sectionId?: number },
   ) {
     const ws = workspace();
-    const targetContainer = nodesById().get(targetContainerId);
-    if (!ws || !targetContainer || nodeIds.length === 0) return;
+    const targetPage = nodesById().get(targetPageId);
+    if (!ws || !targetPage || nodeIds.length === 0) return;
 
     // If dropping into a full-page database container, assign into its primary collection!
-    if (isCollectionPage(targetContainer)) {
+    if (isCollectionPage(targetPage)) {
       const dbBlk = allBlocks().find(
         (b) =>
-          b.container_id === targetContainer.id &&
+          b.container_id === targetPage.id &&
           (b.kind === "collection" || b.kind === "hoist"),
       );
       if (dbBlk) {
@@ -140,7 +140,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
       markLocalMutation();
       for (const id of nodeIds) {
         const node = nodesById().get(id);
-        if (!node || node.id === targetContainer.id) continue;
+        if (!node || node.id === targetPage.id) continue;
 
         const nextProps: Record<string, PropValue | null> = {
           ...node.props,
@@ -165,16 +165,16 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           ws.id,
           node.id,
           {
-            parent_id: targetContainer.id,
+            parent_id: targetPage.id,
             props: nextProps,
           },
           ["_collection", "_unfiled"],
         );
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
-        // Place a clean standalone tile on the Space canvas (or inside dropped Section)
+        // Place a page tile on the layout page (or inside the section it was dropped on)
         const targetBlks = allBlocks().filter(
-          (b) => b.container_id === targetContainer.id && isCanvasBlock(b),
+          (b) => b.container_id === targetPage.id && isCanvasBlock(b),
         );
         const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
         const tileCfg: Record<string, string> = {
@@ -182,7 +182,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           node_id: String(updated.id),
         };
         if (opts?.sectionId) tileCfg.section_id = String(opts.sectionId);
-        const docBlk = await client().upsertBlock(ws.id, targetContainer.id, {
+        const docBlk = await client().upsertBlock(ws.id, targetPage.id, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(tileCfg),
           x: 0,
@@ -198,8 +198,8 @@ export function createNodeDropActions(deps: NodeDropDeps) {
       if (movedCount > 0) {
         showToast(
           movedCount === 1
-            ? `Moved "${lastTitle}" out → ▣ ${targetContainer.title}`
-            : `Moved ${movedCount} pages out → ▣ ${targetContainer.title}`,
+            ? `Moved "${lastTitle}" out → ▣ ${targetPage.title}`
+            : `Moved ${movedCount} pages out → ▣ ${targetPage.title}`,
         );
       }
     } catch (e) {
@@ -312,7 +312,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
 
   return {
     handleDropNodesToCollectionBlock,
-    handleDropNodesToContainer,
+    handleDropNodesOnPage,
     handleDropNodesToHostPage,
     handleDropNodesToUnfiled,
   };

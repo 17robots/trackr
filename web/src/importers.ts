@@ -542,10 +542,10 @@ export function planObsidianImport(
     };
   });
 
-  // Identify Hub Docs: a note containing an inline ```base``` block (e.g. Erganhelm.md, Summer 2026.md).
-  // Sort DEEPEST directory first so nested hubs (Worlds/Erganhelm, Campaigns/Summer 2026, Projects/*)
-  // claim their own subfolder articles BEFORE a root hub (Home.md) can swallow them!
-  const hubEntries = parsedEntries
+  // Identify index notes: a note containing an inline ```base``` block (e.g. Erganhelm.md, Summer 2026.md).
+  // Sort DEEPEST directory first so nested index notes (Worlds/Erganhelm, Campaigns/Summer 2026, Projects/*)
+  // claim their own subfolder articles BEFORE a root index (Home.md) can swallow them!
+  const indexEntries = parsedEntries
     .filter((e) => e.parsed.baseBlocks.length > 0)
     .sort((a, b) => {
       const depthDiff =
@@ -553,23 +553,23 @@ export function planObsidianImport(
       if (depthDiff !== 0) return depthDiff;
       return b.dir.length - a.dir.length;
     });
-  const hubPaths = new Set(hubEntries.map((h) => h.file.path));
+  const indexPaths = new Set(indexEntries.map((h) => h.file.path));
   const consumedPaths = new Set<string>();
   const docs: PlannedDoc[] = [];
 
-  for (const hub of hubEntries) {
-    consumedPaths.add(hub.file.path);
-    const hubDirPrefix = hub.dir ? `${hub.dir}/` : "";
-    const isRootHub = hub.dir === rootName || hub.dir === "";
-    // Gather non-hub notes inside this hub's folder:
-    // - For nested hubs (e.g. Erganhelm/, Summer 2026/), gather all unclaimed notes in its subtree.
-    // - For a root hub (e.g. Main/Home.md), only gather notes directly in root or Inbox/ so it
+  for (const index of indexEntries) {
+    consumedPaths.add(index.file.path);
+    const indexDirPrefix = index.dir ? `${index.dir}/` : "";
+    const isRootIndex = index.dir === rootName || index.dir === "";
+    // Gather non-index notes inside this index's folder:
+    // - For nested index notes (e.g. Erganhelm/, Summer 2026/), gather all unclaimed notes in its subtree.
+    // - For a root index (e.g. Main/Home.md), only gather notes directly in root or Inbox/ so it
     //   doesn't swallow unrelated folders (Calendar/, Notebook/, Library/, etc.)!
     const childEntries = parsedEntries.filter((e) => {
-      if (consumedPaths.has(e.file.path) || hubPaths.has(e.file.path)) return false;
-      if (hubDirPrefix && !e.file.path.startsWith(hubDirPrefix)) return false;
-      if (isRootHub && hubEntries.length > 1) {
-        const rel = hubDirPrefix ? e.file.path.slice(hubDirPrefix.length) : e.file.path;
+      if (consumedPaths.has(e.file.path) || indexPaths.has(e.file.path)) return false;
+      if (indexDirPrefix && !e.file.path.startsWith(indexDirPrefix)) return false;
+      if (isRootIndex && indexEntries.length > 1) {
+        const rel = indexDirPrefix ? e.file.path.slice(indexDirPrefix.length) : e.file.path;
         return !rel.includes("/") || rel.startsWith("Inbox/");
       }
       return true;
@@ -584,7 +584,7 @@ export function planObsidianImport(
     }));
 
     const knownCols = collectKnownColumns(items);
-    const views = hub.parsed.baseBlocks.flatMap((b) => parseObsidianBaseViews(b, knownCols));
+    const views = index.parsed.baseBlocks.flatMap((b) => parseObsidianBaseViews(b, knownCols));
     const finalViews: SavedBaseView[] =
       views.length > 0
         ? views
@@ -602,7 +602,7 @@ export function planObsidianImport(
     const embeddedCollections: PlannedCollection[] = [];
     if (items.length > 0 || views.length > 0) {
       embeddedCollections.push({
-        title: `${hub.parsed.title} Items`,
+        title: `${index.parsed.title} Items`,
         views: finalViews,
         fields: inferCollectionFieldsFromItems(items),
         items,
@@ -610,11 +610,11 @@ export function planObsidianImport(
     }
 
     docs.push({
-      title: hub.parsed.title,
+      title: index.parsed.title,
       kind: "doc",
-      props: hub.parsed.props,
-      body_md: hub.parsed.body,
-      folder: hub.dir,
+      props: index.parsed.props,
+      body_md: index.parsed.body,
+      folder: index.dir,
       embeddedCollections,
     });
   }
@@ -695,7 +695,7 @@ export function planObsidianImport(
         items: groupDocs,
       });
     }
-  } else if (hubEntries.length === 0 && rootDocs.length >= 4) {
+  } else if (indexEntries.length === 0 && rootDocs.length >= 4) {
     // User imported a single flat folder of notes (e.g. `Articles/`) -> turn into a single collection!
     const folderBases = baseFilesByDir.get(rootName) ?? [];
     const knownCols = collectKnownColumns(rootDocs);

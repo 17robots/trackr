@@ -34,7 +34,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     clearDragState,
     renderGutterGrip,
   } = deps;
-  const { linkedContainerForBlock, dbBlockForContainer, toggleCollectionPageMode } = collections;
+  const { linkedPageForBlock, collectionBlockForPage, toggleCollectionPageMode } = collections;
 
   // Per-block independent doc draft & editor mode maps
   const [docDrafts, setDocDrafts] = createSignal<Record<number, string>>({});
@@ -152,7 +152,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
         onDragOver={(e) => {
           const nd = activeNodeDrag();
-          if (nd && nd.nodeIds.length > 0 && props.onDropNodesToContainer) {
+          if (nd && nd.nodeIds.length > 0 && props.onDropNodesOnPage) {
             e.preventDefault();
             e.stopPropagation();
             if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
@@ -175,13 +175,13 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           if (
             draggedIds.length > 0 &&
             draggingBlockId() === null &&
-            props.onDropNodesToContainer
+            props.onDropNodesOnPage
           ) {
             e.preventDefault();
             e.stopPropagation();
             setSectionDropId(null);
             clearNodeDrag();
-            props.onDropNodesToContainer(draggedIds, props.container.id, { sectionId: blockId });
+            props.onDropNodesOnPage(draggedIds, props.page.id, { sectionId: blockId });
             if (isCollapsed()) toggleSectionCollapsed();
             return;
           }
@@ -476,11 +476,11 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     live: () => ContainerBlock,
     cfg: () => Record<string, string>,
   ) {
-    const target = () => linkedContainerForBlock(cfg());
+    const target = () => linkedPageForBlock(cfg());
     const linkedDbBlockId = createMemo(() => {
       const t = target();
       if (!t || !isCollectionPage(t) || cfg().inline !== "true") return null;
-      return dbBlockForContainer(t.id)?.id ?? null;
+      return collectionBlockForPage(t.id)?.id ?? null;
     });
     const docText = () => docTextForBlock(live(), cfg());
     const wordCount = () => {
@@ -681,7 +681,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         <div class="expanded-header">
           <div class="row" style="gap: 10px">
             <button type="button" class="ghost-tool" onClick={closeExpanded}>
-              ← Back to {props.container.title}
+              ← Back to {props.page.title}
             </button>
             <strong style="font-size: 14px">
               {cfg().title || cfg().label || blk().kind}
@@ -760,7 +760,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                 blobBaseUrl={props.blobBaseUrl}
                 onUploadFile={
                   props.onUploadFile
-                    ? (file) => props.onUploadFile!(file, docNode()?.id ?? props.container.id)
+                    ? (file) => props.onUploadFile!(file, docNode()?.id ?? props.page.id)
                     : undefined
                 }
                 onOpenWikilink={props.onOpenWikilink}

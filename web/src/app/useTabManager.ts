@@ -8,7 +8,7 @@ import {
 } from "../workspacePrefs";
 
 interface UseTabManagerDeps {
-  getFallbackContainerId: () => number;
+  getFallbackPageId: () => number;
   getPersistContext: () => { connected: boolean; workspaceId: number; url: string };
   onClearOverlays?: () => void;
 }
@@ -146,7 +146,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function openBlankTab() {
-    const fallbackCid = currentPageId() ?? deps.getFallbackContainerId();
+    const fallbackCid = currentPageId() ?? deps.getFallbackPageId();
     deps.onClearOverlays?.();
     openInNewTab({
       containerId: fallbackCid,
@@ -194,7 +194,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     pushClosedTab(prim[idx]);
     deps.onClearOverlays?.();
     if (prim.length <= 1) {
-      const fallbackCid = prim[0]?.containerId ?? deps.getFallbackContainerId();
+      const fallbackCid = prim[0]?.containerId ?? deps.getFallbackPageId();
       const blankId = makeTabId();
       const blankTab: WorkspaceTab = {
         id: blankId,
@@ -412,7 +412,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     focusNodeId: number | null,
     opts?: { inNewTab?: boolean; inSplit?: boolean },
   ) {
-    const curCid = currentPageId() ?? deps.getFallbackContainerId();
+    const curCid = currentPageId() ?? deps.getFallbackPageId();
     if (curCid === 0) return;
     if (opts?.inSplit) {
       if (containerTab() === "graph") {
@@ -454,7 +454,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function openVaultHealthView(opts?: { inNewTab?: boolean; inSplit?: boolean }) {
-    const curCid = focusedTab()?.containerId ?? currentPageId() ?? deps.getFallbackContainerId();
+    const curCid = focusedTab()?.containerId ?? currentPageId() ?? deps.getFallbackPageId();
     if (opts?.inSplit) {
       if (containerTab() === "health") {
         patchActiveTab({ containerTab: "layout" });

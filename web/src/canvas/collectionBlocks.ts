@@ -80,12 +80,12 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   const { props, cfgOf, nodesByIdMap } = deps;
 
   /** The page a page tile's config points at. */
-  function linkedContainerForBlock(cfg: Record<string, string>): TrackrNode | null {
+  function linkedPageForBlock(cfg: Record<string, string>): TrackrNode | null {
     const id = pageTileTargetId(cfg);
     return id > 0 ? (nodesByIdMap().get(id) ?? null) : null;
   }
 
-  function dbBlockForContainer(containerId: number): ContainerBlock | null {
+  function collectionBlockForPage(containerId: number): ContainerBlock | null {
     return (
       props.allBlocks.find(
         (x) =>
@@ -104,9 +104,9 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     if (b.kind === "collection" || b.kind === "containers") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
-      const target = linkedContainerForBlock(cfgOf(b));
+      const target = linkedPageForBlock(cfgOf(b));
       if (target && isCollectionPage(target)) {
-        colBlk = dbBlockForContainer(target.id) ?? null;
+        colBlk = collectionBlockForPage(target.id) ?? null;
       }
     }
     if (!colBlk) return [];
@@ -124,7 +124,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     const colTag = (c.collection_tag || "").trim();
     return props.onPasteNodes({
       parentId: colBlk.container_id,
-      kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
+      view: isContCol ? "layout" : undefined,
       model: isContCol ? undefined : primaryModel || undefined,
       collectionTag: !isContCol && colTag ? colTag : undefined,
       defaultProps: resolveDefaultProps(merged),
@@ -153,9 +153,9 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     if (b.kind === "collection" || b.kind === "containers") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
-      const target = linkedContainerForBlock(cfgOf(b));
+      const target = linkedPageForBlock(cfgOf(b));
       if (target && isCollectionPage(target)) {
-        colBlk = dbBlockForContainer(target.id) ?? null;
+        colBlk = collectionBlockForPage(target.id) ?? null;
       }
     }
     if (!colBlk) return false;
@@ -169,7 +169,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     }
     if (isPageTile(b)) {
       const c = cfgOf(b);
-      const linked = linkedContainerForBlock(c);
+      const linked = linkedPageForBlock(c);
       return Boolean(linked && isCollectionPage(linked) && c.inline === "true");
     }
     return false;
@@ -200,7 +200,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
-  function toggleContainerInlineMode(stale: ContainerBlock, toInline: boolean) {
+  function togglePageInlineMode(stale: ContainerBlock, toInline: boolean) {
     const b = freshBlock(stale);
     const cfg = parseFlatDcf(b.config_dcf);
     cfg.inline = toInline ? "true" : "";
@@ -218,8 +218,8 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   }
 
   return {
-    linkedContainerForBlock,
-    dbBlockForContainer,
+    linkedPageForBlock,
+    collectionBlockForPage,
     pasteIntoCollectionBlock,
     collectionTemplatesFor,
     openCreateFormForCollection,
@@ -227,7 +227,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     isCollapsibleCollectionBlock,
     toggleBlockCollapsed,
     toggleCollectionPageMode,
-    toggleContainerInlineMode,
+    togglePageInlineMode,
     updateBlockViews,
   };
 }

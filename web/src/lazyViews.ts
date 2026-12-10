@@ -8,6 +8,6 @@ export const GraphModal = lazy(() => import("./modals/GraphModal"), {
 export const VaultHealthModal = lazy(() => import("./modals/VaultHealthModal"), {
   export: "VaultHealthModal",
 });
-export const ContainerSettingsView = lazy(() => import("./ContainerSettingsView"), {
-  export: "ContainerSettingsView",
+export const PageSettingsView = lazy(() => import("./PageSettingsView"), {
+  export: "PageSettingsView",
 });

@@ -1168,7 +1168,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("15. Collection Default view (Page | Layout): items inherit Layout view, Alt+Shift+L overrides & clears cleanly", async () => {
+    await test("15. Collection Default view (Text | Layout): rows inherit Layout view, Alt+Shift+L overrides & clears cleanly", async () => {
       // E2E World in Layout view, Articles items set to full width (Page width: Full)
       await setSurface(fixture.pageId, "grid");
       await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_width: "full" });
@@ -1288,7 +1288,7 @@ async function run() {
           res.overriddenToPage &&
           res.backToLayout &&
           res.gammaNodeId > 0,
-        `Collection Default view (Page | Layout) failed: ${JSON.stringify(res)}`,
+        `Collection Default view (Text | Layout) failed: ${JSON.stringify(res)}`,
       );
       // Wait for reload on Gamma, rearrange SecA down via j -> Alt+j (triggers commitBlocks!), and assert SecA & SecB stay on Gamma!
       await Bun.sleep(900);
@@ -1306,7 +1306,7 @@ async function run() {
         for (const b of gammaBlocks) {
           await fetch('/api/v1/workspaces/' + wid + '/containers/' + ${res.gammaNodeId} + '/blocks/' + b.id, { method: 'DELETE' });
         }
-        // Go back to E2E World, verify plain container hides empty props, collapse/expand table, and switch Default view back to Page
+        // Go back to E2E World, verify a page with no properties hides them, collapse/expand table, and switch Default view back to Text
         document.querySelector('.page-back-btn')?.click();
         await sleep(300);
         // The panel is always there now, so a page with no properties shows no rows.
@@ -1321,7 +1321,7 @@ async function run() {
         await sleep(140);
         const pillGroups2 = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'));
         const pageBtn = pillGroups2[2]
-          ? Array.from(pillGroups2[2].querySelectorAll('button')).find(b => b.textContent?.includes('Page'))
+          ? Array.from(pillGroups2[2].querySelectorAll('button')).find(b => b.textContent?.includes('Text'))
           : null;
         pageBtn?.click();
         await sleep(200);
@@ -5565,6 +5565,89 @@ async function run() {
       );
       const saved = await nodeBody(page.id);
       assert(saved.includes(`:::trackr-embed ${marked}:::`) && saved.includes("B114 layout"), `the stored text keeps the marker: ${JSON.stringify(saved)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("115. [Automations] The Create a page step picks a view; an older Kind reads as its view and saves as view", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "A115 Host", view_mode: "layout" })) as { id: number };
+      const auto = (await post(`${wsPath}/containers/${host.id}/blocks`, automationBlock({
+        name: "A115 Make",
+        trigger: { kind: "manual" },
+        steps: [{ kind: "create_item", containerId: host.id, nodeKind: "container", title: "A115 Made" }],
+      }))) as { id: number };
+      await openPage(host.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').trim() === text);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        const cmdInput = await waitFor('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        const page = await waitFor('.auto-page');
+        if (!page) return { step: 'page' };
+        for (let i = 0; i < 50 && !Array.from(page.querySelectorAll('.auto-row')).some(r => r.textContent.includes('A115 Make')); i++) await sleep(100);
+        const row = Array.from(page.querySelectorAll('.auto-row')).find(r => r.textContent.includes('A115 Make'));
+        if (!row) return { step: 'row' };
+        button(row, 'Edit').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        const field = Array.from(ed.querySelectorAll('.auto-step .field')).find(f => f.querySelector('label span')?.textContent === 'View');
+        const kindField = Array.from(ed.querySelectorAll('.auto-step .field')).some(f => f.querySelector('label span')?.textContent === 'Kind');
+        const select = field?.querySelector('select');
+        if (!select) return { step: 'select', kindField };
+        const before = select.value;
+        const options = Array.from(select.options).map(o => o.textContent);
+        select.value = 'canvas';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(150);
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.auto-editor'); i++) await sleep(100);
+        return { step: 'done', before, options, kindField };
+      })()`);
+      assert(res.step === "done" && !res.kindField, `the step should show a View picker and no Kind picker: ${JSON.stringify(res)}`);
+      assert(res.before === "layout", `an older container kind reads as the layout view: ${JSON.stringify(res)}`);
+      assert(JSON.stringify(res.options) === JSON.stringify(["Text", "Layout", "Canvas", "Collection"]), `the picker lists the four views: ${JSON.stringify(res)}`);
+      const stored = await until("the step saves its view", async () => {
+        const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
+        const blk = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((b) => b.id === auto.id);
+        return JSON.parse(parseFlatDcf(String(blk?.config_dcf ?? "")).automation_json ?? "{}").steps?.[0] ?? {};
+      }, (st) => st.view === "canvas");
+      assert(!("nodeKind" in stored), `the saved step drops the older nodeKind: ${JSON.stringify(stored)}`);
+      await post(`${wsPath}/automations/${auto.id}/run`, {});
+      const made = await until("the run makes a canvas page", async () => (await listNodes()).find((n) => n.title === "A115 Made"), (n) => Boolean(n));
+      assert(made.view_mode === "canvas" && made.parent_id === host.id, `the new page takes the step's view: ${JSON.stringify(made)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("116. [Collections] A collection's default row view is a view: an older doc value reads as Text and Layout saves as layout", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "C116 Host", view_mode: "layout" })) as { id: number };
+      const blk = await collectionBlock(host.id, "C116 Rows", 0);
+      await patchBlockConfig(host.id, blk, { item_surface: "doc" });
+      await openPage(host.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50 && !document.querySelector('[data-block-id="${blk}"] .block-dots-btn'); i++) await sleep(100);
+        document.querySelector('[data-block-id="${blk}"] .block-dots-btn')?.click();
+        await sleep(200);
+        const group = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'))[2];
+        if (!group) return { step: 'menu' };
+        const labels = Array.from(group.querySelectorAll('button')).map(b => b.textContent.trim());
+        const active = group.querySelector('button.active')?.textContent.trim();
+        Array.from(group.querySelectorAll('button')).find(b => b.textContent.includes('Layout'))?.click();
+        await sleep(300);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return { step: 'done', labels, active };
+      })()`);
+      assert(res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout"]), `the default view offers Text and Layout: ${JSON.stringify(res)}`);
+      assert(res.active === "¶ Text", `an older "doc" value reads as Text: ${JSON.stringify(res)}`);
+      await until("the block saves the view name", async () => {
+        const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
+        const b = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((x) => x.id === blk);
+        return parseFlatDcf(String(b?.config_dcf ?? "")).item_surface;
+      }, (v) => v === "layout");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
