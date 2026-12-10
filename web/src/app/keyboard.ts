@@ -23,6 +23,7 @@ import type {
 } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { pageTileTarget } from "../pageTile";
+import { isCanvasPageNode } from "../canvasDiagram";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -783,14 +784,15 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // The page on screen runs the page keys (pageKeys.ts); collections run their own.
     if (componentOwnsKey(scope, e.key)) return;
 
-    // What is left are a layout page's block keys.
-    if (!onLayout || expandedBlockId() !== null || peekState() !== null) return;
-    if (e.key === "/") {
+    // What is left are the block keys: a layout page adds to its grid, a text page to its text.
+    const onTextPage = onPageSurface && activeSurfaceNode !== null && !isCanvasPageNode(activeSurfaceNode);
+    if (!(onLayout || onTextPage) || expandedBlockId() !== null || peekState() !== null) return;
+    if (e.key === "/" && onLayout) {
       e.preventDefault();
       setSlashMenuTrigger(slashMenuTrigger() + 1);
       return;
     }
-    // Shift + key: quick-add a block to the layout on screen.
+    // Shift + key: add a block to the page on screen.
     const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "hoist" };
     if (e.shiftKey && ADD_KIND[low]) {
       e.preventDefault();

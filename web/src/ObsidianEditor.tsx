@@ -607,10 +607,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
     };
     const onInsertEmbed = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ blockId?: number }>).detail;
+      const detail = (ev as CustomEvent<{ blockId?: number; atCursor?: boolean }>).detail;
       if (detail?.blockId && cmView) {
-        const isFocused = cmView.hasFocus;
-        const pos = isFocused ? cmView.state.selection.main.head : cmView.state.doc.length;
+        // Where the cursor is, or was when focus went to a modal; else at the end.
+        const atCursor = cmView.hasFocus || detail.atCursor === true;
+        const pos = atCursor ? cmView.state.selection.main.head : cmView.state.doc.length;
         insertEmbedMarkerAt(detail.blockId, { from: pos, to: pos });
       }
     };
@@ -1019,7 +1020,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             }
           }}
         />
-        <Show when={!props.compact}>
+        <Show when={!props.compact && props.tailPad !== false}>
           <div
             class="obsidian-tail-pad"
             onMouseDown={(e) => {

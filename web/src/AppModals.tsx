@@ -761,7 +761,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           }}
           onAddBlockKind={(k) => {
             setContainerTab("layout");
-            openAddBlock(k);
+            // The page on screen takes the block; a canvas page has no text or grid for one.
+            const cur = currentPage();
+            openAddBlock(k, cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {});
           }}
           onToggleEditLayout={() => {
             setContainerTab("layout");

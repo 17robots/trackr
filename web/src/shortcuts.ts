@@ -44,12 +44,12 @@ export function isModKey(e: KeyboardEvent | MouseEvent): boolean {
  *   blocked     typing, a modal or intake form is open, or focus is in a popover
  *   collection  focus is inside a collection, or a collection is expanded / full page
  *   page        a text or canvas page, or a peek, is showing: the page owns every key
- *   layout      a layout page is showing: the page owns every key but the layout
- *               keys the app runs (Shift+C/D/B/O/H add a block, / quick insert)
+ *               but the block keys the app runs (Shift+C/D/B/O/H add a block)
+ *   layout      a layout page is showing: the same, plus / (quick insert)
  *   none        no page is showing
  *
- * Every page answers to the same page keys (pageKeys.ts); a layout page only adds
- * its block keys.
+ * Every page answers to the same page keys (pageKeys.ts) and adds blocks with the
+ * same keys: a text page puts the block in its text, a layout page in its grid.
  */
 type ShortcutScope = "blocked" | "collection" | "page" | "layout" | "none";
 
@@ -72,14 +72,18 @@ export function resolveShortcutScope(f: ShortcutFacts): ShortcutScope {
   return "none";
 }
 
-/** The keys a layout page leaves to the app: Shift+C/D/B/O/H add a block, / inserts. */
-export const LAYOUT_APP_KEYS = new Set(["C", "D", "B", "O", "H", "/"]);
+/** The keys every page leaves to the app: Shift+C/D/B/O/H add a block. */
+export const BLOCK_ADD_KEYS = new Set(["C", "D", "B", "O", "H"]);
+
+/** The keys a layout page leaves to the app: the block keys and / (quick insert). */
+export const LAYOUT_APP_KEYS = new Set([...BLOCK_ADD_KEYS, "/"]);
 
 // True when the focused surface handles this single key itself, so the app must not.
 // The app handles a few keys before asking (w, t, ?, Backspace); see App's onKeyDown.
 export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
   if (scope === "none") return false;
   if (scope === "layout") return !LAYOUT_APP_KEYS.has(key);
+  if (scope === "page") return !BLOCK_ADD_KEYS.has(key);
   return true;
 }
 

@@ -10,6 +10,8 @@ export interface ObsidianEditorProps {
   onBlur?: () => void;
   expanded?: boolean;
   compact?: boolean;
+  /** The click-to-continue pad below the text; off where the page goes on below it. */
+  tailPad?: boolean;
   placeholder?: string;
   allNodes?: TrackrNode[];
   currentNode?: TrackrNode;

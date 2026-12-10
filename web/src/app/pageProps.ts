@@ -388,7 +388,17 @@ export function createPageProps(deps: PagePropsDeps) {
           ? handleAddCollectionPropertyFromPage
           : undefined;
       },
-      onSaveContainerBody: (nextBody: string) => void handleQuickBodyChange(host(), nextBody),
+      onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
+      onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
+      onListAttachments: handleListAttachments,
+      onDeleteAttachment: handleDeleteAttachment,
+      onClickTag: openTagSearch,
+      onPromoteChecklistLine: ((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies GridCanvasProps["onPromoteChecklistLine"],
+      onAddDocCollection: handleAddDocCollection,
+      onAddDocContainer: handleAddDocContainer,
+      onCreateSubPage: handleCreateSubPageInNode,
+      onAddDocButton: handleAddDocButton,
+      onAddDocCanvas: handleAddDocCanvas,
       onSaveAsTemplate: () => void handleSavePageAsTemplate(host()),
       get templateContextLabel() { return templateContextLabelForNode(host()); },
       get isDefaultTemplate() { return isTemplateNodeDefault(host()); },

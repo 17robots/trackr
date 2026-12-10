@@ -23,13 +23,10 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     setSlashInsertOpen,
     blockMenu,
     setBlockMenu,
-    spaceIntroOpen,
-    setSpaceIntroOpen,
-    spaceBodyDraft,
-    setSpaceBodyDraft,
-    spaceIntroProse,
-    hasSpaceIntro,
-    focusSpaceIntro,
+    bodyInPath,
+    bodyHasText,
+    focusBody,
+    closeEmptyBody,
     focusProperties,
     propsInPath,
     togglePropsCollapsed,
@@ -140,10 +137,8 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         setBlockMenu(null);
         return;
       }
-      if (spaceIntroOpen() && !(spaceBodyDraft() ?? spaceIntroProse()).trim()) {
+      if (closeEmptyBody()) {
         e.preventDefault();
-        setSpaceIntroOpen(false);
-        setSpaceBodyDraft(null);
         return;
       }
       if (titleFocused()) {
@@ -246,8 +241,8 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         e.preventDefault();
         const first = orderedVisibleBlocks()[0];
         if (focusProperties("first")) return;
-        if (hasSpaceIntro()) {
-          focusSpaceIntro("start");
+        if (bodyInPath()) {
+          focusBody("start");
         } else if (first) {
           focusBlockById(first.id);
         }
@@ -323,9 +318,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       if (last) {
         e.preventDefault();
         focusBlockById(last.id);
-      } else if (hasSpaceIntro()) {
+      } else if (bodyInPath()) {
         e.preventDefault();
-        focusSpaceIntro("end");
+        focusBody("end");
       } else if (focusProperties("last")) {
         e.preventDefault();
       }
@@ -345,9 +340,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         focusBlockById(blocks[0].id);
       } else if (focusProperties("first")) {
         e.preventDefault();
-      } else if (hasSpaceIntro()) {
+      } else if (bodyInPath()) {
         e.preventDefault();
-        focusSpaceIntro("start");
+        focusBody("start");
       } else if (blocks[0]) {
         e.preventDefault();
         focusBlockById(blocks[0].id);
@@ -362,18 +357,19 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     const list = orderedVisibleBlocks();
     if (list.length === 0) {
       if (!e.altKey && !e.shiftKey && (e.key === "ArrowUp" || low === "k")) {
-        if (hasSpaceIntro()) {
+        // k from below lands on the text when it has some, else on the properties above it.
+        if (bodyHasText()) {
           e.preventDefault();
-          focusSpaceIntro("end");
+          focusBody("end");
         } else if (focusProperties("last") || focusTitle()) {
           e.preventDefault();
         }
       } else if (!e.altKey && !e.shiftKey && (e.key === "ArrowDown" || low === "j")) {
         if (focusProperties("first")) {
           e.preventDefault();
-        } else if (hasSpaceIntro()) {
+        } else if (bodyInPath()) {
           e.preventDefault();
-          focusSpaceIntro("start");
+          focusBody("start");
         }
       }
       return;
@@ -417,7 +413,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       if (gRow < 0) {
         // Nothing focused yet: start at the top, as k and pages without blocks do.
         if (focusProperties("first")) return;
-        if (hasSpaceIntro() && focusSpaceIntro("start")) return;
+        if (bodyInPath() && focusBody("start")) return;
         if (list[0]) focusBlockById(list[0].id);
         return;
       }
@@ -435,8 +431,8 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       e.preventDefault();
       if (gRow < 0) {
         if (focusProperties("first")) return;
-        if (hasSpaceIntro()) {
-          focusSpaceIntro("start");
+        if (bodyInPath()) {
+          focusBody("start");
         } else if (list[0]) {
           focusBlockById(list[0].id);
         }
@@ -451,9 +447,9 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         if (targetCol && targetCol.length > 0) {
           focusBlockById(targetCol[targetCol.length - 1].id);
         }
-      } else if (hasSpaceIntro()) {
-        // Stepping up from the very top row flows seamlessly into the Container's Markdown text
-        focusSpaceIntro("end");
+      } else if (bodyInPath()) {
+        // k from the top row goes up into the page text.
+        focusBody("end");
       } else if (!focusProperties("last")) {
         focusTitle();
       }
@@ -552,13 +548,12 @@ interface CanvasKeyboardDeps {
   setSlashInsertOpen: (open: boolean) => void;
   blockMenu: Accessor<unknown>;
   setBlockMenu: (menu: null) => void;
-  spaceIntroOpen: Accessor<boolean>;
-  setSpaceIntroOpen: (open: boolean) => void;
-  spaceBodyDraft: Accessor<string | null>;
-  setSpaceBodyDraft: (draft: string | null) => void;
-  spaceIntroProse: () => string;
-  hasSpaceIntro: () => boolean;
-  focusSpaceIntro: (edge?: "start" | "end", vimInsert?: "i" | "a" | "o") => boolean;
+  /** The page text is on the j / k path (it has text, or nothing is below it). */
+  bodyInPath: () => boolean;
+  bodyHasText: () => boolean;
+  focusBody: (edge?: "start" | "end", vimInsert?: "i" | "a" | "o") => boolean;
+  /** Closes a collection page's text left empty; true when it did. */
+  closeEmptyBody: () => boolean;
   focusProperties: (edge?: "first" | "last") => boolean;
   propsInPath: () => boolean;
   togglePropsCollapsed: () => void;

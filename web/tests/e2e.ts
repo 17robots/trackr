@@ -993,7 +993,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("13. Layout page intro text (i): empty Esc cancels cleanly, and opening a new line survives autosave without reverting", async () => {
+    await test("13. Layout page text (i): the body is always there, Esc leaves it in place, and opening a new line survives autosave without reverting", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Navigate to E2E Hub container
@@ -1008,47 +1008,52 @@ async function run() {
         }
         await sleep(320);
 
-        // i opens the intro text in Insert mode; Esc back to Normal, then Esc again
-        // on the empty intro collapses it cleanly.
+        // The text editor is always there, with its placeholder, before anything is typed.
+        const shownBeforeI = Boolean(document.querySelector('.notion-page-root .page-body-layout .cm-editor'));
+        const placeholder = document.querySelector('.notion-page-root .page-body-layout .cm-placeholder')?.textContent || '';
+        const noAddButton = !Array.from(document.querySelectorAll('button')).some(b => /Add page text/.test(b.textContent || ''));
+        // i puts the cursor in it in Insert mode; Esc back to Normal, then Esc again leaves it.
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
         await sleep(220);
-        const openedByI = Boolean(document.querySelector('.space-intro-wrap'));
-        const activeBeforeEsc = document.activeElement?.className || document.activeElement?.tagName || '';
-        const textBeforeEsc = document.querySelector('.space-intro-wrap .cm-content')?.textContent || '';
-        for (let i = 0; i < 2 && document.querySelector('.space-intro-wrap'); i++) {
+        const openedByI = Boolean(document.activeElement?.closest('.page-body-layout'));
+        for (let i = 0; i < 2 && document.activeElement?.closest('.page-body-layout'); i++) {
           const escTarget = document.activeElement || document.body;
           escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
           await sleep(180);
         }
-        const activeAfterEsc = document.activeElement?.className || document.activeElement?.tagName || '';
-        const collapsedOnEmptyEsc = !document.querySelector('.space-intro-wrap');
+        const leftOnEsc = !document.activeElement?.closest('.page-body-layout');
+        const stillShownAfterEsc = Boolean(document.querySelector('.notion-page-root .page-body-layout .cm-editor'));
 
         // Re-open with i, straight into Insert mode
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
         await sleep(240);
-        return { openedByI, collapsedOnEmptyEsc, activeBeforeEsc, activeAfterEsc, textBeforeEsc };
+        return { shownBeforeI, placeholder, noAddButton, openedByI, leftOnEsc, stillShownAfterEsc };
       })()`);
       assert(
-        res.openedByI && res.collapsedOnEmptyEsc,
-        `i open / empty Esc cancel failed: ${JSON.stringify(res)}`,
+        res.shownBeforeI && res.placeholder.startsWith("Start writing") && res.noAddButton,
+        `A layout page should always show its text editor with a placeholder: ${JSON.stringify(res)}`,
+      );
+      assert(
+        res.openedByI && res.leftOnEsc && res.stillShownAfterEsc,
+        `i should edit the text and Esc leave it in place: ${JSON.stringify(res)}`,
       );
 
       // Real CDP keyboard input: type text, press Enter to open a new line
       await cdp.send("Input.insertText", { text: "Overview" });
       await Bun.sleep(40);
-      const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor'))`);
+      const fatBeforeEnter = await cdp.eval(`Boolean(document.querySelector('.page-body-layout .cm-fat-cursor'))`);
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await Bun.sleep(100);
-      const fatRightAfterEnter = await cdp.eval(`Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor'))`);
+      const fatRightAfterEnter = await cdp.eval(`Boolean(document.querySelector('.page-body-layout .cm-fat-cursor'))`);
       // Wait past 600ms autosave debounce and verify the opened newline is NOT undone AND Vim stays in INSERT mode!
       await Bun.sleep(800);
       const afterSave = await cdp.eval(`(() => ({
-        stillOpenAfterAutosave: Boolean(document.querySelector('.space-intro-wrap')),
-        lineCountAfterAutosave: document.querySelectorAll('.space-intro-wrap .cm-line').length,
-        fatAfterAutosave: Boolean(document.querySelector('.space-intro-wrap .cm-fat-cursor')),
+        stillOpenAfterAutosave: Boolean(document.activeElement?.closest('.page-body-layout')),
+        lineCountAfterAutosave: document.querySelectorAll('.page-body-layout .cm-line').length,
+        fatAfterAutosave: Boolean(document.querySelector('.page-body-layout .cm-fat-cursor')),
       }))()`);
       assert(
         afterSave.stillOpenAfterAutosave && afterSave.lineCountAfterAutosave >= 2,
@@ -1226,8 +1231,8 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true }));
         await sleep(100);
         const layoutPropFocusedOnK = Boolean(document.querySelector('.notion-page-root .page-props-section .item-row-focused'));
-        // Compact intro editor must NOT render the 96px .obsidian-tail-pad gap
-        const hasCompactTailGap = Boolean(document.querySelector('.space-intro-wrap .obsidian-tail-pad'));
+        // The layout page's text must NOT render the 96px .obsidian-tail-pad gap above the grid
+        const hasCompactTailGap = Boolean(document.querySelector('.page-body-layout .obsidian-tail-pad'));
 
         // Press Alt+Shift+L -> overrides just Gamma to Page view
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
@@ -3724,10 +3729,10 @@ async function run() {
       await openPage(hub.id);
       const ready = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await sleep(100);
-        const content = document.querySelector('.space-intro-wrap .cm-content');
+        for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await sleep(100);
+        const content = document.querySelector('.page-body-layout .cm-content');
         const view = content?.cmView?.view ?? content?.cmTile?.view;
-        if (!view) return JSON.stringify({ intro: !!document.querySelector('.space-intro-wrap'), cms: document.querySelectorAll('.cm-content').length, add: !!document.querySelector('.space-intro-add-btn'), title: document.title, h: document.querySelector('h1')?.textContent });
+        if (!view) return JSON.stringify({ body: !!document.querySelector('.page-body-layout'), cms: document.querySelectorAll('.cm-content').length, title: document.title, h: document.querySelector('h1')?.textContent });
         view.focus();
         view.dispatch({ selection: { anchor: view.state.doc.line(view.state.doc.lines - 1).from } });
         await sleep(100);
@@ -3736,7 +3741,7 @@ async function run() {
           return {
             line: view.state.doc.lineAt(head).number,
             lines: view.state.doc.lines,
-            inEditor: Boolean(document.activeElement?.closest('.space-intro-wrap')),
+            inEditor: Boolean(document.activeElement?.closest('.page-body-layout')),
           };
         };
         return true;
@@ -3767,7 +3772,7 @@ async function run() {
       if (ed) {
         const c = ed.querySelector('.cm-content');
         const v = c.cmView?.view ?? c.cmTile?.view ?? c.cmTile?.root?.view;
-        const where = a.closest('.space-intro-wrap') ? 'intro' : 'page';
+        const where = a.closest('.page-body-layout') ? 'body' : 'page';
         return where + ':' + v.state.doc.lineAt(v.state.selection.main.head).number;
       }
       if (document.querySelector('.page-header-hero.item-row-focused')) return a?.classList?.contains('page-title-input') ? 'title-edit' : 'title';
@@ -3841,25 +3846,25 @@ async function run() {
         x: 0, y: 0, w: 12, h: 6,
       });
       await openPage(hub.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const down = await walkKeys(["j", "j", "j", "j", "j", "j"]);
       const up = await walkKeys(["k", "k", "k", "k", "k"]);
       assert(
-        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "intro:1", "intro:2", "block:J78 Rows", "block:J78 Rows"]),
+        JSON.stringify(down) === JSON.stringify(["prop:0", "prop:1", "body:1", "body:2", "block:J78 Rows", "block:J78 Rows"]),
         `j should walk properties, page text, then the block: ${JSON.stringify(down)}`,
       );
       assert(
-        JSON.stringify(up) === JSON.stringify(["intro:2", "intro:1", "prop:1", "prop:0", "title"]),
+        JSON.stringify(up) === JSON.stringify(["body:2", "body:1", "prop:1", "prop:0", "title"]),
         `k should walk back up past the first property to the title: ${JSON.stringify(up)}`,
       );
 
       // With no properties and no blocks, the page text keeps focus at the bottom; k at the top goes to the title.
       const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", kind: "container", view_mode: "grid", body_md: "One\nTwo" })) as { id: number };
       await openPage(bare.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const bareTrail = await walkKeys(["j", "j", "j", "k", "k", "k"]);
       assert(
-        JSON.stringify(bareTrail) === JSON.stringify(["intro:1", "intro:2", "intro:2", "intro:1", "title", "title"]),
+        JSON.stringify(bareTrail) === JSON.stringify(["body:1", "body:2", "body:2", "body:1", "title", "title"]),
         `Page text with nothing below should keep focus, and k at the top should reach the title: ${JSON.stringify(bareTrail)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -3880,9 +3885,9 @@ async function run() {
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr').length < 4; i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const trail = await walkKeys(["j", "j", "Enter", "j", "j", "Enter", "j", "k", "k", "Enter", "k", "k"]);
       const expected = [
-        "intro:1", "block:J79 First", "row:J79 First 1", "row:J79 First 2", "block:J79 Second",
+        "body:1", "block:J79 First", "row:J79 First 1", "row:J79 First 2", "block:J79 Second",
         "row:J79 Second 1", "row:J79 Second 2", "row:J79 Second 1", "block:J79 First",
-        "row:J79 First 1", "intro:1", "title",
+        "row:J79 First 1", "body:1", "title",
       ];
       assert(JSON.stringify(trail) === JSON.stringify(expected), `Hub collection exits went wrong: ${JSON.stringify(trail)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -4055,7 +4060,7 @@ async function run() {
         props: { _collection: "g83_rows", status: "open", _surface: "grid" },
       })) as { id: number };
       await openPage(item.id);
-      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.space-intro-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const press = async (key: string) => {
         const shift = key === "G";
         await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: "KeyG", windowsVirtualKeyCode: 71, text: key, ...(shift ? { modifiers: 8 } : {}) });
@@ -4070,7 +4075,7 @@ async function run() {
       const top = await press("g");
       const back = await press("G");
       assert(
-        JSON.stringify([bottom, top, back]) === JSON.stringify(["intro:2", "prop:0", "intro:2"]),
+        JSON.stringify([bottom, top, back]) === JSON.stringify(["body:2", "prop:0", "body:2"]),
         `G / gg on a layout item page went wrong: ${JSON.stringify([bottom, top, back])}`,
       );
       // Shift+O is the add-container key now.
@@ -4132,7 +4137,7 @@ async function run() {
       // The same text on a doc page and on a layout page (where it is the page text above the blocks).
       const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", kind: "doc", body_md: body, props: { _surface: "doc" } })) as { id: number };
       const hub = (await post(`${wsPath}/nodes`, { title: "J85 Hub", kind: "container", view_mode: "grid", body_md: body })) as { id: number };
-      for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"], [hub.id, ".space-intro-wrap .cm-content"]] as const) {
+      for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"], [hub.id, ".page-body-layout .cm-content"]] as const) {
         await openPage(id);
         const ready = await cdp.eval(`(async () => {
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5378,6 +5383,188 @@ async function run() {
       const stepped = await readPeek();
       assert(plain.title === "K111 A" && plain.counter === "1/2", `a plain page's peek counts its sibling pages: ${JSON.stringify(plain)}`);
       assert(stepped.title === "K111 B" && stepped.counter === "2/2", `] steps to the next sibling page: ${JSON.stringify(stepped)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // The shared body: a page's text with its blocks.
+    const nodeBody = async (id: number) => String(((await api("GET", `${wsPath}/nodes/${id}`)) as { body_md: string }).body_md ?? "");
+    const pageBlockIds = async (id: number) => {
+      const res = (await api("GET", `${wsPath}/containers/${id}/blocks`)) as any;
+      return ((Array.isArray(res) ? res : res.blocks) as { id: number; kind: string }[]).filter((b) => b.kind === "collection").map((b) => b.id);
+    };
+    const collectionBlock = async (host: number, title: string, y: number) =>
+      ((await post(`${wsPath}/containers/${host}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: title.toLowerCase().replace(/\W+/g, "_"), view: "table" }),
+        x: 0, y, w: 12, h: 6,
+      })) as { id: number }).id;
+    const pressShift = async (k: string) => {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: "Key" + k, windowsVirtualKeyCode: k.charCodeAt(0), text: k, modifiers: 8 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: "Key" + k, windowsVirtualKeyCode: k.charCodeAt(0), modifiers: 8 });
+      await Bun.sleep(300);
+    };
+    // Names and adds the block in the open Add block dialog.
+    const submitAddBlock = async (title: string) =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 30 && !document.querySelector('.modal-backdrop form.modal'); i++) await sleep(100);
+        const form = document.querySelector('.modal-backdrop form.modal');
+        if (!form) return 'no dialog';
+        const input = form.querySelector('input[type="text"], input:not([type])');
+        if (input) {
+          input.value = ${JSON.stringify(title)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await sleep(150);
+        form.requestSubmit();
+        for (let i = 0; i < 30 && document.querySelector('.modal-backdrop form.modal'); i++) await sleep(100);
+        await sleep(600);
+        return 'ok';
+      })()`);
+    const waitForEditor = (sel: string) =>
+      cdp.eval(`(async () => {
+        for (let i = 0; i < 50 && !document.querySelector(${JSON.stringify(sel)}); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 300));
+        document.activeElement?.blur?.();
+        return Boolean(document.querySelector(${JSON.stringify(sel)}));
+      })()`);
+
+    await test("112. [Body] A layout page always shows its text editor above the grid, prose only, and the text saves", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "B112 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const blk = await collectionBlock(hub.id, "B112 Rows", 0);
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-embed ${blk}:::\n` });
+      await openPage(hub.id);
+      assert((await waitForEditor(".notion-page-root .page-body-layout .cm-editor")) === true, "the layout page should show its text editor");
+      const shown = (await cdp.eval(`(() => {
+        const root = document.querySelector('.notion-page-root');
+        const body = root.querySelector('.page-body-layout');
+        const grid = root.querySelector('[data-block-id="${blk}"]');
+        return {
+          placeholder: body.querySelector('.cm-placeholder')?.textContent || '',
+          text: body.querySelector('.cm-content')?.textContent || '',
+          inlineBlocks: body.querySelectorAll('.cm-embed-slot').length,
+          inGrid: Boolean(grid),
+          bodyAboveGrid: Boolean(grid) && Boolean(body.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING),
+        };
+      })()`)) as Record<string, unknown>;
+      assert(
+        String(shown.placeholder).startsWith("Start writing") && !String(shown.text).includes("trackr-embed") && shown.inlineBlocks === 0,
+        `the body shows prose only, with its placeholder: ${JSON.stringify(shown)}`,
+      );
+      assert(shown.inGrid && shown.bodyAboveGrid, `the block stays in the grid below the text: ${JSON.stringify(shown)}`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", windowsVirtualKeyCode: 73, text: "i" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI", windowsVirtualKeyCode: 73 });
+      await Bun.sleep(300);
+      await cdp.send("Input.insertText", { text: "B112 hello" });
+      await Bun.sleep(900);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await Bun.sleep(400);
+      const saved = await nodeBody(hub.id);
+      assert(saved.includes("B112 hello") && saved.includes(`:::trackr-embed ${blk}:::`), `the text saves and keeps the block's marker: ${JSON.stringify(saved)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("113. [Body] Shift+C on a text page puts a collection in the text at the cursor; on a layout page it goes in the grid", async () => {
+      const doc = (await post(`${wsPath}/nodes`, { title: "B113 Doc", kind: "doc", body_md: "B113 one\nB113 two", props: { _surface: "doc" } })) as { id: number };
+      // Focus events fire as in a focused window, so the page knows where the cursor was.
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await openPage(doc.id);
+      assert((await waitForEditor(".node-page-shell .page-editor-wrap .cm-content")) === true, "the text page editor should mount");
+      // The cursor at the end of the first line; the editor then loses focus as a modal would take it.
+      await cdp.eval(`(() => {
+        const c = document.querySelector('.page-editor-wrap .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        v.focus();
+        v.dispatch({ selection: { anchor: v.state.doc.line(1).to } });
+        document.activeElement?.blur?.();
+      })()`);
+      await pressShift("C");
+      assert((await submitAddBlock("B113 Inline")) === "ok", "Shift+C on a text page should open Add block");
+      await Bun.sleep(900);
+      const [inline] = await pageBlockIds(doc.id);
+      const docBody = await nodeBody(doc.id);
+      const marker = `:::trackr-embed ${inline}:::`;
+      assert(
+        inline > 0 && docBody.indexOf("B113 one") < docBody.indexOf(marker) && docBody.indexOf(marker) < docBody.indexOf("B113 two"),
+        `the collection goes in the text at the cursor: ${JSON.stringify(docBody)}`,
+      );
+      const drawn = await cdp.eval(`(async () => {
+        for (let i = 0; i < 30 && !document.querySelector('.page-editor-wrap .cm-embed-slot .base-wrap'); i++) await new Promise(r => setTimeout(r, 100));
+        return document.querySelectorAll('.page-editor-wrap .cm-embed-slot .base-wrap').length;
+      })()`);
+      assert(drawn === 1, `the text page draws the collection inline: ${drawn}`);
+
+      const hub = (await post(`${wsPath}/nodes`, { title: "B113 Hub", kind: "container", view_mode: "grid", body_md: "B113 hub text" })) as { id: number };
+      await openPage(hub.id);
+      await waitForEditor(".notion-page-root .page-body-layout .cm-editor");
+      await pressShift("C");
+      assert((await submitAddBlock("B113 Grid")) === "ok", "Shift+C on a layout page should open Add block");
+      const [grid] = await pageBlockIds(hub.id);
+      const inGrid = await cdp.eval(`Boolean(document.querySelector('.notion-page-root [data-block-id="${grid}"]'))`);
+      const hubBody = await nodeBody(hub.id);
+      assert(grid > 0 && inGrid === true && !hubBody.includes("trackr-embed"), `the layout page puts it in the grid, not the text: ${JSON.stringify({ grid, inGrid, hubBody })}`);
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("114. [Body] Switching text → layout → text keeps every block and the text; an unmarked block shows after the text", async () => {
+      const page = (await post(`${wsPath}/nodes`, { title: "B114 Page", kind: "doc", body_md: "", props: { _surface: "doc" } })) as { id: number };
+      const marked = await collectionBlock(page.id, "B114 Marked", 0);
+      const loose = await collectionBlock(page.id, "B114 Loose", 6);
+      await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: `B114 top\n\n:::trackr-embed ${marked}:::\n\nB114 bottom` });
+      const textState = `(async () => {
+        for (let i = 0; i < 40 && document.querySelectorAll('.page-editor-wrap .cm-embed-slot .base-wrap').length < 2; i++) await new Promise(r => setTimeout(r, 100));
+        const content = document.querySelector('.page-editor-wrap .cm-content');
+        const slots = [...document.querySelectorAll('.page-editor-wrap .cm-embed-slot')];
+        const lines = [...(content?.children ?? [])].map((el) => el.classList.contains('cm-embed-slot') || el.querySelector('.cm-embed-slot') ? 'block' : (el.textContent || '').trim()).filter(Boolean);
+        return { text: !!document.querySelector('.node-page-inner'), blocks: slots.length, lines };
+      })()`;
+      const toggleView = async () => {
+        await cdp.eval(`document.activeElement?.blur?.(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }))`);
+        await Bun.sleep(700);
+      };
+      await openPage(page.id);
+      const first = (await cdp.eval(textState)) as { text: boolean; blocks: number; lines: string[] };
+      assert(
+        first.text && first.blocks === 2 && JSON.stringify(first.lines) === JSON.stringify(["B114 top", "block", "B114 bottom", "block"]),
+        `the text page draws the marked block in place and the loose one after the text: ${JSON.stringify(first)}`,
+      );
+
+      await toggleView();
+      const layout = (await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.notion-page-root .page-body-layout .cm-content'); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 300));
+        const body = document.querySelector('.notion-page-root .page-body-layout .cm-content')?.textContent || '';
+        return {
+          layout: !!document.querySelector('.notion-page-root'),
+          body,
+          grid: [${marked}, ${loose}].every((id) => document.querySelector('.notion-page-root [data-block-id="' + id + '"]')),
+        };
+      })()`)) as { layout: boolean; body: string; grid: boolean };
+      assert(
+        layout.layout && layout.grid && layout.body.includes("B114 top") && layout.body.includes("B114 bottom") && !layout.body.includes("trackr-embed"),
+        `layout shows the text and both blocks in the grid: ${JSON.stringify(layout)}`,
+      );
+      // Text typed on the layout page keeps the blocks' markers.
+      await cdp.eval(`(() => {
+        const c = document.querySelector('.page-body-layout .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        v.focus();
+        v.dispatch({ selection: { anchor: v.state.doc.length } });
+      })()`);
+      await cdp.send("Input.insertText", { text: "\nB114 layout" });
+      await Bun.sleep(900);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await Bun.sleep(400);
+
+      await toggleView();
+      const back = (await cdp.eval(textState)) as { text: boolean; blocks: number; lines: string[] };
+      assert(
+        back.text && back.blocks === 2 && back.lines.includes("B114 top") && back.lines.includes("B114 layout") && back.lines.includes("B114 bottom"),
+        `back on text, every block and all the text are there: ${JSON.stringify(back)}`,
+      );
+      const saved = await nodeBody(page.id);
+      assert(saved.includes(`:::trackr-embed ${marked}:::`) && saved.includes("B114 layout"), `the stored text keeps the marker: ${JSON.stringify(saved)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

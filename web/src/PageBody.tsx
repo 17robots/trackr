@@ -1,0 +1,1258 @@
+// A page's body: its Markdown text in the page editor, with the attachments
+// strip, the checklist bar, the history and the embed menu. Text and layout
+// pages draw this same body. A text page shows its blocks inline at their
+// embed markers; a layout page has its blocks in the grid below, so its body
+// shows the prose only and keeps the markers in place when it saves.
+
+import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  computeBacklinks,
+  formatFileSize,
+  isImageMime,
+  isTemplateNode,
+  isTrashedNode,
+  resolveBlobUrl,
+  type Attachment,
+  type BaseViewStyle,
+  type ContainerBlock,
+  type Model,
+  type ModelForm,
+  type PageTemplate,
+  type TrackrNode,
+} from "./api";
+import type { ObsidianMode } from "./ObsidianEditor";
+import {
+  ensureEmbedMarkersInBody,
+  formatEmbedMarker,
+  mergeProseWithPreservedEmbeds,
+  stripAllEmbedMarkers,
+  stripEmbedMarker,
+} from "./docEmbeds";
+import { shallowArrayEqual } from "./reactive";
+import { savePageSnapshot } from "./pageHistory";
+import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
+import { isCanvasPageNode } from "./canvasDiagram";
+import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
+import type { NodePageViewProps } from "./NodePageView";
+
+const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
+  export: "DocEmbeddedBlock",
+});
+const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
+const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
+  export: "PageHistoryModal",
+});
+
+/** Fired on window after a block is added to a page from outside its body (Add block, Shift+C/D/B/O/H). */
+export const PAGE_BLOCK_ADDED = "trackr:page-block-added";
+
+export function checklistStatsOf(md: string): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const line of md.split(/\r?\n/)) {
+    const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s*/);
+    if (m) {
+      total += 1;
+      if (m[1].toLowerCase() === "x") done += 1;
+    }
+  }
+  return { done, total };
+}
+
+// The block and embed handlers a text page's inline blocks use; a layout page
+// passes the creators only, to add blocks to its grid.
+type BodyBlockHandlers = Partial<Pick<
+  NodePageViewProps,
+  | "onAddDocCollection"
+  | "onAddDocContainer"
+  | "onAddDocNode"
+  | "onCreateSubPage"
+  | "onAddDocColumns"
+  | "onAddDocSection"
+  | "onAddDocButton"
+  | "onAddDocCanvas"
+  | "onRunButtonBlock"
+  | "onCommitBlock"
+  | "onExpandDocBlock"
+  | "onEditBlock"
+  | "onMoveBlock"
+  | "onDeleteBlock"
+  | "onQuickCreateItem"
+  | "onUpdateProp"
+  | "onDeleteItem"
+  | "onDuplicateItem"
+  | "onUpsertCollectionField"
+  | "onRenameExtraField"
+  | "onDeleteExtraField"
+  | "onCreateItemFromTemplate"
+  | "onNewCollectionTemplate"
+  | "onEditCollectionTemplate"
+  | "onDeleteCollectionTemplate"
+  | "onSaveCollectionTemplates"
+  | "onDropNodesToCollectionBlock"
+  | "onDropNodesToContainer"
+  | "onDropNodesToHostPage"
+  | "onOpenCreateModal"
+>>;
+
+export interface PageBodyProps extends BodyBlockHandlers {
+  node: TrackrNode;
+  /** The page shows as a layout: its blocks live in the grid, so the body is prose only. */
+  layout?: boolean;
+  allNodes: TrackrNode[];
+  allBlocks?: ContainerBlock[];
+  formsByModel: Record<string, ModelForm>;
+  availableModels?: Model[];
+  pageTemplates?: PageTemplate[];
+  /** The blocks a text page draws at their markers. */
+  docBlocks?: ContainerBlock[];
+  paneActive?: boolean;
+  vimMode?: boolean;
+  scrollToHeading?: string | null;
+  blobBaseUrl?: string;
+  /** The title as typed, for the history view. */
+  currentTitle: string;
+  /** The keyboard slot number the host gives the text. */
+  slot?: number;
+  onClickTag?: (tag: string) => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+  onUpdateTitle: (node: TrackrNode, title: string) => void;
+  onUpdateBody: (node: TrackrNode, body: string) => void;
+  onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
+  onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
+  onListAttachments?: (nodeId: number) => Promise<Attachment[]>;
+  onDeleteAttachment?: (attachmentId: number) => Promise<boolean>;
+  onPromoteChecklistLine?: (node: TrackrNode, lineText: string, lineIdx: number) => void;
+  /** Leave the text upward; left out when nothing is above, so the editor keeps focus. */
+  onExitUp?: () => void;
+  /** Leave the text downward; left out when nothing is below. */
+  onExitDown?: () => void;
+  /** The text was clicked or focused, so the host lets go of its own highlight. */
+  onFocusBody?: () => void;
+  /** A history restore replaced the text, so the host drops its title draft. */
+  onRestored?: () => void;
+}
+
+/**
+ * Follows the page a view shows, so drafts are saved to the page they were typed
+ * on. onLeave runs before the page changes; owner() is the page the drafts belong to.
+ */
+export function createDraftOwner(
+  node: () => TrackrNode,
+  allNodes: () => TrackrNode[] | undefined,
+  onLeave: () => void,
+  onEnter: (nodeId: number) => void,
+) {
+  let loadedId: number | null = null;
+  let loaded: TrackrNode | null = null;
+  function owner(): TrackrNode | null {
+    // The node can already be null while a closing peek panel is torn down.
+    const cur = node() as TrackrNode | null;
+    if (cur && (loadedId === null || loadedId === cur.id)) return cur;
+    return allNodes()?.find((n) => n.id === loadedId) ?? loaded;
+  }
+  // A plain copy of the loaded page: props can't be read any more while the view is
+  // torn down, but its drafts still have to be saved then.
+  createEffect(
+    () => node() as TrackrNode | null,
+    (n) => {
+      if (n && n.id === loadedId) loaded = n;
+    },
+  );
+  createEffect(
+    () => node().id,
+    (nodeId) => {
+      if (nodeId === loadedId) return;
+      if (loadedId !== null) onLeave();
+      loadedId = nodeId;
+      loaded = node();
+      onEnter(nodeId);
+    },
+  );
+  return { owner, last: () => loaded, loadedId: () => loadedId };
+}
+
+export function createPageBody(props: PageBodyProps) {
+  const layout = () => props.layout === true;
+  const isTemplate = () => isTemplateNode(props.node);
+  // Text page: the whole body as typed. Layout page: the prose as typed.
+  const [draft, setDraft] = createSignal<string | null>(null);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [vimBarInfo, setVimBarInfo] = createSignal<{ mode: string; line: number; col: number }>({
+    mode: "NORMAL",
+    line: 1,
+    col: 1,
+  });
+  const [noteMode, setNoteMode] = createSignal<ObsidianMode>("live");
+  const [noteModeMenuOpen, setNoteModeMenuOpen] = createSignal(false);
+  const [promoteMenuOpen, setPromoteMenuOpen] = createSignal(false);
+  const [embedMenuOpen, setEmbedMenuOpen] = createSignal(false);
+  const [embedContainerFilter, setEmbedContainerFilter] = createSignal("");
+  const [embedNodeFilter, setEmbedNodeFilter] = createSignal("");
+  const [attachments, setAttachments] = createSignal<Attachment[]>([]);
+  const [attUploading, setAttUploading] = createSignal(false);
+  const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
+  let bodyEl: HTMLDivElement | undefined;
+  let attachInputEl: HTMLInputElement | undefined;
+  // The editor had the cursor when focus last left it for an overlay (a modal or the
+  // palette), so a block added from there goes where the cursor was.
+  let cursorKept = false;
+
+  const loaded = createDraftOwner(
+    () => props.node,
+    () => props.allNodes,
+    () => flush(),
+    (nodeId) => {
+      setDraft(null);
+      setEmbedMenuOpen(false);
+      setNoteModeMenuOpen(false);
+      setAttLightbox(null);
+      cursorKept = false;
+      void refreshAttachments(nodeId);
+    },
+  );
+
+  const docBlocks = () => (layout() ? [] : (props.docBlocks ?? []));
+  const docBlockIds = createMemo(() => docBlocks().map((b) => b.id), { equals: shallowArrayEqual });
+  const docBlockById = createMemo(() => {
+    const m = new Map<number, ContainerBlock>();
+    for (const b of docBlocks()) m.set(b.id, b);
+    return m;
+  });
+
+  /** The body with the markers, drafts included. */
+  const displayBody = () => {
+    const d = draft();
+    if (d === null) return props.node.body_md;
+    return layout() ? mergeProseWithPreservedEmbeds(d, props.node.body_md) : d;
+  };
+  /** What the editor shows. */
+  const editorText = createMemo(() => {
+    const d = draft();
+    if (layout()) return d ?? stripAllEmbedMarkers(props.node.body_md);
+    return ensureEmbedMarkersInBody(d ?? props.node.body_md, docBlocks());
+  });
+  const hasProse = () => stripAllEmbedMarkers(displayBody()).trim().length > 0;
+
+  // The body to store for editor text, keeping a layout page's markers.
+  function toBody(text: string, owner: TrackrNode): string {
+    return layout() ? mergeProseWithPreservedEmbeds(text, owner.body_md) : text;
+  }
+
+  // Saves editor text. A layout page keeps its draft while the editor has focus: the
+  // stored body drops trailing blank lines, which must not move the cursor.
+  function save(text: string, owner = loaded.owner(), keepDraft = false) {
+    setDraft(keepDraft ? text : null);
+    if (!owner) return;
+    const next = toBody(text, owner);
+    if (next !== owner.body_md) {
+      if (owner.body_md.trim().length > 0) savePageSnapshot(owner.id, owner.title, owner.body_md);
+      props.onUpdateBody(owner, next);
+    }
+  }
+
+  function flush(owner = loaded.owner()) {
+    const d = draft();
+    if (d !== null) save(d, owner);
+  }
+
+  // Unsaved edits are saved when the page closes or the window unloads, not just on blur.
+  const flushOnUnload = () => flush();
+  window.addEventListener("beforeunload", flushOnUnload);
+  // Read once: an upload can finish after this view is gone, when props can't be read.
+  const finishUploadInApp = props.onFinishUploadInNode;
+  let disposed = false;
+  onCleanup(() => {
+    window.removeEventListener("beforeunload", flushOnUnload);
+    flush(loaded.last());
+    disposed = true;
+  });
+
+  async function refreshAttachments(nodeId: number) {
+    if (!props.onListAttachments) {
+      setAttachments([]);
+      return;
+    }
+    try {
+      const list = await props.onListAttachments(nodeId);
+      if (props.node.id === nodeId) setAttachments(list);
+    } catch {
+      if (props.node.id === nodeId) setAttachments([]);
+    }
+  }
+
+  async function uploadFile(file: File): Promise<Attachment | null> {
+    if (!props.onUploadFile) return null;
+    const nodeId = props.node.id;
+    setAttUploading(true);
+    try {
+      const att = await props.onUploadFile(file, nodeId);
+      if (att && props.node.id === nodeId) {
+        setAttachments((prev) => [att, ...prev.filter((a) => a.id !== att.id)]);
+      }
+      return att;
+    } finally {
+      setAttUploading(false);
+    }
+  }
+
+  function appendBlock(md: string) {
+    const cur = editorText();
+    const next = cur.trim().length > 0 ? `${cur.replace(/\s+$/, "")}\n\n${md}\n` : `${md}\n`;
+    save(next);
+  }
+
+  function insertAttachment(att: Attachment) {
+    const safeLabel = att.filename.replace(/[\[\]]/g, "");
+    appendBlock(isImageMime(att.mime_type, att.filename) ? `![${safeLabel}](${att.url})` : `[${safeLabel}](${att.url})`);
+  }
+
+  async function deleteAttachment(att: Attachment) {
+    if (!props.onDeleteAttachment) return;
+    if (await props.onDeleteAttachment(att.id)) {
+      setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+    }
+  }
+
+  // An upload pasted into a page that is no longer open lands in that page's saved body.
+  function finishUploadInNode(nodeId: number, placeholder: string, replacement: string) {
+    const swap = (body: string) => swapUploadPlaceholder(body, placeholder, replacement);
+    if (disposed) {
+      finishUploadInApp?.(nodeId, placeholder, replacement);
+      return;
+    }
+    if (nodeId === (props.node as TrackrNode | null)?.id && nodeId === loaded.loadedId()) {
+      const cur = editorText();
+      const next = swap(cur);
+      if (next !== cur) save(next);
+      return;
+    }
+    if (finishUploadInApp) {
+      finishUploadInApp(nodeId, placeholder, replacement);
+      return;
+    }
+    const target = props.allNodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    const next = swap(target.body_md);
+    if (next !== target.body_md) props.onUpdateBody(target, next);
+  }
+
+  function editorHost(): HTMLElement | null {
+    const host = bodyEl?.querySelector(".obsidian-cm-host");
+    return host instanceof HTMLElement ? host : null;
+  }
+
+  /** Puts the cursor in the text (i / a / o, Enter, j into it); false when it can't take one. */
+  function focus(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4): boolean {
+    if (noteMode() === "preview" && (vimInsert || layout())) setNoteMode("live");
+    const focusNow = () => {
+      const host = editorHost();
+      if (host) {
+        if (layout()) host.scrollIntoView({ block: "nearest" });
+        host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge, vimInsert } }));
+        return true;
+      }
+      const cm = bodyEl?.querySelector(".cm-content");
+      if (cm instanceof HTMLElement) {
+        cm.focus();
+        return true;
+      }
+      return false;
+    };
+    const tryFocus = (attemptsLeft: number) => {
+      if (!focusNow() && attemptsLeft > 0) requestAnimationFrame(() => tryFocus(attemptsLeft - 1));
+    };
+    queueMicrotask(() => tryFocus(attempts));
+    return true;
+  }
+
+  function addChecklistLine(attempts = 4) {
+    const cur = editorText();
+    save(cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ", undefined, layout());
+    focus("end", "a", attempts);
+  }
+
+  /** Adds a line of Markdown at the end of the text (a link to a new child page). */
+  function appendLine(md: string) {
+    const cur = editorText();
+    save(cur.trim() ? `${cur.trimEnd()}\n\n${md}\n` : `${md}\n`);
+  }
+
+  /** Clears the text; a text page's blocks keep their markers. */
+  function clearText() {
+    setDraft(null);
+    const next = layout() ? mergeProseWithPreservedEmbeds("", props.node.body_md) : "";
+    if (props.node.body_md !== next) props.onUpdateBody(props.node, next);
+  }
+
+  // A block added from outside the body goes at the cursor, else at the end of the text.
+  function placeBlockMarker(blockId: number) {
+    if (layout()) return;
+    const host = editorHost();
+    if (host && noteMode() !== "preview") {
+      host.dispatchEvent(
+        new CustomEvent("trackr:editor-insert-embed", { detail: { blockId, atCursor: cursorKept } }),
+      );
+      return;
+    }
+    const cur = editorText();
+    if (cur.split("\n").some((l) => l.trim() === formatEmbedMarker(blockId))) {
+      save(cur);
+      return;
+    }
+    appendBlock(formatEmbedMarker(blockId));
+  }
+
+  function insertNewEmbed(created: ContainerBlock | null, intoEditor: boolean): number | null {
+    if (!created) return null;
+    // A layout page puts the block in its grid, so the text gets no marker.
+    if (layout()) return null;
+    if (intoEditor) {
+      queueMicrotask(() => {
+        editorHost()?.dispatchEvent(
+          new CustomEvent("trackr:editor-insert-embed", { detail: { blockId: created.id } }),
+        );
+      });
+    }
+    return created.id;
+  }
+
+  async function embedCollection(
+    opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global" },
+    intoEditor = true,
+  ): Promise<number | null> {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocCollection) return null;
+    return insertNewEmbed(await props.onAddDocCollection(props.node, opts), intoEditor);
+  }
+
+  async function embedContainer(opts?: { containerId?: number; title?: string }, intoEditor = true) {
+    setEmbedMenuOpen(false);
+    setEmbedContainerFilter("");
+    if (!props.onAddDocContainer) return null;
+    return insertNewEmbed(await props.onAddDocContainer(props.node, opts), intoEditor);
+  }
+
+  async function embedNode(targetNode: TrackrNode, intoEditor = true) {
+    setEmbedMenuOpen(false);
+    setEmbedNodeFilter("");
+    if (!props.onAddDocNode) return null;
+    return insertNewEmbed(await props.onAddDocNode(props.node, targetNode), intoEditor);
+  }
+
+  async function embedNewSubPage(title?: string, intoEditor = true) {
+    setEmbedMenuOpen(false);
+    setEmbedNodeFilter("");
+    if (!props.onCreateSubPage) return null;
+    return insertNewEmbed(await props.onCreateSubPage(props.node, title), intoEditor);
+  }
+
+  async function embedColumns(intoEditor = true) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocColumns) return null;
+    return insertNewEmbed(await props.onAddDocColumns(props.node), intoEditor);
+  }
+
+  async function embedSection(title?: string, intoEditor = true) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocSection) return null;
+    return insertNewEmbed(await props.onAddDocSection(props.node, title), intoEditor);
+  }
+
+  async function embedButton(intoEditor = true) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocButton) return null;
+    return insertNewEmbed(await props.onAddDocButton(props.node), intoEditor);
+  }
+
+  async function embedCanvas(intoEditor = true) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocCanvas) return null;
+    return insertNewEmbed(await props.onAddDocCanvas(props.node), intoEditor);
+  }
+
+  function removeEmbeddedBlock(blockId: number) {
+    const cur = editorText();
+    const cleaned = stripEmbedMarker(cur, blockId);
+    if (cleaned !== cur) save(cleaned);
+    props.onDeleteBlock?.(blockId);
+  }
+
+  function flattenEmbeddedNodeBlock(blockId: number, targetNode: TrackrNode) {
+    const cleanTargetBody = stripAllEmbedMarkers(targetNode.body_md || "").trim();
+    const inlinedText = cleanTargetBody ? `### ${targetNode.title}\n\n${cleanTargetBody}` : `### ${targetNode.title}`;
+    save(replaceEmbedMarkerWithText(editorText(), blockId, inlinedText));
+    props.onDeleteBlock?.(blockId);
+  }
+
+  const checklist = createMemo(() => checklistStatsOf(displayBody()));
+  const openChecklistItems = () => {
+    const out: { lineIdx: number; text: string }[] = [];
+    const lines = displayBody().split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = lines[i].match(/^\s*[-*]\s+\[\s\]\s+(.+)$/);
+      if (m && m[1].trim()) out.push({ lineIdx: i, text: m[1].trim() });
+    }
+    return out;
+  };
+
+  const backlinks = createMemo(() => computeBacklinks(props.node, props.allNodes, props.formsByModel));
+
+  const embeddablePages = () => {
+    const q = embedContainerFilter().trim().toLowerCase();
+    return props.allNodes
+      .filter(
+        (n) =>
+          n.id !== props.node.id &&
+          !isRow(n) &&
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          (!q || n.title.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+  };
+
+  const embeddableItems = () => {
+    const q = embedNodeFilter().trim().toLowerCase();
+    return props.allNodes
+      .filter(
+        (n) =>
+          n.id !== props.node.id &&
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          (!q || n.title.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => {
+        // Diagrams and pages first when there is no query, so they are quick to spot.
+        if (!q) {
+          const aPri = isCanvasPageNode(a) ? 0 : !isRow(a) ? 1 : 2;
+          const bPri = isCanvasPageNode(b) ? 0 : !isRow(b) ? 1 : 2;
+          if (aPri !== bPri) return aPri - bPri;
+        }
+        return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+      });
+  };
+
+  function onAddedFromOutside(e: Event) {
+    const detail = (e as CustomEvent<{ hostId?: number; blockId?: number }>).detail;
+    if (!detail?.blockId || detail.hostId !== props.node.id) return;
+    if (props.paneActive === false || isCanvasPageNode(props.node)) return;
+    e.preventDefault();
+    // Right away, before the editor is given the text with the new block's marker
+    // appended for display, so the marker lands at the cursor only.
+    placeBlockMarker(detail.blockId);
+  }
+
+  // Focus or a click somewhere else on the page means the cursor is no longer where a
+  // new block should go. Overlays, and focus handed back to the document when one
+  // closes, leave it.
+  function onWindowFocusMove(e: Event) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || !bodyEl) return;
+    if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
+    const page = bodyEl.closest(".node-page-shell, .notion-page-root");
+    if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
+    cursorKept = false;
+  }
+
+  onSettled(() => {
+    const onOutsidePointer = (e: PointerEvent) => {
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor"))) setEmbedMenuOpen(false);
+      if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor"))) setNoteModeMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onOutsidePointer);
+    window.addEventListener(PAGE_BLOCK_ADDED, onAddedFromOutside);
+    window.addEventListener("focusin", onWindowFocusMove);
+    window.addEventListener("pointerdown", onWindowFocusMove);
+    return () => {
+      window.removeEventListener("pointerdown", onOutsidePointer);
+      window.removeEventListener(PAGE_BLOCK_ADDED, onAddedFromOutside);
+      window.removeEventListener("focusin", onWindowFocusMove);
+      window.removeEventListener("pointerdown", onWindowFocusMove);
+    };
+  });
+
+  const canEmbed = () => !isTemplate() && !isCanvasPageNode(props.node);
+
+  function renderEmbedBlock(blockId: number, nav: { exitUp: () => void; exitDown: () => void }): JSX.Element {
+    return (
+      <Show when={docBlockById().get(blockId)}>
+        {(blk) => (
+          <div class="doc-embedded-inline-slot">
+            <DocEmbeddedBlock
+              hostNode={props.node}
+              block={blk()}
+              allBlocks={props.allBlocks ?? []}
+              allNodes={props.allNodes}
+              formsByModel={props.formsByModel}
+              onExitUp={nav.exitUp}
+              onExitDown={nav.exitDown}
+              onCommitBlock={props.onCommitBlock!}
+              onExpandBlock={props.onExpandDocBlock}
+              onEditBlock={props.onEditBlock}
+              onMoveBlock={props.onMoveBlock}
+              onDeleteBlock={props.onDeleteBlock ? removeEmbeddedBlock : undefined}
+              onOpenNode={props.onOpenNode}
+              onOpenNodeNewTab={props.onOpenNodeNewTab}
+              onOpenWikilink={props.onOpenWikilink}
+              onQuickCreate={props.onQuickCreateItem}
+              onQuickRename={props.onUpdateTitle}
+              onQuickPropChange={(n, k, v) => props.onUpdateProp?.(n, k, v)}
+              onUpdateNodeBody={props.onUpdateBody}
+              onDeleteNode={props.onDeleteItem}
+              onDuplicateNode={props.onDuplicateItem}
+              onUpsertCollectionField={props.onUpsertCollectionField}
+              onRenameExtraField={props.onRenameExtraField}
+              onDeleteExtraField={props.onDeleteExtraField}
+              onCreateItemFromTemplate={props.onCreateItemFromTemplate}
+              onNewCollectionTemplate={props.onNewCollectionTemplate}
+              onEditCollectionTemplate={props.onEditCollectionTemplate}
+              onDeleteCollectionTemplate={props.onDeleteCollectionTemplate}
+              onSaveCollectionTemplates={props.onSaveCollectionTemplates}
+              onDropNodesToCollectionBlock={props.onDropNodesToCollectionBlock}
+              onDropNodesToContainer={props.onDropNodesToContainer}
+              onFlattenNodeBlock={flattenEmbeddedNodeBlock}
+              onRunButtonBlock={props.onRunButtonBlock}
+              onOpenCreateModal={props.onOpenCreateModal}
+            />
+          </div>
+        )}
+      </Show>
+    );
+  }
+
+  function renderAttachments() {
+    return (
+      <Show when={attachments().length > 0 || attUploading()}>
+        <div class="attachments-strip">
+          <div class="attachments-strip-head">
+            <span class="attachments-strip-label">Attachments ({attachments().length})</span>
+            <Show when={props.onUploadFile && !isTemplate()}>
+              <button
+                type="button"
+                class="popover-ghost"
+                style="font-size: 11.5px; padding: 2px 7px"
+                onClick={() => attachInputEl?.click()}
+              >
+                + Add file
+              </button>
+            </Show>
+          </div>
+          <div class="attachments-grid">
+            <For each={attachments()}>
+              {(att) => {
+                const url = () => resolveBlobUrl(props.blobBaseUrl, att.url);
+                const img = () => isImageMime(att.mime_type, att.filename);
+                return (
+                  <div class="attachment-chip">
+                    <Show
+                      when={img()}
+                      fallback={
+                        <a
+                          class="attachment-icon-box"
+                          href={url()}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Open ${att.filename}`}
+                        >
+                          ⎙
+                        </a>
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="attachment-thumb-btn"
+                        title={`Preview ${att.filename}`}
+                        onClick={() => setAttLightbox({ src: url(), alt: att.filename })}
+                      >
+                        <img src={url()} alt={att.filename} loading="lazy" />
+                      </button>
+                    </Show>
+                    <div class="attachment-meta">
+                      <a class="attachment-name" href={url()} target="_blank" rel="noreferrer" title={att.filename}>
+                        {att.filename}
+                      </a>
+                      <span class="attachment-size">{formatFileSize(att.size_bytes)}</span>
+                    </div>
+                    <div class="attachment-actions">
+                      <button
+                        type="button"
+                        class="attachment-act-btn"
+                        title="Insert into the text"
+                        onClick={() => insertAttachment(att)}
+                      >
+                        ↵
+                      </button>
+                      <Show when={props.onDeleteAttachment}>
+                        <button
+                          type="button"
+                          class="attachment-act-btn danger"
+                          title="Remove attachment"
+                          onClick={() => void deleteAttachment(att)}
+                        >
+                          ×
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </div>
+      </Show>
+    );
+  }
+
+  function renderChecklistBar() {
+    return (
+      <Show when={checklist().total > 0}>
+        <div class="card-checklist-bar">
+          <span class="muted" style="font-size: 11.5px; font-weight: 600">
+            ✓ {checklist().done}/{checklist().total}
+          </span>
+          <div class="card-checklist-track">
+            <div
+              class={checklist().done === checklist().total ? "card-checklist-fill complete" : "card-checklist-fill"}
+              style={{ width: `${Math.round((checklist().done / checklist().total) * 100)}%` }}
+            />
+          </div>
+          <span class="muted" style="font-size: 11px">
+            {Math.round((checklist().done / checklist().total) * 100)}%
+          </span>
+          <Show when={props.onPromoteChecklistLine && openChecklistItems().length > 0 && !isTemplate()}>
+            <div class="popover-anchor" style="margin-left: 6px">
+              <button
+                type="button"
+                class="ghost-pill"
+                title="Turn a checklist line into a page in a collection"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPromoteMenuOpen(!promoteMenuOpen());
+                }}
+              >
+                ↗ Promote task
+              </button>
+              <Show when={promoteMenuOpen()}>
+                <div
+                  class="base-popover"
+                  style="right: 0; top: calc(100% + 4px); min-width: 240px; max-width: 320px"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div class="popover-label">Convert to a collection page</div>
+                  <div class="popover-list">
+                    <For each={openChecklistItems()}>
+                      {(ci) => (
+                        <button
+                          type="button"
+                          class="popover-item"
+                          onClick={() => {
+                            setPromoteMenuOpen(false);
+                            flush();
+                            props.onPromoteChecklistLine?.(props.node, ci.text, ci.lineIdx);
+                          }}
+                        >
+                          <span>↗</span>
+                          <span class="popover-item-label">{ci.text}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
+  // In a layout page the body saves when focus leaves it, so its draft goes back to
+  // following the stored text.
+  function onEditorFocusOut(e: FocusEvent) {
+    if (!layout()) return;
+    const wrap = e.currentTarget as HTMLElement;
+    const to = e.relatedTarget;
+    if (to instanceof Node && wrap.contains(to)) return;
+    queueMicrotask(() => {
+      if (!wrap.contains(document.activeElement)) flush();
+    });
+  }
+
+  /** The text: attachments, checklist bar and the editor. */
+  function View(): JSX.Element {
+    return (
+      <div
+        ref={(el) => {
+          bodyEl = el;
+        }}
+        class={layout() ? "page-body page-body-layout page-notes-wrap" : "page-body page-notes-wrap page-doc-flow"}
+        onClick={(e) => {
+          if (window.getSelection()?.toString()) return;
+          if (e.target === e.currentTarget) {
+            props.onFocusBody?.();
+            focus("end");
+          }
+        }}
+      >
+        {renderAttachments()}
+        {renderChecklistBar()}
+        <div
+          class="page-editor-wrap page-flow-seg-tail"
+          data-doc-seg={0}
+          data-item-slot={props.slot}
+          onClick={() => props.onFocusBody?.()}
+          onFocusIn={() => {
+            cursorKept = true;
+            props.onFocusBody?.();
+          }}
+          onFocusOut={onEditorFocusOut}
+        >
+          <Loading fallback={<div class="muted" style="padding: 12px 0">Loading editor...</div>}>
+            <ObsidianEditor
+              value={editorText()}
+              mode={noteMode()}
+              expanded={true}
+              tailPad={!layout()}
+              scrollToHeading={props.scrollToHeading}
+              onClickTag={props.onClickTag}
+              vimMode={props.vimMode}
+              onVimStatusChange={layout() ? undefined : setVimBarInfo}
+              placeholder="Start writing… Type / for commands, [[ to link a page, # for headings"
+              allNodes={props.allNodes}
+              currentNode={props.node}
+              backlinks={backlinks()}
+              onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
+              pageTemplates={props.pageTemplates}
+              blobBaseUrl={props.blobBaseUrl}
+              embedBlockIds={docBlockIds()}
+              renderEmbed={props.onCommitBlock && !layout() ? renderEmbedBlock : undefined}
+              onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
+              onFinishUploadInNode={finishUploadInNode}
+              onEmbedCollection={
+                props.onAddDocCollection && canEmbed() ? (viewType) => embedCollection({ viewType }, false) : undefined
+              }
+              onEmbedContainer={
+                props.onAddDocContainer && canEmbed() ? () => embedContainer({ title: "New Page" }, false) : undefined
+              }
+              onEmbedSubPage={
+                props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
+              }
+              onEmbedColumns={
+                props.onAddDocColumns && canEmbed() && !layout() ? () => embedColumns(false) : undefined
+              }
+              onEmbedSection={
+                props.onAddDocSection && canEmbed() && !layout() ? () => embedSection("Section", false) : undefined
+              }
+              onEmbedButton={props.onAddDocButton && canEmbed() ? () => embedButton(false) : undefined}
+              onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? () => embedCanvas(false) : undefined}
+              onOpenEmbedMenu={
+                (props.onAddDocNode || props.onAddDocContainer || props.onAddDocCollection) && canEmbed() && !layout()
+                  ? () => setEmbedMenuOpen(true)
+                  : undefined
+              }
+              onDropNodesIntoEditor={
+                props.onDropNodesToHostPage && canEmbed() && !layout()
+                  ? (ids) => props.onDropNodesToHostPage!(ids, props.node)
+                  : undefined
+              }
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenWikilink={props.onOpenWikilink}
+              onOpenNode={props.onOpenNode}
+              onOpenNodeNewTab={props.onOpenNodeNewTab}
+              onModeChange={setNoteMode}
+              onChange={(next) => setDraft(next)}
+              onSave={(next) => save(next, undefined, layout())}
+            />
+          </Loading>
+        </div>
+      </div>
+    );
+  }
+
+  /** The file picker, the vim bar, the image preview and the history. */
+  function Overlays(): JSX.Element {
+    return (
+      <>
+        <Show when={props.onUploadFile && !isTemplate()}>
+          <input
+            ref={(el) => {
+              attachInputEl = el;
+            }}
+            type="file"
+            multiple
+            style="display: none"
+            onChange={(e) => {
+              const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : [];
+              e.currentTarget.value = "";
+              if (files.length === 0) return;
+              void (async () => {
+                for (const f of files) await uploadFile(f);
+              })();
+            }}
+          />
+        </Show>
+
+        <Show when={!layout() && !isCanvasPageNode(props.node) && props.vimMode && noteMode() !== "preview"}>
+          <div
+            class={`vim-bottom-bar mode-${vimBarInfo().mode.toLowerCase()}`}
+            title="Vim mode active · :w to save · / to search · Esc for Normal mode"
+          >
+            <div class="vim-bottom-left">
+              <span class="vim-bottom-badge">{vimBarInfo().mode}</span>
+            </div>
+            <div class="vim-bottom-right">
+              <span>
+                Ln {vimBarInfo().line}, Col {vimBarInfo().col}
+              </span>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={attLightbox()}>
+          {(lb) => (
+            <div
+              class="image-lightbox-backdrop"
+              tabindex={-1}
+              onClick={() => setAttLightbox(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setAttLightbox(null);
+              }}
+            >
+              <div class="image-lightbox-card" onClick={(e) => e.stopPropagation()}>
+                <div class="image-lightbox-head">
+                  <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
+                  <div class="row-actions" style="gap: 8px">
+                    <a class="ghost-btn small" href={lb().src} target="_blank" rel="noreferrer">
+                      ↗ Open
+                    </a>
+                    <button
+                      type="button"
+                      class="ghost-btn small"
+                      onClick={() => setAttLightbox(null)}
+                      aria-label="Close image preview"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <div class="image-lightbox-body">
+                  <img src={lb().src} alt={lb().alt || "Image"} />
+                </div>
+              </div>
+            </div>
+          )}
+        </Show>
+
+        <Show when={historyOpen()}>
+          <Loading fallback={null}>
+            <PageHistoryModal
+              node={props.node}
+              currentTitle={props.currentTitle}
+              currentBody={displayBody()}
+              onRestore={(restoredTitle, restoredBody) => {
+                setDraft(null);
+                props.onRestored?.();
+                if (restoredTitle && restoredTitle !== props.node.title) {
+                  props.onUpdateTitle(props.node, restoredTitle);
+                }
+                props.onUpdateBody(props.node, restoredBody);
+              }}
+              onClose={() => setHistoryOpen(false)}
+            />
+          </Loading>
+        </Show>
+      </>
+    );
+  }
+
+  /** The header's "+ Embed" menu (text pages; a layout page adds blocks to its grid). */
+  function EmbedMenu(): JSX.Element {
+    return (
+      <Show
+        when={
+          (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) && canEmbed() && !layout()
+        }
+      >
+        <div class="popover-anchor embed-menu-anchor">
+          <button
+            type="button"
+            class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}
+            title="Embed an inline collection, page or diagram in this page"
+            onClick={() => setEmbedMenuOpen(!embedMenuOpen())}
+          >
+            + Embed
+          </button>
+          <Show when={embedMenuOpen()}>
+            <div
+              class="base-popover"
+              style="right: 0; top: calc(100% + 4px); min-width: 240px; max-height: 70vh; overflow-y: auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Show when={props.onAddDocCollection}>
+                <div class="popover-label">Inline Collection</div>
+                <div class="popover-list">
+                  <button type="button" class="popover-item" onClick={() => void embedCollection({ viewType: "table" })}>
+                    <span class="base-view-icon">⊞</span>
+                    <span class="popover-item-label">Table</span>
+                  </button>
+                  <button type="button" class="popover-item" onClick={() => void embedCollection({ viewType: "board" })}>
+                    <span class="base-view-icon">◫</span>
+                    <span class="popover-item-label">Board</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="popover-item"
+                    onClick={() => void embedCollection({ viewType: "calendar" })}
+                  >
+                    <span class="base-view-icon">◷</span>
+                    <span class="popover-item-label">Calendar</span>
+                  </button>
+                </div>
+              </Show>
+              <Show when={props.onAddDocContainer}>
+                <div class="popover-divider" />
+                <div class="popover-label">Page</div>
+                <div class="popover-list">
+                  <button type="button" class="popover-item" onClick={() => void embedContainer({ title: "New Page" })}>
+                    <span class="base-view-icon">+</span>
+                    <span class="popover-item-label">New sub-page</span>
+                  </button>
+                </div>
+                <Show when={embeddablePages().length > 0 || embedContainerFilter() !== ""}>
+                  <input
+                    class="input compact"
+                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                    placeholder="Link an existing page…"
+                    value={embedContainerFilter()}
+                    onInput={(e) => setEmbedContainerFilter(e.currentTarget.value)}
+                  />
+                  <div class="popover-list" style="max-height: 150px; overflow-y: auto">
+                    <For each={embeddablePages().slice(0, 20)}>
+                      {(c) => (
+                        <button
+                          type="button"
+                          class="popover-item"
+                          onClick={() => void embedContainer({ containerId: c.id, title: c.title })}
+                        >
+                          <span class="base-view-icon">{pageIcon(c)}</span>
+                          <span class="popover-item-label">{c.title}</span>
+                          <span class="popover-item-meta">{VIEW_LABELS[pageViewOf(c)]}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={props.onAddDocNode || props.onCreateSubPage}>
+                <div class="popover-divider" />
+                <div class="popover-label">Page / Diagram</div>
+                <Show when={props.onCreateSubPage}>
+                  <div class="popover-list">
+                    <button type="button" class="popover-item" onClick={() => void embedNewSubPage("Untitled Page")}>
+                      <span class="base-view-icon">+</span>
+                      <span class="popover-item-label">New sub-page link</span>
+                    </button>
+                  </div>
+                </Show>
+                <Show when={props.onAddDocNode}>
+                  <input
+                    class="input compact"
+                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                    placeholder="Embed an existing page or diagram…"
+                    value={embedNodeFilter()}
+                    onInput={(e) => setEmbedNodeFilter(e.currentTarget.value)}
+                  />
+                  <div class="popover-list" style="max-height: 170px; overflow-y: auto">
+                    <For each={embeddableItems().slice(0, 25)}>
+                      {(item) => (
+                        <button type="button" class="popover-item" onClick={() => void embedNode(item)}>
+                          <span class="base-view-icon">{pageIcon(item)}</span>
+                          <span class="popover-item-label">{item.title}</span>
+                          <span class="popover-item-meta">
+                            {isCanvasPageNode(item)
+                              ? "diagram"
+                              : typeof item.props.type === "string" && item.props.type
+                                ? String(item.props.type)
+                                : VIEW_LABELS[pageViewOf(item)]}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                    <Show when={embeddableItems().length === 0}>
+                      <div class="muted" style="padding: 6px 8px; font-size: 12px">
+                        No matching pages
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={props.onAddDocColumns || props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
+                <div class="popover-divider" />
+                <div class="popover-label">Layout & Blocks</div>
+                <div class="popover-list">
+                  <Show when={props.onAddDocColumns}>
+                    <button type="button" class="popover-item" onClick={() => void embedColumns()}>
+                      <span class="base-view-icon">◫</span>
+                      <span class="popover-item-label">Side-by-side columns</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocSection}>
+                    <button type="button" class="popover-item" onClick={() => void embedSection("Section")}>
+                      <span class="base-view-icon">▾</span>
+                      <span class="popover-item-label">Collapsible section</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocButton}>
+                    <button type="button" class="popover-item" onClick={() => void embedButton()}>
+                      <span class="base-view-icon">▷</span>
+                      <span class="popover-item-label">Action button</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocCanvas}>
+                    <button type="button" class="popover-item" onClick={() => void embedCanvas()}>
+                      <span class="base-view-icon">◇</span>
+                      <span class="popover-item-label">Canvas diagram</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={props.onAddDocCollection && (props.availableModels?.length ?? 0) > 0}>
+                <div class="popover-divider" />
+                <div class="popover-label">Linked Model Base</div>
+                <div class="popover-list">
+                  <For each={props.availableModels ?? []}>
+                    {(m) => (
+                      <button
+                        type="button"
+                        class="popover-item"
+                        onClick={() =>
+                          void embedCollection({ title: m.name, model: m.name, viewType: "table", scope: "global" })
+                        }
+                      >
+                        <span class="base-view-icon">❖</span>
+                        <span class="popover-item-label">{m.name}</span>
+                        <span class="popover-item-meta">linked</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
+  /** The header's editor mode switch: Live preview, Source, Reading view. */
+  function ModeMenu(): JSX.Element {
+    return (
+      <Show when={!isCanvasPageNode(props.node)}>
+        <div class="popover-anchor note-mode-anchor">
+          <button
+            type="button"
+            class={noteModeMenuOpen() || noteMode() !== "live" ? "ghost-tool active" : "ghost-tool"}
+            title="Editor mode (Live preview, Source, Reading view · ⌘E)"
+            aria-expanded={noteModeMenuOpen() ? "true" : "false"}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEmbedMenuOpen(false);
+              setNoteModeMenuOpen(!noteModeMenuOpen());
+            }}
+          >
+            {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"} ▾
+          </button>
+          <Show when={noteModeMenuOpen()}>
+            <div
+              class="base-popover"
+              style="right: 0; top: calc(100% + 4px); min-width: 172px"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="popover-list">
+                <button
+                  type="button"
+                  class={noteMode() === "live" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("live");
+                    setNoteModeMenuOpen(false);
+                  }}
+                >
+                  <span class="base-view-icon">¶</span>
+                  <span class="popover-item-label">Live preview</span>
+                  <Show when={noteMode() === "live"}>
+                    <span class="popover-check">✓</span>
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  class={noteMode() === "source" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("source");
+                    setNoteModeMenuOpen(false);
+                  }}
+                >
+                  <span class="base-view-icon">≡</span>
+                  <span class="popover-item-label">Source</span>
+                  <Show when={noteMode() === "source"}>
+                    <span class="popover-check">✓</span>
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  class={noteMode() === "preview" ? "popover-item active" : "popover-item"}
+                  onClick={() => {
+                    setNoteMode("preview");
+                    setNoteModeMenuOpen(false);
+                  }}
+                >
+                  <span class="base-view-icon">◎</span>
+                  <span class="popover-item-label">Reading view</span>
+                  <span class="popover-item-meta">⌘E</span>
+                </button>
+              </div>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
+  return {
+    owner: loaded.owner,
+    lastNode: loaded.last,
+    displayBody,
+    /** Holds body text typed elsewhere (a canvas page's diagram). */
+    setDraft,
+    flush,
+    focus,
+    addChecklistLine,
+    appendLine,
+    clearText,
+    hasProse,
+    blockCount: () => docBlockIds().length,
+    removeEmbeddedBlock,
+    noteMode,
+    setNoteMode,
+    menusOpen: () => embedMenuOpen() || noteModeMenuOpen(),
+    closeMenus: () => {
+      setEmbedMenuOpen(false);
+      setNoteModeMenuOpen(false);
+    },
+    openHistory: () => setHistoryOpen(true),
+    canAttach: () => Boolean(props.onUploadFile) && !isTemplate(),
+    openAttach: () => attachInputEl?.click(),
+    attUploading,
+    View,
+    Overlays,
+    EmbedMenu,
+    ModeMenu,
+  };
+}
+
+export type PageBody = ReturnType<typeof createPageBody>;

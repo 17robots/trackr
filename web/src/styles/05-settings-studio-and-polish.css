@@ -4586,63 +4586,31 @@ tr.row-drag-over,
   box-shadow: inset 0 0 0 1px var(--accent-border, var(--accent));
 }
 
-.space-intro-trigger-row {
-  display: flex;
-  align-items: center;
-  margin: -4px 0 6px;
-  min-height: 20px;
-}
-
-.space-intro-add-btn {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  cursor: pointer;
-  opacity: 0.45;
-  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
-}
-
-.notion-page-root:hover .space-intro-add-btn,
-.space-intro-add-btn:hover,
-.space-intro-add-btn:focus-visible {
-  opacity: 1;
-}
-
-.space-intro-add-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.space-intro-wrap {
+/* A layout page's text sits above its grid: no tall empty area and no tail pad. */
+.page-body-layout {
   margin: 0 0 8px;
   padding: 2px 2px 4px;
-  border-bottom: 1px solid transparent;
-  transition: border-color 140ms ease;
 }
 
-.space-intro-wrap .obsidian-wrap {
-  height: auto;
+.page-body-layout .page-editor-wrap,
+.page-body-layout .page-flow-seg-tail,
+.page-body-layout .page-flow-seg-tail .obsidian-wrap {
+  min-height: 0;
 }
 
-.space-intro-wrap .obsidian-tail-pad {
+/* The grid follows the text, so the unlinked-mentions list would sit between them. */
+.page-body-layout .unlinked-panel {
   display: none;
 }
 
-.space-intro-wrap .vim-bottom-bar.inline-vim-bar {
+.page-body-layout .vim-bottom-bar.inline-vim-bar {
   height: 0;
   overflow: hidden;
   transition: opacity 140ms ease, height 140ms ease;
 }
 
-.space-intro-wrap:focus-within .vim-bottom-bar.inline-vim-bar {
+.page-body-layout:focus-within .vim-bottom-bar.inline-vim-bar {
   height: 20px;
-}
-
-.space-intro-wrap:focus-within {
-  border-bottom-color: var(--border);
 }
 
 /* ===== Inline Action Button Block in Page View ===== */

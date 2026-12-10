@@ -1671,7 +1671,7 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     expect(resolveShortcutScope({ ...none, inPopover: true })).toBe("blocked");
   });
 
-  test("componentOwnsKey: a layout page owns every page key and leaves only its block keys to the app", () => {
+  test("componentOwnsKey: every page owns its page keys and leaves the block keys to the app", () => {
     for (const k of ["n", "i", "a", "c", "m", "[", "]", "1", "s", "u", "R", "T", "A", "j"]) {
       expect(componentOwnsKey("layout", k)).toBe(true);
       expect(componentOwnsKey("page", k)).toBe(true);
@@ -1679,7 +1679,10 @@ describe("Single-key shortcut routing (shortcuts)", () => {
     for (const k of ["C", "D", "B", "O", "H", "/"]) {
       expect(componentOwnsKey("layout", k)).toBe(false);
     }
-    expect(componentOwnsKey("page", "C")).toBe(true);
+    for (const k of ["C", "D", "B", "O", "H"]) {
+      expect(componentOwnsKey("page", k)).toBe(false);
+    }
+    expect(componentOwnsKey("page", "/")).toBe(true);
     expect(componentOwnsKey("none", "n")).toBe(false);
     expect(componentOwnsKey("collection", "n")).toBe(true);
     expect(componentOwnsKey("blocked", "n")).toBe(true);

@@ -27,13 +27,11 @@ import { createLayoutActions } from "./canvas/layoutActions";
 import { findBlockCoords } from "./canvas/layoutOps";
 import { slashInsertItems as buildSlashInsertItems } from "./canvas/slashInsertItems";
 import { SlashInsertPopover, type SlashInsertItem } from "./canvas/SlashInsertPopover";
-import { SpaceIntroEditor } from "./canvas/SpaceIntroEditor";
 import { TemplateEditBanner } from "./canvas/TemplateEditBanner";
 import { UnfiledTray } from "./UnfiledTray";
 import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
-import type { ObsidianMode } from "./ObsidianEditor";
-import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
+import { createPageBody, type PageBodyProps } from "./PageBody";
 import { isCollectionPage, isRow, viewSwitchBlocked, type PageView } from "./pageView";
 import type { AddBlockKind } from "./app/modalState";
 import { isPageTile, pageTileTargetId } from "./pageTile";
@@ -87,7 +85,8 @@ export interface GridCanvasProps {
   onMaterializeAutoBase?: (views: SavedBaseView[], activeViewId: string) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onSaveDocBlock: (block: ContainerBlock, body: string) => void;
-  onSaveContainerBody?: (nextBody: string) => void;
+  /** Saves the page's text. */
+  onUpdateBody: (node: TrackrNode, body: string) => void;
   onCommitBlock: (block: ContainerBlock) => void;
   onCommitBlocks?: (blocks: ContainerBlock[], label?: string) => void;
   onEditBlock: (block: ContainerBlock) => void;
@@ -197,13 +196,22 @@ export interface GridCanvasProps {
   onChangeDisplayMode?: (mode: OpenDisplayMode) => void;
   /** Makes a child page (n) with a tile on this page. */
   onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
+  onClickTag?: (tag: string) => void;
+  onFinishUploadInNode?: PageBodyProps["onFinishUploadInNode"];
+  onListAttachments?: PageBodyProps["onListAttachments"];
+  onDeleteAttachment?: PageBodyProps["onDeleteAttachment"];
+  onPromoteChecklistLine?: PageBodyProps["onPromoteChecklistLine"];
+  // Blocks made from the text's / menu go to the grid.
+  onAddDocCollection?: PageBodyProps["onAddDocCollection"];
+  onAddDocContainer?: PageBodyProps["onAddDocContainer"];
+  onCreateSubPage?: PageBodyProps["onCreateSubPage"];
+  onAddDocButton?: PageBodyProps["onAddDocButton"];
+  onAddDocCanvas?: PageBodyProps["onAddDocCanvas"];
 }
 
 export function GridCanvas(props: GridCanvasProps) {
-  // Quiet optional inline Markdown body on any Space/Hub (unified parity with Docs)
-  const [spaceIntroOpen, setSpaceIntroOpen] = createSignal(false);
-  const [spaceBodyDraft, setSpaceBodyDraft] = createSignal<string | null>(null);
-  const [spaceBodyMode, setSpaceBodyMode] = createSignal<ObsidianMode>("live");
+  // A collection page shows its text only once it has some, or while i / a / o / c adds it.
+  const [collectionBodyOpen, setCollectionBodyOpen] = createSignal(false);
   const [propsCollapsed, setPropsCollapsed] = createSignal(loadPropsCollapsed());
   const [focusedPropSlot, setFocusedPropSlot] = createSignal<number>(-1);
   // Keyboard highlight on the title input in the header (k past the top of the page).
@@ -275,52 +283,68 @@ export function GridCanvas(props: GridCanvasProps) {
     });
     return true;
   }
-  const spaceIntroProse = () => stripAllEmbedMarkers(props.container.body_md);
-  const hasSpaceIntro = () => spaceIntroOpen() || spaceIntroProse().trim().length > 0;
-  function closeSpaceIntroIfEmpty() {
-    if (!(spaceBodyDraft() ?? spaceIntroProse()).trim()) {
-      setSpaceIntroOpen(false);
-      setSpaceBodyDraft(null);
-    }
+  // The page text above the grid: the same body a text page has, with its blocks in the grid.
+  const body = createPageBody({
+    layout: true,
+    get node() { return props.container; },
+    get allNodes() { return props.allNodes; },
+    get allBlocks() { return props.allBlocks; },
+    get formsByModel() { return props.formsByModel; },
+    get availableModels() { return props.availableModels; },
+    get pageTemplates() { return props.pageTemplates; },
+    get paneActive() { return props.paneActive; },
+    get vimMode() { return props.vimMode; },
+    get blobBaseUrl() { return props.blobBaseUrl; },
+    get currentTitle() { return titleDraft() ?? props.container.title; },
+    get onClickTag() { return props.onClickTag; },
+    onOpenNode: (n) => props.onOpenNode(n),
+    get onOpenNodeNewTab() { return props.onOpenNodeNewTab; },
+    onOpenWikilink: (t, inNewTab) => props.onOpenWikilink(t, inNewTab),
+    onUpdateTitle: (n, t) => props.onQuickRename(n, t),
+    onUpdateBody: (n, b) => props.onUpdateBody(n, b),
+    get onUploadFile() { return props.onUploadFile; },
+    get onFinishUploadInNode() { return props.onFinishUploadInNode; },
+    get onListAttachments() { return props.onListAttachments; },
+    get onDeleteAttachment() { return props.onDeleteAttachment; },
+    get onPromoteChecklistLine() { return props.onPromoteChecklistLine; },
+    get onAddDocCollection() { return props.onAddDocCollection; },
+    get onAddDocContainer() { return props.onAddDocContainer; },
+    get onCreateSubPage() { return props.onCreateSubPage; },
+    get onAddDocButton() { return props.onAddDocButton; },
+    get onAddDocCanvas() { return props.onAddDocCanvas; },
+    get onExitUp() { return bodyExitUp(); },
+    get onExitDown() { return bodyExitDown(); },
+    onFocusBody: () => {
+      setTitleFocused(false);
+      setFocusedBlockId(null);
+      setFocusedPropSlot(-1);
+    },
+    onRestored: () => setTitleDraft(null),
+  });
+  const bodyShown = () => !isFullPageDb() || collectionBodyOpen() || body.hasProse();
+  // The text is on the j / k path when it has some, or when there is nothing below it.
+  const bodyInPath = () =>
+    isFullPageDb() ? bodyShown() : body.hasProse() || orderedVisibleBlocks().length === 0;
+  // A collection page's text closes again when it is left empty.
+  function closeEmptyBody(): boolean {
+    if (!isFullPageDb() || !collectionBodyOpen() || body.hasProse()) return false;
+    setCollectionBodyOpen(false);
+    return true;
   }
-  function focusSpaceIntro(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o"): boolean {
-    if (!props.onSaveContainerBody) return false;
+  function focusBody(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o"): boolean {
     setTitleFocused(false);
     setFocusedBlockId(null);
     setFocusedPropSlot(-1);
-    if (!hasSpaceIntro()) {
-      setSpaceBodyDraft(spaceIntroProse());
-      setSpaceIntroOpen(true);
-    }
-    const tryFocus = (attemptsLeft: number) => {
-      const host = canvasRootEl?.querySelector(".space-intro-wrap .obsidian-cm-host");
-      if (host instanceof HTMLElement) {
-        host.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge, vimInsert } }));
-        return;
-      }
-      const cm = canvasRootEl?.querySelector(".space-intro-wrap .cm-content");
-      if (cm instanceof HTMLElement) {
-        cm.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        cm.focus();
-        return;
-      }
-      if (attemptsLeft > 0) {
-        requestAnimationFrame(() => tryFocus(attemptsLeft - 1));
-      }
-    };
-    queueMicrotask(() => tryFocus(6));
-    return true;
+    if (isFullPageDb()) setCollectionBodyOpen(true);
+    return body.focus(edge, vimInsert, 6);
   }
-  let lastSpaceContainerId: number | null = props.container.id;
+  let lastPageId: number | null = props.container.id;
   createEffect(
     () => props.container.id,
     (nextId) => {
-      if (nextId === lastSpaceContainerId) return;
-      lastSpaceContainerId = nextId;
-      setSpaceIntroOpen(false);
-      setSpaceBodyDraft(null);
-      setSpaceBodyMode("live");
+      if (nextId === lastPageId) return;
+      lastPageId = nextId;
+      setCollectionBodyOpen(false);
       setFocusedPropSlot(-1);
       setTitleFocused(false);
       setTitleDraft(null);
@@ -388,36 +412,36 @@ export function GridCanvas(props: GridCanvasProps) {
   // Each exit returns undefined when there is nothing on that side. The editor or
   // panel then keeps focus instead of dropping it, which used to let the next j/k
   // restart from the top of the page.
-  const spaceIntroExitUp = () => {
+  const bodyExitUp = () => {
     if (propsInPath()) {
       return () => {
-        closeSpaceIntroIfEmpty();
+        closeEmptyBody();
         focusProperties("last");
       };
     }
     if (!hasTitle()) return undefined;
     return () => {
-      closeSpaceIntroIfEmpty();
+      closeEmptyBody();
       focusTitle();
     };
   };
   const propertiesExitDown = () => {
     const first = orderedVisibleBlocks()[0];
-    if (!hasSpaceIntro() && !first) return undefined;
+    if (!bodyInPath() && !first) return undefined;
     return () => {
       setFocusedPropSlot(-1);
-      if (hasSpaceIntro()) {
-        focusSpaceIntro("start");
+      if (bodyInPath()) {
+        focusBody("start");
       } else if (first) {
         focusBlockById(first.id);
       }
     };
   };
-  const spaceIntroExitDown = () => {
+  const bodyExitDown = () => {
     const first = orderedVisibleBlocks()[0];
     if (!first) return undefined;
     return () => {
-      closeSpaceIntroIfEmpty();
+      closeEmptyBody();
       focusBlockById(first.id);
     };
   };
@@ -652,7 +676,7 @@ export function GridCanvas(props: GridCanvasProps) {
     if (idx < 0) return undefined;
     const next = list[idx + dir];
     if (next) return () => focusBlockById(next.id);
-    if (dir === -1 && hasSpaceIntro()) return () => focusSpaceIntro("end");
+    if (dir === -1 && bodyInPath()) return () => void focusBody("end");
     if (dir === -1 && propsInPath()) {
       return () => {
         focusProperties("last");
@@ -699,17 +723,14 @@ export function GridCanvas(props: GridCanvasProps) {
   function pageKeyActions(): PageKeyActions {
     return {
       editText: (how) => {
-        focusSpaceIntro(how === "i" ? "start" : "end", how);
+        focusBody(how === "i" ? "start" : "end", how);
       },
       addChecklist: () => {
-        if (!props.onSaveContainerBody) return;
-        const cur = spaceBodyDraft() ?? spaceIntroProse();
-        const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
-        focusSpaceIntro("end", "a");
-        setSpaceIntroOpen(true);
-        setSpaceBodyDraft(next);
-        const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
-        if (merged !== props.container.body_md) props.onSaveContainerBody(merged);
+        setTitleFocused(false);
+        setFocusedBlockId(null);
+        setFocusedPropSlot(-1);
+        if (isFullPageDb()) setCollectionBodyOpen(true);
+        body.addChecklistLine(6);
       },
       openModelPicker:
         props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
@@ -760,13 +781,10 @@ export function GridCanvas(props: GridCanvasProps) {
     setSlashInsertOpen,
     blockMenu,
     setBlockMenu,
-    spaceIntroOpen,
-    setSpaceIntroOpen,
-    spaceBodyDraft,
-    setSpaceBodyDraft,
-    spaceIntroProse,
-    hasSpaceIntro,
-    focusSpaceIntro,
+    bodyInPath,
+    bodyHasText: () => body.hasProse(),
+    focusBody,
+    closeEmptyBody,
     focusProperties,
     propsInPath,
     togglePropsCollapsed,
@@ -874,20 +892,33 @@ export function GridCanvas(props: GridCanvasProps) {
         viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin}
+        barRight={
+          <Show when={bodyShown()}>
+            <body.ModeMenu />
+          </Show>
+        }
         menu={
           <PageMenu
-            page={() => ({ ...props.container, title: titleDraft() ?? props.container.title })}
+            page={() => ({ ...props.container, title: titleDraft() ?? props.container.title, body_md: body.displayBody() })}
             view={currentView()}
             allNodes={props.allNodes}
             allBlocks={props.allBlocks}
             onRunReport={props.onRunReportById}
-            onBeforeAction={commitTitle}
+            onBeforeAction={() => {
+              commitTitle();
+              body.flush();
+            }}
             onChangeView={props.onChangeView}
             viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.container.body_md)}
             onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.container) : undefined}
             onOpenSettings={props.onOpenContainerSettings}
             settingsCount={props.settingsCount}
             onOpenGraph={props.onOpenLocalGraph}
+            onOpenHistory={body.openHistory}
+            onAttach={props.onUploadFile ? body.openAttach : undefined}
+            attachBusy={body.attUploading()}
+            editorMode={body.noteMode()}
+            onSetEditorMode={bodyShown() ? body.setNoteMode : undefined}
             isPinned={props.isPinned}
             onTogglePin={props.onTogglePin}
             fullWidth={isFullWidth()}
@@ -957,38 +988,9 @@ export function GridCanvas(props: GridCanvasProps) {
               {renderHeader()}
               {renderProps(false)}
 
-          {/* Optional inline Markdown notes on any Hub/Space (unified node parity with Docs) */}
-          <Show when={props.onSaveContainerBody}>
-            <SpaceIntroEditor
-              container={props.container}
-              open={spaceIntroOpen() || spaceIntroProse().trim().length > 0}
-              value={spaceBodyDraft() ?? spaceIntroProse()}
-              mode={spaceBodyMode()}
-              vimMode={props.vimMode}
-              allNodes={props.allNodes}
-              onOpenWikilink={props.onOpenWikilink}
-              onOpenNode={props.onOpenNode}
-              onOpenNodeNewTab={props.onOpenNodeNewTab}
-              onAddText={() => focusSpaceIntro("start")}
-              onExitUp={spaceIntroExitUp()}
-              onExitDown={spaceIntroExitDown()}
-              onModeChange={setSpaceBodyMode}
-              onLeave={() => {
-                closeSpaceIntroIfEmpty();
-                if (spaceIntroProse().trim().length > 0) {
-                  setSpaceBodyDraft(null);
-                }
-              }}
-              onChange={(next) => setSpaceBodyDraft(next)}
-              onSave={(next) => {
-                const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
-                if (merged !== props.container.body_md) {
-                  props.onSaveContainerBody?.(merged);
-                }
-                setSpaceBodyDraft(next);
-              }}
-            />
-          </Show>
+              <Show when={bodyShown()}>
+                <body.View />
+              </Show>
               <Show
                 when={primaryDbBlockId()}
                 fallback={
@@ -1079,38 +1081,7 @@ export function GridCanvas(props: GridCanvasProps) {
 
           {renderProps(true)}
 
-          {/* Optional inline Markdown notes on any Hub/Space (unified node parity with Docs) */}
-          <Show when={props.onSaveContainerBody}>
-            <SpaceIntroEditor
-              container={props.container}
-              open={spaceIntroOpen() || spaceIntroProse().trim().length > 0}
-              value={spaceBodyDraft() ?? spaceIntroProse()}
-              mode={spaceBodyMode()}
-              vimMode={props.vimMode}
-              allNodes={props.allNodes}
-              onOpenWikilink={props.onOpenWikilink}
-              onOpenNode={props.onOpenNode}
-              onOpenNodeNewTab={props.onOpenNodeNewTab}
-              onAddText={() => focusSpaceIntro("start")}
-              onExitUp={spaceIntroExitUp()}
-              onExitDown={spaceIntroExitDown()}
-              onModeChange={setSpaceBodyMode}
-              onLeave={() => {
-                closeSpaceIntroIfEmpty();
-                if (spaceIntroProse().trim().length > 0) {
-                  setSpaceBodyDraft(null);
-                }
-              }}
-              onChange={(next) => setSpaceBodyDraft(next)}
-              onSave={(next) => {
-                const merged = mergeProseWithPreservedEmbeds(next, props.container.body_md);
-                if (merged !== props.container.body_md) {
-                  props.onSaveContainerBody?.(merged);
-                }
-                setSpaceBodyDraft(next);
-              }}
-            />
-          </Show>
+          <body.View />
 
           <Show
             when={props.blocks.length > 0}
@@ -1185,6 +1156,7 @@ export function GridCanvas(props: GridCanvasProps) {
           onClose={() => setSlashInsertOpen(false)}
         />
       </Show>
+      <body.Overlays />
     </>
   );
 }

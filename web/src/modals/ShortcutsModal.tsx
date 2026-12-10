@@ -32,7 +32,7 @@ const SHORTCUT_GROUPS: {
   {
     title: "Every page",
     items: [
-      { keys: ["I", "A", "O"], desc: "Edit the text: start, end or a new last line (on a layout page, its intro text)" },
+      { keys: ["I", "A", "O"], desc: "Edit the text: start, end or a new last line" },
       { keys: ["C"], desc: "Add a checklist line" },
       { keys: ["N"], desc: "New child page, then open it (a layout page adds a tile, a text page a [[link]]); on a collection page, a new row named in place" },
       { keys: ["M"], desc: "Pick the page's models" },
@@ -50,13 +50,14 @@ const SHORTCUT_GROUPS: {
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width" },
       { keys: ["⌘", "F"], desc: "Find in Page (⌘H Find & Replace · ↵ / ⇧↵ step matches)" },
       { keys: ["Alt", "↑", "↓"], desc: "Move line / bullet / task up or down (⌘⇧D duplicates line)" },
+      { keys: ["⇧", "C"], desc: "Add a block: ⇧C Collection · ⇧D or ⇧O Page · ⇧B Button · ⇧H Hoist (a text page puts it at the cursor, else at the end; a layout page in its grid)" },
       { keys: ["?"], desc: "Show Keyboard Shortcuts" },
     ],
   },
   {
     title: "Layout pages",
     items: [
-      { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else intro text end) · gg back to the top" },
+      { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else the end of the text) · gg back to the top" },
       { keys: ["←", "→"], desc: "Move across columns (← at the start of a row collapses a block · ↵ or Z expands it)" },
       { keys: ["↵"], desc: "Enter Collection / Open Page / Toggle Section" },
       { keys: ["⇧", "↵"], desc: "Open focused Collection full-page" },
@@ -64,7 +65,6 @@ const SHORTCUT_GROUPS: {
       { keys: ["Alt", "↑", "↓"], desc: "Move block into adjacent row (or Alt+k/j)" },
       { keys: ["Alt", "←", "→"], desc: "Move across columns / add split column (or Alt+h/l)" },
       { keys: ["/"], desc: "Quick Insert (inserts into focused Section if one is selected)" },
-      { keys: ["⇧", "O"], desc: "Add page tile (⇧D too · ⇧C Collection · ⇧B Button · ⇧H Hoist)" },
       { keys: ["Del"], desc: "Remove focused block (undoable)" },
     ],
   },

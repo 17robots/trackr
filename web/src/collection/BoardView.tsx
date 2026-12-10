@@ -7,7 +7,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { checklistStatsOf } from "../NodePageView";
+import { checklistStatsOf } from "../PageBody";
 import { createKeySelector } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { readDraggedNodeIds } from "../dragTransfer";

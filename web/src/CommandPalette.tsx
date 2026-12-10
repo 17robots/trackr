@@ -748,6 +748,21 @@ export function CommandPaletteModal(props: {
     );
 
     if (props.hasActiveContainer) {
+      const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string) => ({
+        id: `cmd:add-block-${kind}`,
+        group: "Create",
+        icon,
+        label,
+        shortcut,
+        keywords: `add block insert embed ${keywords}`,
+        run: () => props.onAddBlockKind(kind),
+      });
+      cmds.push(
+        addBlock("collection", "Add a collection block", "⊞", "Shift+C", "collection table board calendar base database"),
+        addBlock("page", "Add a page block", "▣", "Shift+D", "page tile sub-page link"),
+        addBlock("button", "Add a button block", "▷", "Shift+B", "button action automation"),
+        addBlock("hoist", "Add a hoist block", "⇪", "Shift+H", "hoist roll up rows nested"),
+      );
       cmds.push(
         {
           id: "cmd:layout",

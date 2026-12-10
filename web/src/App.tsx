@@ -934,6 +934,7 @@ export function App() {
       if (
         b.kind !== "collection" &&
         b.kind !== "hoist" &&
+        b.kind !== "containers" &&
         !isPageTile(b) &&
         b.kind !== "embed" &&
         b.kind !== "section" &&

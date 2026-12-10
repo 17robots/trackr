@@ -15,7 +15,8 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { emptyCanvasJson } from "../canvasDiagram";
+import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
+import { PAGE_BLOCK_ADDED } from "../PageBody";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, NewPageModalState, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
@@ -424,6 +425,10 @@ export function createCreationActions(deps: CreationDeps) {
     });
     setAllBlocks((prev) => [...prev, created]);
     setAddBlockKind(null);
+    // A text page puts the new block in its text, at the cursor or at the end (PageBody).
+    if (!isLayoutSurface(cur) && !isCanvasPageNode(cur)) {
+      window.dispatchEvent(new CustomEvent(PAGE_BLOCK_ADDED, { detail: { hostId: cur.id, blockId: created.id } }));
+    }
   }
 
   async function handleQuickCreate(opts: {

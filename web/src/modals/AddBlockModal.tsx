@@ -46,7 +46,7 @@ export function AddBlockModal(props: {
     page: {
       icon: "▣",
       heading: "Add Page Tile",
-      subtitle: "Tile that shows a new or existing page on this layout",
+      subtitle: "Shows a new or existing page on this page",
       submitLabel: "Add Page Tile",
     },
     button: {
