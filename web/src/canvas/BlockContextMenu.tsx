@@ -39,7 +39,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
   const b = () => props.allBlocks.find((x) => x.id === props.block.id) ?? props.block;
   const cfg = () => props.cfgOf(b());
   const isCol = () =>
-    b().kind === "collection" || b().kind === "hoist" || b().kind === "containers";
+    b().kind === "collection" || b().kind === "hoist";
   const isColPage = () => isCol() && cfg().display === "page";
   const isTile = () => isPageTile(b());
   const linkedCont = () => (isTile() ? props.linkedPageForBlock(cfg()) : null);
@@ -86,7 +86,6 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     return (tb && collectionRowView(props.cfgOf(tb))) || "text";
   };
 
-  // item_surface now holds the view itself; older blocks saved "doc" or "grid".
   const setCollectionRowView = (view: PageView) => {
     const tb = colTargetBlock();
     if (!tb) return;

@@ -22,7 +22,7 @@ import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { explicitView, templateView } from "../pageView";
+import { asView, explicitView } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
 import { emptyCanvasJson } from "../canvasDiagram";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
@@ -83,7 +83,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       const canvas = opts.view === "canvas";
       const created = await client().createNode(ws.id, {
         title,
-        kind: isDb ? "container" : "doc",
         parent_id: parentId,
         body_md: canvas ? emptyCanvasJson() : "",
         ...(isDb ? { view_mode: "collection" } : {}),
@@ -143,7 +142,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         const makeNoteBlock = async (noteTitle: string, md: string, y: number) => {
           const doc = await client().createNode(ws.id, {
             title: noteTitle,
-            kind: "doc",
             parent_id: created.id,
             body_md: md,
             models: [],
@@ -203,7 +201,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
               config_dcf: encodeFlatDcf({
                 label: "＋ New Task",
                 action: "create",
-                kind: "item",
               }),
             }),
           );
@@ -251,7 +248,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
               config_dcf: encodeFlatDcf({
                 label: "＋ New Lead",
                 action: "create",
-                kind: "item",
               }),
             }),
           );
@@ -290,13 +286,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       const tplMetaProps: Record<string, PropValue> = {};
       if (tpl) {
         const srcProps = liveTplNode ? liveTplNode.props : (tpl.props ?? {});
-        for (const key of [
-          "_surface",
-          "full_width",
-          "icon",
-          "page_view",
-          "source_format",
-        ]) {
+        for (const key of ["full_width", "icon", "source_format"]) {
           if (srcProps[key] !== undefined) tplMetaProps[key] = srcProps[key];
         }
         if (tpl.icon && tplMetaProps.icon === undefined) {
@@ -316,18 +306,17 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           ? liveTplNode.models
           : [];
 
-      const tplView = liveTplNode ? explicitView(liveTplNode) : tpl ? templateView(tpl.props, tpl.view) : null;
+      const tplView = liveTplNode ? explicitView(liveTplNode) : tpl ? asView(tpl.view) : null;
       const view =
         data.view ??
         tplView ??
         newRowView(
-          { parent_id: cm().parentId, kind: data.kind, models: finalModels, props: finalProps },
+          { parent_id: cm().parentId, models: finalModels, props: finalProps },
           allBlocks(),
           cm().collectionBlockId,
         );
       let created = await client().createNode(ws.id, {
         title: data.title,
-        kind: data.kind,
         parent_id: cm().parentId,
         body_md: bodyForView(view, data.body_md),
         ...(view ? { view_mode: view } : {}),

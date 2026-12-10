@@ -383,7 +383,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               {
                 id,
                 containerId: rootPage.id,
-                containerTab: "layout",
+                containerTab: "page",
                 expandedBlockId: null,
                 openNodeId: null,
                 browseBaseModel: "",

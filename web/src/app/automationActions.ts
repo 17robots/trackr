@@ -301,7 +301,6 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       if (target !== oldId) continue;
       const next: Record<string, string> = { ...cfg, action: "automation", automation_id: String(newId) };
       delete next.integration_id;
-      delete next.output_id;
       upsertLocalBlock(await client().upsertBlock(wsId, b.container_id, { id: b.id, kind: b.kind, config_dcf: encodeFlatDcf(next), x: b.x, y: b.y, w: b.w, h: b.h }));
     }
   }

@@ -42,7 +42,6 @@ export interface ObsidianEditorProps {
     viewType?: "table" | "board" | "calendar",
   ) => Promise<number | null> | void;
   onEmbedSubPage?: () => Promise<number | null> | void;
-  onEmbedColumns?: () => Promise<number | null> | void;
   onEmbedSection?: () => Promise<number | null> | void;
   onEmbedButton?: () => Promise<number | null> | void;
   onEmbedCanvas?: () => Promise<number | null> | void;

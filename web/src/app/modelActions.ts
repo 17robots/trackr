@@ -104,7 +104,7 @@ export function createModelActions(deps: ModelActionDeps) {
       }
       if (browseBaseModel() === m.name && !stillHasSameName) {
         setBrowseBaseModel("");
-        if (containerTab() === "base") setContainerTab("layout");
+        if (containerTab() === "base") setContainerTab("page");
       }
       showToast(`Deleted model "${m.name}"`);
     } catch (e) {

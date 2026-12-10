@@ -263,8 +263,8 @@ function studioExprEnv(env: ReportEvalEnv, row?: TrackrNode): ExprEnv {
     sources,
     currencySymbol: env.currencySymbol,
     resolveVar: (name) => {
-      // A row's own fields first ("container" stays the report's), then report variables.
-      if (row && name.toLowerCase() !== "container") {
+      // A row's own fields first, then report variables.
+      if (row) {
         const rv = lookupNodeField(row, name, env);
         if (rv !== null) return rv;
       }
@@ -584,9 +584,6 @@ export function evaluateStudioSpec(
     month_start: monthStartIso(),
     page: container.title,
     report: reportName,
-    // Older names of the two above, still used by saved reports.
-    container: container.title,
-    output: reportName,
     count: totalRows,
   };
   for (const [k, v] of Object.entries(mergedParams)) {

@@ -18,7 +18,6 @@ import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 const HIDDEN_MODAL_PROP_KEYS = new Set([
   "icon",
   "full_width",
-  "page_view",
   "source_format",
 ]);
 
@@ -29,7 +28,6 @@ function isVisibleModalPropKey(k: string): boolean {
 }
 
 export function CreateNodeModal(props: {
-  defaultKind: "doc" | "item";
   collectionModel?: string;
   collectionFields?: CollectionFieldSpec[];
   extraFields?: string[];
@@ -49,7 +47,6 @@ export function CreateNodeModal(props: {
   onSubmit: (
     data: {
       title: string;
-      kind: "doc" | "item";
       model: string;
       props: Record<string, PropValue>;
       body_md: string;
@@ -63,7 +60,6 @@ export function CreateNodeModal(props: {
   const boundModel = props.collectionModel ?? "";
   let titleEl: HTMLInputElement | undefined;
   const [title, setTitle] = createSignal("");
-  const [kind] = createSignal<"doc" | "item">(props.defaultKind);
   const [view, setView] = createSignal<PageView | null>(props.initialView ?? null);
   const [createdCount, setCreatedCount] = createSignal(0);
 
@@ -270,7 +266,6 @@ export function CreateNodeModal(props: {
     await props.onSubmit(
       {
         title: title().trim(),
-        kind: kind(),
         model: boundModel,
         props: out,
         body_md: body(),
@@ -514,7 +509,7 @@ export function CreateNodeModal(props: {
         <textarea
           class="input"
           style={
-            kind() === "doc" || body().length > 0
+            body().length > 0
               ? "min-height: 110px; font-family: ui-monospace, monospace"
               : "min-height: 62px; font-family: ui-monospace, monospace"
           }

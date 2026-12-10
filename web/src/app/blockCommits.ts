@@ -181,7 +181,6 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
       } else {
         const created = await client().createNode(ws.id, {
           title: cfg.title || "Notes",
-          kind: "doc",
           parent_id: hostId,
           body_md: body,
         });

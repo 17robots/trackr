@@ -9,8 +9,13 @@ use "std/testing"
 use orm "../deps/dyn_orm/orm"
 
 fn add_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str, x: i64, y: i64, w: i64, h: i64) i64 {
-  b := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws_id, container_id: page_id, kind: kind, config_dcf: cfg, x: x, y: y, w: w, h: h }, "test") catch {
+  b := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws_id, container_id: page_id, kind: "section", config_dcf: cfg, x: x, y: y, w: w, h: h }, "test") catch {
     testing.expect(false, "upsert_block failed")
+    return 0
+  }
+  // Set the kind directly so tests can seed kinds the API now refuses.
+  _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET kind = {} WHERE id = {}", kind, b.id) catch {
+    testing.expect(false, "setting the block kind failed")
     return 0
   }
   return b.id
@@ -118,4 +123,52 @@ fn test_promoted_block_leaves_its_tile_in_the_body() {
   }
   after := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
   testing.expect(bytes.equal(after.body_md, strings.format(arena, "{}\n:::trackr-embed {}:::\n", want, last)), "an unnamed block's tile goes at the end")
+}
+
+struct KindRow {
+  id: i64,
+  kind: str,
+  config_dcf: str,
+}
+
+fn test_columns_blocks_become_rows_of_sections() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
+
+  // A columns block on its own row, and one sharing a row with a tile.
+  cols := add_block(arena, eng, ws.id, page.id, "columns", "cols_json = \"[{\\\"id\\\":\\\"a\\\",\\\"title\\\":\\\"Pros\\\",\\\"body\\\":\\\"fast\\\\nsmall\\\"},{\\\"id\\\":\\\"b\\\",\\\"title\\\":\\\"Cons\\\",\\\"body\\\":\\\"\\\"}]\"", 0, 0, 12, 4)
+  tile := add_block(arena, eng, ws.id, page.id, "page", "title = T\nnode_id = 1", 0, 4, 6, 2)
+  empty := add_block(arena, eng, ws.id, page.id, "columns", "", 6, 4, 6, 2)
+  body := strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n\n:::trackr-row 6:{} 6:{}:::\n\nEnd\n", cols, tile, empty)
+  _ = orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
+
+  split_columns_blocks(arena, eng) catch { testing.expect(false, "the sweep failed") }
+
+  blocks := orm.query_sql<KindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE container_id = {} ORDER BY id", page.id) catch []
+  testing.expect(blocks.len == 5, "two columns blocks become four sections beside the tile")
+  if blocks.len != 5 { return }
+  testing.expect(blocks[0].id == tile, "the tile stays")
+  for i in 1..5 {
+    testing.expect(bytes.equal(blocks[i].kind, "section"), "each column is a section")
+  }
+  testing.expect(bytes.equal(blocks[1].config_dcf, "title = Pros\nbody = \"fast\\nsmall\"\ncollapsed = false"), "a column's title and notes become a section's")
+  testing.expect(bytes.equal(blocks[4].config_dcf, "title = \"Column 2\"\nbody = \"\"\ncollapsed = false"), "an empty columns block keeps its two empty columns")
+
+  // Alone on its row, the columns are the row; sharing one, they stack where
+  // the block was.
+  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  want := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-row 6:{} 6:{},{}:::\n\nEnd\n", blocks[1].id, blocks[2].id, tile, blocks[3].id, blocks[4].id)
+  testing.expect(bytes.equal(got.body_md, want), "the sections take the columns blocks' places")
+
+  // A second open finds nothing left to split.
+  split_columns_blocks(arena, eng) catch { testing.expect(false, "the second sweep failed") }
+  again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  testing.expect(bytes.equal(again.body_md, want), "the sweep runs once")
 }

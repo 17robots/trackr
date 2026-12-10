@@ -5,8 +5,7 @@ use "core/bytes"
 use orm "../deps/dyn_orm/orm"
 
 // Every node is a page, and its view (see normalize_view) says what it
-// shows. Clients and steps may still send the older kinds "container", "doc"
-// and "item"; none of them chooses a view any more.
+// shows.
 pub const PageKind: str = "page"
 
 pub enum Scope {
@@ -23,15 +22,6 @@ pub enum PropType {
   Size,
   List,
   Dcf,
-}
-
-// The has-children filter an older kind filter asks for: "hub" and
-// "container" kept the pages that hold other pages, "leaf", "doc" and "item"
-// kept the rest, and "page" or "" keep every page.
-pub fn kind_filter_has_children(kind: str) orm.Null<bool> {
-  if bytes.equal(kind, "hub") || bytes.equal(kind, "container") { return orm.some<bool>(true) }
-  if bytes.equal(kind, "leaf") || bytes.equal(kind, "doc") || bytes.equal(kind, "item") { return orm.some<bool>(false) }
-  return orm.none<bool>()
 }
 
 pub fn prop_type_str(t: PropType) str {

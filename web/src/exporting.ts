@@ -272,7 +272,6 @@ export function pageToHtml(node: TrackrNode): string {
       !k.startsWith("_") &&
       k !== "icon" &&
       k !== "full_width" &&
-      k !== "layout_locked" &&
       String(v).trim() !== "",
   );
 

@@ -10,7 +10,6 @@ export interface CaptureCollectionTarget {
   containerTitle: string;
   tag: string;
   models: string[];
-  itemKind: string;
   fields?: FormField[];
   templates?: CollectionItemTemplate[];
   defaultTemplateId?: string;

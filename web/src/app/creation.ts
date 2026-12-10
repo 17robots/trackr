@@ -18,16 +18,16 @@ import {
 import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
 import { PAGE_BLOCK_ADDED } from "../PageBody";
 import type { WorkspaceTab } from "../workspacePrefs";
-import type { AddBlockKind, NewPageModalState, CreateModalState } from "./modalState";
+import type { AddBlockKind, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import type { PageView } from "../pageView";
 
 export interface CreationDeps {
   workspace: Accessor<Workspace | null>;
   setModalError: Setter<string>;
-  setNewPageModal: Setter<NewPageModalState | null>;
   canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   client: () => TrackrClient;
   setAllBlocks: Setter<ContainerBlock[]>;
@@ -53,7 +53,7 @@ export interface CreationDeps {
 
 export function createCreationActions(deps: CreationDeps) {
   const {
-    workspace, setModalError, setNewPageModal, canvasBlocksForNode, client,
+    workspace, setModalError, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
@@ -76,7 +76,6 @@ export function createCreationActions(deps: CreationDeps) {
     try {
       const page = await client().createNode(ws.id, {
         title,
-        kind: "doc",
         parent_id: parent?.id ?? null,
         body_md: defTpl?.body_md ?? "",
         props: initProps,
@@ -109,19 +108,13 @@ export function createCreationActions(deps: CreationDeps) {
       | "checklist"
       | "button_new"
       | "button_daily"
-      | "section"
-      | "container",
+      | "section",
     sectionId?: number,
     host: TrackrNode | null = currentPage(),
   ) {
     const ws = workspace();
     const cur = host;
     if (!ws || !cur) return;
-    if (preset === "container") {
-      setModalError("");
-      setNewPageModal({ parentId: cur.id, parentLabel: cur.title });
-      return;
-    }
     const secPatch: Record<string, string> = sectionId ? { section_id: String(sectionId) } : {};
     const maxY = canvasBlocksForNode(cur.id).reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
     try {
@@ -161,7 +154,6 @@ export function createCreationActions(deps: CreationDeps) {
       } else if (preset === "notes" || preset === "checklist") {
         const docNode = await client().createNode(ws.id, {
           title: preset === "checklist" ? "Checklist" : "Quick Notes",
-          kind: "doc",
           parent_id: cur.id,
           body_md: preset === "checklist" ? "- [ ] First task\n- [ ] Second task\n" : "",
           models: [],
@@ -186,7 +178,7 @@ export function createCreationActions(deps: CreationDeps) {
         const cfg: Record<string, string> =
           preset === "button_daily"
             ? { label: "◷ Open Today's Note", action: "daily", ...secPatch }
-            : { label: "+ New Page", action: "create", kind: "item", ...secPatch };
+            : { label: "+ New Page", action: "create", ...secPatch };
         const created = await client().upsertBlock(ws.id, cur.id, {
           kind: "button",
           x: 0,
@@ -247,13 +239,12 @@ export function createCreationActions(deps: CreationDeps) {
     try {
       const docNode = await client().createNode(ws.id, {
         title: docTitle,
-        kind: "doc",
         parent_id: host?.id ?? null,
         body_md: defTpl?.body_md ?? "",
         props: initProps,
       });
       setNodes((prev) => [...prev, docNode]);
-      patchActiveTab({ containerId: docNode.id, containerTab: "layout", expandedBlockId: null });
+      patchActiveTab({ containerId: docNode.id, containerTab: "page", expandedBlockId: null });
       showToast(`Created "${docTitle}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -267,7 +258,6 @@ export function createCreationActions(deps: CreationDeps) {
     try {
       const docNode = await client().createNode(ws.id, {
         title: diagramTitle,
-        kind: "doc",
         parent_id: host?.id ?? null,
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
@@ -277,7 +267,7 @@ export function createCreationActions(deps: CreationDeps) {
         },
       });
       setNodes((prev) => [...prev, docNode]);
-      patchActiveTab({ containerId: docNode.id, containerTab: "layout", expandedBlockId: null });
+      patchActiveTab({ containerId: docNode.id, containerTab: "page", expandedBlockId: null });
       showToast(`Created diagram "${diagramTitle}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -288,14 +278,13 @@ export function createCreationActions(deps: CreationDeps) {
     const cur = host;
     if (!cur) return;
     if (title?.trim()) {
-      await handleQuickCreate({ title: title.trim(), kind: "item" });
+      await handleQuickCreate({ title: title.trim() });
       return;
     }
     setModalError("");
     setCreateModal({
       parentId: cur.id,
       parentLabel: cur.title,
-      defaultKind: "item",
     });
   }
 
@@ -317,7 +306,6 @@ export function createCreationActions(deps: CreationDeps) {
     if (isPageTile(input) && !input.existingPageId) {
       const page = await client().createNode(ws.id, {
         title: input.title || "New Page",
-        kind: "page",
         parent_id: cur.id,
         body_md: "",
       });
@@ -354,7 +342,7 @@ export function createCreationActions(deps: CreationDeps) {
 
   async function handleQuickCreate(opts: {
     title: string;
-    kind: "container" | "doc" | "item";
+    view?: PageView;
     parentId?: number;
     model?: string;
     models?: string[];
@@ -373,14 +361,14 @@ export function createCreationActions(deps: CreationDeps) {
     // A template brings its own view and blocks.
     const view = opts.templateNodeId
       ? null
-      : newRowView({ parent_id: targetParent, kind: opts.kind, models: finalModels, props: finalProps }, allBlocks());
+      : (opts.view ?? newRowView({ parent_id: targetParent, models: finalModels, props: finalProps }, allBlocks()));
     const body = bodyForView(view, opts.body_md ?? "");
     const tempId = takeOptimisticId();
     const optimistic: TrackrNode = {
       id: tempId,
       workspace_id: ws.id,
       parent_id: targetParent,
-      kind: opts.kind,
+      kind: "page",
       title: cleanTitle,
       body_md: body,
       view_mode: view ?? "",
@@ -394,7 +382,6 @@ export function createCreationActions(deps: CreationDeps) {
     try {
       let created = await client().createNode(ws.id, {
         title: cleanTitle,
-        kind: opts.kind,
         parent_id: targetParent,
         models: finalModels,
         body_md: body,

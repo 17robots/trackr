@@ -43,7 +43,7 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { PagePeek, type PeekEditKey } from "./PagePeek";
 import { isCanvasPageNode } from "./canvasDiagram";
 import type { ReportOption } from "./AutomationsView";
-import type { CaptureCollectionTarget, CaptureCreateKind } from "./paletteHelpers";
+import type { CaptureCollectionTarget } from "./paletteHelpers";
 import { isCollectionPage, type PageView } from "./pageView";
 import type { ContainerReportDef } from "./reports";
 import {
@@ -127,7 +127,7 @@ export interface AppModalsCtx {
   formsByModel: Accessor<Record<string, ModelForm>>;
   nodes: Accessor<TrackrNode[]>;
   setCreateModal: Setter<CreateModalState | null>;
-  submitCreateNodeModal: (cm: Accessor<CreateModalState>, data: { title: string; kind: "doc" | "item"; model: string; props: Record<string, PropValue>; body_md: string; template?: CollectionItemTemplate | null; view?: PageView | null; }, opts?: { keepOpen?: boolean; } | undefined) => Promise<void>;
+  submitCreateNodeModal: (cm: Accessor<CreateModalState>, data: { title: string; model: string; props: Record<string, PropValue>; body_md: string; template?: CollectionItemTemplate | null; view?: PageView | null; }, opts?: { keepOpen?: boolean; } | undefined) => Promise<void>;
   addBlockKind: Accessor<AddBlockKind | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -231,7 +231,7 @@ export interface AppModalsCtx {
   allCollectionTargets: () => CaptureCollectionTarget[];
   expandedBlockId: () => number | null;
   handleSaveTemplateFromQuickCapture: (opts: { name: string; body_md: string; props: Record<string, PropValue>; collectionBlockId: number | null; openInEditor: boolean; }) => Promise<string | null>;
-  handleQuickCaptureSubmit: (opts: { title: string; body_md: string; kind: "item" | "doc" | "container"; createKind?: CaptureCreateKind; containerId: number | null; collectionBlockId: number | null; props: Record<string, PropValue>; models?: string[]; templateId?: string | null; openAfter: boolean; }) => Promise<TrackrNode | null>;
+  handleQuickCaptureSubmit: (opts: { title: string; body_md: string; view: PageView | null; containerId: number | null; collectionBlockId: number | null; props: Record<string, PropValue>; models?: string[]; templateId?: string | null; openAfter: boolean; }) => Promise<TrackrNode | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
   handleAssignNodeToCollection: (node: TrackrNode, col: CaptureCollectionTarget) => Promise<void>;
@@ -358,7 +358,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   function openCurrentPageSettings(section: PageSettingsTab) {
     const target = currentPage();
     if (!target) return;
-    setContainerTab("layout");
+    setContainerTab("page");
     setSettingsSection(section);
     setNodeSettingsId(target.id);
   }
@@ -472,7 +472,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           };
           return (
           <CreateNodeModal
-            defaultKind={cm().defaultKind}
             collectionModel={cm().collectionModel}
             collectionFields={cm().collectionFields}
             extraFields={cm().extraFields}
@@ -710,7 +709,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             void (async () => {
               const created = await client().createNode(ws.id, {
                 title: tpl.name.replace(/\s*Template$/i, "").trim() || tpl.name,
-                kind: "container",
                 parent_id: currentPage()?.id ?? null,
               });
               setNodes((prev) => [...prev, created]);
@@ -739,7 +737,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             openCurrentPageSettings("reports");
           }}
           onAddBlockKind={(k) => {
-            setContainerTab("layout");
+            setContainerTab("page");
             // The page on screen takes the block; a canvas page has no text or grid for one.
             const cur = currentPage();
             openAddBlock(k, cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {});
@@ -878,7 +876,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               const next: WorkspaceTab = {
                 id,
                 containerId: p.id,
-                containerTab: "layout",
+                containerTab: "page",
                 expandedBlockId: null,
                 openNodeId: null,
                 browseBaseModel: "",
@@ -1107,7 +1105,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             for (const note of notesToImport) {
               const created = await client().createNode(ws.id, {
                 title: note.title,
-                kind: note.kind,
                 parent_id: cur.id,
                 body_md: note.body_md,
                 models: note.models,

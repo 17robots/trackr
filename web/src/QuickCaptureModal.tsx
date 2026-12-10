@@ -93,8 +93,7 @@ export function QuickCaptureModal(props: {
   onCapture: (opts: {
     title: string;
     body_md: string;
-    kind: "item" | "doc" | "container";
-    createKind?: CaptureCreateKind;
+    view: PageView | null;
     containerId: number | null;
     collectionBlockId: number | null;
     props: Record<string, PropValue>;
@@ -242,7 +241,7 @@ export function QuickCaptureModal(props: {
       lastQuickColId = colId;
       const col = activeCollection();
       if (col) {
-        setCreateKind(col.itemKind === "doc" ? "page" : "item");
+        setCreateKind("item");
       } else if (createKind() === "item") {
         setCreateKind("page");
       }
@@ -496,14 +495,10 @@ export function QuickCaptureModal(props: {
       delete mergedProps._collection;
 
       const mode = createKind();
-      const nodeKind: "item" | "doc" | "container" =
-        mode === "collection" ? "container" : mode === "item" ? "item" : "doc";
-
       const created = await props.onCapture({
         title: p.title,
         body_md: finalBody,
-        kind: nodeKind,
-        createKind: mode,
+        view: mode === "canvas" || mode === "collection" ? mode : null,
         containerId: col ? col.containerId : p.targetPageId,
         collectionBlockId: col ? col.block.id : null,
         props: mergedProps,

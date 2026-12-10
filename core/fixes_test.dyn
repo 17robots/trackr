@@ -346,7 +346,7 @@ fn test_sync_import_ignores_ids_from_another_database() {
   testing.expect(report.nodes_created == 1 && report.nodes_updated == 0, "the foreign note is created as a new node")
 }
 
-fn test_page_views_and_their_older_spellings() {
+fn test_page_views() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   eng := open_memory(arena) catch {
@@ -362,26 +362,17 @@ fn test_page_views_and_their_older_spellings() {
   testing.expect(bytes.equal(hub.kind, "page"), "every node is a page")
   doc := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Doc", view_mode: "grid" }) catch { break Node{} }
   testing.expect(doc.view_mode.len == 0, "the old grid default means the default view")
-  db := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Db", view_mode: "database" }) catch { break Node{} }
-  testing.expect(bytes.equal(db.view_mode, "collection"), "database means a collection page")
+  db := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Db", view_mode: "collection" }) catch { break Node{} }
+  testing.expect(bytes.equal(db.view_mode, "collection"), "collection is a view")
+  old := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Old", view_mode: "database" }) catch { break Node{} }
+  testing.expect(old.view_mode.len == 0, "the old database spelling is no view")
 
-  // _surface and page_view props become the view and are not stored.
+  // Props are only props: none of them chooses a view.
   surface: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "grid" }]
   laid := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Laid out", props: surface[..] }) catch { break Node{} }
-  testing.expect(bytes.equal(laid.view_mode, "text"), "_surface grid makes a text page")
-  canvas: [2]PropInput = [
-    PropInput{ key: "page_view", val_type: .String, val_text: "canvas" },
-    PropInput{ key: "icon", val_type: .String, val_text: "x" },
-  ]
-  drawn := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn", props: canvas[..] }) catch { break Node{} }
-  testing.expect(bytes.equal(drawn.view_mode, "canvas"), "page_view canvas makes a canvas page")
-  kept := list_props(arena, eng, drawn.id) catch []
-  testing.expect(kept.len == 1 && bytes.equal(kept[0].key, "icon"), "only the other props are stored")
-
-  to_doc: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "doc" }]
-  texted := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id }, props: to_doc[..] }) catch { break Node{} }
-  testing.expect(bytes.equal(texted.view_mode, "text"), "patching _surface doc makes a text page")
-  testing.expect((list_props(arena, eng, laid.id) catch []).len == 0, "_surface is not stored")
+  testing.expect(laid.view_mode.len == 0, "a _surface prop leaves the default view")
+  to_text := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("text") } }) catch { break Node{} }
+  testing.expect(bytes.equal(to_text.view_mode, "text"), "patching the view sets it")
   back := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("") } }) catch { break Node{} }
   testing.expect(back.view_mode.len == 0, "an empty view goes back to the default")
 }
@@ -431,6 +422,15 @@ fn test_page_collections_become_pages() {
   testing.expect((list_blocks(arena, eng, ws.id, main.id) catch []).len == 1, "promotion runs once")
 }
 
+// Writes a block with a kind the API now refuses, as an older client or
+// database would have stored it.
+fn old_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock) ContainerBlock!io.IoErr {
+  seeded := UpsertBlock{ workspace_id: in.workspace_id, container_id: in.container_id, kind: "section", config_dcf: in.config_dcf, x: in.x, y: in.y, w: in.w, h: in.h }
+  b := try upsert_block(arena, eng, seeded, "test")
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET kind = {} WHERE id = {}", in.kind, b.id)
+  return try get_block(arena, eng, in.workspace_id, b.id)
+}
+
 fn test_page_tiles_become_one_kind() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
@@ -443,10 +443,10 @@ fn test_page_tiles_become_one_kind() {
   host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host", view_mode: "layout" }) catch { break Node{} }
 
   // Tiles as older clients wrote them, before the migration runs again.
-  doc := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "title = Notes\nnode_id = 7\ndisplay = inline", x: 0, y: 0, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
-  node := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "node", config_dcf: "title = Diagram\nnode_id = 8\ninline = true", x: 0, y: 2, w: 12, h: 6 }, "test") catch { break ContainerBlock{} }
-  link := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false", x: 0, y: 8, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
-  last := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Last\ncontainer_id = 10", x: 0, y: 10, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  doc := old_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "title = Notes\nnode_id = 7\ndisplay = inline", x: 0, y: 0, w: 12, h: 2 }) catch { break ContainerBlock{} }
+  node := old_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "node", config_dcf: "title = Diagram\nnode_id = 8\ninline = true", x: 0, y: 2, w: 12, h: 6 }) catch { break ContainerBlock{} }
+  link := old_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false", x: 0, y: 8, w: 12, h: 2 }) catch { break ContainerBlock{} }
+  last := old_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Last\ncontainer_id = 10", x: 0, y: 10, w: 12, h: 2 }) catch { break ContainerBlock{} }
   col := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9", x: 0, y: 12, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
 
   _ = orm.exec_compiled(arena, &eng.db, orm.Compiled{ sql: #load("migrations/005_page_tiles.sql") }) catch {
@@ -466,7 +466,70 @@ fn test_page_tiles_become_one_kind() {
   testing.expect(bytes.equal(c.kind, "collection") && bytes.equal(c.config_dcf, "title = Tasks\nsource_containers = 9"), "other blocks are left alone")
 }
 
-fn test_has_children_filter_and_older_kind_spelling() {
+struct SchemaRow {
+  schema_dcf: str,
+}
+
+fn test_old_names_are_rewritten_once() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+
+  // Blocks and props as older clients stored them, before the migration runs again.
+  pages := old_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "containers", config_dcf: "", x: 0, y: 0, w: 12, h: 4 }) catch { break ContainerBlock{} }
+  kinded := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Subs\nitem_kind = container\nscope = local", x: 0, y: 4, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  rows := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Rows\nitem_surface = doc\nitem_kind = item", x: 0, y: 8, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  grid := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "item_surface = grid", x: 0, y: 12, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  button := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "button", config_dcf: "label = \"+ New\"\nmodel = task\nkind = item", x: 0, y: 16, w: 12, h: 1 }, "test") catch { break ContainerBlock{} }
+  report := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "report", config_dcf: "report_json = \"{\\\"footer\\\":\\\"{{container}} · {{output}} · {{today}}\\\"}\"", x: 0, y: 17, w: 12, h: 1 }, "test") catch { break ContainerBlock{} }
+  tpl := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: "template_json = \"{\\\"blocks\\\":[{\\\"kind\\\":\\\"container\\\",\\\"config_dcf\\\":\\\"container_id = 4\\\"}]}\"", x: 0, y: 18, w: 12, h: 1 }, "test") catch { break ContainerBlock{} }
+  maker := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: "automation_json = \"{\\\"steps\\\":[{\\\"kind\\\":\\\"create_item\\\",\\\"nodeKind\\\":\\\"container\\\",\\\"title\\\":\\\"P\\\"}]}\"", x: 0, y: 19, w: 0, h: 0 }, "test") catch { break ContainerBlock{} }
+  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO models (workspace_id, name, schema_dcf, updated_at) VALUES ({}, 'Link', 'fields {\n  to = string @relation(container)\n}', '')", ws.id) catch 0
+  drawn := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn" }) catch { break Node{} }
+  old_props: [4]PropInput = [
+    PropInput{ key: "page_view", val_type: .String, val_text: "canvas" },
+    PropInput{ key: "_unfiled", val_type: .String, val_text: "" },
+    PropInput{ key: "layout_locked", val_type: .Bool, val_text: "true" },
+    PropInput{ key: "icon", val_type: .String, val_text: "x" },
+  ]
+  for p in old_props { set_prop(arena, eng, ws.id, drawn.id, p, "test") catch {} }
+
+  _ = orm.exec_compiled(arena, &eng.db, orm.Compiled{ sql: #load("migrations/006_old_names.sql") }) catch {
+    testing.expect(false, "the migration runs")
+    return
+  }
+
+  p := get_block(arena, eng, ws.id, pages.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(p.kind, "collection") && bytes.equal(p.config_dcf, "title = Pages\nitem_surface = collection"), "a containers block becomes a collection of collection pages")
+  k := get_block(arena, eng, ws.id, kinded.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(k.config_dcf, "title = Subs\nscope = local\nitem_surface = collection"), "item_kind container becomes the collection row view")
+  r := get_block(arena, eng, ws.id, rows.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(r.config_dcf, "title = Rows\nitem_surface = text"), "item_surface doc is text and item_kind is gone")
+  g := get_block(arena, eng, ws.id, grid.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(g.config_dcf, "item_surface = text"), "item_surface grid is text")
+  b := get_block(arena, eng, ws.id, button.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(b.config_dcf, "label = \"+ New\"\nmodel = task"), "a button no longer names a kind")
+  rp := get_block(arena, eng, ws.id, report.id) catch { break ContainerBlock{} }
+  testing.expect(has_text(rp.config_dcf, "{{page}} · {{report}} · {{today}}") && !has_text(rp.config_dcf, "{{container}}"), "report templates say page and report")
+  t := get_block(arena, eng, ws.id, tpl.id) catch { break ContainerBlock{} }
+  testing.expect(has_text(t.config_dcf, "\\\"kind\\\":\\\"page\\\"") && has_text(t.config_dcf, "node_id = 4") && !has_text(t.config_dcf, "container"), "a saved template's tiles are page tiles")
+  au := get_block(arena, eng, ws.id, maker.id) catch { break ContainerBlock{} }
+  testing.expect(!has_text(au.config_dcf, "nodeKind") && has_text(au.config_dcf, "create_item\\\",\\\"title"), "a create-a-page step drops its nodeKind")
+  schemas := orm.query_sql<SchemaRow>(arena, &eng.db, "SELECT schema_dcf FROM models WHERE name = 'Link'") catch []
+  testing.expect(schemas.len == 1 && has_text(schemas[0].schema_dcf, "@relation(page)"), "a relation picks from pages")
+  d := get_node(arena, eng, ws.id, drawn.id) catch { break Node{} }
+  testing.expect(bytes.equal(d.view_mode, "canvas"), "page_view canvas becomes the page's view")
+  left := list_props(arena, eng, drawn.id) catch []
+  testing.expect(left.len == 1 && bytes.equal(left[0].key, "icon"), "the view, unfiled and layout lock props are gone")
+}
+
+fn test_has_children_filter() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   eng := open_memory(arena) catch {
@@ -493,15 +556,6 @@ fn test_has_children_filter_and_older_kind_spelling() {
   testing.expect(without.len == 2 && saw_board && saw_child, "no children keeps the childless layout page and the child")
   every := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, limit: NoLimit }) catch []
   testing.expect(every.len == 3, "no filter keeps every page")
-
-  // kind=hub|leaf (and container, doc, item) still filter, by children now.
-  hub := kind_filter_has_children("hub")
-  container := kind_filter_has_children("container")
-  leaf := kind_filter_has_children("leaf")
-  item := kind_filter_has_children("item")
-  testing.expect(hub.valid && hub.value && container.valid && container.value, "hub and container ask for pages with children")
-  testing.expect(leaf.valid && !leaf.value && item.valid && !item.value, "leaf and item ask for pages without children")
-  testing.expect(!kind_filter_has_children("page").valid && !kind_filter_has_children("").valid, "page and nothing keep every page")
 }
 
 fn test_sync_exports_any_page_with_children_as_a_folder() {
@@ -568,4 +622,21 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
   testing.expect(made.id > 0 && !bytes.equal(made.view_mode, "layout") && bytes.equal(made.body_md, "Notes body\n"), "the imported folder is a text page with its body, not a layout")
   under := query_collection(arena, other, CollectionQuery{ workspace_id: ows.id, scope: .Local, container_id: orm.some<i64>(made.id), limit: NoLimit }) catch []
   testing.expect(under.len == 1 && bytes.equal(under[0].title, "Child"), "the child lands under it")
+}
+
+fn test_retired_block_kinds_are_refused() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  doc := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "node_id = 1", x: 0, y: 0, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  blocks := list_blocks(arena, eng, ws.id, host.id) catch []
+  testing.expect(doc.id == 0 && blocks.len == 0, "a doc block is refused and nothing is stored")
+  ok := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "page", config_dcf: "node_id = 1", x: 0, y: 0, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  testing.expect(ok.id > 0, "a page block is stored")
 }

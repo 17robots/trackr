@@ -32,16 +32,14 @@ async function seedFixture(baseUrl: string) {
   // Create a Space container, a Document page with an embedded collection, and 3 items
   const space = (await post(`/api/v1/workspaces/${wsId}/nodes`, {
     title: "E2E Hub",
-    kind: "container",
-    view_mode: "grid",
+    view_mode: "text",
   })) as { id: number };
 
   const page = (await post(`/api/v1/workspaces/${wsId}/nodes`, {
     title: "E2E World",
-    kind: "doc",
     parent_id: space.id,
     body_md: "# E2E World\n\nIntro prose with [[Missing Link]] and [[Alpha]].\n",
-    props: { _surface: "doc" },
+    view_mode: "text",
   })) as { id: number };
 
   const colBlock = (await post(`/api/v1/workspaces/${wsId}/containers/${page.id}/blocks`, {
@@ -63,7 +61,7 @@ async function seedFixture(baseUrl: string) {
 
   // Also link page on E2E Hub canvas so sidebar shows it
   await post(`/api/v1/workspaces/${wsId}/containers/${space.id}/blocks`, {
-    kind: "doc",
+    kind: "page",
     config_dcf: `title = "E2E World"\nnode_id = "${page.id}"\n`,
     x: 0,
     y: 0,
@@ -74,7 +72,6 @@ async function seedFixture(baseUrl: string) {
   for (const name of ["Alpha", "Beta", "Gamma"]) {
     await post(`/api/v1/workspaces/${wsId}/nodes`, {
       title: name,
-      kind: "item",
       parent_id: page.id,
       props: { _collection: "e2e_col", status: "draft" },
     });
@@ -193,7 +190,6 @@ async function run() {
       if (worldTemplates) return worldTemplates;
       const worldHub = (await api("POST", `${wsPath}/nodes`, {
         title: "World Hub",
-        kind: "item",
         parent_id: fixture.pageId,
         props: {
           _collection_template: String(fixture.colBlockId),
@@ -223,7 +219,6 @@ async function run() {
       });
       const characterSheet = (await api("POST", `${wsPath}/nodes`, {
         title: "Character Sheet",
-        kind: "item",
         parent_id: fixture.pageId,
         props: {
           _collection_template: String(fixture.colBlockId),
@@ -684,7 +679,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("11. Universal Vim Mode is on in the page a peek opens, persists in SQLite across reload, and the peek hides _surface prop", async () => {
+    await test("11. Universal Vim Mode is on in the page a peek opens, persists in SQLite across reload, and the peek hides internal props", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Toggle Standard -> Vim Mode in Trackr Settings (Ctrl+Shift+,) to persist vim_mode = true to SQLite
@@ -1052,9 +1047,9 @@ async function run() {
         }
         await sleep(320);
 
-        // Verify no internal _* or page_view column headers leaked into table
+        // Verify no internal _* column headers leaked into table
         const headers = Array.from(document.querySelectorAll('.base-wrap table thead th')).map(th => th.textContent?.trim().toLowerCase() || '');
-        const hasLeakedCol = headers.some(h => h.includes('_surface') || h.includes('page_view') || h.includes('source_format'));
+        const hasLeakedCol = headers.some(h => h.startsWith('_') || h.includes('source_format'));
 
         // Focus collection, press '/' to open inline quick filter, filter for "Gamma", press Enter -> opens Gamma in Peek Card
         const baseWrap = document.querySelector('.base-wrap');
@@ -1549,8 +1544,7 @@ async function run() {
     await test("19. Plain n inside a focused collection adds an item to that collection, never a new Page", async () => {
       const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "N Probe Hub",
-        kind: "container",
-        view_mode: "grid",
+        view_mode: "text",
       })) as { id: number };
       await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
         kind: "collection",
@@ -1562,17 +1556,15 @@ async function run() {
       });
       await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Probe One",
-        kind: "item",
         parent_id: hub.id,
         props: { _collection: "nprobe" },
       });
 
       const probeDoc = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "N Probe Doc",
-        kind: "doc",
         parent_id: hub.id,
         body_md: "# N Probe Doc\n",
-        props: { _surface: "doc" },
+        view_mode: "text",
       })) as { id: number };
       const docCol = (await post(`/api/v1/workspaces/${fixture.wsId}/containers/${probeDoc.id}/blocks`, {
         kind: "collection",
@@ -1589,7 +1581,6 @@ async function run() {
       });
       await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Probe Note",
-        kind: "item",
         parent_id: probeDoc.id,
         props: { _collection: "nprobe_doc" },
       });
@@ -1757,15 +1748,13 @@ async function run() {
     await test("21. Deep link #node/<id> on load opens that page even when other tabs were restored", async () => {
       const hub = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Link Hub",
-        kind: "container",
-        view_mode: "grid",
+        view_mode: "text",
       })) as { id: number };
       const doc = (await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Linked Doc",
-        kind: "doc",
         parent_id: hub.id,
         body_md: "# Linked Doc\n",
-        props: { _surface: "doc" },
+        view_mode: "text",
       })) as { id: number };
       const titleAt = async (url: string) => {
         await cdp.navigate("about:blank");
@@ -1790,7 +1779,7 @@ async function run() {
     });
 
     await test("22. Copy and paste an item inside a collection (Ctrl+C / Ctrl+V) duplicates it", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Clip Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "Clip Hub", view_mode: "text" })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Clips"\nscope = "local"\ncollection_tag = "clips"\nview = "table"\n',
@@ -1801,7 +1790,6 @@ async function run() {
       });
       await post(`${wsPath}/nodes`, {
         title: "Clip Source",
-        kind: "item",
         parent_id: hub.id,
         props: { _collection: "clips", status: "draft" },
       });
@@ -1829,7 +1817,7 @@ async function run() {
     });
 
     await test("23. n in the split pane makes the new page under the split pane's page", async () => {
-      const splitHub = (await post(`${wsPath}/nodes`, { title: "Split Hub", kind: "container" })) as any;
+      const splitHub = (await post(`${wsPath}/nodes`, { title: "Split Hub" })) as any;
       await openPage(fixture.spaceId);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -1857,7 +1845,7 @@ async function run() {
     });
 
     await test("24. Alt+arrow moves a board card into Unassigned and clears the grouped property", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Board Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "Board Hub", view_mode: "text" })) as { id: number };
       const cardsBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Cards"\nscope = "local"\ncollection_tag = "cards"\nview = "board"\n',
@@ -1870,13 +1858,11 @@ async function run() {
       await patchBlockConfig(hub.id, cardsBlk.id, { views_json: JSON.stringify([boardView]), active_view: boardView.id });
       const card = (await post(`${wsPath}/nodes`, {
         title: "Staged Card",
-        kind: "item",
         parent_id: hub.id,
         props: { _collection: "cards", stage: "todo" },
       })) as { id: number };
       await post(`${wsPath}/nodes`, {
         title: "Loose Card",
-        kind: "item",
         parent_id: hub.id,
         props: { _collection: "cards" },
       });
@@ -1917,13 +1903,11 @@ async function run() {
     await test("25. Hovering an aliased [[Page|alias]] wikilink shows the target page's hover card", async () => {
       await post(`${wsPath}/nodes`, {
         title: "Hover Target",
-        kind: "doc",
         parent_id: fixture.spaceId,
         body_md: "Target body text",
       });
       const source = (await post(`${wsPath}/nodes`, {
         title: "Hover Source",
-        kind: "doc",
         parent_id: fixture.spaceId,
         body_md: "First line\n\nSee [[Hover Target|the alias]] here.\n",
       })) as { id: number };
@@ -1956,7 +1940,6 @@ async function run() {
       }
       const doc = (await post(`${wsPath}/nodes`, {
         title: "Long Fence Doc",
-        kind: "doc",
         parent_id: fixture.spaceId,
         body_md: lines.join("\n"),
       })) as { id: number };
@@ -1992,7 +1975,7 @@ async function run() {
     });
 
     await test("27. An automation built in the editor runs on the server when a property changes", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Auto Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "Auto Hub", view_mode: "text" })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2036,7 +2019,7 @@ async function run() {
       assert(res.step === "saved" && res.editorClosed, `Editor flow failed: ${JSON.stringify(res)}`);
       assert(res.desc === "When status changes to “done” → update a page", `List should describe the automation: ${JSON.stringify(res)}`);
 
-      const task = (await post(`${wsPath}/nodes`, { title: "Ship it", kind: "item", parent_id: hub.id, props: { status: "todo" } })) as { id: number };
+      const task = (await post(`${wsPath}/nodes`, { title: "Ship it", parent_id: hub.id, props: { status: "todo" } })) as { id: number };
       await new Promise((r) => setTimeout(r, 1500));
       await api("PATCH", `${wsPath}/nodes/${task.id}`, { props: { status: "Done" } });
       let finished: unknown;
@@ -2060,7 +2043,7 @@ async function run() {
     });
 
     await test("28. Legacy intake inputs upgrade to form automations whose form creates items", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Legacy Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "Legacy Hub", view_mode: "text" })) as { id: number };
       const legacy = {
         name: "Bug report",
         kind: "intake_form",
@@ -2117,12 +2100,12 @@ async function run() {
     });
 
     await test("29. An older v1 report opens in the Studio as its own layout and saves without losing it", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Report Hub", kind: "container", view_mode: "grid" })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "Kickoff notes", kind: "item", parent_id: hub.id, props: { owner: "Ana" }, body_md: "Agreed on scope." });
+      const hub = (await post(`${wsPath}/nodes`, { title: "Report Hub", view_mode: "text" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "Kickoff notes", parent_id: hub.id, props: { owner: "Ana" }, body_md: "Agreed on scope." });
       const v1 = { name: "Meeting digest", kind: "markdown", enabled: true, event: "manual", layout: "document", includeBody: true, includeProps: "owner", url: "" };
       const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
-        kind: "output",
-        config_dcf: encodeFlatDcf({ title: v1.name, output_json: JSON.stringify(v1) }),
+        kind: "report",
+        config_dcf: encodeFlatDcf({ title: v1.name, report_json: JSON.stringify(v1) }),
         x: 0,
         y: 0,
         w: 0,
@@ -2167,7 +2150,7 @@ async function run() {
     });
 
     await test("30. Collection Export menu downloads the visible items as JSON and Markdown", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Export Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "Export Hub", view_mode: "text" })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "exp_tasks"\nview = "table"\n',
@@ -2176,8 +2159,8 @@ async function run() {
         w: 12,
         h: 6,
       });
-      await post(`${wsPath}/nodes`, { title: "Write spec", kind: "item", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Done" }, body_md: "First draft." });
-      await post(`${wsPath}/nodes`, { title: "Review, then ship", kind: "item", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Todo" } });
+      await post(`${wsPath}/nodes`, { title: "Write spec", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Done" }, body_md: "First draft." });
+      await post(`${wsPath}/nodes`, { title: "Review, then ship", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Todo" } });
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2235,7 +2218,7 @@ async function run() {
         // 40 x 300 KB notes used to exhaust the 32 MiB request arena and kill the server.
         const big = "x".repeat(300_000);
         for (let i = 0; i < 40; i++) {
-          const r = await call("POST", "/nodes", { title: `A31 big ${i}`, kind: "doc", body_md: big });
+          const r = await call("POST", "/nodes", { title: `A31 big ${i}`, body_md: big });
           assert(r.status === 201, `create big note: ${r.status}`);
           created.push(r.json.id);
         }
@@ -2244,7 +2227,7 @@ async function run() {
         const tooBig = await call("PATCH", `/nodes/${created[0]}`, { body_md: "z".repeat(17_000_000) });
         assert(tooBig.status === 413, `17 MB body should be 413, got ${tooBig.status}`);
         // Control characters escape to 6 bytes; props count toward the size too.
-        const esc = await call("POST", "/nodes", { title: "A31 esc", kind: "doc", body_md: "\u001b".repeat(40_000), props: { big: "p".repeat(70_000) } });
+        const esc = await call("POST", "/nodes", { title: "A31 esc", body_md: "\u001b".repeat(40_000), props: { big: "p".repeat(70_000) } });
         assert(esc.status === 201 && esc.json.body_md.length === 40_000 && esc.json.props.big.length === 70_000, `escaped node: ${esc.status} ${esc.text.slice(0, 80)}`);
         created.push(esc.json.id);
         const events = await call("GET", "/events?since=0&limit=500");
@@ -2256,7 +2239,7 @@ async function run() {
 
         // PATCH: an invalid prop rejects the whole request.
         await call("POST", "/models", { name: "a31task", schema_dcf: "priority: low | high = low" });
-        const item = await call("POST", "/nodes", { title: "A31 item", kind: "item", models: ["a31task"] });
+        const item = await call("POST", "/nodes", { title: "A31 item", models: ["a31task"] });
         created.push(item.json.id);
         const bad = await call("PATCH", `/nodes/${item.json.id}`, { title: "A31 renamed", props: { priority: "urgent" } });
         assert(bad.status === 422, `invalid prop should be 422, got ${bad.status}`);
@@ -2338,9 +2321,9 @@ async function run() {
       })()`);
 
     await test("41. [D] Alt+M moves a page instead of copying it: sub-pages and embedded blocks stay", async () => {
-      const target = (await post(`${wsPath}/nodes`, { title: "D41 Target", kind: "container", view_mode: "grid" })) as any;
-      const page = (await post(`${wsPath}/nodes`, { title: "D41 Page", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
-      const child = (await post(`${wsPath}/nodes`, { title: "D41 Child", kind: "doc", parent_id: page.id })) as any;
+      const target = (await post(`${wsPath}/nodes`, { title: "D41 Target", view_mode: "text" })) as any;
+      const page = (await post(`${wsPath}/nodes`, { title: "D41 Page", parent_id: fixture.spaceId, view_mode: "text" })) as any;
+      const child = (await post(`${wsPath}/nodes`, { title: "D41 Child", parent_id: page.id })) as any;
       const embedded = (await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "D41 Embedded"\nscope = "local"\nview = "table"\n',
@@ -2388,12 +2371,12 @@ async function run() {
     });
 
     await test("42. [D] Removing a sub-container tile keeps the container; deleting a container trashes it with undo", async () => {
-      const parent = (await post(`${wsPath}/nodes`, { title: "D42 Parent", kind: "container", view_mode: "grid" })) as any;
-      const child = (await post(`${wsPath}/nodes`, { title: "D42 Child", kind: "container", parent_id: parent.id, view_mode: "grid" })) as any;
-      const leaf = (await post(`${wsPath}/nodes`, { title: "D42 Leaf", kind: "doc", parent_id: child.id })) as any;
+      const parent = (await post(`${wsPath}/nodes`, { title: "D42 Parent", view_mode: "text" })) as any;
+      const child = (await post(`${wsPath}/nodes`, { title: "D42 Child", parent_id: parent.id, view_mode: "text" })) as any;
+      const leaf = (await post(`${wsPath}/nodes`, { title: "D42 Leaf", parent_id: child.id })) as any;
       const tile = (await post(`${wsPath}/containers/${parent.id}/blocks`, {
-        kind: "container",
-        config_dcf: encodeFlatDcf({ title: "D42 Child", container_id: String(child.id) }),
+        kind: "page",
+        config_dcf: encodeFlatDcf({ title: "D42 Child", node_id: String(child.id) }),
         x: 0, y: 0, w: 12, h: 2,
       })) as any;
       await openPage(parent.id);
@@ -2419,9 +2402,9 @@ async function run() {
     });
 
     await test("43. [D] Deleting a global collection block leaves the items it shows", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "D43 Host", kind: "container", view_mode: "grid" })) as any;
-      const elsewhere = (await post(`${wsPath}/nodes`, { title: "D43 Elsewhere", kind: "item", parent_id: fixture.spaceId })) as any;
-      const local = (await post(`${wsPath}/nodes`, { title: "D43 Local", kind: "item", parent_id: host.id })) as any;
+      const host = (await post(`${wsPath}/nodes`, { title: "D43 Host", view_mode: "text" })) as any;
+      const elsewhere = (await post(`${wsPath}/nodes`, { title: "D43 Elsewhere", parent_id: fixture.spaceId })) as any;
+      const local = (await post(`${wsPath}/nodes`, { title: "D43 Local", parent_id: host.id })) as any;
       const blk = (await post(`${wsPath}/containers/${host.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "D43 Everything"\nscope = "global"\nview = "table"\n',
@@ -2439,14 +2422,14 @@ async function run() {
     });
 
     await test("44. [D] Undo of a page delete restores its sub-pages and tile; redo and undo repeat", async () => {
-      const page = (await post(`${wsPath}/nodes`, { title: "D44 Page", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      const page = (await post(`${wsPath}/nodes`, { title: "D44 Page", parent_id: fixture.spaceId, view_mode: "text" })) as any;
       await post(`${wsPath}/containers/${fixture.spaceId}/blocks`, {
-        kind: "doc",
+        kind: "page",
         config_dcf: encodeFlatDcf({ title: "D44 Page", node_id: String(page.id) }),
         x: 0, y: 40, w: 12, h: 2,
       });
-      const sub = (await post(`${wsPath}/nodes`, { title: "D44 Sub", kind: "doc", parent_id: page.id })) as any;
-      const subsub = (await post(`${wsPath}/nodes`, { title: "D44 Subsub", kind: "doc", parent_id: sub.id })) as any;
+      const sub = (await post(`${wsPath}/nodes`, { title: "D44 Sub", parent_id: page.id })) as any;
+      const subsub = (await post(`${wsPath}/nodes`, { title: "D44 Subsub", parent_id: sub.id })) as any;
       const ids = [page.id, sub.id, subsub.id];
       const hasTile = async () =>
         (await blocksOf(fixture.spaceId)).some((b) => pageTileTarget(b) === page.id);
@@ -2471,8 +2454,8 @@ async function run() {
     });
 
     await test("45. [D] In the focused split pane Escape stays on the page and Backspace goes up in that pane, not the left one", async () => {
-      const left = (await post(`${wsPath}/nodes`, { title: "D45 Left", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
-      const right = (await post(`${wsPath}/nodes`, { title: "D45 Right", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" } })) as any;
+      const left = (await post(`${wsPath}/nodes`, { title: "D45 Left", parent_id: fixture.spaceId, view_mode: "text" })) as any;
+      const right = (await post(`${wsPath}/nodes`, { title: "D45 Right", parent_id: fixture.spaceId, view_mode: "text" })) as any;
       await resetBrowserState();
       const tab = (id: string, openNodeId: number) => ({
         id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
@@ -2530,7 +2513,7 @@ async function run() {
       fetch(`${baseUrl}${path}`, { method, headers: { "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
 
     await test("46. [B] A token-protected form needs its token on /run too; a direct #form link applies choice defaults", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B46 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "B46 Hub", view_mode: "text" })) as { id: number };
       await api("PUT", `${wsPath}/secrets/b46_token`, { value: "s3cr3t-b46" });
       const auto = (await post(
         `${wsPath}/containers/${hub.id}/blocks`,
@@ -2581,12 +2564,12 @@ async function run() {
     });
 
     await test("47. [B] Legacy Slack outputs upgrade once, reuse their secret and leave unreadable blocks alone", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B47 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "B47 Hub", view_mode: "text" })) as { id: number };
       const hookUrl = "http://127.0.0.1:9/b47-hook";
       // As if an earlier, interrupted upgrade had already stored the secret...
       await api("PUT", `${wsPath}/secrets/b47_ping_url`, { value: hookUrl });
       const output = (cfg: Record<string, unknown>) =>
-        post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "output", config_dcf: encodeFlatDcf({ output_json: JSON.stringify(cfg) }), x: 0, y: 0, w: 0, h: 0 }) as Promise<{ id: number }>;
+        post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "report", config_dcf: encodeFlatDcf({ report_json: JSON.stringify(cfg) }), x: 0, y: 0, w: 0, h: 0 }) as Promise<{ id: number }>;
       const ping = await output({ name: "B47 Ping", kind: "slack", event: "node.created", url: hookUrl });
       // ...and replaced this output without deleting it.
       const done = await output({ name: "B47 Done", kind: "discord", event: "node.created", url: "http://127.0.0.1:9/b47-done" });
@@ -2615,7 +2598,7 @@ async function run() {
     });
 
     await test("48. [B] The automation editor follows the trigger: values list, secret warnings, update target, weekdays", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B48 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "B48 Hub", view_mode: "text" })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2684,7 +2667,7 @@ async function run() {
     });
 
     await test("49. [B] Runs started elsewhere all reach the history, even more than one page between polls", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B49 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "B49 Hub", view_mode: "text" })) as { id: number };
       const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "B49 Burst", trigger: { kind: "manual" }, steps: [] }))) as { id: number };
       await openPage(hub.id);
       await cdp.eval(`(async () => {
@@ -2718,8 +2701,8 @@ async function run() {
     });
 
     await test("51. [C] Studio fields keep focus while typing; Escape blurs, closing asks before dropping edits", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "C51 Hub", kind: "container", view_mode: "grid" })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "C51 Item", kind: "item", parent_id: hub.id, props: { Hours: 3 } });
+      const hub = (await post(`${wsPath}/nodes`, { title: "C51 Hub", view_mode: "text" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "C51 Item", parent_id: hub.id, props: { Hours: 3 } });
       await openPage(hub.id);
       const opened = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2825,7 +2808,7 @@ async function run() {
     });
 
     await test("52. [C] Markdown import keeps note bodies; collection CSV export is named after the collection, with a BOM", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "C52 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "C52 Hub", view_mode: "text" })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "C52 Tasks"\nscope = "local"\ncollection_tag = "c52_tasks"\nview = "table"\n',
@@ -2834,7 +2817,7 @@ async function run() {
         w: 12,
         h: 6,
       });
-      await post(`${wsPath}/nodes`, { title: "C52 Existing", kind: "item", parent_id: hub.id, props: { _collection: "c52_tasks", Zip: "02134" } });
+      await post(`${wsPath}/nodes`, { title: "C52 Existing", parent_id: hub.id, props: { _collection: "c52_tasks", Zip: "02134" } });
       await openPage(hub.id);
       const note = '---\ntitle: "C52 Imported"\n"Est. hours": 4\nstatus: Open\n---\n\nThe imported body.\n';
       const res = await cdp.eval(`(async () => {
@@ -2911,8 +2894,8 @@ async function run() {
     const pageTitle = () => cdp.eval<string | null>(`document.querySelector('.page-title-input')?.value ?? null`);
 
     await test("61. [E] Unsaved title and text are saved when the page changes before blur", async () => {
-      const a = (await post(`${wsPath}/nodes`, { title: "E61 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "First line\n\nGo to [[E61 Beta]]\n" })) as any;
-      const b = (await post(`${wsPath}/nodes`, { title: "E61 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta body\n" })) as any;
+      const a = (await post(`${wsPath}/nodes`, { title: "E61 Alpha", parent_id: fixture.spaceId, view_mode: "text", body_md: "First line\n\nGo to [[E61 Beta]]\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E61 Beta", parent_id: fixture.spaceId, view_mode: "text", body_md: "Beta body\n" })) as any;
       await openTabs([a.id, b.id]);
       assert((await pageTitle()) === "E61 Alpha", `should start on E61 Alpha: ${await pageTitle()}`);
 
@@ -2994,8 +2977,8 @@ async function run() {
     });
 
     await test("62. [E] A paste upload finishes in the page it started in after switching pages", async () => {
-      const a = (await post(`${wsPath}/nodes`, { title: "E62 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Alpha text\n" })) as any;
-      const b = (await post(`${wsPath}/nodes`, { title: "E62 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta text\n" })) as any;
+      const a = (await post(`${wsPath}/nodes`, { title: "E62 Alpha", parent_id: fixture.spaceId, view_mode: "text", body_md: "Alpha text\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E62 Beta", parent_id: fixture.spaceId, view_mode: "text", body_md: "Beta text\n" })) as any;
       await openTabs([a.id, b.id]);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3032,8 +3015,8 @@ async function run() {
     });
 
     await test("63. [E] Renaming a page rewrites links from the server copy and refuses titles that break links", async () => {
-      const a = (await post(`${wsPath}/nodes`, { title: "E63 Target", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Target text\n" })) as any;
-      const c = (await post(`${wsPath}/nodes`, { title: "E63 Linker", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "See [[E63 Target]] and [[E63 Target#Goals|goals]]\n" })) as any;
+      const a = (await post(`${wsPath}/nodes`, { title: "E63 Target", parent_id: fixture.spaceId, view_mode: "text", body_md: "Target text\n" })) as any;
+      const c = (await post(`${wsPath}/nodes`, { title: "E63 Linker", parent_id: fixture.spaceId, view_mode: "text", body_md: "See [[E63 Target]] and [[E63 Target#Goals|goals]]\n" })) as any;
       await openTabs([a.id]);
       // Edited elsewhere (MCP, automation) after the app loaded its copy.
       await api("PATCH", `${wsPath}/nodes/${c.id}`, { body_md: "See [[E63 Target]] and [[E63 Target#Goals|goals]]\nExternal edit\n" });
@@ -3065,8 +3048,8 @@ async function run() {
     });
 
     await test("64. [E] A paste upload still finishes in its page after that page's tab is closed", async () => {
-      const a = (await post(`${wsPath}/nodes`, { title: "E64 Alpha", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Alpha text\n" })) as any;
-      const b = (await post(`${wsPath}/nodes`, { title: "E64 Beta", kind: "doc", parent_id: fixture.spaceId, props: { _surface: "doc" }, body_md: "Beta text\n" })) as any;
+      const a = (await post(`${wsPath}/nodes`, { title: "E64 Alpha", parent_id: fixture.spaceId, view_mode: "text", body_md: "Alpha text\n" })) as any;
+      const b = (await post(`${wsPath}/nodes`, { title: "E64 Beta", parent_id: fixture.spaceId, view_mode: "text", body_md: "Beta text\n" })) as any;
       // Alpha is the only tab, so closing it unmounts the page view mid-upload.
       await openTabs([a.id]);
       const res = await cdp.eval(`(async () => {
@@ -3116,10 +3099,10 @@ async function run() {
     } as const;
 
     await test("71. [R] A report step built in the editor takes a date from an input; a palette run attaches the file and downloads it", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "R71 Hub", kind: "container", view_mode: "grid" })) as { id: number };
-      const page = (await post(`${wsPath}/nodes`, { title: "R71 Timesheets", kind: "doc", parent_id: hub.id, props: { _surface: "doc" } })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "R71 January task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-01-02" } });
-      await post(`${wsPath}/nodes`, { title: "R71 March task", kind: "item", parent_id: hub.id, props: { _collection: "r_work", day: "2026-03-02" } });
+      const hub = (await post(`${wsPath}/nodes`, { title: "R71 Hub", view_mode: "text" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "R71 Timesheets", parent_id: hub.id, view_mode: "text" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "R71 January task", parent_id: hub.id, props: { _collection: "r_work", day: "2026-01-02" } });
+      await post(`${wsPath}/nodes`, { title: "R71 March task", parent_id: hub.id, props: { _collection: "r_work", day: "2026-03-02" } });
       const report = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "report",
         config_dcf: encodeReportConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
@@ -3241,8 +3224,8 @@ async function run() {
     });
 
     await test("72. [R] Page settings lists the page's automations and opens the full page", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "R72 Hub", kind: "container", view_mode: "grid" })) as { id: number };
-      const other = (await post(`${wsPath}/nodes`, { title: "R72 Elsewhere", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "R72 Hub", view_mode: "text" })) as { id: number };
+      const other = (await post(`${wsPath}/nodes`, { title: "R72 Elsewhere", view_mode: "text" })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "R72 Mine", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
       await post(`${wsPath}/containers/${other.id}/blocks`, automationBlock({ name: "R72 Theirs", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
       await openPage(hub.id);
@@ -3282,7 +3265,7 @@ async function run() {
     });
 
     await test("73. [R] The palette's Open Automations opens the Automations page", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "R73 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "R73 Hub", view_mode: "text" })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3306,7 +3289,7 @@ async function run() {
     });
 
     await test("74. [R] + New report and the palette's New Report open a blank report in the Studio", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "R74 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "R74 Hub", view_mode: "text" })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3357,7 +3340,7 @@ async function run() {
     });
 
     await test("75. [V] Plain V switches views (Ctrl+V doesn't); Alt+V adds a view from the keyboard", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "V75 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "V75 Hub", view_mode: "text" })) as { id: number };
       const views = [
         { id: "v75_all", name: "V75 All", type: "table", filters: [], sortField: "title", sortDir: "asc" },
         { id: "v75_board", name: "V75 Board", type: "board", filters: [], sortField: "title", sortDir: "asc" },
@@ -3367,7 +3350,7 @@ async function run() {
         config_dcf: encodeFlatDcf({ title: "V75 Tasks", scope: "local", collection_tag: "v75", view: "table", views_json: JSON.stringify(views), active_view: "v75_all" }),
         x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "V75 Row", kind: "item", parent_id: hub.id, props: { _collection: "v75", status: "open" } });
+      await post(`${wsPath}/nodes`, { title: "V75 Row", parent_id: hub.id, props: { _collection: "v75", status: "open" } });
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3420,7 +3403,7 @@ async function run() {
 
     await test("76. [J] j on the last line of page text with no block below keeps the cursor there", async () => {
       const body = "# J76\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n1. First\n2. Last line";
-      const hub = (await post(`${wsPath}/nodes`, { title: "J76 Hub", kind: "container", view_mode: "grid", body_md: body })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "J76 Hub", view_mode: "text", body_md: body })) as { id: number };
       await openPage(hub.id);
       const ready = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3495,14 +3478,14 @@ async function run() {
     };
 
     await test("77. [J] k and j walk past tables, math, note embeds and collections one line at a time", async () => {
-      await post(`${wsPath}/nodes`, { title: "J77 Target", kind: "doc", body_md: "# Sec\nhello" });
-      const doc = (await post(`${wsPath}/nodes`, { title: "J77 Doc", kind: "doc", body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "J77 Target", body_md: "# Sec\nhello" });
+      const doc = (await post(`${wsPath}/nodes`, { title: "J77 Doc", body_md: "x", view_mode: "text" })) as { id: number };
       const blk = (await post(`${wsPath}/containers/${doc.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "J77 Rows", scope: "local", collection_tag: "j77", view: "table" }),
         x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "J77 Row", kind: "item", parent_id: doc.id, props: { _collection: "j77" } });
+      await post(`${wsPath}/nodes`, { title: "J77 Row", parent_id: doc.id, props: { _collection: "j77" } });
       const body = `L1 text\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nL7 text\n\n$$\nx^2\n$$\n\nL13 text\n\n![[J77 Target]]\n\nL17 text\n\n:::trackr-embed ${blk.id}:::\n\nL21 text\nL22 last`;
       await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: body });
       await openPage(doc.id);
@@ -3536,7 +3519,7 @@ async function run() {
     });
 
     await test("78. [J] j and k on a page walk properties, page text and its blocks without dropping focus", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "J78 Hub", kind: "container", view_mode: "grid", body_md: "One\nTwo", props: { status: "open" } })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "J78 Hub", view_mode: "text", body_md: "One\nTwo", props: { status: "open" } })) as { id: number };
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "J78 Rows", scope: "local", collection_tag: "j78", view: "table" }),
@@ -3556,7 +3539,7 @@ async function run() {
       );
 
       // With no properties and no blocks, the page text keeps focus at the bottom; k at the top goes to the title.
-      const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", kind: "container", view_mode: "grid", body_md: "One\nTwo" })) as { id: number };
+      const bare = (await post(`${wsPath}/nodes`, { title: "J78 Bare", view_mode: "text", body_md: "One\nTwo" })) as { id: number };
       await openPage(bare.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-editor-wrap .cm-content'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const bareTrail = await walkKeys(["j", "j", "j", "j", "j", "k", "k", "k", "k", "k"]);
@@ -3568,7 +3551,7 @@ async function run() {
     });
 
     await test("79. [J] j past a collection's last row goes to the next block; k past its first row goes back up", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "J79 Hub", kind: "container", view_mode: "grid", body_md: "Intro" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "J79 Hub", view_mode: "text", body_md: "Intro" })) as { id: number };
       for (const tag of ["J79 First", "J79 Second"]) {
         const slug = tag.toLowerCase().replace(" ", "_");
         await post(`${wsPath}/containers/${hub.id}/blocks`, {
@@ -3576,7 +3559,7 @@ async function run() {
           config_dcf: encodeFlatDcf({ title: tag, scope: "local", collection_tag: slug, view: "table", sort_field: "title", sort_dir: "asc" }),
           x: 0, y: 0, w: 12, h: 6,
         });
-        for (const n of [1, 2]) await post(`${wsPath}/nodes`, { title: `${tag} ${n}`, kind: "item", parent_id: hub.id, props: { _collection: slug } });
+        for (const n of [1, 2]) await post(`${wsPath}/nodes`, { title: `${tag} ${n}`, parent_id: hub.id, props: { _collection: slug } });
       }
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr').length < 4; i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -3593,7 +3576,7 @@ async function run() {
 
     await test("80. [J] In reading view, j and k scroll the page text and k at the top returns to the properties", async () => {
       const lines = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}`).join("\n");
-      const doc = (await post(`${wsPath}/nodes`, { title: "J80 Doc", kind: "doc", body_md: lines, props: { _surface: "doc" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "J80 Doc", body_md: lines, view_mode: "text" })) as { id: number };
       await openPage(doc.id);
       const switched = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -3662,13 +3645,13 @@ async function run() {
         config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: slug, view: "table" }),
         x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
-      for (let n = 1; n <= rows; n++) await post(`${wsPath}/nodes`, { title: `${title} ${n}`, kind: "item", parent_id: parent, props: { _collection: slug, status: "open" } });
+      for (let n = 1; n <= rows; n++) await post(`${wsPath}/nodes`, { title: `${title} ${n}`, parent_id: parent, props: { _collection: slug, status: "open" } });
       return b.id;
     };
 
     await test("81. [Esc] Escape steps out one level at a time on hubs, docs, item pages and peeks, and never leaves the page", async () => {
       // A page whose text starts with a block: row -> the block -> nothing.
-      const hub = (await post(`${wsPath}/nodes`, { title: "E81 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "E81 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "E81 Rows", hub.id, 2);
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -3682,7 +3665,7 @@ async function run() {
       );
 
       // Doc: row -> card -> text -> out of the editor -> stays on the page.
-      const doc = (await post(`${wsPath}/nodes`, { title: "E81 Doc", kind: "doc", parent_id: hub.id, body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "E81 Doc", parent_id: hub.id, body_md: "x", view_mode: "text" })) as { id: number };
       const blk = await tableBlock(doc.id, "E81 Embed", doc.id, 2);
       await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: `Top\n\n:::trackr-embed ${blk}:::\n\nBottom` });
       await openPage(doc.id);
@@ -3717,7 +3700,7 @@ async function run() {
     });
 
     await test("82. [Esc] Timeline, tracker and chart stop at their ends, hand j/k on, and drop their highlight on Escape", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "E82 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "E82 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "E82 Above", hub.id, 1);
       for (const type of ["timeline", "tracker", "chart"]) {
         const tag = `e82_${type}`;
@@ -3729,7 +3712,7 @@ async function run() {
         })) as { id: number };
         void b;
         for (const [n, date] of [[1, "2026-12-08"], [2, "2026-12-10"]] as const) {
-          await post(`${wsPath}/nodes`, { title: `E82 ${type} ${n}`, kind: "item", parent_id: hub.id, props: { _collection: tag, date, done: n === 1 } });
+          await post(`${wsPath}/nodes`, { title: `E82 ${type} ${n}`, parent_id: hub.id, props: { _collection: tag, date, done: n === 1 } });
         }
       }
       await openPage(hub.id);
@@ -3757,7 +3740,7 @@ async function run() {
     });
 
     await test("83. [O] Shift+O on a page adds a container", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "G83 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "G83 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "G83 Rows", hub.id, 0);
       // Shift+O is the add-container key now.
       await openPage(hub.id);
@@ -3773,7 +3756,7 @@ async function run() {
     });
 
     await test("84. [R] k reaches a page's title; Enter or Shift+R renames, Escape cancels", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "R84 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "R84 Hub", view_mode: "text", props: { status: "open" } })) as { id: number };
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const key = async (k: string, shift = false) => {
@@ -3816,7 +3799,7 @@ async function run() {
       const table = (n: number) => `| Col ${n} | Other |\n| --- | --- |\n| a${n} | b |\n| c${n} | d |\n| e${n} | f |`;
       const body = ["Top", "", table(1), "", "Middle one", "", table(2), "", "Middle two", "", table(3), "", "Near end", "Second last", "Last line"].join("\n");
       const lineCount = body.split("\n").length;
-      const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", kind: "doc", body_md: body, props: { _surface: "doc" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", body_md: body, view_mode: "text" })) as { id: number };
       for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"]] as const) {
         await openPage(id);
         const ready = await cdp.eval(`(async () => {
@@ -3843,10 +3826,10 @@ async function run() {
     });
 
     await test("86. [Keys] Every page has the same keys: on an item page they act on the item, and its block keys stay", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "K86 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K86 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "K86 Rows", hub.id, 0);
       const item = (await post(`${wsPath}/nodes`, {
-        title: "K86 Item", kind: "item", parent_id: hub.id, body_md: "Hello",
+        title: "K86 Item", parent_id: hub.id, body_md: "Hello",
         props: { _collection: "k86_rows" },
       })) as { id: number };
       const allNodes = async () => {
@@ -3900,7 +3883,7 @@ async function run() {
         config_dcf: encodeFlatDcf({ title: "K86 Docs", scope: "local", collection_tag: "k86_docs", view: "list" }),
         x: 0, y: 10, w: 12, h: 6,
       });
-      const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", kind: "doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
       for (const [k, title] of [["O", "▣Add Page Tile"], ["C", "⊞Add Collection"]] as const) {
         await openPage(doc.id);
         await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -3914,8 +3897,8 @@ async function run() {
     });
 
     await test("87. [P] l on the + Add property row reaches Hide / Show; Enter toggles and Escape clears it", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "P87 Hub", kind: "container", view_mode: "grid", props: { status: "open" } })) as { id: number };
-      const doc = (await post(`${wsPath}/nodes`, { title: "P87 Doc", kind: "doc", body_md: "Text", props: { _surface: "doc", status: "open" } })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "P87 Hub", view_mode: "text", props: { status: "open" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "P87 Doc", body_md: "Text", view_mode: "text", props: { status: "open" } })) as { id: number };
       const look = `(() => {
         const btn = document.querySelector('.page-props-toggle');
         const hl = [...document.querySelectorAll('.item-row-focused')].map(e => e.classList.contains('page-props-toggle') ? 'toggle' : e.classList.contains('page-add-prop-quiet') ? 'add' : e.classList.contains('page-header-hero') ? 'title' : 'row').join('|') || 'none';
@@ -3944,7 +3927,7 @@ async function run() {
     });
 
     await test("88. [:w] :w inside a page's collection saves instead of closing the tab", async () => {
-      const doc = (await post(`${wsPath}/nodes`, { title: "W88 Doc", kind: "doc", body_md: "x", props: { _surface: "doc" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "W88 Doc", body_md: "x", view_mode: "text" })) as { id: number };
       const blk = await tableBlock(doc.id, "W88 Rows", doc.id, 2);
       await api("PATCH", `${wsPath}/nodes/${doc.id}`, { body_md: `Top\n\n:::trackr-embed ${blk}:::\n\nBottom` });
       await openPage(doc.id);
@@ -3977,7 +3960,7 @@ async function run() {
     });
 
     await test("89. [L] l and → at the end of a row move on but never expand a collapsed block; z a still does", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "L89 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "L89 Hub", view_mode: "text" })) as { id: number };
       const ids: number[] = [];
       for (const [title, x] of [["L89 Left", 0], ["L89 Right", 6]] as const) {
         const b = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
@@ -4058,7 +4041,7 @@ async function run() {
           });
           return r.ok ? r.json() : null;
         };
-        const doc = (await call(homeUrl, "POST", "/nodes", { title: "S90 Plan", kind: "doc", body_md: "one\ntwo\nthree\n" })) as { id: number };
+        const doc = (await call(homeUrl, "POST", "/nodes", { title: "S90 Plan", body_md: "one\ntwo\nthree\n" })) as { id: number };
         runCli(["sync", "join", homeUrl, devDb, "--token", token, "--name", "e2e-laptop"]);
         device = extraServer(devDb, devPort);
         await waitForHttp(`${devUrl}/api/v1/meta`);
@@ -4070,7 +4053,7 @@ async function run() {
         // Different lines changed on each side merge; a page made on the device reaches home.
         await call(homeUrl, "PATCH", `/nodes/${doc.id}`, { body_md: "one\ntwo\nTHREE home\n" });
         await call(devUrl, "PATCH", `/nodes/${doc.id}`, { body_md: "ONE laptop\ntwo\nthree\n" });
-        const made = (await call(devUrl, "POST", "/nodes", { title: "S90 From laptop", kind: "doc", body_md: "hi" })) as { id: number };
+        const made = (await call(devUrl, "POST", "/nodes", { title: "S90 From laptop", body_md: "hi" })) as { id: number };
         assert(made.id > 2 ** 40, `device pages get ids in its own range: ${made.id}`);
         const merged = "ONE laptop\ntwo\nTHREE home\n";
         await until("home merges both edits", () => bodyOf(homeUrl, doc.id), (b) => b === merged);
@@ -4105,7 +4088,7 @@ async function run() {
     });
 
     await test("94. [Pages] New ▾ adds a row as any kind of page, and the table shows each row's view", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "P94 Hub", kind: "container" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "P94 Hub" })) as { id: number };
       await tableBlock(hub.id, "P94 Lists", hub.id, 1);
       await openPage(hub.id);
       const addAs = async (view: string, title: string) => {
@@ -4141,7 +4124,7 @@ async function run() {
       assert(board?.view_mode === "canvas" && board.props._collection === "p94_lists", `the canvas row: ${JSON.stringify(board)}`);
       const blocks = (await api("GET", `${wsPath}/containers/${wish.id}/blocks`)) as { blocks: any[] };
       assert(blocks.blocks.some((b) => b.kind === "collection"), "a collection row holds its own table");
-      await post(`${wsPath}/nodes`, { title: "P94 Socks", kind: "item", parent_id: wish.id });
+      await post(`${wsPath}/nodes`, { title: "P94 Socks", parent_id: wish.id });
 
       await openPage(hub.id);
       const cells = await cdp.eval(`(async () => {
@@ -4156,9 +4139,9 @@ async function run() {
     });
 
     await test("95. [Pages] Turn into full page makes the collection a real page and keeps a link in its spot", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "P95 Hub", kind: "container" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "P95 Hub" })) as { id: number };
       const blockId = await tableBlock(hub.id, "P95 Days", hub.id, 2);
-      await post(`${wsPath}/nodes`, { title: "P95 Loose", kind: "item", parent_id: hub.id });
+      await post(`${wsPath}/nodes`, { title: "P95 Loose", parent_id: hub.id });
       await openPage(hub.id);
       const clicked = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -4195,7 +4178,7 @@ async function run() {
     });
 
     await test("96. [Export] A page's Export… menu writes the page, its rows and runs the reports kept on it", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "X96 Hub", kind: "container" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "X96 Hub" })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "X96 First", parent_id: hub.id, props: { status: "Done" } });
       await post(`${wsPath}/nodes`, { title: "X96 Second", parent_id: hub.id, props: { status: "Todo" } });
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
@@ -4244,8 +4227,8 @@ async function run() {
     });
 
     await test("97. [Pages] A hub and a note share one header and one ⋯ menu, and the view picker switches view", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "U97 Hub", kind: "container" })) as { id: number };
-      const note = (await post(`${wsPath}/nodes`, { title: "U97 Note", kind: "doc", parent_id: hub.id, body_md: "Hello" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "U97 Hub" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "U97 Note", parent_id: hub.id, body_md: "Hello" })) as { id: number };
       // Every part of the header, and the ⋯ items in the order they appear.
       const readPage = async (view: string) => cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -4313,9 +4296,9 @@ async function run() {
     });
 
     await test("98. [Pages] A tab shows one page: Back and Backspace walk up parent by parent, Escape stays, and an old saved tab opens its page", async () => {
-      const root = (await post(`${wsPath}/nodes`, { title: "U98 Root", kind: "doc", body_md: "Root text" })) as { id: number };
-      const board = (await post(`${wsPath}/nodes`, { title: "U98 Board", kind: "container", parent_id: root.id })) as { id: number };
-      const note = (await post(`${wsPath}/nodes`, { title: "U98 Note", kind: "doc", parent_id: board.id, body_md: "Note text" })) as { id: number };
+      const root = (await post(`${wsPath}/nodes`, { title: "U98 Root", body_md: "Root text" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "U98 Board", parent_id: root.id })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "U98 Note", parent_id: board.id, body_md: "Note text" })) as { id: number };
       // What the primary pane and the tab bar show, and the tab as saved.
       const SHOWN = `(() => {
         const pane = document.querySelector('.canvas-primary-pane');
@@ -4404,9 +4387,9 @@ async function run() {
     });
 
     await test("99. [Keys] The same key does the same thing on a hub and a note: N, [ ], m, s, Shift+R", async () => {
-      const parent = (await post(`${wsPath}/nodes`, { title: "K99 Parent", kind: "doc", body_md: "" })) as { id: number };
-      const hub = (await post(`${wsPath}/nodes`, { title: "K99 Hub", kind: "container", parent_id: parent.id })) as { id: number };
-      const text = (await post(`${wsPath}/nodes`, { title: "K99 Text", kind: "doc", parent_id: parent.id, body_md: "Some text" })) as { id: number };
+      const parent = (await post(`${wsPath}/nodes`, { title: "K99 Parent", body_md: "" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K99 Hub", parent_id: parent.id })) as { id: number };
+      const text = (await post(`${wsPath}/nodes`, { title: "K99 Text", parent_id: parent.id, body_md: "Some text" })) as { id: number };
       const press = async (k: string, shift = false) => {
         const code = /^[a-z]$/i.test(k) ? "Key" + k.toUpperCase() : k === "[" ? "BracketLeft" : k === "]" ? "BracketRight" : k;
         const vk = /^[a-z]$/i.test(k) ? k.toUpperCase().charCodeAt(0) : k === "[" ? 219 : k === "]" ? 221 : 27;
@@ -4469,7 +4452,7 @@ async function run() {
         const opened = (await read()).title;
         const host = await getNode(page.id);
         const tiles = await blocksOf(page.id);
-        const tiled = Boolean(child && tiles.some((b: any) => Number(parseFlatDcf(b.config_dcf).node_id || parseFlatDcf(b.config_dcf).container_id || 0) === child.id));
+        const tiled = Boolean(child && tiles.some((b: any) => Number(parseFlatDcf(b.config_dcf).node_id || 0) === child.id));
         const linked = Boolean(child && String(host.body_md ?? "").includes(`[[${child.title}]]`));
         results[name] = { pinned, unpinned, models, renaming, next, back, child: child?.title ?? null, opened, tiled, linked };
         assert(pinned && unpinned, `s pins and unpins the ${name} page: ${JSON.stringify(results[name])}`);
@@ -4484,9 +4467,9 @@ async function run() {
     });
 
     await test("100. [Sidebar] The sidebar is one tree of pages: a note under a hub under another page, no collection rows, one context menu", async () => {
-      const top = (await post(`${wsPath}/nodes`, { title: "S100 Top", kind: "doc", body_md: "" })) as { id: number };
-      const board = (await post(`${wsPath}/nodes`, { title: "S100 Board", kind: "container", parent_id: top.id })) as { id: number };
-      const note = (await post(`${wsPath}/nodes`, { title: "S100 Note", kind: "doc", parent_id: board.id, body_md: "Hi" })) as { id: number };
+      const top = (await post(`${wsPath}/nodes`, { title: "S100 Top", body_md: "" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "S100 Board", parent_id: top.id })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "S100 Note", parent_id: board.id, body_md: "Hi" })) as { id: number };
       await tableBlock(board.id, "S100 Rows", board.id, 2);
       await openPage(top.id);
       const tree = await cdp.eval(`(async () => {
@@ -4539,7 +4522,7 @@ async function run() {
     });
 
     await test("101. [Create] New page with the Canvas view makes a canvas page under the current page", async () => {
-      const parent = (await post(`${wsPath}/nodes`, { title: "C101 Parent", kind: "doc", body_md: "Text" })) as { id: number };
+      const parent = (await post(`${wsPath}/nodes`, { title: "C101 Parent", body_md: "Text" })) as { id: number };
       await openPage(parent.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -4584,10 +4567,10 @@ async function run() {
     });
 
     await test("102. [Delete] Deleting a page with child pages asks first and moves its tab to the parent; a leaf page goes with no question", async () => {
-      const grand = (await post(`${wsPath}/nodes`, { title: "D102 Grand", kind: "doc", body_md: "" })) as { id: number };
-      const page = (await post(`${wsPath}/nodes`, { title: "D102 Page", kind: "container", parent_id: grand.id })) as { id: number };
-      const child = (await post(`${wsPath}/nodes`, { title: "D102 Child", kind: "doc", parent_id: page.id, body_md: "" })) as { id: number };
-      const leaf = (await post(`${wsPath}/nodes`, { title: "D102 Leaf", kind: "doc", parent_id: grand.id, body_md: "x" })) as { id: number };
+      const grand = (await post(`${wsPath}/nodes`, { title: "D102 Grand", body_md: "" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "D102 Page", parent_id: grand.id })) as { id: number };
+      const child = (await post(`${wsPath}/nodes`, { title: "D102 Child", parent_id: page.id, body_md: "" })) as { id: number };
+      const leaf = (await post(`${wsPath}/nodes`, { title: "D102 Leaf", parent_id: grand.id, body_md: "x" })) as { id: number };
       const deleteShown = async (view: string, confirm: "cancel" | "ok" | "none") => cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-header[data-view="${view}"] .page-title-input'); i++) await sleep(100);
@@ -4620,7 +4603,7 @@ async function run() {
     });
 
     await test("103. [Peek] Peeking a text row edits its properties and shows the text read-only; Enter opens the full page", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "K103 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K103 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "K103 Rows", hub.id, 2);
       const row = (await listNodes()).find((n) => n.title === "K103 Rows 1");
       await api("PATCH", `${wsPath}/nodes/${row.id}`, { body_md: "Intro line with **bold** words\n\n- [ ] a task", props: { note: "first note" } });
@@ -4678,9 +4661,9 @@ async function run() {
     });
 
     await test("104. [Peek] A collection row peeks with its first rows", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "K104 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K104 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "K104 Lists", hub.id, 0);
-      const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", kind: "item", parent_id: hub.id, view_mode: "collection", props: { _collection: "k104_lists" } })) as { id: number };
+      const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", parent_id: hub.id, view_mode: "collection", props: { _collection: "k104_lists" } })) as { id: number };
       await tableBlock(wish.id, "K104 Wishes", wish.id, 3);
       const peekOf = async (keys: string[]) => {
         const trail = await pressLevels(keys);
@@ -4709,7 +4692,7 @@ async function run() {
     });
 
     await test("105. [Peek] Escape closes a peek and gives focus back to the row it came from, in center and side modes", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "K105 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: "K105 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "K105 Rows", hub.id, 3);
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -4766,10 +4749,10 @@ async function run() {
       })()`) as Promise<string[]>;
 
     await test("107. [Tiles] Every page tile has the same menu: show inline, open, move, settings and remove", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "T107 Host", kind: "page" })) as { id: number };
-      const note = (await post(`${wsPath}/nodes`, { title: "T107 Note", kind: "page", parent_id: host.id, body_md: "one two three" })) as { id: number };
-      const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", kind: "page", parent_id: host.id })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "T107 Inside", kind: "page", parent_id: board.id });
+      const host = (await post(`${wsPath}/nodes`, { title: "T107 Host" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "T107 Note", parent_id: host.id, body_md: "one two three" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", parent_id: host.id })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "T107 Inside", parent_id: board.id });
       const noteTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
         kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Note", node_id: String(note.id) }), x: 0, y: 0, w: 12, h: 2,
       })) as { id: number };
@@ -4804,55 +4787,10 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("108. [Tiles] Tiles stored as doc, node or container still draw as page tiles and open their pages", async () => {
-      const host = (await post(`${wsPath}/nodes`, { title: "T108 Host", kind: "page" })) as { id: number };
-      const a = (await post(`${wsPath}/nodes`, { title: "T108 Doc", kind: "page", parent_id: host.id })) as { id: number };
-      const b = (await post(`${wsPath}/nodes`, { title: "T108 Node", kind: "page", parent_id: host.id })) as { id: number };
-      const c = (await post(`${wsPath}/nodes`, { title: "T108 Container", kind: "page", parent_id: host.id })) as { id: number };
-      const seeded = [
-        { kind: "doc", config_dcf: encodeFlatDcf({ title: "T108 Doc", node_id: String(a.id) }) },
-        { kind: "node", config_dcf: encodeFlatDcf({ title: "T108 Node", node_id: String(b.id), inline: "false", display: "compact" }) },
-        { kind: "container", config_dcf: encodeFlatDcf({ title: "T108 Container", container_id: String(c.id) }) },
-      ];
-      for (const [i, blk] of seeded.entries()) {
-        await post(`${wsPath}/containers/${host.id}/blocks`, { ...blk, x: 0, y: i, w: 12, h: 2 });
-      }
-      const stored = (await blocksOf(host.id)).map((x) => x.kind).sort();
-      assert(JSON.stringify(stored) === JSON.stringify(["container", "doc", "node"]), `the server keeps the old kinds as written: ${JSON.stringify(stored)}`);
-      await openPage(host.id);
-      const tiles = await readTiles();
-      assert(
-        JSON.stringify(tiles.map((t) => t.title)) === JSON.stringify(["T108 Doc", "T108 Node", "T108 Container"]),
-        `all three draw as page tiles: ${JSON.stringify(tiles)}`,
-      );
-      const opened = await cdp.eval(`(async () => {
-        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        const link = [...document.querySelectorAll('.page-tile .notion-page-link')].find((el) => el.textContent.includes('T108 Container'));
-        link?.click();
-        for (let i = 0; i < 40 && location.hash !== '#node/${c.id}'; i++) await sleep(100);
-        return location.hash;
-      })()`);
-      assert(opened === `#node/${c.id}`, `a container tile opens its page: ${opened}`);
-
-      // A text page draws an older container embed as a page tile too.
-      const text = (await post(`${wsPath}/nodes`, { title: "T108 Text", kind: "page", body_md: "" })) as { id: number };
-      const embed = (await post(`${wsPath}/containers/${text.id}/blocks`, {
-        kind: "container", config_dcf: encodeFlatDcf({ title: "T108 Container", container_id: String(c.id) }), x: 0, y: 0, w: 12, h: 2,
-      })) as { id: number };
-      await api("PATCH", `${wsPath}/nodes/${text.id}`, { body_md: `Intro\n\n:::trackr-embed ${embed.id}:::\n` });
-      await openPage(text.id);
-      const card = await cdp.eval(`(async () => {
-        for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .page-tile .notion-page-title'); i++) await new Promise(r => setTimeout(r, 100));
-        return document.querySelector('.cm-embed-slot .page-tile .notion-page-title')?.textContent.trim() ?? '';
-      })()`);
-      assert(card === "T108 Container", `the embed draws as a page tile: ${card}`);
-      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
-    });
-
     await test("109. [Keys] A collection page answers the page keys until a row is focused; j steps into the rows, N adds a row, Escape stays", async () => {
-      const parent = (await post(`${wsPath}/nodes`, { title: "K109 Parent", kind: "page", body_md: "" })) as { id: number };
-      const list = (await post(`${wsPath}/nodes`, { title: "K109 List", kind: "page", parent_id: parent.id, view_mode: "collection" })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "K109 Next", kind: "page", parent_id: parent.id, body_md: "Next" });
+      const parent = (await post(`${wsPath}/nodes`, { title: "K109 Parent", body_md: "" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "K109 List", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "K109 Next", parent_id: parent.id, body_md: "Next" });
       await tableBlock(list.id, "K109 Rows", list.id, 2);
       const press = async (k: string) => {
         const named: Record<string, [string, number]> = { "[": ["BracketLeft", 219], "]": ["BracketRight", 221], Escape: ["Escape", 27], Enter: ["Enter", 13] };
@@ -4943,7 +4881,7 @@ async function run() {
     // A collection on a page sorted by title descending that hides closed rows:
     // rows 1-4 with row 2 closed show as 4, 3, 1.
     const sortedRowsHub = async (tag: string) => {
-      const hub = (await post(`${wsPath}/nodes`, { title: `${tag} Hub`, kind: "container", view_mode: "grid" })) as { id: number };
+      const hub = (await post(`${wsPath}/nodes`, { title: `${tag} Hub`, view_mode: "text" })) as { id: number };
       const blk = await tableBlock(hub.id, `${tag} Rows`, hub.id, 4);
       const view = {
         id: `${tag}_v`,
@@ -5009,9 +4947,9 @@ async function run() {
       );
 
       // A page that is not a collection row peeks over its parent and steps through its sibling pages.
-      const parent = (await post(`${wsPath}/nodes`, { title: "K111 Parent", kind: "page", body_md: "" })) as { id: number };
-      const a = (await post(`${wsPath}/nodes`, { title: "K111 A", kind: "page", parent_id: parent.id, body_md: "A" })) as { id: number };
-      await post(`${wsPath}/nodes`, { title: "K111 B", kind: "page", parent_id: parent.id, body_md: "B" });
+      const parent = (await post(`${wsPath}/nodes`, { title: "K111 Parent", body_md: "" })) as { id: number };
+      const a = (await post(`${wsPath}/nodes`, { title: "K111 A", parent_id: parent.id, body_md: "A" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "K111 B", parent_id: parent.id, body_md: "B" });
       await openPage(a.id);
       await cdp.eval(`(async () => {
         for (let i = 0; i < 40 && !document.querySelector('.node-page-shell .cm-editor'); i++) await new Promise(r => setTimeout(r, 100));
@@ -5072,7 +5010,7 @@ async function run() {
       })()`);
 
     await test("113. [Body] Shift+C on a text page puts a collection in the text at the cursor", async () => {
-      const doc = (await post(`${wsPath}/nodes`, { title: "B113 Doc", kind: "doc", body_md: "B113 one\nB113 two", props: { _surface: "doc" } })) as { id: number };
+      const doc = (await post(`${wsPath}/nodes`, { title: "B113 Doc", body_md: "B113 one\nB113 two", view_mode: "text" })) as { id: number };
       // Focus events fire as in a focused window, so the page knows where the cursor was.
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       await openPage(doc.id);
@@ -5106,7 +5044,7 @@ async function run() {
     });
 
     await test("114. [Body] A block the text doesn't name shows after the text", async () => {
-      const page = (await post(`${wsPath}/nodes`, { title: "B114 Page", kind: "doc", body_md: "", props: { _surface: "doc" } })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "B114 Page", body_md: "", view_mode: "text" })) as { id: number };
       const marked = await collectionBlock(page.id, "B114 Marked", 0);
       await collectionBlock(page.id, "B114 Loose", 6);
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: `B114 top\n\n:::trackr-embed ${marked}:::\n\nB114 bottom` });
@@ -5126,12 +5064,12 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("115. [Automations] The Create a page step picks a view; an older Kind reads as its view and saves as view", async () => {
+    await test("115. [Automations] The Create a page step picks a view; an unset view reads as Text and saves as view", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "A115 Host" })) as { id: number };
       const auto = (await post(`${wsPath}/containers/${host.id}/blocks`, automationBlock({
         name: "A115 Make",
         trigger: { kind: "manual" },
-        steps: [{ kind: "create_item", containerId: host.id, nodeKind: "container", title: "A115 Made" }],
+        steps: [{ kind: "create_item", containerId: host.id, title: "A115 Made" }],
       }))) as { id: number };
       await openPage(host.id);
       const res = await cdp.eval(`(async () => {
@@ -5166,24 +5104,23 @@ async function run() {
         return { step: 'done', before, options, kindField };
       })()`);
       assert(res.step === "done" && !res.kindField, `the step should show a View picker and no Kind picker: ${JSON.stringify(res)}`);
-      assert(res.before === "text", `an older container kind reads as the text view: ${JSON.stringify(res)}`);
+      assert(res.before === "text", `an unset view reads as the text view: ${JSON.stringify(res)}`);
       assert(JSON.stringify(res.options) === JSON.stringify(["Text", "Canvas", "Collection"]), `the picker lists the three views: ${JSON.stringify(res)}`);
-      const stored = await until("the step saves its view", async () => {
+      await until("the step saves its view", async () => {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
         const blk = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((b) => b.id === auto.id);
         return JSON.parse(parseFlatDcf(String(blk?.config_dcf ?? "")).automation_json ?? "{}").steps?.[0] ?? {};
       }, (st) => st.view === "canvas");
-      assert(!("nodeKind" in stored), `the saved step drops the older nodeKind: ${JSON.stringify(stored)}`);
       await post(`${wsPath}/automations/${auto.id}/run`, {});
       const made = await until("the run makes a canvas page", async () => (await listNodes()).find((n) => n.title === "A115 Made"), (n) => Boolean(n));
       assert(made.view_mode === "canvas" && made.parent_id === host.id, `the new page takes the step's view: ${JSON.stringify(made)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("116. [Collections] A collection's default row view is a view: an older doc value reads as Text and Collection saves as collection", async () => {
+    await test("116. [Collections] A collection's default row view is a view: Text reads as Text and Collection saves as collection", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "C116 Host" })) as { id: number };
       const blk = await collectionBlock(host.id, "C116 Rows", 0);
-      await patchBlockConfig(host.id, blk, { item_surface: "doc" });
+      await patchBlockConfig(host.id, blk, { item_surface: "text" });
       await openPage(host.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5203,7 +5140,7 @@ async function run() {
         res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "❖ Canvas", "⊞ Collection"]),
         `the default view offers every view: ${JSON.stringify(res)}`,
       );
-      assert(res.active === "¶ Text", `an older "doc" value reads as Text: ${JSON.stringify(res)}`);
+      assert(res.active === "¶ Text", `a text value reads as Text: ${JSON.stringify(res)}`);
       await until("the block saves the view name", async () => {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
         const b = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((x) => x.id === blk);
@@ -5230,16 +5167,16 @@ async function run() {
       }, null, "\t");
     const where = () => cdp.eval(`(() => {
       const a = document.activeElement;
-      return a?.closest?.('.cd-viewport') ? 'diagram' : a?.closest?.('.page-body-layout') ? 'text' : a?.closest?.('.base-wrap') ? 'rows' : (a?.tagName ?? 'none');
+      return a?.closest?.('.cd-viewport') ? 'diagram' : a?.closest?.('.page-body-prose') ? 'text' : a?.closest?.('.base-wrap') ? 'rows' : (a?.tagName ?? 'none');
     })()`) as Promise<string>;
 
     await test("117. [Canvas] A canvas page has its text above the diagram; i types, ↓ and Escape move between text and diagram, a click gives the diagram its keys", async () => {
-      const page = (await post(`${wsPath}/nodes`, { title: "C117 Map", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "C117 Map", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
       await openPage(page.id);
-      assert((await waitForEditor(".cd-page-text .page-body-layout .cm-editor")) === true, "the canvas page should show its text editor");
+      assert((await waitForEditor(".cd-page-text .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
       const shown = (await cdp.eval(`(async () => {
         for (let i = 0; i < 40 && !document.querySelector('.cd-viewport'); i++) await new Promise(r => setTimeout(r, 100));
-        const body = document.querySelector('.cd-page-text .page-body-layout');
+        const body = document.querySelector('.cd-page-text .page-body-prose');
         const diagram = document.querySelector('.cd-viewport');
         return {
           placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
@@ -5289,14 +5226,14 @@ async function run() {
     });
 
     await test("118. [Body] A collection page always shows its text as one light placeholder line; j still enters the rows and i types the text", async () => {
-      const parent = (await post(`${wsPath}/nodes`, { title: "L118 Parent", kind: "page", body_md: "" })) as { id: number };
-      const list = (await post(`${wsPath}/nodes`, { title: "L118 List", kind: "page", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      const parent = (await post(`${wsPath}/nodes`, { title: "L118 Parent", body_md: "" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "L118 List", parent_id: parent.id, view_mode: "collection" })) as { id: number };
       await tableBlock(list.id, "L118 Rows", list.id, 2);
       await openPage(list.id);
-      assert((await waitForEditor(".notion-fullpage-db .page-body-layout .cm-editor")) === true, "the collection page should show its text editor before any key");
+      assert((await waitForEditor(".notion-fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor before any key");
       const shown = (await cdp.eval(`(async () => {
         for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100));
-        const body = document.querySelector('.notion-fullpage-db .page-body-layout');
+        const body = document.querySelector('.notion-fullpage-db .page-body-prose');
         const rows = document.querySelector('.notion-fullpage-db .base-wrap');
         return {
           placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
@@ -5382,7 +5319,7 @@ async function run() {
       assert(nested.view_mode === "collection" && own.length === 1, `a collection default makes a collection row with its own table: ${JSON.stringify({ nested, own })}`);
 
       // A collection page's own table without a tag lists the collection rows it makes.
-      const page = (await post(`${wsPath}/nodes`, { title: "C119 Page", kind: "page", view_mode: "collection" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "C119 Page", view_mode: "collection" })) as { id: number };
       await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "C119 Page", scope: "local", view: "table", item_surface: "collection" }),
@@ -5399,13 +5336,12 @@ async function run() {
     });
 
     await test("120. [Links] Backlinks and unlinked mentions show after a canvas or collection; a text page keeps them under its text", async () => {
-      const chart = (await post(`${wsPath}/nodes`, { title: "L120 Chart", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
-      const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", kind: "page", view_mode: "collection" })) as { id: number };
+      const chart = (await post(`${wsPath}/nodes`, { title: "L120 Chart", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", view_mode: "collection" })) as { id: number };
       await tableBlock(shelf.id, "L120 Books", shelf.id, 1);
-      const note = (await post(`${wsPath}/nodes`, { title: "L120 Note", kind: "page", body_md: "Note text" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "L120 Note", body_md: "Note text" })) as { id: number };
       await post(`${wsPath}/nodes`, {
         title: "L120 Source",
-        kind: "page",
         body_md: "See [[L120 Chart]], [[L120 Shelf]] and [[L120 Note]].\n\nL120 Chart, L120 Shelf and L120 Note again.",
       });
       const read = (main: string) => cdp.eval(`(async () => {
@@ -5449,7 +5385,7 @@ async function run() {
 
     // Rows of blocks in the text: a text page with collections A and B (and C) in the body.
     const rowPage = async (title: string, body: (ids: number[]) => string, count = 2) => {
-      const page = (await post(`${wsPath}/nodes`, { title, kind: "page", body_md: "" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
       const ids: number[] = [];
       for (let i = 0; i < count; i++) ids.push(await collectionBlock(page.id, `${title} ${"ABC"[i]}`, i));
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: body(ids) });
@@ -5631,9 +5567,9 @@ async function run() {
     });
 
     await test("126. [Body] After a canvas page and a text page, an empty collection page shows no stale text", async () => {
-      const chart = (await post(`${wsPath}/nodes`, { title: "S126 Chart", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
-      const note = (await post(`${wsPath}/nodes`, { title: "S126 Note", kind: "page", body_md: "S126 note text" })) as { id: number };
-      const shelf = (await post(`${wsPath}/nodes`, { title: "S126 Shelf", kind: "page", view_mode: "collection" })) as { id: number };
+      const chart = (await post(`${wsPath}/nodes`, { title: "S126 Chart", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "S126 Note", body_md: "S126 note text" })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "S126 Shelf", view_mode: "collection" })) as { id: number };
       await tableBlock(shelf.id, "S126 Books", shelf.id, 1);
       // Moves within the open app, so the page's editor is reused as it is for a user.
       const shown = async (id: number, text: string) =>
@@ -5708,7 +5644,7 @@ async function run() {
         const meta = (await (await fetch(`${url}/api/v1/meta`)).json()) as { vaults: { name: string; title: string }[] };
         assert(meta.vaults.map((v) => v.name).join(",") === "personal,work", `vaults: ${JSON.stringify(meta.vaults)}`);
         const nodeIn = async (vault: string, title: string) => {
-          const r = await fetch(`${url}/v/${vault}/api/v1/workspaces/1/nodes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, kind: "doc", body_md: "" }) });
+          const r = await fetch(`${url}/v/${vault}/api/v1/workspaces/1/nodes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, body_md: "" }) });
           assert(r.ok, `create a page in ${vault}: ${r.status}`);
         };
         await nodeIn("work", "S92 Work only");

@@ -33,7 +33,7 @@ export interface PeekBlockItem {
   depth: 0 | 1;
 }
 
-const COLLECTION_KINDS = new Set(["collection", "hoist", "containers"]);
+const COLLECTION_KINDS = new Set(["collection", "hoist"]);
 
 function countLabel(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -54,8 +54,7 @@ export function peekBlockItem(
   }
   if (COLLECTION_KINDS.has(block.kind)) {
     const rows = resolveCollectionNodes(block, allNodes, allBlocks).length;
-    const fallback = block.kind === "containers" ? "Pages" : "Collection";
-    return { ...base, icon: "⊞", title: cfg.title || fallback, meta: countLabel(rows, "row", "rows") };
+    return { ...base, icon: "⊞", title: cfg.title || "Collection", meta: countLabel(rows, "row", "rows") };
   }
   if (block.kind === "button") {
     return { ...base, icon: "▷", title: cfg.label || "Action", meta: "Button" };

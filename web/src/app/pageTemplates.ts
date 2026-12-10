@@ -58,7 +58,6 @@ export function createPageTemplateActions(deps: PageTemplateDeps) {
       if (isPageTile(b) && (!tilePage || tilePage.parent_id === cur.id)) {
         const stripped = { ...cfg };
         delete stripped.node_id;
-        delete stripped.container_id;
         return {
           source_id: b.id,
           kind: PAGE_TILE,

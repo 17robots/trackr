@@ -343,7 +343,7 @@ fn test_automation_write_failures_steps_and_scope() {
   testing.expect(bytes.contains(run.summary, "Could not update status"), "the failed field is named")
 
   // containerStep puts an item inside the container an earlier step made; steps.N reads it.
-  nest := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Nest\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"nodeKind\": \"container\", \"title\": \"Project\"}, {\"kind\": \"create_item\", \"title\": \"Kickoff\"}, {\"kind\": \"create_item\", \"title\": \"Inside {{steps.1.title}} after {{steps.2.title}}\", \"containerStep\": 1}]}")
+  nest := add_automation(arena, eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Nest\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"Project\"}, {\"kind\": \"create_item\", \"title\": \"Kickoff\"}, {\"kind\": \"create_item\", \"title\": \"Inside {{steps.1.title}} after {{steps.2.title}}\", \"containerStep\": 1}]}")
   nest_def := parse_automation(arena, nest) catch {
     testing.expect(false, "parse nest failed")
     return

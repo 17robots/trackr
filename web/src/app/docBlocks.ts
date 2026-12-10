@@ -13,7 +13,7 @@ import {
   type Workspace,
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
-import type { NewPageModalState, CreateModalState } from "./modalState";
+import type { CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
 import { reportIdOfButton } from "../reports";
@@ -35,7 +35,6 @@ export interface DocBlockDeps {
   openNode: (n: TrackrNode) => void;
   currentPage: Accessor<TrackrNode | null>;
   setModalError: Setter<string>;
-  setNewPageModal: Setter<NewPageModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
 }
 
@@ -44,7 +43,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     handleRunReportById, openDailyNote, openNode, currentPage,
-    setModalError, setNewPageModal, setCreateModal,
+    setModalError, setCreateModal,
   } = deps;
 
   async function handleAddDocContainer(
@@ -63,7 +62,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         const title = (opts?.title || "Sub-page").trim() || "Sub-page";
         const created = await client().createNode(ws.id, {
           title,
-          kind: "doc",
           parent_id: hostNode.id,
         });
         targetPage = created;
@@ -134,7 +132,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const pageTitle = (title || "Untitled Page").trim() || "Untitled Page";
       const createdNode = await client().createNode(ws.id, {
         title: pageTitle,
-        kind: "doc",
         parent_id: hostNode.id,
         body_md: "",
       });
@@ -158,34 +155,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       setAllBlocks((prev) => [...prev, createdBlk]);
       showToast(`Created sub-page "${createdNode.title}"`);
       return createdBlk;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocColumns(hostNode: TrackrNode): Promise<ContainerBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const cols = [
-        { id: `c_${Date.now().toString(36)}_1`, title: "Column 1", body: "" },
-        { id: `c_${Date.now().toString(36)}_2`, title: "Column 2", body: "" },
-      ];
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "columns",
-        config_dcf: encodeFlatDcf({ cols_json: JSON.stringify(cols) }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 4,
-      });
-      setAllBlocks((prev) => [...prev, created]);
-      showToast("Added side-by-side columns");
-      return created;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
@@ -236,7 +205,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         config_dcf: encodeFlatDcf({
           label: "New Page",
           action: "create",
-          kind: "item",
         }),
         x: 0,
         y: nextY,
@@ -261,7 +229,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const diagramTitle = `Diagram`;
       const diagramNode = await client().createNode(ws.id, {
         title: diagramTitle,
-        kind: "doc",
         parent_id: hostNode.id,
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
@@ -317,16 +284,11 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     const host = nodesById().get(blk.container_id) ?? currentPage();
     if (!host) return;
     setModalError("");
-    if (cfg.kind === "container") {
-      setNewPageModal({ parentId: host.id, parentLabel: host.title });
-    } else {
-      setCreateModal({
-        parentId: host.id,
-        parentLabel: host.title,
-        defaultKind: cfg.kind === "doc" ? "doc" : "item",
-        collectionModel: cfg.model || undefined,
-      });
-    }
+    setCreateModal({
+      parentId: host.id,
+      parentLabel: host.title,
+      collectionModel: cfg.model || undefined,
+    });
   }
 
   async function handleAddDocCollection(
@@ -390,5 +352,5 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  return { handleAddDocCollection, handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode, handleAddDocColumns, handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
+  return { handleAddDocCollection, handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode, handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
 }

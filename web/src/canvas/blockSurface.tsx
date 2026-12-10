@@ -61,7 +61,6 @@ export interface BlockSurfaceProps {
   onDeleteBlock: (blockId: number) => void;
   onRunButtonBlock: (block: ContainerBlock) => void;
   onCreateChild: (opts: {
-    kind: "container" | "doc" | "item";
     parentId?: number;
     parentLabel?: string;
     model?: string;
@@ -76,7 +75,7 @@ export interface BlockSurfaceProps {
   }) => void;
   onQuickCreate: (opts: {
     title: string;
-    kind: "container" | "doc" | "item";
+    view?: PageView;
     parentId?: number;
     model?: string;
     models?: string[];
@@ -120,7 +119,7 @@ export interface BlockSurfaceProps {
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
   onQuickInsertBlock?: (
-    preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section" | "container",
+    preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section",
     sectionId?: number,
   ) => void;
   onPromoteCollectionToModel?: (block: ContainerBlock) => void;

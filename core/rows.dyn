@@ -8,7 +8,8 @@
 //
 // Layout pages drew their blocks in a grid instead. The sweep at open
 // (fold_layout_pages) writes each one's grid into its body as rows and makes
-// it a text page.
+// it a text page. Text columns kept in one "columns" block become a row of
+// sections the same way (split_columns_blocks).
 
 use "core/bytes"
 use "core/io"
@@ -17,7 +18,9 @@ use "heap/container/array"
 use "heap/container/map"
 use "heap/mem"
 use "heap/strings"
+use json "heap/encoding/json"
 use sorting "core/sort"
+use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
 const MaxRowColumns: usize = 4
@@ -226,7 +229,7 @@ fn body_blocks(arena: *mem.Arena, blocks: []const ContainerBlock) []ContainerBlo
 }
 
 fn is_body_block_kind(kind: str) bool {
-  kinds: [11]str = ["collection", "hoist", "containers", "page", "doc", "node", "container", "embed", "section", "columns", "button"]
+  kinds: [6]str = ["collection", "hoist", "page", "embed", "section", "button"]
   for k in kinds {
     if bytes.equal(kind, k) { return true }
   }
@@ -405,6 +408,157 @@ pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       view,
       p.id,
     )
+  }
+  try orm.commit(arena, &tx)
+}
+
+struct ColumnsBlock {
+  id: i64,
+  workspace_id: i64,
+  container_id: i64,
+  config_dcf: str,
+}
+
+struct ColumnText {
+  title: str,
+  body: str,
+}
+
+fn cols_json_of(arena: *mem.Arena, config_dcf: str) str {
+  cfg := dcf.parse_value(arena, config_dcf) catch { return "" }
+  return dcf.text(dcf.get(cfg, "cols_json"))
+}
+
+// The columns a "columns" block kept in cols_json, each a title and notes; two
+// empty ones when it holds none, as the block showed.
+fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
+  out := array.make_borrowing<ColumnText>(arena)
+  doc := json.parse(arena, cols_json_of(arena, config_dcf)) catch &json.Nil
+  if json.is_array(doc) {
+    for i in 0..json.count(doc) {
+      col := json.at(doc, i)
+      title := bytes.trim(json.get<str>(col, "title") catch "")
+      if title.len == 0 { title = strings.format(arena, "Column {}", i + 1) }
+      array.push(&out, ColumnText{ title: title, body: json.get<str>(col, "body") catch "" })
+    }
+  }
+  if out.items.len == 0 {
+    array.push(&out, ColumnText{ title: "Column 1" })
+    array.push(&out, ColumnText{ title: "Column 2" })
+  }
+  return out.items
+}
+
+// The body with block `from` replaced by the row `cols`: a marker line that
+// holds only `from` becomes the row; where `from` shares a row, its ids stack
+// in its column instead, since rows don't nest. Without a marker for `from`,
+// the row goes after the line that places `after` (its section), else at the
+// end.
+fn replace_block_with_row(arena: *mem.Arena, body: str, from: i64, after: i64, cols: []const RowColumn) str {
+  lines := strings.split(arena, body, "\n")
+  for i in 0..lines.len {
+    parsed := parse_block_line(arena, lines[i])
+    if !parsed.marker { continue }
+    if parsed.cols.len == 1 && parsed.cols[0].ids.len == 1 && parsed.cols[0].ids[0] == from {
+      lines[i] = format_block_row(arena, cols)
+      return strings.join(arena, lines, "\n")
+    }
+    hit := false
+    for ci in 0..parsed.cols.len {
+      ids := array.make_in<i64>(arena)
+      for id in parsed.cols[ci].ids {
+        if id != from {
+          array.push(&ids, id)
+          continue
+        }
+        hit = true
+        for c in cols {
+          for nid in c.ids { array.push(&ids, nid) }
+        }
+      }
+      parsed.cols[ci].ids = ids.items
+    }
+    if hit {
+      lines[i] = format_block_row(arena, parsed.cols)
+      return strings.join(arena, lines, "\n")
+    }
+  }
+  row := format_block_row(arena, cols)
+  if after > 0 {
+    for i in 0..lines.len {
+      parsed := parse_block_line(arena, lines[i])
+      if !parsed.marker { continue }
+      for c in parsed.cols {
+        for id in c.ids {
+          if id == after {
+            lines[i] = strings.format(arena, "{}\n\n{}", lines[i], row)
+            return strings.join(arena, lines, "\n")
+          }
+        }
+      }
+    }
+  }
+  trimmed := trim_trailing_newlines(body)
+  if trimmed.len == 0 { return strings.format(arena, "{}\n", row) }
+  return strings.format(arena, "{}\n\n{}\n", trimmed, row)
+}
+
+// Turns every "columns" block (text columns kept in one block) into a row of
+// section blocks, one per column holding its title and notes, in the columns
+// block's place in its page's body. A columns block inside a section becomes
+// a row right after that section. Runs when a vault opens on its
+// home copy, before the layout fold; a synced device gets the result by sync.
+pub fn split_columns_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  found := try orm.query_sql<ColumnsBlock>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, container_id, config_dcf FROM container_blocks WHERE kind = 'columns' ORDER BY id",
+  )
+  if found.len == 0 { return }
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for blk in found {
+    texts := columns_of(arena, blk.config_dcf)
+    section := config_int(blk.config_dcf, "section_id")
+    width := even_width(texts.len)
+    if texts.len > MaxRowColumns { width = 0 }
+    raw := array.make_borrowing<RowColumn>(arena)
+    for i in 0..texts.len {
+      cfg := strings.format(arena, "title = {}\nbody = {}\ncollapsed = false", dcf_str_lit(arena, texts[i].title), dcf_str_lit(arena, texts[i].body))
+      id := try next_id(arena, eng, "container_blocks")
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'section', {}, 0, 0, 12, 4)",
+        id,
+        blk.workspace_id,
+        blk.container_id,
+        cfg,
+      )
+      ids := mem.push_array<i64>(arena, 1)
+      ids[0] = id
+      array.push(&raw, RowColumn{ w: width, ids: ids })
+    }
+    // Five or more columns stack into the fourth, as any row does.
+    cols := raw.items
+    if cols.len > MaxRowColumns {
+      all := map.make_in<i64, bool>(arena)
+      for c in cols { map.insert(&all, c.ids[0], true) }
+      seen := map.make_in<i64, bool>(arena)
+      cols = sanitize_row(arena, cols, &all, &seen)
+    }
+    host := try get_node(arena, eng, blk.workspace_id, blk.container_id)
+    if !bytes.equal(host.view_mode, "canvas") {
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "UPDATE nodes SET body_md = {} WHERE id = {}",
+        replace_block_with_row(arena, host.body_md, blk.id, section, cols),
+        host.id,
+      )
+    }
+    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
   }
   try orm.commit(arena, &tx)
 }

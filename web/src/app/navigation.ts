@@ -49,7 +49,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function openCollectionInCurrentTab(blk: ContainerBlock) {
     patchFocusedPaneTab({
       containerId: blk.container_id,
-      containerTab: "layout",
+      containerTab: "page",
       expandedBlockId: blk.id,
       openNodeId: null,
     });
@@ -58,7 +58,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function openCollectionInNewTab(blk: ContainerBlock) {
     openInNewTab({
       containerId: blk.container_id,
-      containerTab: "layout",
+      containerTab: "page",
       expandedBlockId: blk.id,
     });
   }
@@ -67,7 +67,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     openTargetInSplit(
       {
         containerId: blk.container_id,
-        containerTab: "layout",
+        containerTab: "page",
         expandedBlockId: blk.id,
         openNodeId: null,
         browseBaseModel: "",
@@ -99,7 +99,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       patchActiveTab({
         containerId: pageId,
         expandedBlockId: null,
-        containerTab: "layout",
+        containerTab: "page",
       });
     } finally {
       navJumping = false;
@@ -123,7 +123,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function openNodeInNewTab(n: TrackrNode) {
     openInNewTab({
       containerId: n.id,
-      containerTab: "layout",
+      containerTab: "page",
       expandedBlockId: null,
     });
   }
@@ -137,7 +137,6 @@ export function createNavigationActions(deps: NavigationDeps) {
     if (!targetNode) {
       const created = await client().createNode(ws.id, {
         title: cfg.title || "Notes",
-        kind: "doc",
         parent_id: b.container_id,
         body_md: cfg.body || "",
       });
@@ -185,7 +184,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     setPaletteOpen(false);
     setPeekState(null);
     recordRecent(n.id);
-    const page = { containerId: n.id, containerTab: "layout" as const, expandedBlockId: null };
+    const page = { containerId: n.id, containerTab: "page" as const, expandedBlockId: null };
     if (splitTabId() && activePane() === "split") {
       patchFocusedPaneTab(page);
       return;
@@ -217,7 +216,6 @@ export function createNavigationActions(deps: NavigationDeps) {
     try {
       const created = await client().createNode(ws.id, {
         title: clean,
-        kind: "doc",
         parent_id: cur?.id ?? null,
         body_md: `# ${clean}\n\n`,
       });

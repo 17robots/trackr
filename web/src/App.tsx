@@ -523,7 +523,6 @@ export function App() {
       if (!dailyPage) {
         const created = await client().createNode(ws.id, {
           title: "Daily Notes",
-          kind: "container",
           parent_id: null,
           body_md: "",
           models: [],
@@ -539,7 +538,6 @@ export function App() {
       });
       const created = await client().createNode(ws.id, {
         title: today,
-        kind: "doc",
         parent_id: dailyPage.id,
         body_md: `# ${weekday}\n\n## Focus\n- [ ] \n\n## Notes\n`,
         models: [],
@@ -921,11 +919,9 @@ export function App() {
       if (
         b.kind !== "collection" &&
         b.kind !== "hoist" &&
-        b.kind !== "containers" &&
         !isPageTile(b) &&
         b.kind !== "embed" &&
         b.kind !== "section" &&
-        b.kind !== "columns" &&
         b.kind !== "button"
       ) {
         continue;
@@ -1160,7 +1156,6 @@ export function App() {
     handleAddDocContainer,
     handleAddDocNode,
     handleCreateSubPageInNode,
-    handleAddDocColumns,
     handleAddDocSection,
     handleAddDocButton,
     handleAddDocCanvas,
@@ -1168,7 +1163,7 @@ export function App() {
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
     setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
-    openDailyNote, currentPage, setModalError, setNewPageModal, setCreateModal,
+    openDailyNote, currentPage, setModalError, setCreateModal,
     handleRunReportById: (reportId) => handleRunReportById(reportId),
     openNode: (n) => openNode(n),
   });
@@ -1214,7 +1209,7 @@ export function App() {
     return allBlocks()
       .filter((b) => {
         if (
-          (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "containers") ||
+          (b.kind !== "collection" && b.kind !== "hoist") ||
           b.id === excludeBlockId
         ) {
           return false;
@@ -1465,7 +1460,7 @@ export function App() {
     handleQuickInsertBlock,
     handleMaterializeAutoBase,
   } = createCreationActions({
-    workspace, setModalError, setNewPageModal, canvasBlocksForNode, client,
+    workspace, setModalError, canvasBlocksForNode, client,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
@@ -1487,7 +1482,6 @@ export function App() {
     for (const entry of entries) {
       const created = await client().createNode(ws.id, {
         title: entry.title,
-        kind: "item",
         parent_id: cur.id,
         models: opts.targetModel ? [opts.targetModel] : [],
         props: {
@@ -1561,7 +1555,7 @@ export function App() {
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
-    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode, handleAddDocColumns,
+    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
@@ -1606,7 +1600,7 @@ export function App() {
     const ws = workspace();
     if (!ws) return;
     try {
-      const created = await client().createNode(ws.id, { title: "Untitled", kind: "doc", parent_id: null, body_md: "" });
+      const created = await client().createNode(ws.id, { title: "Untitled", parent_id: null, body_md: "" });
       setNodes((prev) => [...prev, created]);
       setCurrentPageId(created.id);
       recordRecent(created.id);

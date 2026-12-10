@@ -814,10 +814,6 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
   kids_v := json.object_get(doc, "has_children")
   if json.is_bool(kids_v) {
     q.has_children = orm.some<bool>(json.as<bool>(kids_v) catch false)
-  } else {
-    // "kind" is the older filter: hub (or container) and leaf.
-    kind_v := json.object_get(doc, "kind")
-    if json.is_string(kind_v) { q.has_children = core.kind_filter_has_children(kind_v.text) }
   }
   model_v := json.object_get(doc, "model")
   if json.is_string(model_v) && model_v.text.len > 0 {

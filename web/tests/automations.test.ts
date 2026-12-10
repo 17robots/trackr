@@ -14,7 +14,7 @@ import {
 describe("[B] automation upgrade (automations/model)", () => {
   const block = (id: number, kind: string, cfg: Record<string, string>, containerId = 7): ContainerBlock =>
     ({ id, container_id: containerId, kind, config_dcf: encodeFlatDcf(cfg), x: 0, y: 0, w: 1, h: 1 }) as ContainerBlock;
-  const output = (id: number, p: Record<string, unknown>) => block(id, "output", { output_json: JSON.stringify(p) });
+  const output = (id: number, p: Record<string, unknown>) => block(id, "report", { report_json: JSON.stringify(p) });
   const integration = (id: number, p: Record<string, unknown>) => block(id, "integration", { integration_json: JSON.stringify(p) });
   const draftOf = (blocks: ContainerBlock[], name: string) => planLegacyMigration(blocks).automations.find((a) => a.draft.name === name)?.draft;
 

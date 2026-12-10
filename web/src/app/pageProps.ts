@@ -79,7 +79,6 @@ export interface PagePropsDeps {
   handleAddDocContainer: (hostNode: TrackrNode, opts?: { containerId?: number; title?: string; }) => Promise<ContainerBlock | null>;
   handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<ContainerBlock | null>;
   handleCreateSubPageInNode: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
-  handleAddDocColumns: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   handleAddDocSection: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
   handleAddDocButton: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   handleAddDocCanvas: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
@@ -88,7 +87,7 @@ export interface PagePropsDeps {
   setEditBlockModal: Setter<ContainerBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   handleDeleteBlock: (blockId: number) => Promise<void>;
-  handleQuickCreate: (opts: { title: string; kind: "container" | "doc" | "item"; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
+  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
   upsertCollectionField: (b: ContainerBlock, spec: CollectionFieldSpec, prevName?: string, choiceRenames?: Record<string, string>) => Promise<void>;
@@ -134,7 +133,7 @@ export interface PagePropsDeps {
   openCollectionInNewTab: (blk: ContainerBlock) => void;
   openDocTileAsPage: (b: ContainerBlock, inNewTab?: boolean) => Promise<void>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
-  handleQuickInsertBlock: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section" | "container", sectionId?: number, host?: TrackrNode | null) => Promise<void>;
+  handleQuickInsertBlock: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section", sectionId?: number, host?: TrackrNode | null) => Promise<void>;
   handleMaterializeAutoBase: (nextViews: SavedBaseView[], nextActiveId: string, host?: TrackrNode | null) => Promise<void>;
   handleSaveDocBlock: (b: ContainerBlock, body: string) => Promise<void>;
   commitBlocks: (updates: ContainerBlock[], label?: string) => Promise<void>;
@@ -160,7 +159,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
-    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode, handleAddDocColumns,
+    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
@@ -246,7 +245,6 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocContainer: handleAddDocContainer,
       onAddDocNode: handleAddDocNode,
       onCreateSubPage: handleCreateSubPageInNode,
-      onAddDocColumns: handleAddDocColumns,
       onAddDocSection: handleAddDocSection,
       onAddDocButton: handleAddDocButton,
       onAddDocCanvas: handleAddDocCanvas,
@@ -358,24 +356,19 @@ export function createPageProps(deps: PagePropsDeps) {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;
         const targetParent = nodes().find((n) => n.id === targetParentId) ?? host();
-        if (opts.kind === "container") {
-          setNewPageModal({ parentId: targetParent.id, parentLabel: targetParent.title });
-        } else {
-          setCreateModal({
-            parentId: targetParent.id,
-            parentLabel: opts.parentLabel || targetParent.title,
-            defaultKind: opts.kind,
-            collectionModel: opts.model,
-            collectionFields: opts.collectionFields,
-            extraFields: opts.extraFields,
-            initialProps: opts.initialProps,
-            itemTemplates: opts.itemTemplates,
-            defaultTemplateId: opts.defaultTemplateId,
-            startBlank: opts.startBlank,
-            collectionBlockId: opts.collectionBlockId,
-            initialView: opts.initialView,
-          });
-        }
+        setCreateModal({
+          parentId: targetParent.id,
+          parentLabel: opts.parentLabel || targetParent.title,
+          collectionModel: opts.model,
+          collectionFields: opts.collectionFields,
+          extraFields: opts.extraFields,
+          initialProps: opts.initialProps,
+          itemTemplates: opts.itemTemplates,
+          defaultTemplateId: opts.defaultTemplateId,
+          startBlank: opts.startBlank,
+          collectionBlockId: opts.collectionBlockId,
+          initialView: opts.initialView,
+        });
       }) satisfies BlockHandlers["onCreateChild"],
       onDeleteNode: (n: TrackrNode) => void handleDeletePageNode(n),
       get blobBaseUrl() { return activeUrl(); },

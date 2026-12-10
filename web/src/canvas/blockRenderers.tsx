@@ -109,12 +109,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
     if (initialBlock.kind === "section") return renderSectionBlock(blockId, initialBlock, live, cfg);
     if (initialBlock.kind === "button") return renderButtonBlock(blockId, live, cfg);
-    if (initialBlock.kind === "columns") return renderColumnsBlock(live, cfg);
-    if (
-      initialBlock.kind === "collection" ||
-      initialBlock.kind === "hoist" ||
-      initialBlock.kind === "containers"
-    ) {
+    if (initialBlock.kind === "collection" || initialBlock.kind === "hoist") {
       return renderCollectionBlock(blockId, initialBlock, live, cfg);
     }
     return renderPageTile(blockId, initialBlock, live, cfg);
@@ -432,139 +427,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           >
             ⋯
           </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Text columns kept in one block (cols_json): a title and notes each.
-  function renderColumnsBlock(live: () => ContainerBlock, cfg: () => Record<string, string>) {
-    const cols = createMemo((): { title: string; body: string }[] => {
-      try {
-        const arr = JSON.parse(cfg().cols_json || "[]");
-        if (Array.isArray(arr) && arr.length > 0) {
-          return arr.map((c: Record<string, unknown>, idx: number) => ({
-            title: typeof c?.title === "string" ? c.title : `Column ${idx + 1}`,
-            body: typeof c?.body === "string" ? c.body : "",
-          }));
-        }
-      } catch {
-        // Unreadable columns start over as two empty ones.
-      }
-      return [
-        { title: "Column 1", body: "" },
-        { title: "Column 2", body: "" },
-      ];
-    });
-    const [editingIdx, setEditingIdx] = createSignal<number | null>(null);
-    const [bodyDraft, setBodyDraft] = createSignal("");
-    function saveCols(next: { title: string; body: string }[]) {
-      const cur = live();
-      const nextCfg = parseFlatDcf(cur.config_dcf);
-      nextCfg.cols_json = JSON.stringify(next);
-      props.onCommitBlock({ ...cur, config_dcf: encodeFlatDcf(nextCfg) });
-    }
-    function commitBody(idx: number) {
-      if (editingIdx() !== idx) return;
-      setEditingIdx(null);
-      saveCols(cols().map((c, i) => (i === idx ? { ...c, body: bodyDraft() } : c)));
-    }
-    return (
-      <div class="doc-embedded-columns-card" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
-        <div class="doc-embedded-columns-bar">
-          <span class="muted" style="font-size: 11px">
-            ◫ {cols().length} columns
-          </span>
-          <div class="row" style="gap: 4px">
-            <Show when={cols().length < 4}>
-              <button
-                type="button"
-                class="ghost-tool"
-                title="Add column"
-                onClick={() => saveCols([...cols(), { title: `Column ${cols().length + 1}`, body: "" }])}
-              >
-                + Col
-              </button>
-            </Show>
-            <Show when={cols().length > 2}>
-              <button
-                type="button"
-                class="ghost-tool"
-                title="Remove last column"
-                onClick={() => saveCols(cols().slice(0, -1))}
-              >
-                − Col
-              </button>
-            </Show>
-            <button
-              type="button"
-              class="icon-btn block-dots-btn"
-              title="Options"
-              onClick={(e) => openBlockMenuFromButton(live(), e)}
-            >
-              ⋯
-            </button>
-          </div>
-        </div>
-        <div
-          class="doc-embedded-columns-grid"
-          style={{ "grid-template-columns": `repeat(${cols().length}, minmax(0, 1fr))` }}
-        >
-          <For each={cols()}>
-            {(col, idx) => (
-              <div class="doc-embedded-col-pane">
-                <input
-                  class="doc-embedded-col-title"
-                  value={col.title}
-                  onBlur={(e) => {
-                    const clean = e.currentTarget.value.trim() || `Column ${idx() + 1}`;
-                    if (clean !== col.title) saveCols(cols().map((c, i) => (i === idx() ? { ...c, title: clean } : c)));
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                />
-                <Show
-                  when={editingIdx() === idx()}
-                  fallback={
-                    <div
-                      class="doc-embedded-node-md"
-                      style="min-height: 44px; cursor: text"
-                      onClick={() => {
-                        setBodyDraft(col.body);
-                        setEditingIdx(idx());
-                      }}
-                    >
-                      <Show when={col.body.trim()} fallback={<span class="muted" style="font-size: 12px">Click to write…</span>}>
-                        <For each={col.body.split(/\r?\n/)}>
-                          {(line) => (
-                            <div class="doc-embedded-md-line">
-                              <WikilinkText text={line} allNodes={props.allNodes} onOpenWikilink={props.onOpenWikilink} />
-                            </div>
-                          )}
-                        </For>
-                      </Show>
-                    </div>
-                  }
-                >
-                  <textarea
-                    class="doc-embedded-node-editor"
-                    value={bodyDraft()}
-                    rows={Math.max(4, bodyDraft().split("\n").length + 1)}
-                    ref={(el) => queueMicrotask(() => el.focus())}
-                    onInput={(e) => setBodyDraft(e.currentTarget.value)}
-                    onBlur={() => commitBody(idx())}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        commitBody(idx());
-                      }
-                    }}
-                  />
-                </Show>
-              </div>
-            )}
-          </For>
         </div>
       </div>
     );
@@ -894,9 +756,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <Show
               when={
                 !isDoc() &&
-                (blk().kind === "collection" ||
-                  blk().kind === "hoist" ||
-                  blk().kind === "containers") &&
+                (blk().kind === "collection" || blk().kind === "hoist") &&
                 cfg().display === "page"
               }
             >
@@ -914,9 +774,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <Show
               when={
                 !isDoc() &&
-                (blk().kind === "collection" ||
-                  blk().kind === "hoist" ||
-                  blk().kind === "containers") &&
+                (blk().kind === "collection" || blk().kind === "hoist") &&
                 props.onMoveCollectionBlock
               }
             >

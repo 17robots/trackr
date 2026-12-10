@@ -186,7 +186,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     try {
       const created = await client().createNode(ws.id, {
         title: lineText,
-        kind: "item",
         parent_id: targetParentId,
         body_md: "",
         models: colModel ? [colModel] : [],
@@ -208,8 +207,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   // view (the tab keeps showing the same page; it may just not have been there).
   function showInFocusedPane(node: TrackrNode) {
     const ft = focusedTab();
-    if (ft?.containerId === node.id && ft.expandedBlockId === null && ft.containerTab === "layout") return;
-    patchFocusedPaneTab({ containerId: node.id, containerTab: "layout", expandedBlockId: null });
+    if (ft?.containerId === node.id && ft.expandedBlockId === null && ft.containerTab === "page") return;
+    patchFocusedPaneTab({ containerId: node.id, containerTab: "page", expandedBlockId: null });
   }
 
   // The nearest page above this one that the sidebar tree lists (rows are not in it).
@@ -265,15 +264,13 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     const ws = workspace();
     if (!ws) return;
     const prevView = node.view_mode;
-    // Pages saved before views existed keep their choice in _surface; clear it.
-    const legacy = node.props._surface !== undefined ? { _surface: null } : undefined;
     const apply = async (v: string, props?: Record<string, PropValue | null>) => {
       setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, view_mode: v } : n)));
       const r = await client().updateNode(ws.id, node.id, { view_mode: v, ...(props ? { props } : {}) });
       setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
     };
     try {
-      await apply(view, legacy);
+      await apply(view);
       markLocalMutation();
       if (prevView !== view) {
         pushHistory({

@@ -145,7 +145,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
 
   // With a split view, shortcuts act on the pane that has focus, not the primary pane.
   const currentPageId = (): number | null => focusedTab()?.containerId ?? null;
-  const containerTab = (): ContainerTab => focusedTab()?.containerTab ?? "layout";
+  const containerTab = (): ContainerTab => focusedTab()?.containerTab ?? "page";
   const expandedBlockId = (): number | null => focusedTab()?.expandedBlockId ?? null;
   const currentPage = (): TrackrNode | null => {
     const id = currentPageId();
@@ -476,7 +476,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       const cur = currentPage();
       if (cur) {
-        setContainerTab("layout");
+        setContainerTab("page");
         setSettingsSection("general");
         setNodeSettingsId(cur.id);
       }
@@ -700,7 +700,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
 
     const activeSurfaceNode = currentPage();
     const onPageSurface =
-      peekState() !== null || (activeSurfaceNode !== null && containerTab() === "layout");
+      peekState() !== null || (activeSurfaceNode !== null && containerTab() === "page");
     const scope = resolveShortcutScope({
       typing: isTypingTarget(e.target),
       overlayOpen: hasOpenModal() || intakeFormId() !== null,
@@ -717,10 +717,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // collection, then up to the parent page. Text pages handle it in NodePageView.
     if (e.key === "Backspace" && !e.shiftKey) {
       if (!onPageSurface) {
-        if (containerTab() !== "layout") {
+        if (containerTab() !== "page") {
           e.preventDefault();
           e.stopPropagation();
-          setContainerTab("layout");
+          setContainerTab("page");
           return;
         }
         if (expandedBlockId() !== null) {

@@ -127,7 +127,7 @@ export function Sidebar(props: SidebarProps) {
     const isExp = () => Boolean(props.expanded[page.id]);
     const isActive = () =>
       isActivePage(page.id) &&
-      props.containerTab === "layout" &&
+      props.containerTab === "page" &&
       props.expandedBlockId === null;
 
     const isRenaming = () => isRenamingId(page.id);

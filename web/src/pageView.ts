@@ -12,47 +12,20 @@ export type PageView = "text" | "canvas" | "collection";
 
 type ViewSource = { view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
 
-function asView(v: unknown): PageView | null {
+export function asView(v: unknown): PageView | null {
   const s = String(v ?? "").trim();
   if (s === "text" || s === "canvas" || s === "collection") return s;
-  if (s === "database") return "collection";
   return null;
 }
 
-/**
- * The view a node chose itself, or null when it takes the default. Also reads
- * the older spellings that templates saved before views existed (_surface,
- * page_view, source_format).
- */
+/** The view a node chose itself, or null when it takes the default. */
 export function explicitView(n: ViewSource): PageView | null {
-  if (!n) return null;
-  const own = asView(n.view_mode);
-  if (own) return own;
-  const p = n.props;
-  if (!p) return null;
-  if (p.page_view === "canvas" || p.source_format === "obsidian_canvas") return "canvas";
-  const surface = String(p._surface ?? "").trim();
-  if (surface === "grid" || surface === "doc") return "text";
-  return null;
-}
-
-/** The view pages made from a template take: its node's view, else its saved props. */
-export function templateView(
-  props: Record<string, PropValue> | undefined,
-  view?: string,
-): PageView | null {
-  return explicitView({ view_mode: view, props });
+  return n ? asView(n.view_mode) : null;
 }
 
 /** A page whose whole body is one collection. */
 export function isCollectionPage(n: Pick<TrackrNode, "view_mode"> | null | undefined): boolean {
   return asView(n?.view_mode) === "collection";
-}
-
-/** The legacy item_surface of a collection's rows ("grid"/"doc") as a view. */
-export function surfaceToView(s: unknown): PageView | null {
-  if (s === "grid" || s === "doc") return "text";
-  return asView(s);
 }
 
 type RoleSource = { kind?: string; view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
@@ -76,12 +49,10 @@ export function showsAsCollection(n: RoleSource): boolean {
 /**
  * Whether a collection without a tag lists this child of its host. Rows
  * always do; a child that is itself a collection shows its own rows, so it is
- * left out unless the collection asks for those (the older item_kind
- * "container"), or makes its new rows collections (rowView, its default row
- * view), which then list as its rows.
+ * left out unless the collection makes its new rows collections (rowView, its
+ * default row view), which then list as its rows.
  */
-export function listsInUntaggedCollection(n: RoleSource, itemKind?: string, rowView?: PageView | null): boolean {
-  if (itemKind === "container") return showsAsCollection(n);
+export function listsInUntaggedCollection(n: RoleSource, rowView?: PageView | null): boolean {
   if (rowView === "collection" && explicitView(n) === "collection") return true;
   return isRow(n) || !showsAsCollection(n);
 }
@@ -104,13 +75,9 @@ export function viewIcon(view: PageView): string {
   return VIEW_ICONS[view];
 }
 
-/**
- * The view a collection's new rows take: item_surface holds a view (older
- * blocks saved "grid" or "doc" there, both text now). Null leaves the row on
- * the default.
- */
+/** The view a collection's new rows take (item_surface), or null for the default. */
 export function collectionRowView(cfg: { item_surface?: string }): PageView | null {
-  return surfaceToView(cfg.item_surface);
+  return asView(cfg.item_surface);
 }
 
 /**

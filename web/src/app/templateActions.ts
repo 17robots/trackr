@@ -22,7 +22,7 @@ import { templateContextLabelForNode as resolveTemplateContextLabel } from "./no
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
-import { explicitView, templateView } from "../pageView";
+import { asView, explicitView } from "../pageView";
 
 // Page, layout and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
@@ -114,8 +114,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       delete baseProps._page_template;
       delete baseProps._trashed;
       delete baseProps._trashed_at;
-      delete baseProps._surface;
-      delete baseProps.page_view;
       const tplView = explicitView(node) ?? "";
 
       const tplProps: Record<string, PropValue> = ownerCol
@@ -135,7 +133,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
 
       let created = await client().createNode(ws.id, {
         title: tplTitle,
-        kind: ownerCol ? node.kind : "doc",
         parent_id: ownerCol ? ownerCol.container_id : null,
         view_mode: tplView,
         models: ownerCol ? node.models : [],
@@ -203,7 +200,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       }
       let created = await client().createNode(ws.id, {
         title,
-        kind: "doc",
         parent_id: cur?.id ?? null,
         view_mode: liveTplNode ? (explicitView(liveTplNode) ?? "") : "",
         body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
@@ -282,9 +278,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       };
       let created = await client().createNode(ws.id, {
         title: tpl.titlePrefix ? `${tpl.titlePrefix}${tplTitle}` : tplTitle,
-        kind: cfg.item_kind === "doc" ? "doc" : "item",
         parent_id: fresh.container_id,
-        view_mode: (liveTplNode ? explicitView(liveTplNode) : templateView(tpl.props, tpl.view)) ?? "",
+        view_mode: (liveTplNode ? explicitView(liveTplNode) : asView(tpl.view)) ?? "",
         models: tplModels,
         props: propsOut,
         body_md: tplBody,
@@ -335,7 +330,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       );
       const created = await client().createNode(ws.id, {
         title: "New Template",
-        kind: "item",
         parent_id: fresh.container_id,
         models: primaryModel ? [primaryModel] : [],
         props: {
@@ -367,7 +361,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const primaryModel = (cfg.models || cfg.model || "").split(",")[0]?.trim() || "";
       const created = await client().createNode(ws.id, {
         title: tpl.name,
-        kind: "item",
         parent_id: fresh.container_id,
         models: primaryModel ? [primaryModel] : [],
         props: {

@@ -88,7 +88,6 @@ export function WikilinkHoverCard(props: {
                 !k.startsWith("_") &&
                 k !== "icon" &&
                 k !== "full_width" &&
-                k !== "layout_locked" &&
                 String(v).trim() !== "",
             )
             .slice(0, 4);

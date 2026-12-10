@@ -43,7 +43,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   };
 
   const currentPageId = (): number | null => activeTab()?.containerId ?? null;
-  const containerTab = (): ContainerTab => activeTab()?.containerTab ?? "layout";
+  const containerTab = (): ContainerTab => activeTab()?.containerTab ?? "page";
   const expandedBlockId = (): number | null => activeTab()?.expandedBlockId ?? null;
   const browseBaseModel = (): string => activeTab()?.browseBaseModel ?? "";
 
@@ -89,7 +89,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
         {
           id,
           containerId: cid,
-          containerTab: "layout",
+          containerTab: "page",
           expandedBlockId: null,
           openNodeId: null,
           browseBaseModel: "",
@@ -134,7 +134,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const next: WorkspaceTab = {
       id,
       containerId: opts.containerId,
-      containerTab: opts.containerTab ?? "layout",
+      containerTab: opts.containerTab ?? "page",
       expandedBlockId: opts.expandedBlockId ?? null,
       openNodeId: null,
       browseBaseModel: opts.browseBaseModel ?? "",
@@ -416,7 +416,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     if (curCid === 0) return;
     if (opts?.inSplit) {
       if (containerTab() === "graph") {
-        patchActiveTab({ containerTab: "layout" });
+        patchActiveTab({ containerTab: "page" });
       }
       openTargetInSplit(
         {
@@ -433,7 +433,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     }
     if (opts?.inNewTab) {
       if (containerTab() === "graph") {
-        patchActiveTab({ containerTab: "layout" });
+        patchActiveTab({ containerTab: "page" });
       }
       openInNewTab({
         containerId: curCid,
@@ -450,14 +450,14 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function closeGraphView() {
-    patchFocusedPaneTab({ containerTab: "layout" });
+    patchFocusedPaneTab({ containerTab: "page" });
   }
 
   function openVaultHealthView(opts?: { inNewTab?: boolean; inSplit?: boolean }) {
     const curCid = focusedTab()?.containerId ?? currentPageId() ?? deps.getFallbackPageId();
     if (opts?.inSplit) {
       if (containerTab() === "health") {
-        patchActiveTab({ containerTab: "layout" });
+        patchActiveTab({ containerTab: "page" });
       }
       openTargetInSplit(
         {
@@ -473,7 +473,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     }
     if (opts?.inNewTab) {
       if (containerTab() === "health") {
-        patchActiveTab({ containerTab: "layout" });
+        patchActiveTab({ containerTab: "page" });
       }
       openInNewTab({
         containerId: curCid,
@@ -488,7 +488,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   }
 
   function closeVaultHealthView() {
-    patchFocusedPaneTab({ containerTab: "layout" });
+    patchFocusedPaneTab({ containerTab: "page" });
   }
 
   createEffect(

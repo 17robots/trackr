@@ -429,17 +429,15 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   log_file_step(r, "generate_report", msg, file)
 }
 
-// Whether blk is a report. Reports were called outputs before migration 4,
-// and a synced device or older client may still send that kind.
+// Whether blk is a report.
 pub fn is_report_block(blk: ContainerBlock) bool {
-  return bytes.equal(blk.kind, "report") || bytes.equal(blk.kind, "output")
+  return bytes.equal(blk.kind, "report")
 }
 
 // A report block's name: its report_json name, else its title.
 fn report_block_name(arena: *mem.Arena, blk: ContainerBlock) str {
   cfg := dcf.parse_value(arena, blk.config_dcf) catch { return "report" }
   raw := dcf.text(dcf.get(cfg, "report_json"))
-  if raw.len == 0 { raw = dcf.text(dcf.get(cfg, "output_json")) }
   doc := json.parse(arena, raw) catch &json.Nil
   name := bytes.trim(json.get<str>(doc, "name") catch "")
   if name.len > 0 { return name }

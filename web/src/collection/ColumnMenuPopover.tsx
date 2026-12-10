@@ -188,8 +188,6 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                 onChange={(e) => setColRelationDraft(e.currentTarget.value)}
               >
                 <option value="any">Any page</option>
-                <option value="doc">Documents only</option>
-                <option value="container">Pages that are not rows</option>
                 <For each={props.availableModels ?? []}>
                   {(m) => <option value={m}>❖ {m}</option>}
                 </For>

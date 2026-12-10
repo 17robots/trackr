@@ -131,7 +131,7 @@ export function computeTabDisplayInfo(
 export function buildTabSpecForNode(n: TrackrNode): Omit<WorkspaceTab, "id"> {
   return {
     containerId: n.id,
-    containerTab: "layout",
+    containerTab: "page",
     expandedBlockId: null,
     openNodeId: null,
     browseBaseModel: "",

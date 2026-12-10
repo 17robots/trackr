@@ -47,7 +47,7 @@ export function createCanvasModel(props: {
   const resolvedCollectionNodesMap = createMemo(() => {
     const m = new Map<number, TrackrNode[]>();
     for (const b of props.blocks) {
-      if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
+      if (b.kind === "collection" || b.kind === "hoist") {
         m.set(b.id, resolveCollectionNodes(b, props.allNodes, props.allBlocks));
       }
     }

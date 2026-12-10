@@ -75,7 +75,10 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   }
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
-  // Layout pages first, so a promoted block's tile takes its grid row's place.
+  // Columns blocks become sections before the layout fold places them; layout
+  // pages before promotion, so a promoted block's tile takes its grid row's
+  // place.
+  try split_columns_blocks(arena, eng)
   try fold_layout_pages(arena, eng)
   try promote_page_collections(arena, eng)
   return eng
@@ -363,62 +366,15 @@ pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, sin
 // --- Nodes (Containers, Docs, Items) ---
 
 // A page's view: "text", "canvas" or "collection", or "" for the default
-// where it lives. Older spellings are mapped: "grid" (the old default) to ""
-// and "database" to "collection"; any other, the retired "layout" among them,
-// means the default.
+// where it lives. Any other value means the default.
 pub fn normalize_view(view: str) str {
   v := bytes.trim(view)
   if bytes.equal(v, "text") || bytes.equal(v, "canvas") || bytes.equal(v, "collection") { return v }
-  if bytes.equal(v, "database") { return "collection" }
   return ""
 }
 
-struct LegacyView {
-  set: bool,
-  view: str,
-  props: []const PropInput,
-}
-
-// Older clients and templates choose a page's view through props: _surface
-// ("grid", "doc" or "" for the default) and page_view ("canvas"). This turns
-// them into the view they ask for and drops them from the props.
-fn split_legacy_view(arena: *mem.Arena, props: []const PropInput) LegacyView {
-  out := LegacyView{ props: props }
-  has := false
-  for p in props {
-    if bytes.equal(p.key, "_surface") || bytes.equal(p.key, "page_view") { has = true }
-  }
-  if !has { return out }
-  kept := array.make_borrowing<PropInput>(arena)
-  for p in props {
-    v := bytes.trim(p.val_text)
-    if bytes.equal(p.key, "_surface") {
-      if !out.set || !bytes.equal(out.view, "canvas") {
-        out.set = true
-        out.view = ""
-        if bytes.equal(v, "grid") || bytes.equal(v, "doc") { out.view = "text" }
-      }
-      continue
-    }
-    if bytes.equal(p.key, "page_view") {
-      if bytes.equal(v, "canvas") {
-        out.set = true
-        out.view = "canvas"
-      }
-      continue
-    }
-    array.push(&kept, p)
-  }
-  out.props = kept.items
-  return out
-}
-
-pub fn create_node(arena: *mem.Arena, eng: *Engine, raw: CreateNode) Node!io.IoErr {
+pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoErr {
   clear_last_error(eng)
-  in := raw
-  legacy := split_legacy_view(arena, in.props)
-  in.props = legacy.props
-  if legacy.set && normalize_view(in.view_mode).len == 0 { in.view_mode = legacy.view }
   if bytes.trim(in.title).len == 0 {
     set_last_error(eng, "title is required")
     fail .InvalidInput
@@ -596,12 +552,8 @@ fn write_node_row(
 // Applies one PATCH (node fields, models, props set and props removed) in a
 // single transaction: it all lands or none of it does. Node fields that do
 // not change leave the row, its updated_at and node.updated alone.
-pub fn patch_node(arena: *mem.Arena, eng: *Engine, raw: PatchNode) Node!io.IoErr {
+pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr {
   clear_last_error(eng)
-  in := raw
-  legacy := split_legacy_view(arena, in.props)
-  in.props = legacy.props
-  if legacy.set && !in.update.view_mode.valid { in.update.view_mode = orm.some<str>(legacy.view) }
   upd := in.update
   ws_id := upd.workspace_id
   node_id := upd.id
@@ -1126,9 +1078,21 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 
 // --- Snap-to-Grid Container Blocks ---
 
+// Block kinds that migration 6 and the columns sweep rewrote. Nothing draws
+// them any more, so a client still sending one gets an error instead of a
+// block that never shows.
+fn is_retired_block_kind(kind: str) bool {
+  kinds: [6]str = ["doc", "node", "container", "containers", "output", "columns"]
+  for k in kinds {
+    if bytes.equal(kind, k) { return true }
+  }
+  return false
+}
+
 pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io.IoErr {
   _ = try get_node(arena, eng, in.workspace_id, in.container_id)
   if bytes.trim(in.kind).len == 0 { fail .InvalidInput }
+  if is_retired_block_kind(in.kind) { fail .InvalidInput }
 
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)

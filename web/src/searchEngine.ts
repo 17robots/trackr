@@ -106,7 +106,7 @@ export function searchWorkspaceMatches(
 
     // 2. Property matches
     for (const [k, v] of Object.entries(n.props ?? {})) {
-      if (k.startsWith("_") || k === "icon" || k === "full_width" || k === "layout_locked") {
+      if (k.startsWith("_") || k === "icon" || k === "full_width") {
         continue;
       }
       const valStr = String(v ?? "");

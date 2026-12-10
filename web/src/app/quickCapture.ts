@@ -19,10 +19,10 @@ import {
   type Workspace,
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
-import type { CaptureCollectionTarget, CaptureCreateKind } from "../QuickCaptureModal";
+import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { explicitView, type PageView } from "../pageView";
+import { asView, explicitView, type PageView } from "../pageView";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 
 export interface QuickCaptureDeps {
@@ -86,7 +86,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           containerTitle: byId.get(b.container_id)?.title ?? "Page",
           tag: (cfg.collection_tag || "").trim(),
           models: modelsRaw,
-          itemKind: (cfg.item_kind || "").trim(),
           fields: merged?.fields ?? [],
           templates: allTpls,
           defaultTemplateId: (cfg.default_template_id || "").trim() || undefined,
@@ -120,7 +119,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         const primaryModel = targetCol?.models[0];
         const created = await client().createNode(ws.id, {
           title: opts.name.trim() || "New Collection Template",
-          kind: targetCol?.itemKind === "doc" ? "doc" : "item",
           parent_id: targetCol?.containerId ?? null,
           body_md: opts.body_md,
           models: primaryModel ? [primaryModel] : [],
@@ -137,7 +135,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
 
       const created = await client().createNode(ws.id, {
         title: opts.name.trim() || "New Page Template",
-        kind: "doc",
         parent_id: null,
         body_md: opts.body_md,
         props: {
@@ -158,8 +155,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
   async function handleQuickCaptureSubmit(opts: {
     title: string;
     body_md: string;
-    kind: "item" | "doc" | "container";
-    createKind?: CaptureCreateKind;
+    view: PageView | null;
     containerId: number | null;
     collectionBlockId: number | null;
     props: Record<string, PropValue>;
@@ -176,19 +172,8 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         : null;
 
     const destParentId = targetCol ? targetCol.containerId : opts.containerId;
-    const isCanvas = !targetCol && opts.createKind === "canvas";
-    const isCollection = !targetCol && opts.createKind === "collection";
-    const desiredKind: "item" | "doc" | "container" = targetCol
-      ? targetCol.itemKind === "doc"
-        ? "doc"
-        : targetCol.itemKind === "item"
-          ? "item"
-          : opts.kind === "container"
-            ? "doc"
-            : opts.kind
-      : isCollection
-        ? "container"
-        : "doc";
+    const isCanvas = !targetCol && opts.view === "canvas";
+    const isCollection = !targetCol && opts.view === "collection";
 
     const modelsToAttach =
       opts.models && opts.models.length > 0
@@ -213,7 +198,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           defTplNodeId = liveNode?.id;
           defTplBody = liveNode ? liveNode.body_md : hit.body_md;
           defTplModels = liveNode && liveNode.models.length > 0 ? liveNode.models : [];
-          defTplView = explicitView(liveNode ?? { props: hit.props });
+          defTplView = liveNode ? explicitView(liveNode) : asView(hit.view);
           const rawP: Record<string, PropValue> = {
             ...(liveNode ? liveNode.props : (hit.props ?? {})),
           };
@@ -242,14 +227,13 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         : (defTplView ??
           (targetCol
             ? newRowView(
-                { parent_id: destParentId, kind: desiredKind, models: finalModels, props: mergedProps },
+                { parent_id: destParentId, models: finalModels, props: mergedProps },
                 allBlocks(),
                 targetCol.block.id,
               )
             : null));
     let created = await client().createNode(ws.id, {
       title: opts.title,
-      kind: desiredKind,
       parent_id: destParentId,
       body_md: isCanvas ? emptyCanvasJson() : bodyForView(viewMode, opts.body_md || defTplBody),
       ...(viewMode ? { view_mode: viewMode } : {}),

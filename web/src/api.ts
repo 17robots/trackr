@@ -1,7 +1,7 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
-import { collectionRowView, isRow, listsInUntaggedCollection } from "./pageView";
-import { isPageTile, normalizePageTile, pageTileTargetId } from "./pageTile";
+import { collectionRowView, listsInUntaggedCollection } from "./pageView";
+import { isPageTile, pageTileTargetId } from "./pageTile";
 
 export interface Workspace {
   id: number;
@@ -120,8 +120,8 @@ export interface TrackrNode {
   id: number;
   workspace_id: number;
   parent_id: number | null;
-  /** "page" since migration 3; older servers still send container, doc or item. */
-  kind: "page" | "container" | "doc" | "item";
+  /** Every node is a page. */
+  kind: "page";
   title: string;
   body_md: string;
   view_mode: string;
@@ -441,12 +441,10 @@ export function isInternalPropKey(key: string): boolean {
   return (
     !k ||
     k.startsWith("_") ||
-    k === "layout_locked" ||
     k === "full_width" ||
     k === "icon" ||
     k === "description" ||
     k === "completed_dates" ||
-    k === "page_view" ||
     k === "source_format"
   );
 }
@@ -1014,8 +1012,7 @@ export function isCanvasBlock(b: ContainerBlock): boolean {
     b.kind !== "template" &&
     b.kind !== "integration" &&
     b.kind !== "input" &&
-    b.kind !== "report" &&
-    b.kind !== "output"
+    b.kind !== "report"
   );
 }
 
@@ -1163,13 +1160,6 @@ export function resolveCollectionNodes(
   visited.add(block.id);
   const byParent = getNodesByParentMap(allNodes);
 
-  if (block.kind === "containers") {
-    // The older "containers" block lists the host's own pages (not its rows).
-    const out = (byParent.get(block.container_id) ?? []).filter((n) => !isRow(n));
-    blockCache?.set(cacheKey, out);
-    return out;
-  }
-
   const cfg = parseFlatDcf(block.config_dcf);
   const byId = new Map<number, TrackrNode>();
   const { byId: blocksById, pinnedDocIds } = getBlocksIndex(allBlocks);
@@ -1212,7 +1202,6 @@ export function resolveCollectionNodes(
       list = byParent.get(block.container_id) ?? [];
     }
 
-    const itemKind = cfg.item_kind || "";
     const models = parseCsvStrings(cfg.models || cfg.model);
     const collectionTag = (cfg.collection_tag || "").trim();
 
@@ -1220,14 +1209,8 @@ export function resolveCollectionNodes(
     list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
 
     const rowView = collectionRowView(cfg);
-    if (itemKind === "container") {
-      list = list.filter((n) => listsInUntaggedCollection(n, itemKind));
-    } else if (itemKind === "doc" || itemKind === "item") {
-      list = list.filter(
-        (n) => listsInUntaggedCollection(n, "", rowView) && (itemKind === "doc" || !pinnedDocIds.has(n.id)),
-      );
-    } else if (models.length === 0) {
-      list = list.filter((n) => listsInUntaggedCollection(n, "", rowView) && !pinnedDocIds.has(n.id));
+    if (models.length === 0) {
+      list = list.filter((n) => listsInUntaggedCollection(n, rowView) && !pinnedDocIds.has(n.id));
     } else {
       list = list.filter((n) => !pinnedDocIds.has(n.id));
     }
@@ -1487,10 +1470,6 @@ export function relationCandidates(
   return allNodes.filter((n) => {
     if (excludeId !== undefined && n.id === excludeId) return false;
     if (target === "any" || target === "page") return true;
-    // Older targets: container picked pages that are not rows, doc and item
-    // the pages a plain collection would list.
-    if (target === "container") return !isRow(n);
-    if (target === "doc" || target === "item") return listsInUntaggedCollection(n);
     return n.models.includes(target);
   });
 }
@@ -1925,8 +1904,6 @@ export class TrackrClient {
     wsId: number,
     input: {
       title: string;
-      /** Every node is a page; the kinds are older names the server still takes. */
-      kind: "page" | "container" | "doc" | "item";
       parent_id?: number | null;
       body_md?: string;
       view_mode?: string;
@@ -1999,18 +1976,12 @@ export class TrackrClient {
     );
   }
 
-  // Blocks are read through normalizePageTile, so the app only ever sees a
-  // page tile as kind "page" even when an older client stored it.
-  async listAllBlocks(wsId: number) {
-    const res = await this.request<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
-    return { ...res, blocks: (res.blocks ?? []).map(normalizePageTile) };
+  listAllBlocks(wsId: number) {
+    return this.request<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
   }
 
-  async listBlocks(wsId: number, containerId: number) {
-    const res = await this.request<{ blocks: ContainerBlock[] }>(
-      `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
-    );
-    return { ...res, blocks: (res.blocks ?? []).map(normalizePageTile) };
+  listBlocks(wsId: number, containerId: number) {
+    return this.request<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`);
   }
 
   upsertBlock(
@@ -2032,7 +2003,7 @@ export class TrackrClient {
         method: "POST",
         body: JSON.stringify(block),
       },
-    ).then(normalizePageTile);
+    );
   }
 
   /** Moves a collection block and its rows onto a new collection page; returns the page. */

@@ -64,8 +64,6 @@ export interface AutomationStep {
   model?: string;
   /** create_item: the new page's view; unset takes the default where it lands. */
   view?: PageView;
-  /** create_item: an older field that saving drops. */
-  nodeKind?: string;
   // create_item / update_item
   title?: string;
   body?: string;
@@ -182,20 +180,12 @@ export function parseAutomationBlock(block: ContainerBlock): Automation | null {
       enabled: p.enabled !== false,
       trigger: p.trigger && TRIGGER_META[p.trigger.kind] ? p.trigger : { kind: "manual" },
       inputs: Array.isArray(p.inputs) ? p.inputs : [],
-      steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]).map(withStepView) : [],
+      steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]) : [],
       ...(typeof p.migratedFrom === "number" ? { migratedFrom: p.migratedFrom } : {}),
     };
   } catch {
     return null;
   }
-}
-
-/** A step without the older nodeKind, which pages no longer read. */
-function withStepView(s: AutomationStep): AutomationStep {
-  if (s.nodeKind === undefined) return s;
-  const rest = { ...s };
-  delete rest.nodeKind;
-  return rest;
 }
 
 export function encodeAutomationConfig(def: AutomationDraft): string {
@@ -759,8 +749,8 @@ export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: s
     } else if (b.kind === "input") {
       const p = parseJsonKey<LegacyInput>(b, "input_json");
       if (p) replace(b, () => migrateInputBlock(b, p));
-    } else if (b.kind === "output" || b.kind === "report") {
-      const p = parseJsonKey<LegacyOutput>(b, "report_json") ?? parseJsonKey<LegacyOutput>(b, "output_json");
+    } else if (b.kind === "report") {
+      const p = parseJsonKey<LegacyOutput>(b, "report_json");
       if (isWebhookOutput(p)) replace(b, (secret) => migrateWebhookOutput(b, p, secret));
     } else if (b.kind === "integration") {
       const p = parseJsonKey<LegacyIntegration>(b, "integration_json");

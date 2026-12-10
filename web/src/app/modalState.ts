@@ -26,7 +26,6 @@ export interface NewPageModalState {
 export interface CreateModalState {
   parentId: number | null;
   parentLabel: string;
-  defaultKind: "doc" | "item";
   collectionModel?: string;
   collectionFields?: CollectionFieldSpec[];
   extraFields?: string[];

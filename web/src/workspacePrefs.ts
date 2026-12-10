@@ -7,7 +7,7 @@ const SCALE_STORAGE_KEY = "trackr.scale.v1";
 export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
 const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
-export type ContainerTab = "layout" | "base" | "automations" | "graph" | "health" | "empty";
+export type ContainerTab = "page" | "base" | "automations" | "graph" | "health" | "empty";
 
 /**
  * A tab shows one page, kept in containerId. openNodeId is always null in a
@@ -229,7 +229,7 @@ interface SavedTabsState {
 }
 
 const VALID_CONTAINER_TABS = new Set<ContainerTab>([
-  "layout",
+  "page",
   "base",
   "automations",
   "graph",
@@ -260,7 +260,7 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
       seenIds.add(t.id);
       // Anything else, such as an old saved "settings" tab (settings open in place now),
       // reopens the page.
-      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab) ? t.containerTab : "layout";
+      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab) ? t.containerTab : "page";
       cleanTabs.push({
         id: t.id,
         containerId: t.containerId,

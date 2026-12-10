@@ -179,11 +179,9 @@ export async function cloneNodeLayoutBlocks(opts: {
     const tile = isPageTile(src);
     if (tile) {
       const oldPage = byId.get(pageTileTargetId(cfg));
-      delete cfg.container_id;
       if (!oldPage || oldPage.parent_id === opts.sourceNodeId) {
         const newPage = await opts.client.createNode(opts.workspaceId, {
           title: oldPage?.title || cfg.title || "Page",
-          kind: "page",
           parent_id: opts.targetNodeId,
           body_md: oldPage?.body_md ?? cfg.body ?? "",
           view_mode: oldPage?.view_mode ?? "",
@@ -245,7 +243,6 @@ export async function cloneNodeLayoutBlocks(opts: {
       const nextProps = { ...tplNode.props, _collection_template: String(newColId) };
       const clonedTpl = await opts.client.createNode(opts.workspaceId, {
         title: tplNode.title,
-        kind: tplNode.kind,
         parent_id: opts.targetNodeId,
         view_mode: tplNode.view_mode,
         models: tplNode.models,
@@ -279,23 +276,20 @@ export async function instantiateTemplateSpecsToPage(opts: {
     });
 
     // A tile saved as a copy (no page id) makes a new page each use; one saved
-    // with a page id keeps linking to it. Older templates saved "container"
-    // tiles.
+    // with a page id keeps linking to it.
     const tile = isPageTile(spec);
     if (tile && pageTileTargetId(cfg) === 0) {
       const page = await opts.client.createNode(opts.workspaceId, {
         title: spec.doc_title || cfg.title || "Page",
-        kind: "page",
         parent_id: opts.targetNodeId,
         body_md: spec.doc_body ?? "",
-        view_mode: spec.doc_view ?? (spec.kind === "container" ? "layout" : ""),
+        view_mode: spec.doc_view ?? "",
       });
       createdNodes.push(page);
       cfg.node_id = String(page.id);
     } else if (tile) {
       cfg.node_id = String(pageTileTargetId(cfg));
     }
-    if (tile) delete cfg.container_id;
 
     const created = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
       kind: tile ? PAGE_TILE : spec.kind,

@@ -22,7 +22,6 @@ export function createEditorAutocomplete(
     | "onUploadFile"
     | "onEmbedCollection"
     | "onEmbedSubPage"
-    | "onEmbedColumns"
     | "onEmbedSection"
     | "onEmbedButton"
     | "onEmbedCanvas"
@@ -186,18 +185,6 @@ export function createEditorAutocomplete(
               "¶",
               "page subpage doc link nested note separate",
               () => props.onEmbedSubPage?.(),
-            ),
-          ]
-        : []),
-      ...(props.onEmbedColumns
-        ? [
-            embedItem(
-              "embed_columns",
-              "Columns",
-              "Side-by-side",
-              "◫",
-              "columns layout side by side grid two three split",
-              () => props.onEmbedColumns?.(),
             ),
           ]
         : []),

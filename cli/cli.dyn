@@ -230,7 +230,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       workspace_id: ws_id,
       container_id: home.id,
       kind: "button",
-      config_dcf: "label = \"+ New Task\"\nmodel = task\nkind = item",
+      config_dcf: "label = \"+ New Task\"\nmodel = task",
       x: 8,
       y: 0,
       w: 4,
@@ -523,9 +523,6 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       q.has_children = orm.some<bool>(true)
     } else if has_flag(rest, "--no-children") {
       q.has_children = orm.some<bool>(false)
-    } else {
-      // --kind hub|leaf is the older spelling, kept working but not listed.
-      q.has_children = core.kind_filter_has_children(flag_value(rest, "--kind", ""))
     }
     model_f := flag_value(rest, "--model", "")
     if model_f.len > 0 { q.model = orm.some<str>(model_f) }

@@ -133,8 +133,6 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
             onChange={(e) => setRelation(e.currentTarget.value)}
           >
             <option value="any">Link to: Any page</option>
-            <option value="doc">Link to: Documents</option>
-            <option value="container">Link to: Pages that are not rows</option>
             <For each={props.availableModels ?? []}>
               {(m) => <option value={m}>Link to: ❖ {m}</option>}
             </For>

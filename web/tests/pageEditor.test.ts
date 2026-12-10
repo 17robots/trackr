@@ -17,7 +17,7 @@ function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }):
   return {
     workspace_id: 1,
     parent_id: null,
-    kind: "doc",
+    kind: "page",
     body_md: "",
     view_mode: "",
     updated_at: "2026-12-08T00:00:00Z",

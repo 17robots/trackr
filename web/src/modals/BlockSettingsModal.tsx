@@ -11,7 +11,7 @@ import {
 import type { Automation } from "../automations/model";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
-import { REPORT_KIND_META, reportIdOfButton, type ContainerReportDef } from "../reports";
+import { REPORT_KIND_META, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
@@ -43,7 +43,6 @@ export function BlockSettingsModal(props: {
   const [scope, setScope] = createSignal(
     isCustomInit ? "custom" : initial.scope || (props.block.kind === "hoist" ? "subtree" : "local"),
   );
-  const [itemKind] = createSignal(initial.item_kind || "all");
   const [selectedModels, setSelectedModels] = createSignal<string[]>(
     parseCsvStrings(initial.models || initial.model),
   );
@@ -54,7 +53,7 @@ export function BlockSettingsModal(props: {
   const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "report">(
     initial.action === "automation"
       ? "automation"
-      : reportIdOfButton(initial) > 0 || initial.action === "report" || initial.action === "output"
+      : initial.action === "report"
         ? "report"
         : "create",
   );
@@ -62,9 +61,8 @@ export function BlockSettingsModal(props: {
     initial.automation_id || (props.automations[0] ? String(props.automations[0].id) : ""),
   );
   const [buttonReportId, setButtonReportId] = createSignal(
-    initial.report_id || initial.output_id || (props.reports?.[0] ? String(props.reports[0].id) : ""),
+    initial.report_id || (props.reports?.[0] ? String(props.reports[0].id) : ""),
   );
-  const [buttonKind, setButtonKind] = createSignal(initial.kind || "item");
   const initTarget = pageTileTargetId(initial);
   const [docNodeId, setDocNodeId] = createSignal(initTarget > 0 ? String(initTarget) : "");
 
@@ -92,21 +90,15 @@ export function BlockSettingsModal(props: {
       if (buttonAction() === "automation") {
         cfg.automation_id = buttonAutoId();
         cfg.report_id = "";
-        cfg.output_id = "";
         cfg.model = "";
-        cfg.kind = "";
       } else if (buttonAction() === "report") {
         cfg.report_id = buttonReportId();
-        cfg.output_id = "";
         cfg.automation_id = "";
         cfg.model = "";
-        cfg.kind = "";
       } else {
         cfg.automation_id = "";
         cfg.report_id = "";
-        cfg.output_id = "";
         cfg.model = selectedModels()[0] ?? "";
-        cfg.kind = buttonKind();
       }
     } else {
       cfg.title = title().trim() || props.block.kind;
@@ -114,10 +106,9 @@ export function BlockSettingsModal(props: {
 
     if (props.block.kind === "collection" || props.block.kind === "hoist") {
       const useCustom = scope() === "custom";
-      const mList = itemKind() === "container" ? [] : selectedModels();
+      const mList = selectedModels();
       cfg.open_in = openIn();
       cfg.item_width = itemWidth();
-      // item_surface now holds the view itself; older blocks saved "doc" or "grid".
       cfg.item_surface = rowView();
       cfg.scope = useCustom ? "none" : scope();
       cfg.source_containers = useCustom ? sourceContainers().join(",") : "";
@@ -127,7 +118,6 @@ export function BlockSettingsModal(props: {
         useCustom && sourceContainers().length === 0 && sourceCollections().length > 0
           ? "false"
           : "";
-      cfg.item_kind = itemKind() === "all" ? "" : itemKind();
       cfg.model = mList[0] ?? "";
       cfg.models = mList.join(",");
       cfg.extra_fields = extraFields().trim();
@@ -135,7 +125,6 @@ export function BlockSettingsModal(props: {
 
     if (isPageTile(props.block) && docNodeId()) {
       cfg.node_id = docNodeId();
-      delete cfg.container_id;
     }
 
     await props.onSave({
@@ -343,7 +332,7 @@ export function BlockSettingsModal(props: {
             </div>
           </Show>
 
-          <Show when={itemKind() !== "container" && props.models.length > 0}>
+          <Show when={props.models.length > 0}>
             <div class="field">
               <label>
                 <span>Models (pick one or more)</span>
@@ -429,17 +418,6 @@ export function BlockSettingsModal(props: {
 
           <Show when={buttonAction() === "create"}>
             <div class="field-grid">
-              <div class="field">
-                <label><span>Creates</span></label>
-                <select
-                  class="input"
-                  value={buttonKind()}
-                  onChange={(e) => setButtonKind(e.currentTarget.value)}
-                >
-                  <option value="item">Item</option>
-                  <option value="doc">Doc</option>
-                </select>
-              </div>
               <div class="field">
                 <label><span>Using Model</span></label>
                 <select

@@ -87,7 +87,6 @@ type BodyBlockHandlers = Partial<Pick<
   | "onAddDocContainer"
   | "onAddDocNode"
   | "onCreateSubPage"
-  | "onAddDocColumns"
   | "onAddDocSection"
   | "onAddDocButton"
   | "onAddDocCanvas"
@@ -469,12 +468,6 @@ export function createPageBody(props: PageBodyProps) {
     setEmbedNodeFilter("");
     if (!props.onCreateSubPage) return null;
     return insertNewEmbed(await props.onCreateSubPage(props.node, title), intoEditor);
-  }
-
-  async function embedColumns(intoEditor = true) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocColumns) return null;
-    return insertNewEmbed(await props.onAddDocColumns(props.node), intoEditor);
   }
 
   async function embedSection(title?: string, intoEditor = true) {
@@ -936,7 +929,7 @@ export function createPageBody(props: PageBodyProps) {
         ref={(el) => {
           bodyEl = el;
         }}
-        class={proseOnly() ? "page-body page-body-layout page-notes-wrap" : "page-body page-notes-wrap page-doc-flow"}
+        class={proseOnly() ? "page-body page-body-prose page-notes-wrap" : "page-body page-notes-wrap page-doc-flow"}
         onClick={(e) => {
           if (window.getSelection()?.toString()) return;
           if (e.target === e.currentTarget) {
@@ -995,9 +988,6 @@ export function createPageBody(props: PageBodyProps) {
               }
               onEmbedSubPage={
                 props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
-              }
-              onEmbedColumns={
-                props.onAddDocColumns && canEmbed() && !proseOnly() ? () => embedColumns(false) : undefined
               }
               onEmbedSection={
                 props.onAddDocSection && canEmbed() && !proseOnly() ? () => embedSection("Section", false) : undefined
@@ -1275,16 +1265,10 @@ export function createPageBody(props: PageBodyProps) {
                   </div>
                 </Show>
               </Show>
-              <Show when={props.onAddDocColumns || props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
+              <Show when={props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
                 <div class="popover-divider" />
                 <div class="popover-label">Blocks</div>
                 <div class="popover-list">
-                  <Show when={props.onAddDocColumns}>
-                    <button type="button" class="popover-item" onClick={() => void embedColumns()}>
-                      <span class="base-view-icon">◫</span>
-                      <span class="popover-item-label">Side-by-side columns</span>
-                    </button>
-                  </Show>
                   <Show when={props.onAddDocSection}>
                     <button type="button" class="popover-item" onClick={() => void embedSection("Section")}>
                       <span class="base-view-icon">▾</span>

@@ -106,7 +106,6 @@ export function parseCsvForCollection(text: string): ParsedCsvImport {
 
 export interface ParsedMarkdownNote {
   title: string;
-  kind: "doc" | "item" | "container";
   models: string[];
   props: Record<string, PropValue>;
   body_md: string;
@@ -244,7 +243,6 @@ export function parseMarkdownWithFrontmatter(
   for (const chunk of chunks) {
     let title = "";
     let looseTitle = "";
-    let kind: ParsedMarkdownNote["kind"] = "item";
     let models: string[] = [];
     const props: Record<string, PropValue> = {};
     let body = chunk;
@@ -257,8 +255,7 @@ export function parseMarkdownWithFrontmatter(
         if (key === "title") {
           title = String(yamlPropValue(entry) ?? "");
         } else if (key === "kind") {
-          const k = String(yamlPropValue(entry) ?? "").toLowerCase();
-          kind = k === "doc" || k === "container" ? k : "item";
+          // Trackr's exports name every page's kind ("page"); it chooses nothing.
         } else if (key === "models") {
           models = entry.list ?? parseInlineYamlList(entry.value);
         } else if (key === "props" && entry.map) {
@@ -284,7 +281,7 @@ export function parseMarkdownWithFrontmatter(
       const h1 = body.match(/^\s*#\s+(.+)$/m);
       title = h1 ? h1[1].trim() : fallbackTitle || "Imported Note";
     }
-    out.push({ title, kind, models, props, body_md: body.trim() });
+    out.push({ title, models, props, body_md: body.trim() });
   }
   return out;
 }

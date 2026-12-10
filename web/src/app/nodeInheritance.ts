@@ -39,7 +39,7 @@ export function owningCollectionsForNode(
     if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
     const cfg = parseFlatDcf(b.config_dcf);
     if ((cfg.collection_tag || "").trim()) return false;
-    if (!listsInUntaggedCollection(node, cfg.item_kind, collectionRowView(cfg))) return false;
+    if (!listsInUntaggedCollection(node, collectionRowView(cfg))) return false;
     const modelsFilter = (cfg.models || cfg.model || "")
       .split(",")
       .map((s) => s.trim())
@@ -161,10 +161,9 @@ export function siblingsForNode(
   const modelFilter = (cfg.model || "").trim();
   const rowView = collectionRowView(cfg);
   return nodes.filter((n) => {
-    if (!listsInUntaggedCollection(n, "", rowView) || isTemplateNode(n)) return false;
+    if (!listsInUntaggedCollection(n, rowView) || isTemplateNode(n)) return false;
     if (n.parent_id !== node.parent_id) return false;
     if (colTag) return String(n.props._collection ?? "").trim() === colTag;
-    if (!listsInUntaggedCollection(n, cfg.item_kind, rowView)) return false;
     if (modelFilter) return n.models.includes(modelFilter);
     return true;
   });

@@ -1,5 +1,5 @@
 // What a new page needs to open in its view from the start. A collection's
-// default row view (item_surface) of text or layout is read as a row opens, but a
+// default row view (item_surface) of text is read as a row opens, but a
 // canvas needs its diagram and a collection its table of rows, so a new row of a
 // collection with those defaults is made with its view, its data and its table.
 
@@ -23,15 +23,15 @@ export function fullPageCollectionConfig(title: string): Record<string, string> 
 
 /**
  * The view a new row must be made with because its collection gives its rows a
- * canvas or a collection view, else null (the row reads text or layout as it opens).
+ * canvas or a collection view, else null (the row reads text as it opens).
  */
 export function newRowView(
-  row: Pick<TrackrNode, "parent_id" | "kind" | "models" | "props">,
+  row: Pick<TrackrNode, "parent_id" | "models" | "props">,
   allBlocks: ContainerBlock[],
   collectionBlockId?: number | null,
 ): PageView | null {
   // An id no block can name, so the row is not taken for a tiled page.
-  const draft: TrackrNode = { id: -1, workspace_id: 0, title: "", body_md: "", view_mode: "", updated_at: "", ...row };
+  const draft: TrackrNode = { id: -1, workspace_id: 0, kind: "page", title: "", body_md: "", view_mode: "", updated_at: "", ...row };
   const v = collectionRowViewForNode(draft, allBlocks, collectionBlockId ?? undefined);
   return v === "canvas" || v === "collection" ? v : null;
 }

@@ -155,7 +155,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
           for (const orig of createdList) {
             const r = await client().createNode(ws.id, {
               title: orig.title,
-              kind: orig.kind,
               parent_id: orig.parent_id,
               body_md: orig.body_md,
               view_mode: orig.view_mode,
@@ -275,7 +274,6 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     try {
       const created = await client().createNode(ws.id, {
         title: `${node.title} (copy)`,
-        kind: "page",
         parent_id: node.parent_id,
         body_md: node.body_md,
         view_mode: node.view_mode,

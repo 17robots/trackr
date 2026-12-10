@@ -44,7 +44,7 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
       {(() => {
         const sTab = () => tabs().find((t) => t.id === splitTabId())!;
         const openInSplit = (n: TrackrNode) =>
-          patchTabById(sTab().id, { containerId: n.id, containerTab: "layout", expandedBlockId: null });
+          patchTabById(sTab().id, { containerId: n.id, containerTab: "page", expandedBlockId: null });
         const sInfo = () => tabDisplayInfo(sTab());
         const applySplitCandidate = (cand: PickerCandidate) => {
           if (cand.kind === "tab") {

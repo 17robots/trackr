@@ -67,7 +67,6 @@ export function AddBlockModal(props: {
   const [colDisplay, setColDisplay] = createSignal<"inline" | "page">("inline");
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [scope, setScope] = createSignal("local");
-  const [itemKind] = createSignal("all");
   const [selectedModels, setSelectedModels] = createSignal<string[]>([]);
   const [sourceContainers, setSourceContainers] = createSignal<number[]>([]);
   const [includeSubtrees, setIncludeSubtrees] = createSignal(false);
@@ -106,16 +105,14 @@ export function AddBlockModal(props: {
     let w = 6;
     let h = 5;
     if (k === "collection") {
-      const mList = itemKind() === "container" ? [] : selectedModels();
+      const mList = selectedModels();
       blockTitle =
         blockTitle ||
         (sourceCollections().length > 0
           ? "Combined Collection"
-          : itemKind() === "container"
-            ? "Pages"
-            : mList.length > 0
-              ? `${mList[0]}s`
-              : "Collection");
+          : mList.length > 0
+            ? `${mList[0]}s`
+            : "Collection");
       const chosenPreset = COLLECTION_PRESETS.find((p) => p.id === presetId());
       const starterViews =
         chosenPreset?.views && chosenPreset.views.length > 0
@@ -131,7 +128,7 @@ export function AddBlockModal(props: {
               },
             ];
       const useCustom = scope() === "custom";
-      const isolateLocal = scope() === "local" && itemKind() !== "container";
+      const isolateLocal = scope() === "local";
       const collectionTag = isolateLocal
         ? `col_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
         : "";
@@ -143,7 +140,6 @@ export function AddBlockModal(props: {
         include_subtrees: useCustom && includeSubtrees() ? "true" : "",
         source_collections: useCustom ? sourceCollections().join(",") : "",
         include_own: useCustom && sourceContainers().length === 0 && sourceCollections().length > 0 ? "false" : "",
-        item_kind: itemKind() === "all" ? "" : itemKind(),
         model: mList[0] ?? "",
         models: mList.join(","),
         view: starterViews[0].type,
@@ -178,7 +174,6 @@ export function AddBlockModal(props: {
       cfg = {
         title: blockTitle,
         scope: "subtree",
-        item_kind: itemKind() === "all" ? "" : itemKind(),
         model: selectedModels()[0] ?? "",
         models: selectedModels().join(","),
         view: "table",
@@ -231,7 +226,7 @@ export function AddBlockModal(props: {
         };
       } else {
         blockTitle = label().trim() || "+ New Page";
-        cfg = { label: blockTitle, action: "create", model: selectedModels()[0] ?? "", kind: "item" };
+        cfg = { label: blockTitle, action: "create", model: selectedModels()[0] ?? "" };
       }
       w = 3;
       h = 1;

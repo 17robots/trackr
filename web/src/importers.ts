@@ -29,7 +29,8 @@ export interface PlannedCollection {
 
 interface PlannedDoc {
   title: string;
-  kind: "doc" | "item";
+  /** The page's view when it is not text: a canvas file makes a canvas page. */
+  view?: "canvas";
   props: Record<string, PropValue>;
   body_md: string;
   folder?: string;
@@ -379,10 +380,9 @@ function parseObsidianCanvas(
 
     return {
       title,
-      kind: "doc",
+      view: "canvas",
       props: {
         source_format: "obsidian_canvas",
-        page_view: "canvas",
         icon: "❖",
       },
       body_md: JSON.stringify(
@@ -578,7 +578,6 @@ export function planObsidianImport(
 
     const items: PlannedDoc[] = childEntries.map((c) => ({
       title: c.parsed.title,
-      kind: "item",
       props: c.parsed.props,
       body_md: c.parsed.body,
     }));
@@ -611,7 +610,6 @@ export function planObsidianImport(
 
     docs.push({
       title: index.parsed.title,
-      kind: "doc",
       props: index.parsed.props,
       body_md: index.parsed.body,
       folder: index.dir,
@@ -626,7 +624,6 @@ export function planObsidianImport(
   for (const r of remaining) {
     allTopDocs.push({
       title: r.parsed.title,
-      kind: "doc",
       props: r.parsed.props,
       body_md: r.parsed.body,
       folder: r.dir,
@@ -964,7 +961,6 @@ export function planNotionImport(rawFiles: RawImportFile[]): ImportPlan {
       }
       return {
         title: row.title,
-        kind: "item",
         props,
         body_md: body,
       };
@@ -994,7 +990,6 @@ export function planNotionImport(rawFiles: RawImportFile[]): ImportPlan {
     const parsed = parseNotionMarkdown(mf.text ?? "", mf.name);
     docs.push({
       title: parsed.title,
-      kind: "doc",
       props: parsed.props,
       body_md: parsed.body,
       folder: dirOf(mf.path),

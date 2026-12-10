@@ -28,7 +28,7 @@ import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../s
 import { pageKeyAction, siblingStep } from "../src/pageKeys";
 import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "../src/pagePeekPreview";
 import { uniqueTitle } from "../src/app/workspaceHelpers";
-import { isPageTile, normalizePageTile, pageTileTarget, pageTileTargetId } from "../src/pageTile";
+import { isPageTile, pageTileTarget, pageTileTargetId } from "../src/pageTile";
 import {
   docSpecFromLegacy,
   evalReportExpr,
@@ -126,10 +126,10 @@ function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }):
     id: partial.id,
     workspace_id: 1,
     parent_id: partial.parent_id === undefined ? 1 : partial.parent_id,
-    kind: partial.kind ?? "item",
+    kind: "page",
     title: partial.title,
     body_md: partial.body_md ?? "",
-    view_mode: partial.view_mode ?? "grid",
+    view_mode: partial.view_mode ?? "",
     updated_at: partial.updated_at ?? "2026-12-06T00:00:00Z",
     models: partial.models ?? [],
     props: partial.props ?? {},
@@ -180,7 +180,7 @@ describe("DCF parsing & collection resolution", () => {
       config_dcf: encodeFlatDcf({ title: "Other Tasks", model: "Task", collection_tag: "tag_b" }),
     });
     const nodes: TrackrNode[] = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
+      makeNode({ id: 1, kind: "page", parent_id: null, title: "Home" }),
       makeNode({ id: 2, title: "Task A1", models: ["Task"], props: { _collection: "tag_a" } }),
       makeNode({ id: 3, title: "Task B1", models: ["Task"], props: { _collection: "tag_b" } }),
       makeNode({
@@ -309,7 +309,7 @@ describe("CSV & Markdown vault transfer", () => {
       makeNode({
         id: 7,
         title: "Design Doc",
-        kind: "item",
+        kind: "page",
         models: ["Spec"],
         props: { status: "review", priority: 1, _collection: "col_7" },
         body_md: "# Overview\nDetails here.",
@@ -598,7 +598,7 @@ affiliations:
 
     const canvasDoc = plan.docs.find((d) => d.title === "Outpost Chart")!;
     expect(canvasDoc.props.source_format).toBe("obsidian_canvas");
-    expect(canvasDoc.props.page_view).toBe("canvas");
+    expect(canvasDoc.view).toBe("canvas");
     const parsedCanvas = parseCanvasDocument(canvasDoc.body_md);
     expect(parsedCanvas.nodes.length).toBe(2);
     expect(parsedCanvas.edges.length).toBe(1);
@@ -918,7 +918,7 @@ describe("Page Export, Page History Diff & Global Full-Text Search", () => {
   test("page export: nodeToMarkdown and pageToHtml strip embed markers and render rich HTML", () => {
     const node = makeNode({
       id: 42,
-      kind: "doc",
+      kind: "page",
       title: "Erganhelm",
       props: { type: "world", status: "draft" },
       body_md: "# History\n\n> [!note] Lore\n> $E = mc^2$\n\n:::trackr-embed 9:::\n\nClosing notes.",
@@ -948,12 +948,12 @@ describe("Page Export, Page History Diff & Global Full-Text Search", () => {
 
   test("searchWorkspaceMatches finds title, property, and body hits with breadcrumbs and heading context", async () => {
     const { searchWorkspaceMatches } = await import("../src/searchEngine");
-    const world = makeNode({ id: 1, parent_id: null, kind: "container", title: "Worlds" });
-    const ergan = makeNode({ id: 2, parent_id: 1, kind: "container", title: "Erganhelm" });
+    const world = makeNode({ id: 1, parent_id: null, kind: "page", title: "Worlds" });
+    const ergan = makeNode({ id: 2, parent_id: 1, kind: "page", title: "Erganhelm" });
     const doc = makeNode({
       id: 3,
       parent_id: 2,
-      kind: "doc",
+      kind: "page",
       title: "Arboros",
       models: ["Deity"],
       props: { domain: "Primordial Tree" },
@@ -989,28 +989,28 @@ describe("Knowledge Graph, Vault Health & Unlinked Mentions (vaultGraph)", () =>
 
     const n1 = makeNode({
       id: 10,
-      kind: "item",
+      kind: "page",
       title: "Beios",
       props: { type: "deity", status: "draft" },
       body_md: "Partner of [[Ikreos]]. Mentions [[Missing Realm]].",
     });
     const n2 = makeNode({
       id: 11,
-      kind: "item",
+      kind: "page",
       title: "Ikreos",
       props: { type: "deity", status: "canon", pair: "[[Beios]]" },
       body_md: "Creator of Aarakocra and ally of [[Missing Realm]].",
     });
     const n3 = makeNode({
       id: 12,
-      kind: "item",
+      kind: "page",
       title: "Aarakocra",
       props: { type: "people", status: "stub", creators: "[[Beios]], [[Ikreos]]" },
       body_md: "Born in Year 18.",
     });
     const n4 = makeNode({
       id: 13,
-      kind: "item",
+      kind: "page",
       title: "Lonely Island",
       props: { type: "place", status: "stub" },
       body_md: "No links here.",
@@ -1123,18 +1123,19 @@ describe("Knowledge Graph, Vault Health & Unlinked Mentions (vaultGraph)", () =>
     expect(curve.my).toBe(200);
 
     // Canvas node detection
-    expect(isCanvasPageNode(makeNode({ id: 9, title: "Map", props: { source_format: "obsidian_canvas" } }))).toBe(true);
+    expect(isCanvasPageNode(makeNode({ id: 9, title: "Map", view_mode: "canvas" }))).toBe(true);
+    expect(isCanvasPageNode(makeNode({ id: 9, title: "Map", props: { source_format: "obsidian_canvas" } }))).toBe(false);
     expect(isCanvasPageNode(makeNode({ id: 10, title: "Note", props: {} }))).toBe(false);
   });
 });
 
 describe("Lexically Scoped Models (resolveModelsForScope)", () => {
   test("innermost ancestor shadows outer/global same-named model and sibling hubs stay isolated", () => {
-    const hubA = makeNode({ id: 100, title: "D&D Campaign", kind: "container", parent_id: null });
-    const hubAChild = makeNode({ id: 101, title: "Session 1", kind: "doc", parent_id: 100 });
-    const hubB = makeNode({ id: 200, title: "Cyberpunk Campaign", kind: "container", parent_id: null });
-    const hubBChild = makeNode({ id: 201, title: "Gigs", kind: "doc", parent_id: 200 });
-    const globalNote = makeNode({ id: 300, title: "Loose Note", kind: "doc", parent_id: null });
+    const hubA = makeNode({ id: 100, title: "D&D Campaign", kind: "page", parent_id: null });
+    const hubAChild = makeNode({ id: 101, title: "Session 1", kind: "page", parent_id: 100 });
+    const hubB = makeNode({ id: 200, title: "Cyberpunk Campaign", kind: "page", parent_id: null });
+    const hubBChild = makeNode({ id: 201, title: "Gigs", kind: "page", parent_id: 200 });
+    const globalNote = makeNode({ id: 300, title: "Loose Note", kind: "page", parent_id: null });
 
     const byId = new Map<number, TrackrNode>(
       [hubA, hubAChild, hubB, hubBChild, globalNote].map((n) => [n.id, n]),
@@ -1226,15 +1227,15 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       splitRatio: 42,
       tabs: [
         // Old two-level tab whose page is gone for good: back to its hub.
-        { id: "t1", containerId: 10, containerTab: "layout" as const, expandedBlockId: null, openNodeId: 999, browseBaseModel: "" },
+        { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: 999, browseBaseModel: "" },
         // Old two-level tab: the page wins, and the hub's expanded block is dropped.
-        { id: "t2", containerId: 10, containerTab: "layout" as const, expandedBlockId: 50, openNodeId: 20, browseBaseModel: "" },
+        { id: "t2", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: 20, browseBaseModel: "" },
         { id: "t3", containerId: 10, containerTab: "health" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
         { id: "t4", containerId: 888, containerTab: "empty" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
         // A trashed page (30, under 20) gives way to its live parent.
-        { id: "t5", containerId: 30, containerTab: "layout" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        { id: "t5", containerId: 30, containerTab: "page" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
         // A one-page tab keeps the block expanded on that page.
-        { id: "t6", containerId: 10, containerTab: "layout" as const, expandedBlockId: 50, openNodeId: null, browseBaseModel: "" },
+        { id: "t6", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: null, browseBaseModel: "" },
       ],
     };
     const parentOf = new Map<number, number | null>([[10, null], [20, 10], [30, 20]]);
@@ -1250,7 +1251,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
 
   test("tabPageId, normalizeTab and moveTabsOffPages keep a tab on one page", async () => {
     const { tabPageId, normalizeTab, moveTabsOffPages } = await import("../src/workspacePrefs");
-    const old: import("../src/workspacePrefs").WorkspaceTab = { id: "a", containerId: 10, containerTab: "layout", expandedBlockId: 7, openNodeId: 20, browseBaseModel: "" };
+    const old: import("../src/workspacePrefs").WorkspaceTab = { id: "a", containerId: 10, containerTab: "page", expandedBlockId: 7, openNodeId: 20, browseBaseModel: "" };
     expect(tabPageId(old)).toBe(20);
     expect(normalizeTab(old)).toEqual({ ...old, containerId: 20, openNodeId: null });
     const fresh = { ...old, openNodeId: null };
@@ -1265,14 +1266,14 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     ];
     const moved = moveTabsOffPages(tabs, new Set([2, 3, 9]), (id) => parents.get(id));
     expect(moved.map((t) => [t.containerId, t.containerTab, t.expandedBlockId])).toEqual([
-      [1, "layout", null],
-      [1, "layout", 7],
+      [1, "page", null],
+      [1, "page", 7],
       [9, "empty", null],
     ]);
     expect(moved[1]).toBe(tabs[1]);
   });
 
-  test("loadSavedTabsState reopens an old settings tab as the page", async () => {
+  test("loadSavedTabsState reopens an old settings or layout tab as the page", async () => {
     const { loadSavedTabsState } = await import("../src/workspacePrefs");
     const store = new Map<string, string>();
     const prev = (globalThis as { localStorage?: unknown }).localStorage;
@@ -1291,10 +1292,11 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
         tabs: [
           { id: "t1", containerId: 10, containerTab: "settings", expandedBlockId: null, openNodeId: null },
           { id: "t2", containerId: 10, containerTab: "health", expandedBlockId: null, openNodeId: null },
+          { id: "t3", containerId: 10, containerTab: "layout", expandedBlockId: null, openNodeId: null },
         ],
       }));
       const res = loadSavedTabsState("http://localhost:1", 1)!;
-      expect(res.tabs.map((t) => t.containerTab)).toEqual(["layout", "health"]);
+      expect(res.tabs.map((t) => t.containerTab)).toEqual(["page", "health", "page"]);
     } finally {
       (globalThis as { localStorage?: unknown }).localStorage = prev;
     }
@@ -1347,16 +1349,16 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
   });
 
   test("buildWorkspaceZip packages hierarchy into a valid PKZIP archive without embed markers", () => {
-    const hub = makeNode({ id: 1, title: "Erganhelm", kind: "container", parent_id: null, body_md: "World intro" });
+    const hub = makeNode({ id: 1, title: "Erganhelm", kind: "page", parent_id: null, body_md: "World intro" });
     const doc = makeNode({
       id: 2,
       title: "Godshards",
-      kind: "doc",
+      kind: "page",
       parent_id: 1,
       body_md: "# Godshards\n\nBody text.\n\n:::trackr-embed 42:::\n",
       props: { status: "canon" },
     });
-    const trashed = makeNode({ id: 3, title: "Deleted", kind: "doc", parent_id: 1, props: { _trashed: true } });
+    const trashed = makeNode({ id: 3, title: "Deleted", kind: "page", parent_id: 1, props: { _trashed: true } });
     const res = buildWorkspaceZip([hub, doc, trashed], "My Vault");
     expect(res.fileCount).toBe(2);
     expect(res.filename.endsWith(".zip")).toBe(true);
@@ -1419,7 +1421,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
 
   test("parseQuickCaptureInput routes @Page, @workspace root, #tags, and priority cleanly", async () => {
     const { parseQuickCaptureInput } = await import("../src/paletteHelpers");
-    const page = makeNode({ id: 10, title: "Erganhelm", kind: "doc", parent_id: null });
+    const page = makeNode({ id: 10, title: "Erganhelm", kind: "page", parent_id: null });
     const routed = parseQuickCaptureInput("New Lore @Erganhelm !high #canon tomorrow", [page], [], null, null);
     expect(routed.title).toBe("New Lore");
     expect(routed.targetPageId).toBe(10);
@@ -1465,7 +1467,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       tm.openInNewTab({ containerId: 21 });
       flush();
       // A tab written in the old two-level shape shows its page.
-      tm.setTabs((prev) => [...prev, { id: "old", containerId: 30, containerTab: "layout", expandedBlockId: null, openNodeId: 31, browseBaseModel: "" }]);
+      tm.setTabs((prev) => [...prev, { id: "old", containerId: 30, containerTab: "page", expandedBlockId: null, openNodeId: 31, browseBaseModel: "" }]);
       flush();
       expect(tm.tabs().find((t) => t.id === "old")).toMatchObject({ containerId: 31, openNodeId: null });
       expect(tm.primaryTabs().length).toBe(3);
@@ -1535,24 +1537,23 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(findAllMatchesInText("Alpha [beta] alpha [BETA]", "[beta]", true).length).toBe(1);
   });
 
-  test("collectColumns hides internal metadata keys (_surface, _collection, page_view, source_format, full_width)", () => {
+  test("collectColumns hides internal metadata keys (_collection, _page_template, source_format, full_width)", () => {
     const sampleNodes = [
       makeNode({
         id: 10,
         title: "Work Note",
+        view_mode: "canvas",
         props: {
           type: "note",
           category: "faith",
-          _surface: "doc",
           _collection: "notebook",
           _page_template: "",
-          page_view: "canvas",
           source_format: "obsidian_canvas",
           full_width: true,
         },
       }),
     ];
-    const cols = collectColumns(sampleNodes, undefined, ["_surface", "page_view", "priority"]);
+    const cols = collectColumns(sampleNodes, undefined, ["_collection", "priority"]);
     expect(cols).toEqual(["view", "priority", "type", "category"]);
   });
 
@@ -1578,13 +1579,13 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       w: 12,
       h: 4,
     };
-    const inherited = makeNode({ id: 2, parent_id: 1, kind: "item", title: "Alpha", props: { _collection: "hubs" } });
+    const inherited = makeNode({ id: 2, parent_id: 1, kind: "page", title: "Alpha", props: { _collection: "hubs" } });
     const overriddenPage = makeNode({
       id: 3,
       parent_id: 1,
-      kind: "item",
+      kind: "page",
       title: "Beta",
-      props: { _collection: "hubs", _surface: "doc", full_width: false },
+      props: { _collection: "hubs", full_width: false },
     });
     expect(collectionRowViewForNode(inherited, [colBlock])).toBe("collection");
     expect(collectionDefaultFullWidthForNode(inherited, [colBlock])).toBe(true);
@@ -1922,8 +1923,8 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
 
   test("resolveTransclusionData excerpts a note, a heading section or a collection page", () => {
     const nodes = [
-      makeNode({ id: 2, title: "Recipe", kind: "doc", body_md: "# Pie\n\nApples\n%% hidden %%\n## Crust\nFlour" }),
-      makeNode({ id: 3, title: "Box", kind: "container", view_mode: "collection" }),
+      makeNode({ id: 2, title: "Recipe", kind: "page", body_md: "# Pie\n\nApples\n%% hidden %%\n## Crust\nFlour" }),
+      makeNode({ id: 3, title: "Box", kind: "page", view_mode: "collection" }),
       makeNode({ id: 4, title: "Kid", parent_id: 3 }),
       makeNode({ id: 5, title: "Gone", parent_id: 3, props: { _trashed: true } }),
     ];
@@ -1967,7 +1968,7 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
     ]);
   });
 
-  test("collectionCreateOpts builds item and container Create form options", () => {
+  test("collectionCreateOpts builds the Create form options for a collection's new page", () => {
     const col = makeBlock({ id: 40, kind: "collection", container_id: 3 });
     const cfg = {
       title: "Tasks",
@@ -1977,7 +1978,6 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
       default_template_id: "t1",
     };
     const opts = collectionCreateOpts(col, cfg, [], { status: "Todo" }, { useDefaultTemplate: false });
-    expect(opts.kind).toBe("item");
     expect(opts.parentId).toBe(3);
     expect(opts.parentLabel).toBe("Tasks");
     expect(opts.model).toBe("Task");
@@ -1988,14 +1988,10 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
     expect(opts.startBlank).toBe(true);
     expect(opts.collectionBlockId).toBe(40);
 
-    const contOpts = collectionCreateOpts(makeBlock({ id: 41, kind: "containers" }), cfg, []);
-    expect(contOpts.kind).toBe("container");
-    expect(contOpts.model).toBeUndefined();
-    expect(contOpts.initialProps).toBeUndefined();
-    expect(contOpts.itemTemplates).toBeUndefined();
-    expect(contOpts.defaultTemplateId).toBeUndefined();
-    expect(contOpts.startBlank).toBe(false);
-    expect(contOpts.collectionBlockId).toBeUndefined();
+    const asView = collectionCreateOpts(col, {}, [], undefined, { view: "canvas" });
+    expect(asView.initialView).toBe("canvas");
+    expect(asView.initialProps).toBeUndefined();
+    expect(asView.startBlank).toBe(false);
   });
 });
 
@@ -2172,17 +2168,6 @@ describe("Automations model (automations/model)", () => {
     expect(parseAutomationBlock(block(2, "automation", { automation_json: JSON.stringify({ name: "Old" }) }))).toBeNull();
   });
 
-  test("a create step's older nodeKind is dropped when the step is read", () => {
-    const steps = [
-      { kind: "create_item", title: "Project", nodeKind: "container" },
-      { kind: "create_item", title: "Note", nodeKind: "doc" },
-      { kind: "create_item", title: "Kept", nodeKind: "container", view: "canvas" },
-    ];
-    const json = JSON.stringify({ version: 2, name: "Nest", trigger: { kind: "manual" }, steps });
-    const parsed = parseAutomationBlock(block(3, "automation", { automation_json: json }));
-    expect(parsed?.steps.map((s) => [s.view, "nodeKind" in s])).toEqual([[undefined, false], [undefined, false], ["canvas", false]]);
-  });
-
   test("trigger descriptions read as sentences", () => {
     const title = (id: number) => (id === 7 ? "Inbox" : undefined);
     expect(describeTrigger({ kind: "item_created", containerId: 7, collection: "bugs" }, title)).toBe("When a page is created in Inbox in collection “bugs”");
@@ -2200,8 +2185,8 @@ describe("Automations model (automations/model)", () => {
         }),
       }),
       block(11, "input", { input_json: JSON.stringify({ name: "Bug form", kind: "intake_form", fields: [{ name: "title", label: "Title", type: "text" }, { name: "sev", label: "Severity", type: "select", choices: "low, high" }] }) }),
-      block(12, "output", { output_json: JSON.stringify({ name: "Ping", kind: "slack", event: "node.created", url: "https://hooks.slack.com/x" }) }),
-      block(13, "output", { output_json: JSON.stringify({ name: "Invoice", kind: "pdf" }) }),
+      block(12, "report", { report_json: JSON.stringify({ name: "Ping", kind: "slack", event: "node.created", url: "https://hooks.slack.com/x" }) }),
+      block(13, "report", { report_json: JSON.stringify({ name: "Invoice", kind: "pdf" }) }),
       block(14, "integration", { integration_json: JSON.stringify({ name: "GH", provider: "github", endpoint: "https://api.github.com/repos/a/b/issues", authToken: "ghp_x" }) }),
     ];
     const plan = planLegacyMigration(blocks, ["ping_url"]);
@@ -2226,9 +2211,9 @@ describe("Automations model (automations/model)", () => {
 });
 
 describe("Reports (reportStudio, reportRunner)", () => {
-  const hub = { id: 1, workspace_id: 1, parent_id: null, kind: "container", title: "Hub", body_md: "", view_mode: "grid", updated_at: "", models: [], props: {} } as unknown as TrackrNode;
+  const hub = { id: 1, workspace_id: 1, parent_id: null, kind: "page", title: "Hub", body_md: "", view_mode: "", updated_at: "", models: [], props: {} } as TrackrNode;
   const item = (id: number, title: string, props: Record<string, string>, body = "") =>
-    ({ id, workspace_id: 1, parent_id: 1, kind: "item", title, body_md: body, view_mode: "doc", updated_at: "", models: [], props }) as unknown as TrackrNode;
+    ({ id, workspace_id: 1, parent_id: 1, kind: "page", title, body_md: body, view_mode: "", updated_at: "", models: [], props }) as TrackrNode;
   const nodes = [
     hub,
     item(2, "Alpha", { _collection: "tasks", status: "done", owner: "Ana" }, "First body\n:::trackr-embed 9:::\nmore"),
@@ -2264,11 +2249,11 @@ describe("Reports (reportStudio, reportRunner)", () => {
     const parsed = parseReportBlock(block);
     expect(parsed?.docSpec?.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
     expect(JSON.parse(parseFlatDcf(block.config_dcf).report_json).layout).toBeUndefined();
-    const webhook = { ...block, config_dcf: encodeFlatDcf({ output_json: JSON.stringify({ name: "Ping", kind: "slack" }) }) };
+    const webhook = { ...block, config_dcf: encodeFlatDcf({ report_json: JSON.stringify({ name: "Ping", kind: "slack" }) }) };
     expect(parseReportBlock(webhook)).toBeNull();
-    // Reports saved before migration 4 still read.
+    // Migration 4 renamed outputs; nothing reads the older kind or key now.
     const older = { ...block, kind: "output", config_dcf: encodeFlatDcf({ title: "Old", output_json: JSON.stringify({ name: "Old", kind: "html", docSpec: spec }) }) };
-    expect(parseReportBlock(older)?.name).toBe("Old");
+    expect(parseReportBlock(older)).toBeNull();
   });
 
   test("HTML reports number printed pages, are named .html, and count shared items once", () => {
@@ -2458,7 +2443,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
     max: "",
     choices: [],
   });
-  const hub = makeNode({ id: 1, title: "Hub", kind: "container", parent_id: null });
+  const hub = makeNode({ id: 1, title: "Hub", kind: "page", parent_id: null });
   const work = [
     makeNode({ id: 11, title: "Design", models: ["Task"], props: { _collection: "work", Hours: 4, Rate: 100, Status: "Done", Client: "Acme" } }),
     makeNode({ id: 12, title: "Build", models: ["Task"], props: { _collection: "work", Hours: 6.5, Rate: 120, Status: "Open", Client: "Acme" } }),
@@ -2638,11 +2623,11 @@ describe("[C] import and export", () => {
     expect(quotes.rows.map((r) => [r.title, r.props.Size])).toEqual([["A", '5" wide'], ["B", 7]]);
   });
 
-  test("YAML frontmatter round-trips odd keys, clashing names, containers and block lists", () => {
+  test("YAML frontmatter round-trips odd keys, clashing names and block lists", () => {
     const node = makeNode({
       id: 5,
       title: "Plan: Q1",
-      kind: "container",
+      kind: "page",
       models: ["Project"],
       props: { "Est. hours": 4, "Cost ($)": "12", Café: "oui", Title: "Shadow", kind: "x", "# tag": "y", "a: b": "z", yes: "no" },
       body_md: "Body text",
@@ -2650,7 +2635,6 @@ describe("[C] import and export", () => {
     const md = nodeToMarkdown(node);
     const back = parseMarkdownWithFrontmatter(md, "x.md")[0];
     expect(back.title).toBe("Plan: Q1");
-    expect(back.kind).toBe("container");
     expect(back.models).toEqual(["Project"]);
     expect(back.props).toEqual({ "Est. hours": 4, "Cost ($)": "12", Café: "oui", Title: "Shadow", kind: "x", "# tag": "y", "a: b": "z", yes: "no" });
     expect(back.body_md.trim()).toBe("Body text");
@@ -2664,7 +2648,7 @@ describe("[C] import and export", () => {
     expect(sanitizeZipSegment("..")).toBe("Untitled");
     expect(sanitizeZipSegment(".")).toBe("Untitled");
     expect(sanitizeZipSegment("Notes. ")).toBe("Notes");
-    const zip = buildWorkspaceZip([makeNode({ id: 1, title: "..", kind: "doc", parent_id: null })], "Vault");
+    const zip = buildWorkspaceZip([makeNode({ id: 1, title: "..", kind: "page", parent_id: null })], "Vault");
     expect(new TextDecoder().decode(zip.bytes)).not.toContain("../");
     expect(safeUrl("javascript:alert(1)", false)).toBeNull();
     expect(safeUrl(" JaVa\tscript:alert(1)", false)).toBeNull();
@@ -2697,16 +2681,16 @@ describe("Page view switching (pageView)", () => {
     const text = makeNode({ id: 1, title: "Text", view_mode: "text" });
     const list = makeNode({ id: 3, title: "List", view_mode: "collection" });
     const row = makeNode({ id: 4, title: "Row", view_mode: "text", props: { _collection: "tasks" } });
-    const oldContainer = makeNode({ id: 5, title: "Old", kind: "container", view_mode: "" });
-    expect([text, list, row, oldContainer].map(showsAsCollection)).toEqual([false, true, false, false]);
+    const plain = makeNode({ id: 5, title: "Plain", view_mode: "" });
+    expect([text, list, row, plain].map(showsAsCollection)).toEqual([false, true, false, false]);
     // An untagged collection lists rows and text pages; a collection child shows its own rows.
-    expect([text, list, row, oldContainer].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, true, true]);
-    // The older item_kind "container" asks for exactly the collection pages.
-    expect([text, list].map((n) => listsInUntaggedCollection(n, "container"))).toEqual([false, true]);
-    // item_surface holds a view; older blocks saved grid/doc, both text now.
+    expect([text, list, row, plain].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, true, true]);
+    // One whose new rows are collections lists collection children as its rows.
+    expect([text, list].map((n) => listsInUntaggedCollection(n, "collection"))).toEqual([true, true]);
+    // item_surface holds a view; anything else leaves the default.
     expect(collectionRowView({ item_surface: "collection" })).toBe("collection");
-    expect(collectionRowView({ item_surface: "grid" })).toBe("text");
-    expect(collectionRowView({ item_surface: "doc" })).toBe("text");
+    expect(collectionRowView({ item_surface: "text" })).toBe("text");
+    expect(collectionRowView({ item_surface: "grid" })).toBeNull();
     expect(collectionRowView({ item_surface: "layout" })).toBeNull();
     expect(collectionRowView({})).toBeNull();
   });
@@ -2719,8 +2703,10 @@ describe("Page view switching (pageView)", () => {
       makeNode({ id: 3, title: "Row", props: { _collection: "tasks" } }),
     ];
     expect(relationCandidates(nodes, "page").map((n) => n.id)).toEqual([1, 2, 3]);
-    expect(relationCandidates(nodes, "container").map((n) => n.id)).toEqual([1, 2]);
-    expect(relationCandidates(nodes, "doc").map((n) => n.id)).toEqual([1, 3]);
+    expect(relationCandidates(nodes, "any").map((n) => n.id)).toEqual([1, 2, 3]);
+    // Any other target names a model; migration 6 rewrote the older page kinds to "page".
+    const tagged = makeNode({ id: 4, title: "Task", models: ["Task"] });
+    expect(relationCandidates([...nodes, tagged], "Task").map((n) => n.id)).toEqual([4]);
   });
 
   test("viewSwitchBlocked only guards canvas content", async () => {
@@ -2749,7 +2735,7 @@ describe("uniqueTitle", () => {
 describe("Peek previews (pagePeekPreview)", () => {
   test("peekCollectionRows follows the view's sort, caps the rows and keeps fields with values", () => {
     const nodes = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
+      makeNode({ id: 1, kind: "page", parent_id: null, title: "Home", view_mode: "collection" }),
       ...Array.from({ length: 10 }, (_, i) =>
         makeNode({ id: 20 + i, title: `Item ${i}`, props: { _collection: "c", rank: String(10 - i), empty: "" } }),
       ),
@@ -2772,7 +2758,7 @@ describe("Peek previews (pagePeekPreview)", () => {
 
   test("peekCollectionRows lists child pages when the page has no collection block", () => {
     const nodes = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
+      makeNode({ id: 1, kind: "page", parent_id: null, title: "Home", view_mode: "collection" }),
       makeNode({ id: 2, title: "B", parent_id: 1 }),
       makeNode({ id: 3, title: "A", parent_id: 1, view_mode: "canvas" }),
       makeNode({ id: 4, title: "Gone", parent_id: 1, props: { _trashed: "true" } }),
@@ -2798,36 +2784,27 @@ describe("Peek previews (pagePeekPreview)", () => {
 });
 
 describe("Page tiles (pageTile)", () => {
-  test("every spelling of a page tile reads as one kind with node_id", () => {
-    const doc = makeBlock({ id: 1, kind: "doc", config_dcf: "title = Notes\nnode_id = 7" });
-    const node = makeBlock({ id: 2, kind: "node", config_dcf: "node_id = 8\ninline = true" });
-    const link = makeBlock({ id: 3, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false" });
+  test("a page tile is kind page and names its page with node_id", () => {
     const page = makeBlock({ id: 4, kind: "page", config_dcf: "title = Plan\nnode_id = 10" });
     const col = makeBlock({ id: 5, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9" });
-    expect([doc, node, link, page, col].map(isPageTile)).toEqual([true, true, true, true, false]);
-    expect([doc, node, link, page, col].map(pageTileTarget)).toEqual([7, 8, 9, 10, 0]);
-    expect(pageTileTargetId({ container_id: "9" })).toBe(9);
+    // Migrations 5 and 6 rewrote the older tile kinds and keys; nothing reads them now.
+    const old = makeBlock({ id: 6, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9" });
+    expect([page, col, old].map(isPageTile)).toEqual([true, false, false]);
+    expect([page, col, old].map(pageTileTarget)).toEqual([10, 0, 0]);
+    expect(pageTileTargetId({ node_id: "9" })).toBe(9);
+    expect(pageTileTargetId({ container_id: "9" })).toBe(0);
     expect(pageTileTargetId({ node_id: "abc" })).toBe(0);
-
-    expect(normalizePageTile(link)).toEqual({ ...link, kind: "page", config_dcf: "title = Projects\nnode_id = 9\ninline = false" });
-    expect(normalizePageTile(doc)).toEqual({ ...doc, kind: "page" });
-    expect(normalizePageTile(col)).toBe(col);
-    expect(normalizePageTile(page)).toBe(page);
-    // A tile that already names its page keeps that line and ignores the older key.
-    const both = makeBlock({ id: 6, kind: "container", config_dcf: "node_id = 4\ncontainer_id = 9" });
-    expect(normalizePageTile(both).config_dcf).toBe("node_id = 4\ncontainer_id = 9");
-    expect(pageTileTarget(both)).toBe(4);
   });
 
-  test("the peek lists every tile spelling the same way, and a tiled page leaves its host's collection", () => {
+  test("the peek lists page tiles by their page, and a tiled page leaves its host's collection", () => {
     const nodes = [
-      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
+      makeNode({ id: 1, kind: "page", parent_id: null, title: "Home" }),
       makeNode({ id: 2, title: "Plan", parent_id: 1 }),
       makeNode({ id: 3, title: "Board", parent_id: 1, view_mode: "canvas" }),
       makeNode({ id: 4, title: "Loose", parent_id: 1 }),
     ];
     const blocks = [
-      makeBlock({ id: 10, kind: "container", y: 0, config_dcf: encodeFlatDcf({ container_id: "3" }) }),
+      makeBlock({ id: 10, kind: "page", y: 0, config_dcf: encodeFlatDcf({ node_id: "3" }) }),
       makeBlock({ id: 11, kind: "page", y: 1, config_dcf: encodeFlatDcf({ node_id: "2" }) }),
       makeBlock({ id: 12, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "All" }) }),
     ];
@@ -2947,16 +2924,14 @@ describe("Canvas page bodies hold text and a diagram (canvasBody)", () => {
 });
 
 describe("A collection's default row view (rowViews)", () => {
-  test("new rows of a canvas or collection default are made with that view; text and layout stay read as the row opens", async () => {
+  test("new rows of a canvas or collection default are made with that view; text stays read as the row opens", async () => {
     const { newRowView, bodyForView } = await import("../src/app/rowViews");
     const block = (surface: string, extra: Record<string, string> = {}) =>
       makeBlock({ id: 30, kind: "collection", container_id: 1, config_dcf: encodeFlatDcf({ title: "Rows", collection_tag: "rows", item_surface: surface, ...extra }) });
-    const row = { parent_id: 1, kind: "item" as const, models: [], props: { _collection: "rows" } };
+    const row = { parent_id: 1, models: [], props: { _collection: "rows" } };
     expect(newRowView(row, [block("canvas")])).toBe("canvas");
     expect(newRowView(row, [block("collection")])).toBe("collection");
-    expect(newRowView(row, [block("layout")])).toBeNull();
-    expect(newRowView(row, [block("grid")])).toBeNull();
-    expect(newRowView(row, [block("doc")])).toBeNull();
+    expect(newRowView(row, [block("text")])).toBeNull();
     // An untagged collection beside a page tile on the same host.
     const local = makeBlock({ id: 31, kind: "collection", container_id: 1, config_dcf: encodeFlatDcf({ title: "Rows", scope: "local", item_surface: "collection" }) });
     const tile = makeBlock({ id: 32, kind: "page", container_id: 1, config_dcf: encodeFlatDcf({ title: "Other" }) });

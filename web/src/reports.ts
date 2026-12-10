@@ -49,23 +49,19 @@ export const REPORT_KIND_META: Record<ContainerReportKind, { label: string; shor
 
 const REPORT_KINDS: ContainerReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
-/**
- * Whether a block is a report. Reports were "output" blocks (with output_json)
- * before migration 4; a synced device or older client may still send those.
- */
 export function isReportBlock(block: ContainerBlock): boolean {
-  return block.kind === "report" || block.kind === "output";
+  return block.kind === "report";
 }
 
-/** A report block's stored JSON, under its current or older key. */
+/** A report block's stored JSON. */
 export function reportJsonOf(cfg: Record<string, string>): string {
-  return cfg.report_json || cfg.output_json || "";
+  return cfg.report_json || "";
 }
 
-/** The report a button runs, or 0. Buttons said action = output and output_id before migration 4. */
+/** The report a button runs, or 0. */
 export function reportIdOfButton(cfg: Record<string, string>): number {
-  if (cfg.action !== "report" && cfg.action !== "output") return 0;
-  return Number(cfg.report_id || cfg.output_id || 0);
+  if (cfg.action !== "report") return 0;
+  return Number(cfg.report_id || 0);
 }
 
 /** A report block, or null for anything else (including old webhook outputs, which became automations). */

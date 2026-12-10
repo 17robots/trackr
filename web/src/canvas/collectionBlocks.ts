@@ -45,7 +45,7 @@ export function collectionItemTemplates(
   return [...nodeTpls, ...parseCollectionTemplates(cfg)];
 }
 
-/** The options for the Create form that adds an item (or container) to a collection block. */
+/** The options for the Create form that adds a page to a collection block. */
 export function collectionCreateOpts(
   colBlk: ContainerBlock,
   c: Record<string, string>,
@@ -53,25 +53,23 @@ export function collectionCreateOpts(
   extraInitialProps?: Record<string, PropValue>,
   opts?: { useDefaultTemplate?: boolean; view?: PageView },
 ): CreateChildOpts {
-  const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
   const colTag = (c.collection_tag || "").trim();
   const mergedInit: Record<string, PropValue> = {
     ...(extraInitialProps ?? {}),
-    ...(!isContCol && colTag ? { _collection: colTag } : {}),
+    ...(colTag ? { _collection: colTag } : {}),
   };
   const defId = (c.default_template_id || "").trim();
   return {
-    kind: isContCol ? "container" : c.item_kind === "doc" ? "doc" : "item",
     parentId: colBlk.container_id,
     parentLabel: c.title || undefined,
-    model: isContCol ? undefined : c.model || undefined,
-    collectionFields: isContCol ? undefined : parseCollectionFields(c),
+    model: c.model || undefined,
+    collectionFields: parseCollectionFields(c),
     extraFields: parseCsvList(c.extra_fields),
     initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
-    itemTemplates: isContCol ? undefined : collectionItemTemplates(colBlk, c, allNodes),
-    defaultTemplateId: !isContCol ? defId || undefined : undefined,
+    itemTemplates: collectionItemTemplates(colBlk, c, allNodes),
+    defaultTemplateId: defId || undefined,
     startBlank: opts?.useDefaultTemplate === false,
-    collectionBlockId: isContCol ? undefined : colBlk.id,
+    collectionBlockId: colBlk.id,
     initialView: opts?.view,
   };
 }
@@ -90,7 +88,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
       props.allBlocks.find(
         (x) =>
           x.container_id === containerId &&
-          (x.kind === "collection" || x.kind === "hoist" || x.kind === "containers"),
+          (x.kind === "collection" || x.kind === "hoist"),
       ) ?? null
     );
   }
@@ -101,7 +99,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   ): Promise<TrackrNode[]> {
     if (!props.onPasteNodes) return [];
     let colBlk: ContainerBlock | null = null;
-    if (b.kind === "collection" || b.kind === "containers") {
+    if (b.kind === "collection") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
       const target = linkedPageForBlock(cfgOf(b));
@@ -111,22 +109,18 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     }
     if (!colBlk) return [];
     const c = cfgOf(colBlk);
-    const isContCol = colBlk.kind === "containers" || c.item_kind === "container";
     const modelNames = parseCsvStrings(c.models || c.model);
     const primaryModel = modelNames[0] || "";
-    const merged = !isContCol
-      ? mergeCollectionForm(
-          primaryModel ? props.formsByModel[primaryModel] : undefined,
-          parseCollectionFields(c),
-          c.title || "Collection",
-        )
-      : undefined;
+    const merged = mergeCollectionForm(
+      primaryModel ? props.formsByModel[primaryModel] : undefined,
+      parseCollectionFields(c),
+      c.title || "Collection",
+    );
     const colTag = (c.collection_tag || "").trim();
     return props.onPasteNodes({
       parentId: colBlk.container_id,
-      view: isContCol ? "collection" : undefined,
-      model: isContCol ? undefined : primaryModel || undefined,
-      collectionTag: !isContCol && colTag ? colTag : undefined,
+      model: primaryModel || undefined,
+      collectionTag: colTag ? colTag : undefined,
       defaultProps: resolveDefaultProps(merged),
       overrideProps,
     });
@@ -150,7 +144,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
 
   function triggerAddNewForCollectionBlock(b: ContainerBlock): boolean {
     let colBlk: ContainerBlock | null = null;
-    if (b.kind === "collection" || b.kind === "containers") {
+    if (b.kind === "collection") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
       const target = linkedPageForBlock(cfgOf(b));
@@ -164,7 +158,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   }
 
   function isCollapsibleCollectionBlock(b: ContainerBlock): boolean {
-    if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
+    if (b.kind === "collection" || b.kind === "hoist") {
       return cfgOf(b).display !== "page";
     }
     if (isPageTile(b)) {

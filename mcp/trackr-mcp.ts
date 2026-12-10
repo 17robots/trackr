@@ -47,23 +47,12 @@ interface TrackrNode {
   id: number;
   workspace_id: number;
   parent_id: number | null;
-  /** "page" since migration 3; older servers send container, doc or item. */
-  kind: string;
   title: string;
   body_md: string;
   view_mode: string;
   models: string[];
   props: Record<string, string | number | boolean>;
   updated_at: string;
-}
-
-// The has-children filter an older kind filter asks for: hub and container
-// kept pages that hold other pages, leaf, doc and item kept the rest, and
-// page keeps every page.
-function kindFilterHasChildren(kind: unknown): boolean | undefined {
-  if (kind === "hub" || kind === "container") return true;
-  if (kind === "leaf" || kind === "doc" || kind === "item") return false;
-  return undefined;
 }
 
 // The view a page shows: its own, else text.
@@ -196,7 +185,7 @@ function isTrashed(n: TrackrNode): boolean {
 
 function findBacklinks(target: TrackrNode, allNodes: TrackrNode[]) {
   const lowTitle = target.title.trim().toLowerCase();
-  const out: { id: number; title: string; kind: string; via: string }[] = [];
+  const out: { id: number; title: string; view: string; via: string }[] = [];
   for (const n of allNodes) {
     if (n.id === target.id || isTrashed(n)) continue;
     const re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
@@ -209,14 +198,14 @@ function findBacklinks(target: TrackrNode, allNodes: TrackrNode[]) {
       }
     }
     if (matched) {
-      out.push({ id: n.id, title: n.title, kind: n.kind, via: "body_wikilink" });
+      out.push({ id: n.id, title: n.title, view: viewOf(n), via: "body_wikilink" });
       continue;
     }
     for (const [k, v] of Object.entries(n.props || {})) {
       if (k.startsWith("_")) continue;
       const s = String(v);
       if (s === String(target.id) || s.toLowerCase().includes(`[[${lowTitle}]]`)) {
-        out.push({ id: n.id, title: n.title, kind: n.kind, via: `prop:${k}` });
+        out.push({ id: n.id, title: n.title, view: viewOf(n), via: `prop:${k}` });
         break;
       }
     }
@@ -541,8 +530,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
           .filter((n) => !isTrashed(n))
           .map((n) => ({
             id: n.id,
-            kind: n.kind,
-            view: n.view_mode,
+            view: viewOf(n),
             title: n.title,
             parent_id: n.parent_id,
             models: n.models,
@@ -559,10 +547,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         `/api/v1/workspaces/${wsId}/nodes`,
       );
       const view = typeof args.view === "string" ? args.view : "";
-      // kind is the older filter, still accepted.
-      const hasChildren = typeof args.has_children === "boolean"
-        ? args.has_children
-        : kindFilterHasChildren(args.kind);
+      const hasChildren = typeof args.has_children === "boolean" ? args.has_children : undefined;
       const parents = new Set<number>();
       for (const n of nodes) if (n.parent_id !== null) parents.add(n.parent_id);
       const parentId = args.parent_id as number | undefined;
@@ -588,7 +573,6 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         total_matched: filtered.length,
         nodes: filtered.slice(0, limit).map((n) => ({
           id: n.id,
-          kind: n.kind,
           view: viewOf(n),
           title: n.title,
           parent_id: n.parent_id,
@@ -668,7 +652,6 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         method: "POST",
         body: JSON.stringify({
           title: String(args.title),
-          kind: (args.kind as string) || "page",
           view_mode: typeof args.view === "string" ? args.view : "",
           parent_id: parentId,
           body_md: typeof args.body_md === "string" ? args.body_md : "",
@@ -738,8 +721,6 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       };
       if (typeof args.container_id === "number") payload.container_id = args.container_id;
       if (typeof args.has_children === "boolean") payload.has_children = args.has_children;
-      // kind is the older filter; the server still reads it.
-      else if (typeof args.kind === "string") payload.kind = args.kind;
       if (typeof args.model === "string") payload.model = args.model;
       if (typeof args.prop_key === "string") payload.prop_key = args.prop_key;
       if (typeof args.prop_eq === "string") payload.prop_eq = args.prop_eq;

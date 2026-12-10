@@ -56,7 +56,7 @@ export interface PaneContentCtx {
   formsByModel: Accessor<Record<string, ModelForm>>;
   setModalError: Setter<string>;
   setCreateModal: Setter<CreateModalState | null>;
-  handleQuickCreate: (opts: { title: string; kind: "container" | "doc" | "item"; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
+  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
   handleQuickRename: (node: TrackrNode, nextTitle: string) => Promise<void>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
@@ -152,7 +152,7 @@ export function PaneContent(props: PaneContentProps) {
             initialFocusNodeId={tab().graphFocusNodeId ?? null}
             backLabel={props.split ? "Close split" : (page()?.title ?? "Back")}
             paneActive={paneActive()}
-            onClose={() => (props.split ? ctx.closeSplitPane() : props.patchTab({ containerTab: "layout" }))}
+            onClose={() => (props.split ? ctx.closeSplitPane() : props.patchTab({ containerTab: "page" }))}
             onOpenNode={openNodeOrNewTab}
             onOpenInSplit={props.split ? undefined : (fid) => ctx.openGraphView(fid, { inSplit: true })}
             onOpenInNewTab={props.split ? undefined : (fid) => ctx.openGraphView(fid, { inNewTab: true })}
@@ -167,12 +167,12 @@ export function PaneContent(props: PaneContentProps) {
             allBlocks={ctx.allBlocks()}
             backLabel={props.split ? "Close split" : (page()?.title ?? "Back")}
             paneActive={paneActive()}
-            onClose={() => (props.split ? ctx.closeSplitPane() : props.patchTab({ containerTab: "layout" }))}
+            onClose={() => (props.split ? ctx.closeSplitPane() : props.patchTab({ containerTab: "page" }))}
             onOpenNode={openNodeOrNewTab}
             onOpenInSplit={props.split ? undefined : () => ctx.openVaultHealthView({ inSplit: true })}
             onOpenInNewTab={props.split ? undefined : () => ctx.openVaultHealthView({ inNewTab: true })}
             onCreateStub={async ({ title, parentId, props: stubProps }) => {
-              await ctx.handleQuickCreate({ title, kind: "item", parentId, props: stubProps });
+              await ctx.handleQuickCreate({ title, parentId, props: stubProps });
             }}
           />
         </Loading>
@@ -309,7 +309,7 @@ function ModelBase(props: {
               class="ghost-tool"
               onClick={() => {
                 ctx.setSettingsSection("models");
-                props.patchTab({ containerTab: "layout" });
+                props.patchTab({ containerTab: "page" });
                 ctx.setNodeSettingsId(props.cur().id);
               }}
             >
@@ -325,7 +325,6 @@ function ModelBase(props: {
           ctx.setCreateModal({
             parentId: props.cur().id,
             parentLabel: props.cur().title,
-            defaultKind: "item",
             collectionModel: model(),
             initialProps: extraProps,
           });
@@ -333,7 +332,6 @@ function ModelBase(props: {
         onQuickCreate={(title, initialProps, extra) =>
           ctx.handleQuickCreate({
             title,
-            kind: "item",
             model: model(),
             models: extra?.models?.length ? [...new Set([model(), ...extra.models])] : undefined,
             body_md: extra?.body_md,

@@ -168,9 +168,9 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         );
         const createdItem = await props.client.createNode(props.workspaceId, {
           title: item.title,
-          kind: (item.embeddedCollections?.length ?? 0) > 0 ? "doc" : item.kind,
           parent_id: hostNodeId,
           body_md: body,
+          ...(item.view ? { view_mode: item.view } : {}),
           props: { ...item.props, _collection: colTag },
         });
         let nestedY = 0;
@@ -190,7 +190,6 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         step(`Creating page "${cTitle}"`);
         const created = await props.client.createNode(props.workspaceId, {
           title: cTitle,
-          kind: "doc",
           parent_id: null,
         });
         targetPageId = created.id;
@@ -211,9 +210,9 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         const body = await rewriteLocalAssetLinks(d.body_md, p.assetFiles, (a) => uploadAsset(a));
         const createdDoc = await props.client.createNode(props.workspaceId, {
           title: d.title,
-          kind: "doc",
           parent_id: targetPageId,
           body_md: body,
+          ...(d.view ? { view_mode: d.view } : {}),
           props: d.props,
         });
 

@@ -334,7 +334,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </span>
         </Show>
 
-        <Show when={props.breadcrumbs.length > 0 && props.containerTab === "layout"}>
+        <Show when={props.breadcrumbs.length > 0 && props.containerTab === "page"}>
           <div class="tabbar-crumbs">
             <For each={props.breadcrumbs}>
               {(crumb) => (

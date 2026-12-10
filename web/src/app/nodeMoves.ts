@@ -75,14 +75,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         _collection: col.tag ? col.tag : "",
       };
 
-      // Remove any old standalone doc tile pointing to this node so pinnedDocNodeIds doesn't exclude it
-      const oldDocTiles =
-        col.itemKind !== "doc"
-          ? allBlocks().filter(
-              (b) =>
-                pageTileTarget(b) === node.id,
-            )
-          : [];
+      // Remove any tile pointing to this node so pinnedDocNodeIds doesn't exclude it
+      const oldDocTiles = allBlocks().filter((b) => pageTileTarget(b) === node.id);
       for (const dt of oldDocTiles) {
         await client().deleteBlock(ws.id, dt.container_id, dt.id);
       }

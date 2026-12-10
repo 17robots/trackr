@@ -24,7 +24,7 @@ export interface AppMainPaneCtx {
 const NO_TAB: WorkspaceTab = {
   id: "",
   containerId: 0,
-  containerTab: "layout",
+  containerTab: "page",
   expandedBlockId: null,
   openNodeId: null,
   browseBaseModel: "",

@@ -63,7 +63,6 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         : liveBlock(),
     );
     const cfg = () => cfgOf(liveBlock());
-    const isLegacyContainers = () => liveBlock().kind === "containers";
     const fallbackType: BaseViewStyle = "table";
 
     const views = createMemo(() => parseSavedViews(cfg(), fallbackType));
@@ -83,7 +82,6 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const modelNames = createMemo(() => parseCsvStrings(cfg().models || cfg().model));
     const primaryModel = () => modelNames()[0] || "";
     const colTag = () => (cfg().collection_tag || "").trim();
-    const isPageCollection = () => isLegacyContainers() || cfg().item_kind === "container";
     const isMultiSource = () =>
       linkedCols().length > 0 ||
       explicitConts().length > 1 ||
@@ -94,7 +92,6 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const badgeText = () => {
       if (linkedCols().length > 0) return `${linkedCols().length} linked`;
       if (explicitConts().length > 0) return `${explicitConts().length} pages`;
-      if (isPageCollection()) return "pages";
       if (modelNames().length > 1) return modelNames().join(" + ");
       if (primaryModel()) return primaryModel();
       if (liveBlock().kind === "hoist" || cfg().scope === "subtree") return "subtree";
@@ -103,13 +100,11 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     };
 
     const mergedForm = createMemo(() =>
-      !isPageCollection()
-        ? mergeCollectionForm(
-            primaryModel() ? props.formsByModel[primaryModel()] : undefined,
-            localFieldSpecs(),
-            cfg().title || "Collection",
-          )
-        : undefined,
+      mergeCollectionForm(
+        primaryModel() ? props.formsByModel[primaryModel()] : undefined,
+        localFieldSpecs(),
+        cfg().title || "Collection",
+      ),
     );
 
     const collectionTemplates = (): CollectionItemTemplate[] => collectionTemplatesFor(liveBlock());
@@ -126,7 +121,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const canCollapse = () => !expanded && !isFullPageDb();
     const isCollapsed = () => canCollapse() && cfgOf(menuTarget()).collapsed === "true";
     const colDisplayTitle = () =>
-      cfg().title || (isLegacyContainers() ? "Pages" : liveBlock().kind);
+      cfg().title || liveBlock().kind;
 
     return (
       <Show
@@ -204,7 +199,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
           updateBlockViews(liveBlock(), nextViews, nextActiveId)
         }
         modelForm={mergedForm()}
-        sharedModelName={!isPageCollection() && primaryModel() ? primaryModel() : undefined}
+        sharedModelName={primaryModel() ? primaryModel() : undefined}
         availableModels={Object.keys(props.formsByModel)}
         formsByModel={props.formsByModel}
         extraColumns={extraFields()}
@@ -229,7 +224,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
               <span>{colDisplayTitle()}</span>
               <Show when={badgeText()}>
                 <Show
-                  when={primaryModel() && !isPageCollection() && props.onEditModel}
+                  when={primaryModel() && props.onEditModel}
                   fallback={<span class="subtle-tag">{badgeText()}</span>}
                 >
                   <button
@@ -320,28 +315,28 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             </div>
           ) : undefined
         }
-        addLabel={!isPageCollection() && cfg().model ? cfg().model : "Page"}
+        addLabel={cfg().model ? cfg().model : "Page"}
         onAddNew={
-          liveBlock().kind === "collection" || isLegacyContainers()
+          liveBlock().kind === "collection"
             ? (extraInitialProps) => {
                 openCreateModalForCollection(extraInitialProps, { useDefaultTemplate: true });
               }
             : undefined
         }
         onAddBlankNew={
-          liveBlock().kind === "collection" || isLegacyContainers()
+          liveBlock().kind === "collection"
             ? () => openCreateModalForCollection(undefined, { useDefaultTemplate: false })
             : undefined
         }
         onAddWithView={
-          liveBlock().kind === "collection" && !isPageCollection()
+          liveBlock().kind === "collection"
             ? (view) => openCreateModalForCollection(undefined, { useDefaultTemplate: false, view })
             : undefined
         }
         onQuickCreate={
-          liveBlock().kind === "collection" || isLegacyContainers()
+          liveBlock().kind === "collection"
             ? (title, initialProps, extra) => {
-                const def = !isPageCollection() ? defaultTpl() : null;
+                const def = defaultTpl();
                 const liveDefNode =
                   def?.nodeId ? props.allNodes.find((n) => n.id === def.nodeId) : undefined;
                 const rawDefProps: Record<string, PropValue> = def
@@ -355,13 +350,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 const defBody = def ? (liveDefNode ? liveDefNode.body_md : def.body_md) : undefined;
                 return props.onQuickCreate({
                   title: def?.titlePrefix ? `${def.titlePrefix}${title}` : title,
-                  kind: isPageCollection()
-                    ? "container"
-                    : cfg().item_kind === "doc"
-                      ? "doc"
-                      : "item",
                   parentId: liveBlock().container_id,
-                  model: isPageCollection() ? undefined : cfg().model || undefined,
+                  model: cfg().model || undefined,
                   // An imported note brings its own body and models instead of the template's.
                   models: extra?.models?.length
                     ? [...new Set([...(defModels ?? (cfg().model ? [cfg().model] : [])), ...extra.models])]
@@ -372,7 +362,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                     ...resolveDefaultProps(mergedForm()),
                     ...(def?.icon && !rawDefProps.icon ? { icon: def.icon } : {}),
                     ...rawDefProps,
-                    ...(!isPageCollection() && colTag() ? { _collection: colTag() } : {}),
+                    ...(colTag() ? { _collection: colTag() } : {}),
                     ...(initialProps ?? {}),
                   },
                 });
@@ -382,14 +372,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onQuickRename={props.onQuickRename}
         onDeleteNode={props.onDeleteNode}
         onAddProperty={(fieldName) => {
-          if (primaryModel() && !isPageCollection() && props.onEditModel) {
+          if (primaryModel() && props.onEditModel) {
             props.onEditModel(primaryModel(), true);
           } else if (fieldName && props.onAddExtraField) {
             props.onAddExtraField(liveBlock(), fieldName);
           }
         }}
         onSaveFieldSpec={
-          !isPageCollection() && props.onUpsertCollectionField
+          props.onUpsertCollectionField
             ? (spec, prevName, choiceRenames) =>
                 props.onUpsertCollectionField?.(liveBlock(), spec, prevName, choiceRenames)
             : undefined
@@ -438,7 +428,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onDuplicateNode={props.onDuplicateNode}
         onCopyNodes={props.onCopyNodes}
         onPasteNodes={
-          (liveBlock().kind === "collection" || isLegacyContainers()) && props.onPasteNodes
+          liveBlock().kind === "collection" && props.onPasteNodes
             ? (overrideProps) => pasteIntoCollectionBlock(liveBlock(), overrideProps)
             : undefined
         }
@@ -448,7 +438,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         itemTemplates={collectionTemplates()}
         defaultTemplateId={defaultTplId()}
         onSetDefaultTemplate={
-          liveBlock().kind === "collection" || isLegacyContainers()
+          liveBlock().kind === "collection"
             ? (nextId) => {
                 const fresh = liveBlock();
                 const nextCfg = parseFlatDcf(fresh.config_dcf);
@@ -458,31 +448,31 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             : undefined
         }
         onCreateFromTemplate={
-          (liveBlock().kind === "collection" || isLegacyContainers()) &&
+          liveBlock().kind === "collection" &&
           props.onCreateItemFromTemplate
             ? (tpl) => props.onCreateItemFromTemplate?.(liveBlock(), tpl)
             : undefined
         }
         onNewTemplate={
-          (liveBlock().kind === "collection" || isLegacyContainers()) &&
+          liveBlock().kind === "collection" &&
           props.onNewCollectionTemplate
             ? () => props.onNewCollectionTemplate?.(liveBlock())
             : undefined
         }
         onEditTemplate={
-          (liveBlock().kind === "collection" || isLegacyContainers()) &&
+          liveBlock().kind === "collection" &&
           props.onEditCollectionTemplate
             ? (tpl) => props.onEditCollectionTemplate?.(liveBlock(), tpl)
             : undefined
         }
         onDeleteTemplate={
-          (liveBlock().kind === "collection" || isLegacyContainers()) &&
+          liveBlock().kind === "collection" &&
           props.onDeleteCollectionTemplate
             ? (tpl) => props.onDeleteCollectionTemplate?.(liveBlock(), tpl)
             : undefined
         }
         onSaveTemplates={
-          (liveBlock().kind === "collection" || isLegacyContainers()) &&
+          liveBlock().kind === "collection" &&
           props.onSaveCollectionTemplates
             ? (templates) => props.onSaveCollectionTemplates?.(liveBlock(), templates)
             : undefined

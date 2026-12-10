@@ -116,7 +116,6 @@ export interface NodePageViewProps {
     hostNode: TrackrNode,
     title?: string,
   ) => Promise<ContainerBlock | null>;
-  onAddDocColumns?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
   onAddDocButton?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
   onAddDocCanvas?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
@@ -189,7 +188,6 @@ export function NodePageView(props: NodePageViewProps) {
     get onAddDocContainer() { return props.onAddDocContainer; },
     get onAddDocNode() { return props.onAddDocNode; },
     get onCreateSubPage() { return props.onCreateSubPage; },
-    get onAddDocColumns() { return props.onAddDocColumns; },
     get onAddDocSection() { return props.onAddDocSection; },
     get onAddDocButton() { return props.onAddDocButton; },
     get onAddDocCanvas() { return props.onAddDocCanvas; },
@@ -741,7 +739,7 @@ export function NodePageView(props: NodePageViewProps) {
       })
     : null;
   const primaryDbBlock = createMemo(
-    () => (props.docBlocks ?? []).find((b) => b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") ?? null,
+    () => (props.docBlocks ?? []).find((b) => b.kind === "collection" || b.kind === "hoist") ?? null,
   );
   const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
   const autoBaseNodes = createMemo(
@@ -788,12 +786,11 @@ export function NodePageView(props: NodePageViewProps) {
                 formsByModel={props.formsByModel}
                 addLabel={autoBaseModel() || "Page"}
                 onAddNew={(extraProps) =>
-                  h!.onCreateChild({ kind: "item", model: autoBaseModel() || undefined, initialProps: extraProps })
+                  h!.onCreateChild({ model: autoBaseModel() || undefined, initialProps: extraProps })
                 }
                 onQuickCreate={(title, initialProps, extra) =>
                   h!.onQuickCreate({
                     title,
-                    kind: "item",
                     model: autoBaseModel() || undefined,
                     models: extra?.models?.length
                       ? [...new Set([...(autoBaseModel() ? [autoBaseModel()] : []), ...extra.models])]
