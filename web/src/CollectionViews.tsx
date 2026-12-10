@@ -18,6 +18,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { isTypingTarget } from "./shortcuts";
+import type { PageKeyActions } from "./pageKeys";
 import { fieldValueOf } from "./collectionEngine";
 // Import order matters to the bundle: Rolldown follows module execution order
 // when it splits shared chunks, and with CollectionPopovers (which pulls in the
@@ -110,6 +111,11 @@ export interface CollectionProps {
   onToggleItemWidth?: () => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
   keyboardActive?: boolean;
+  /**
+   * The keys of the page this collection is the whole body of. Until a row is focused
+   * or selected they act on that page; j / k step into the rows.
+   */
+  pageKeys?: () => PageKeyActions;
   onExpandCollection?: () => void;
   onOpenCollectionNewTab?: () => void;
   onExitUp?: () => void;
@@ -229,6 +235,10 @@ export function CollectionViews(props: CollectionProps) {
       root?.removeEventListener("trackr:collection-add", onAddRequest);
     };
   });
+
+  // The calendar, timeline, tracker and chart listen on window while keyboard-active. On a
+  // page's own collection they wait until focus is inside it, so the page keys stay the page's.
+  const ownViewKeysActive = () => Boolean(props.keyboardActive) && !props.pageKeys;
 
   function handleWindowCollectionKey(e: KeyboardEvent) {
     if (!props.keyboardActive) return;
@@ -432,7 +442,7 @@ export function CollectionViews(props: CollectionProps) {
               )}
               renderPropBadge={renderCompactPropBadge}
               addLabel={props.addLabel}
-              keyboardActive={props.keyboardActive}
+              keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onAddNew={props.onAddNew}
@@ -467,7 +477,7 @@ export function CollectionViews(props: CollectionProps) {
                   c !== (activeView().endDateField ?? defaultEndDateField()),
               )}
               renderPropBadge={renderCompactPropBadge}
-              keyboardActive={props.keyboardActive}
+              keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
               onDeleteNode={props.onDeleteNode}
@@ -486,7 +496,7 @@ export function CollectionViews(props: CollectionProps) {
               visibleCols={visibleColumns().filter((c) => c !== "completed_dates")}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
               addLabel={props.addLabel}
-              keyboardActive={props.keyboardActive}
+              keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
               onQuickCreate={props.onQuickCreate}
@@ -511,7 +521,7 @@ export function CollectionViews(props: CollectionProps) {
                   metric={activeView().chartMetric ?? "count"}
                   valueField={activeView().chartValueField || numericColumns()[0] || ""}
                   colorMap={colorsForCol(grp())}
-                  keyboardActive={props.keyboardActive}
+                  keyboardActive={ownViewKeysActive()}
                   labelOf={(n, field) =>
                     fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
                   }

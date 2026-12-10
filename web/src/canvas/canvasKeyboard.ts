@@ -157,6 +157,17 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       }
     }
 
+    // On a collection page the rows take the keys (collection/triageKeys.ts); a highlighted
+    // title keeps Enter to edit it and lets go on any other key.
+    if (isFullPageDb() && titleFocused() && expandedBlock() === null && !isTypingTarget(e.target)) {
+      if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        editTitle();
+        return;
+      }
+      setTitleFocused(false);
+    }
+
     // Container keyboard navigation (Arrow keys, Alt+Arrows to reorder, Enter to open/toggle, Delete to remove)
     if (
       expandedBlock() !== null ||

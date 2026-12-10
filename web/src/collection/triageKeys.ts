@@ -1,6 +1,7 @@
 import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionCtx } from "./context";
 import { groupValueForColumn } from "../collectionEngine";
+import { runPageKey } from "../pageKeys";
 
 // Keyboard handling for a collection (`.base-wrap` keydown, and window
 // keydown while the collection is keyboard-active): search, menus, view
@@ -69,6 +70,35 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     triggerQuickAddFocus,
   } = deps;
   let pendingVimG = 0;
+
+  const OWN_FOCUS_VIEWS = new Set(["calendar", "timeline", "tracker", "chart"]);
+
+  // A row is focused or selected. The calendar, timeline, tracker and chart keep their own
+  // highlight, which is live while focus is inside the collection.
+  function rowsEngaged(): boolean {
+    if (OWN_FOCUS_VIEWS.has(activeView().type)) {
+      const active = document.activeElement;
+      return Boolean(refs.root && active && refs.root.contains(active));
+    }
+    return focusedNodeId() !== null || selectedIds().length > 0;
+  }
+
+  // j / k on a page's collection with no row engaged: the first row, or the first step
+  // into a view with its own highlight.
+  function enterRows() {
+    const vType = activeView().type;
+    const root = refs.root;
+    if (OWN_FOCUS_VIEWS.has(vType)) {
+      if (!root) return;
+      root.focus({ preventScroll: true });
+      if (vType === "calendar") root.dispatchEvent(new CustomEvent("trackr:enter-calendar"));
+      else root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      return;
+    }
+    const first =
+      vType === "board" ? board().columns.find(([, items]) => items.length > 0)?.[1][0] : navRows()[0];
+    if (first) focusItemId(first.id, 0);
+  }
 
   function handleTriageKeyDown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
@@ -180,6 +210,21 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     }
 
     if (mod) return;
+
+    // On a page whose body is this collection, the page keys act on the page until a row
+    // is focused or selected. j / k (or ↑ ↓) are the way into the rows.
+    if (props.pageKeys && !e.altKey && !rowsEngaged()) {
+      const upDown = e.key === "ArrowDown" || e.key === "ArrowUp" || low === "j" || low === "k";
+      if (upDown && !e.shiftKey) {
+        // Stopped outright: a view with its own highlight hears window keys once focus is
+        // inside, and enterRows sends it its first step itself.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        enterRows();
+        return;
+      }
+      if (runPageKey(e, props.pageKeys())) return;
+    }
 
     // Add item shortcuts: n / a / i focus inline quick-add; Shift+N opens full prefilled Create Modal
     // CalendarView handles n / a / i / Shift+N itself so it can pre-fill the focused day's date!

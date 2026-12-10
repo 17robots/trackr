@@ -34,7 +34,7 @@ const SHORTCUT_GROUPS: {
     items: [
       { keys: ["I", "A", "O"], desc: "Edit the text: start, end or a new last line (on a layout page, its intro text)" },
       { keys: ["C"], desc: "Add a checklist line" },
-      { keys: ["N"], desc: "New child page, then open it (a layout page adds a tile, a text page a [[link]])" },
+      { keys: ["N"], desc: "New child page, then open it (a layout page adds a tile, a text page a [[link]]); on a collection page, a new row named in place" },
       { keys: ["M"], desc: "Pick the page's models" },
       { keys: ["[", "]"], desc: "Previous / next sibling page (in its collection, else in the sidebar)" },
       { keys: ["1", "2", "3"], desc: "Peek over the parent: Card / Side / Full page" },
@@ -44,6 +44,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["⇧", "Del"], desc: "Delete the page (asks first when it has child pages or blocks)" },
       { keys: ["⌘", "⇧", "↵"], desc: "Open the page in a new tab" },
       { keys: ["U"], desc: "Go to the parent page (also ⌫ · a peek closes)" },
+      { keys: ["J", "K"], desc: "On a collection page, step into the rows (the keys above act on the page until a row is focused or selected)" },
       { keys: ["↑", "↓"], desc: "Move through title, properties, text & blocks (or j / k)" },
       { keys: ["P"], desc: "Show / hide properties" },
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width" },
@@ -71,6 +72,7 @@ const SHORTCUT_GROUPS: {
     title: "Collections (Table · Cards · Board · List · Cal · Timeline · Tracker · Chart)",
     items: [
       { keys: ["↑", "↓"], desc: "Move rows / Card rows / Calendar weeks / Timeline items (past the first or last row, moves on to the block or text around it)" },
+      { keys: ["J", "K"], desc: "On a collection page, step into the rows; until a row is focused or selected, N A I O C M S U [ ] 1–3 act on the page" },
       { keys: ["←", "→"], desc: "Move Table properties / List chips / Cards / Board cols / Cal & Tracker days" },
       { keys: ["Tab"], desc: "Cycle properties inside focused Card / Board / Table / List" },
       { keys: ["↵"], desc: "Edit focused cell / property inline (or toggle Checkbox / Tracker)" },
@@ -91,7 +93,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["Alt", "V"], desc: "New View (type a name · ↑↓ type · ↵ add · Esc cancel)" },
       { keys: ["X"], desc: "Select / check focused row" },
       { keys: ["Del"], desc: "Delete focused item" },
-      { keys: ["Esc"], desc: "Leave the Collection, back to its block or card (a selected Calendar event steps back to its day first)" },
+      { keys: ["Esc"], desc: "Leave the Collection, back to its block or card (a selected Calendar event steps back to its day first); on a collection page, back to the page" },
     ],
   },
   {

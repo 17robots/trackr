@@ -22,6 +22,7 @@ import type { OpenDisplayMode } from "../NodePageView";
 import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { type PageView } from "../pageView";
+import type { PageKeyActions } from "../pageKeys";
 
 // Renders a collection block's body on the Layout canvas: the CollectionViews
 // with its header, actions and create/paste/template wiring, or the collapsed
@@ -37,6 +38,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     openBlockMenuFromButton,
     collections,
     blockExit,
+    pageKeys,
   } = deps;
   const {
     collectionTemplatesFor,
@@ -493,6 +495,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         onQuickPropChange={props.onQuickPropChange}
         keyboardActive={(expanded || isFullPageDb()) && props.paneActive !== false}
+        pageKeys={isFullPageDb() && !expanded ? pageKeys : undefined}
         onExitUp={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, -1)}
         onExitDown={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, 1)}
         onExpandCollection={
@@ -522,4 +525,6 @@ interface CollectionBaseDeps {
    * the canvas. Undefined when nothing is there, so the row keeps focus.
    */
   blockExit: (blockId: number, dir: 1 | -1) => (() => void) | undefined;
+  /** The host page's keys, for a collection that is the page's whole body. */
+  pageKeys: () => PageKeyActions;
 }

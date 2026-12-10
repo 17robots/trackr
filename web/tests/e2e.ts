@@ -5202,6 +5202,97 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("109. [Keys] A collection page answers the page keys until a row is focused; j steps into the rows, N adds a row, Escape stays", async () => {
+      const parent = (await post(`${wsPath}/nodes`, { title: "K109 Parent", kind: "page", body_md: "" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "K109 List", kind: "page", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "K109 Next", kind: "page", parent_id: parent.id, body_md: "Next" });
+      await tableBlock(list.id, "K109 Rows", list.id, 2);
+      const press = async (k: string) => {
+        const named: Record<string, [string, number]> = { "[": ["BracketLeft", 219], "]": ["BracketRight", 221], Escape: ["Escape", 27], Enter: ["Enter", 13] };
+        const [code, vk] = named[k] ?? ["Key" + k.toUpperCase(), k.toUpperCase().charCodeAt(0)];
+        const text = k === "Enter" ? "\r" : k.length === 1 ? k : "";
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(300);
+      };
+      const openList = async () => {
+        await openPage(list.id);
+        await cdp.eval(`(async () => {
+          for (let i = 0; i < 40 && !(document.querySelector('.canvas-primary-pane .page-header[data-view="collection"] .page-title-input') && document.querySelector('.base-wrap tbody tr')); i++) await new Promise(r => setTimeout(r, 100));
+          await new Promise(r => setTimeout(r, 200));
+          document.activeElement?.blur?.();
+        })()`);
+      };
+      const read = () => cdp.eval(`(() => ({
+        title: document.title.split(' —')[0],
+        hash: location.hash,
+        pinned: Boolean(document.querySelector('.canvas-primary-pane .page-header .page-pin-btn.active')),
+        sortOpen: Boolean(document.querySelector('.base-wrap .base-popover')),
+        row: document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent.trim() ?? '',
+        quickAdd: Boolean(document.activeElement?.closest?.('.base-wrap .inline-quick-add')),
+      }))()`) as Promise<{ title: string; hash: string; pinned: boolean; sortOpen: boolean; row: string; quickAdd: boolean }>;
+
+      // With no row focused, Escape stays put and s pins the page instead of sorting.
+      await openList();
+      await press("Escape");
+      const stayed = await read();
+      assert(stayed.hash === `#node/${list.id}` && stayed.title === "K109 List" && !stayed.row, `Escape with nothing focused stays on the page: ${JSON.stringify(stayed)}`);
+      await press("s");
+      const pinned = await read();
+      await press("s");
+      const unpinned = await read();
+      assert(pinned.pinned && !pinned.sortOpen && !unpinned.pinned, `s pins the collection page: ${JSON.stringify({ pinned, unpinned })}`);
+
+      // ] and [ step through the sibling pages; u goes up to the parent.
+      await press("]");
+      const next = (await read()).title;
+      await press("[");
+      const back = (await read()).title;
+      assert(next === "K109 Next" && back === "K109 List", `] and [ step between siblings: ${JSON.stringify({ next, back })}`);
+      await openList();
+      await press("u");
+      const up = await read();
+      assert(up.title === "K109 Parent" && up.hash === `#node/${parent.id}`, `u opens the parent page: ${JSON.stringify(up)}`);
+
+      // N adds a row: its New line takes the title.
+      await openList();
+      await press("n");
+      const adding = await read();
+      assert(adding.quickAdd, `N opens the collection's New line: ${JSON.stringify(adding)}`);
+      await cdp.eval(`(() => {
+        const input = document.activeElement;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        set.call(input, 'K109 Fresh');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await Bun.sleep(150);
+      await press("Enter");
+      await Bun.sleep(400);
+      const fresh = (await listNodes()).find((n: any) => n.title === "K109 Fresh");
+      assert(fresh && fresh.parent_id === list.id && fresh.props?._collection === "k109_rows", `N made a row of the collection: ${JSON.stringify(fresh)}`);
+
+      // j steps into the rows, and then the row keys apply: j moves on, s sorts.
+      await openList();
+      await press("j");
+      const first = await read();
+      await press("j");
+      const second = await read();
+      await press("s");
+      const sorting = await read();
+      assert(first.row && second.row && first.row !== second.row, `j focuses the first row, then the next: ${JSON.stringify({ first, second })}`);
+      assert(sorting.sortOpen && !sorting.pinned, `with a row focused, s sorts: ${JSON.stringify(sorting)}`);
+      // Escape closes the sort, then lets go of the row, then stays on the page; u is the page's again.
+      await press("Escape");
+      await press("Escape");
+      const released = await read();
+      await press("Escape");
+      const still = await read();
+      assert(!released.sortOpen && !released.row && still.hash === `#node/${list.id}`, `Escape backs out of the rows and stays on the page: ${JSON.stringify({ released, still })}`);
+      await press("u");
+      assert((await read()).title === "K109 Parent", "u goes to the parent again once no row is focused");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
       const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
       removeVault(db);

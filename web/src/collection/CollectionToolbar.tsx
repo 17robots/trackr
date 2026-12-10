@@ -339,7 +339,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 ? "ghost-tool active"
                 : "ghost-tool"
             }
-            title="Sort & multi-level nested sort (S or Ctrl+S)"
+            title={`Sort & multi-level nested sort (${props.pageKeys ? "Ctrl+S, or S on a row" : "S or Ctrl+S"})`}
             onClick={() => toggleMenu("sort")}
           >
             Sort
@@ -756,7 +756,7 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
         <Show when={activeSorts().length > 1}>
           <span
             class="filter-pill sort-chain-pill"
-            title="Click to edit multi-level sort order (S)"
+            title={`Click to edit multi-level sort order (${p.ctx.props.pageKeys ? "Ctrl+S" : "S"})`}
             onClick={() => {
               setOpenMenu("sort");
               const firstField = activeSorts()[0]?.field ?? "title";

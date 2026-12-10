@@ -666,6 +666,7 @@ export function GridCanvas(props: GridCanvasProps) {
     openBlockMenuFromButton,
     collections,
     blockExit: collectionBlockExit,
+    pageKeys: () => pageKeyActions(),
   });
 
   const { renderBlockInner, renderExpandedBlock } = createBlockRenderers({
@@ -724,7 +725,14 @@ export function GridCanvas(props: GridCanvasProps) {
       togglePin: props.onTogglePin,
       rename: () => void editTitle(),
       deletePage: () => props.onDeleteNode?.(props.container),
-      newChildPage: props.onNewChildPage
+      // A collection page's new child is a row, named in place on its New line.
+      newChildPage: isFullPageDb()
+        ? () => {
+            canvasRootEl
+              ?.querySelector(".base-wrap")
+              ?.dispatchEvent(new CustomEvent("trackr:collection-add", { detail: { mode: "quick" } }));
+          }
+        : props.onNewChildPage
         ? () => {
             const parent = props.container;
             void props.onNewChildPage?.(parent).then((made) => {
@@ -778,6 +786,8 @@ export function GridCanvas(props: GridCanvasProps) {
   // Escape out of a collection on this canvas selects its block again, one level up,
   // the way a doc returns to the embedded collection's card.
   function onCollectionExitEscape(e: Event) {
+    // A collection page has no block to go back to; Escape stays on the page.
+    if (isFullPageDb()) return;
     const t = e.target instanceof HTMLElement ? e.target : null;
     if (!t || !canvasRootEl?.contains(t) || t.closest(".cm-embed-slot")) return;
     const blockId = Number(t.closest("[data-block-id]")?.getAttribute("data-block-id") ?? NaN);
@@ -931,7 +941,14 @@ export function GridCanvas(props: GridCanvasProps) {
         <Show
           when={!isFullPageDb()}
           fallback={
-            <div class="notion-page-root full-width notion-fullpage-db">
+            <div
+              ref={canvasRootEl}
+              class="notion-page-root full-width notion-fullpage-db"
+              onFocusIn={(e) => {
+                // Stepping into the rows lets go of the title highlight.
+                if (e.target instanceof HTMLElement && e.target.closest(".base-wrap")) setTitleFocused(false);
+              }}
+            >
               {renderHeader()}
               {renderProps(false)}
 
@@ -1020,6 +1037,7 @@ export function GridCanvas(props: GridCanvasProps) {
                       onOpenWikilink={props.onOpenWikilink}
                       onQuickPropChange={props.onQuickPropChange}
                       keyboardActive={props.paneActive !== false}
+                      pageKeys={pageKeyActions}
                     />
                   </div>
                 }

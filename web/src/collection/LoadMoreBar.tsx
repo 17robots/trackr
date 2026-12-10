@@ -90,7 +90,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
           <button
             type="button"
             class="ghost-tool"
-            title="Show more items (m)"
+            title={`Show more items (${props.pageKeys ? "m on a row" : "m"})`}
             onClick={() => expandMoreAndFocusNext(false)}
           >
             Show {Math.min(remainingCount(), Math.max(activePageLimit(), 10))} more
