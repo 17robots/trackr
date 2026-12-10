@@ -6,11 +6,10 @@ import {
   descendantIdSet,
   isCanvasBlock,
   parseFlatDcf,
-  type CollectionItemTemplate,
+  type PageTemplate,
   type PageBlock,
   type Model,
   type ModelForm,
-  type PageTemplate,
   type PropValue,
   type TrackrClient,
   type TrackrNode,
@@ -126,7 +125,7 @@ export interface AppModalsCtx {
   formsByModel: Accessor<Record<string, ModelForm>>;
   nodes: Accessor<TrackrNode[]>;
   setCreateModal: Setter<CreateModalState | null>;
-  submitCreateNodeModal: (cm: Accessor<CreateModalState>, data: { title: string; model: string; props: Record<string, PropValue>; body_md: string; template?: CollectionItemTemplate | null; view?: PageView | null; }, opts?: { keepOpen?: boolean; } | undefined) => Promise<void>;
+  submitCreateNodeModal: (cm: Accessor<CreateModalState>, data: { title: string; model: string; props: Record<string, PropValue>; body_md: string; template?: PageTemplate | null; view?: PageView | null; }, opts?: { keepOpen?: boolean; } | undefined) => Promise<void>;
   addBlockKind: Accessor<AddBlockKind | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -200,7 +199,6 @@ export interface AppModalsCtx {
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
-  handleCreateDocFromTemplate: (tpl: PageTemplate, parent?: TrackrNode | null) => Promise<void>;
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
   setStudioRequest: Setter<number | "new" | null>;
@@ -315,7 +313,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
-    handleCreateDocFromTemplate, handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
+    handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
@@ -444,6 +442,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             fromTemplate={cm().fromTemplate}
             models={models()}
             pageTemplates={pageTemplates()}
+            collectionTitle={(id) => {
+              const blk = allBlocks().find((b) => b.id === id);
+              return blk ? parseFlatDcf(blk.config_dcf).title || "a collection" : "a collection";
+            }}
             error={modalError()}
             onClose={() => setNewPageModal(null)}
             onSubmit={(title, choice) => submitNewPageModal(cm, title, choice)}
@@ -651,7 +653,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           collections={workspaceCollections()}
           models={models()}
           automations={automations()}
-          pageTemplates={pageTemplates()}
           hasActivePage={currentPage() !== null}
           sidebarCollapsed={sidebarCollapsed()}
           themes={THEMES}
@@ -698,7 +699,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           }}
           onOpenPageSettings={currentPage() ? () => openCurrentPageSettings("general") : undefined}
           onStepTopLevelPage={stepTopLevelPage}
-          onCreateDocFromTemplate={(tpl) => void handleCreateDocFromTemplate(tpl, currentPage())}
           onSaveAsTemplate={() => {
             const cur = currentPage();
             if (cur) void handleSavePageAsTemplate(cur);

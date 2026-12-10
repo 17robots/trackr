@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createEffect, createRoot, createSignal, flush } from "solid-js";
 import { createKeySelector, shallowArrayEqual } from "../src/reactive";
 import {
+  BUILTIN_TEMPLATES,
   encodeFlatDcf,
   formatDateRangeDisplay,
   formatDateRangeValue,
@@ -10,6 +11,8 @@ import {
   mergeCollectionForm,
   parseCollectionFields,
   parseDateRange,
+  rowTemplatesOf,
+  templateList,
   parseFlatDcf,
   parseSavedViews,
   resolveBlobUrl,
@@ -73,7 +76,7 @@ import {
 } from "../src/collectionEngine";
 import { followWikilink } from "../src/markdownHelpers";
 import { groupIntoLayout } from "../src/gridLayout";
-import { collectionCreateOpts, collectionItemTemplates } from "../src/canvas/collectionBlocks";
+import { collectionCreateOpts } from "../src/canvas/collectionBlocks";
 import {
   cleanQuickAddProps,
   groupNodesByValue,
@@ -187,7 +190,7 @@ describe("DCF parsing & collection resolution", () => {
         id: 4,
         title: "Template",
         models: ["Task"],
-        props: { _collection: "tag_a", _collection_template: "10" },
+        props: { _collection: "tag_a", _page_template: "true", _template_collection: "10" },
       }),
       makeNode({
         id: 5,
@@ -1972,22 +1975,40 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
 });
 
 describe("Collection block helpers (canvas/collectionBlocks)", () => {
-  test("collectionItemTemplates lists bound template nodes before config templates", () => {
-    const col = makeBlock({ id: 40, kind: "collection" });
-    const cfg = {
-      item_templates_json: JSON.stringify([{ id: "t1", name: "Bug", icon: "!" }, { id: "t2", name: " " }]),
-    };
+  test("rowTemplatesOf lists the template pages scoped to one collection", () => {
     const nodes = [
-      makeNode({ id: 11, title: "Weekly", props: { _collection_template: "40", icon: " ★ " } }),
-      makeNode({ id: 12, title: "Other", props: { _collection_template: "41" } }),
-      makeNode({ id: 13, title: "Plain", props: { _collection_template: "40" } }),
+      makeNode({ id: 11, title: "Weekly", props: { _page_template: "true", _template_collection: "40", icon: " ★ " } }),
+      makeNode({ id: 12, title: "Other", props: { _page_template: "true", _template_collection: "41" } }),
+      makeNode({ id: 13, title: "Plain", props: { _page_template: "true", _template_collection: "40" } }),
+      makeNode({ id: 14, title: "Unmarked", props: { _template_collection: "40" } }),
+      makeNode({ id: 15, title: "Gone", props: { _page_template: "true", _template_collection: "40", _trashed: "true" } }),
     ];
-    const tpls = collectionItemTemplates(col, cfg, nodes);
-    expect(tpls.map((t) => [t.id, t.name, t.icon])).toEqual([
-      ["node_11", "Weekly", "★"],
-      ["node_13", "Plain", "¶"],
-      ["t1", "Bug", "!"],
+    const tpls = rowTemplatesOf(40, nodes);
+    expect(tpls.map((t) => [t.id, t.name, t.icon, t.collectionBlockId])).toEqual([
+      ["node_11", "Weekly", "★", 40],
+      ["node_13", "Plain", "⊞", 40],
     ]);
+  });
+
+  test("templateList is the vault's templates, row templates too, then every built-in once", () => {
+    const nodes = [
+      makeNode({ id: 21, title: "Weekly", props: { _page_template: "true" } }),
+      makeNode({ id: 22, title: "Bug", props: { _page_template: "true", _template_collection: "40" } }),
+      makeNode({ id: 23, title: "A page", props: {} }),
+    ];
+    const list = templateList(nodes);
+    expect(list.slice(0, 2).map((t) => [t.id, t.collectionBlockId ?? null])).toEqual([
+      ["node_21", null],
+      ["node_22", 40],
+    ]);
+    const builtins = list.slice(2);
+    expect(builtins.length).toBe(BUILTIN_TEMPLATES.length);
+    expect(builtins.every((t) => t.builtin && !t.nodeId)).toBe(true);
+    expect(new Set(builtins.map((t) => t.id)).size).toBe(builtins.length);
+    // The old starting points are all in the one list: page templates, blueprints and collection presets.
+    for (const name of ["Meeting Notes", "Project Page", "Tasks", "Characters"]) {
+      expect(builtins.some((t) => t.name === name)).toBe(true);
+    }
   });
 
   test("collectionCreateOpts builds the Create form options for a collection's new page", () => {
@@ -2197,7 +2218,7 @@ describe("Automations model (automations/model)", () => {
     expect(describeTrigger({ kind: "schedule", every: "week", days: "mon,fri", at: "08:30" }, title)).toBe("On a schedule: every mon, fri at 08:30");
   });
 
-  test("legacy blocks become automations and their tokens become secrets", () => {
+  test("legacy blocks become automations and their tokens become secrets; v1 automations are the server's", () => {
     const blocks = [
       block(10, "automation", {
         automation_json: JSON.stringify({
@@ -2214,9 +2235,8 @@ describe("Automations model (automations/model)", () => {
     const plan = planLegacyMigration(blocks, ["ping_url"]);
     expect(plan.deleteBlocks.map((b) => b.id).sort()).toEqual([11, 12, 14]);
     const byName = Object.fromEntries(plan.automations.map((a) => [a.draft.name, a]));
-    expect(byName["Old flow"].blockId).toBe(10);
-    expect(byName["Old flow"].draft.trigger).toMatchObject({ kind: "prop_changed", prop: "status", to: "done" });
-    expect(byName["Old flow"].draft.steps[0].title).toBe("Follow up {{item.title}}");
+    // The server upgrades version-1 automations as the vault opens.
+    expect(byName["Old flow"]).toBeUndefined();
     expect(byName["Bug form"].sourceBlockId).toBe(11);
     expect(byName["Bug form"].draft.trigger.kind).toBe("form");
     expect(byName["Bug form"].draft.inputs.find((i) => i.id === "sev")?.choices).toEqual(["low", "high"]);

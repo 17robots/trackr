@@ -40,14 +40,13 @@ struct SyncedTable {
 }
 
 // Parents before children, so applied rows meet their parents first.
-synced_tables: [8]SyncedTable = [
+synced_tables: [7]SyncedTable = [
   SyncedTable{ name: "workspaces", keys: "id" },
   SyncedTable{ name: "nodes", keys: "id" },
   SyncedTable{ name: "models", keys: "id" },
   SyncedTable{ name: "node_models", keys: "node_id,model_id" },
   SyncedTable{ name: "node_props", keys: "node_id,key" },
   SyncedTable{ name: "container_blocks", keys: "id" },
-  SyncedTable{ name: "views", keys: "id" },
   SyncedTable{ name: "attachments", keys: "id" },
 ]
 
@@ -163,6 +162,15 @@ pub fn ensure_sync_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
   for t in synced_tables {
     try install_triggers(arena, db, t.name)
   }
+  // Changes logged for a table that is no longer synced (views, dropped by
+  // migration 8) have no row to send.
+  names := array.make_in<str>(arena)
+  for t in synced_tables {
+    array.push(&names, strings.format(arena, "'{}'", t.name))
+  }
+  kept := strings.join(arena, names.items, ", ")
+  _ = try orm.exec_sql(arena, db, strings.format(arena, "DELETE FROM sync_log WHERE tbl NOT IN ({})", kept))
+  _ = try orm.exec_sql(arena, db, strings.format(arena, "DELETE FROM sync_base WHERE tbl NOT IN ({})", kept))
 }
 
 fn json_args(arena: *mem.Arena, prefix: str, names: []const []const u8) str {

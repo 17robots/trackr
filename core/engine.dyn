@@ -78,12 +78,15 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   // Block templates become template pages first, so their blocks go through
   // the sweeps after; columns blocks become sections before the layout fold
   // places them; layout pages before promotion, so a promoted block's tile
-  // takes its grid row's place.
+  // takes its grid row's place. Row presets become row template pages, and
+  // version-1 automations version 2, last.
   try fold_block_templates(arena, eng)
   try rename_builtin_columns(arena, eng)
   try split_columns_blocks(arena, eng)
   try fold_layout_pages(arena, eng)
   try promote_page_collections(arena, eng)
+  try fold_row_presets(arena, eng)
+  try upgrade_v1_automations(arena, eng)
   return eng
 }
 
@@ -297,7 +300,6 @@ pub fn delete_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64) !io.
     fail .InvalidInput
   }
   _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM events_log WHERE workspace_id = {}", workspace_id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM views WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_props WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(
@@ -444,11 +446,10 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoEr
   return try get_node(arena, eng, in.workspace_id, node_id)
 }
 
-// Whether a page is a saved page or collection template (the web client marks
-// them with _page_template = "true" or _collection_template = a block id).
+// Whether a page is a saved template (_page_template = "true"; a row
+// template also names its collection in _template_collection).
 pub fn is_template_page(arena: *mem.Arena, eng: *const Engine, node_id: i64) bool {
-  if bytes.equal(current_prop_text(arena, eng, node_id, "_page_template"), "true") { return true }
-  return bytes.trim(current_prop_text(arena, eng, node_id, "_collection_template")).len > 0
+  return bytes.equal(current_prop_text(arena, eng, node_id, "_page_template"), "true")
 }
 
 // SQL that holds when the row `n` has at least one child page.

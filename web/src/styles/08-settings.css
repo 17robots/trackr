@@ -803,13 +803,7 @@ pre.blueprint {
   max-height: 220px;
 }
 
-/* --- 1-Click Collection & Database Starter Presets Grid --- */
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
+/* --- Starter pills (report starters) --- */
 .preset-pill {
   display: inline-flex;
   align-items: center;
@@ -828,12 +822,6 @@ pre.blueprint {
 
 .preset-pill:hover {
   background: var(--surface-hover);
-  color: var(--text);
-}
-
-.preset-pill.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
   color: var(--text);
 }
 

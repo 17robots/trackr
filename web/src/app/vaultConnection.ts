@@ -25,7 +25,9 @@ import {
   type WorkspaceTab,
 } from "../workspacePrefs";
 import type { createAutomationActions } from "./automationActions";
-import { saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
+import { type NodesUpdate } from "./workspaceHelpers";
+import type { WorkspaceSettingsPatch } from "./workspaceSettings";
+import { loadSavedVimMode, saveVimMode, takeLegacyIds } from "../workspacePrefs";
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -57,8 +59,7 @@ export interface VaultConnectionDeps {
   setDefaultPageTemplateIdRaw: Setter<string>;
   setSidebarOrderRaw: Setter<number[]>;
   setVimMode: Setter<boolean>;
-  vimMode: Accessor<boolean>;
-  persistWorkspaceSettings: (patch: { pinned?: number[]; defaultPageTemplate?: string; sidebarOrder?: number[]; vimMode?: boolean; }) => void;
+  persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
   drainEventCursor: (c: TrackrClient, wsId: number, startSeq: number) => Promise<number>;
   autoActions: ReturnType<typeof createAutomationActions>;
   nodes: Accessor<TrackrNode[]>;
@@ -83,7 +84,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
-    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
+    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
@@ -280,38 +281,46 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         setModels(mRes.models);
         setRawNodes(nRes.nodes);
 
-        // Hydrate workspace-scoped preferences (pinned items, default page template, vim mode) from SQLite settings_dcf
+        // The vault's settings hold its pinned pages, sidebar order and default
+        // page template. Ids once kept in browser storage are taken once, by
+        // the first vault opened without them, and the browser keys removed.
         const wsPrefs = parseFlatDcf(ws.settings_dcf || "");
-        if (wsPrefs.pinned !== undefined) {
-          const dbPinned = wsPrefs.pinned
+        const nodeIds = new Set(nRes.nodes.map((n) => n.id));
+        const idList = (raw: string) =>
+          raw
             .split(",")
             .map((s) => Number(s.trim()))
             .filter((n) => Number.isFinite(n) && n > 0);
-          setPinnedIdsRaw(dbPinned);
-          saveJsonIds("trackr.pinned.v1", dbPinned);
+        const legacyPinned = takeLegacyIds("trackr.pinned.v1");
+        const legacyOrder = takeLegacyIds("trackr.sidebarOrder.v1");
+        const prefPatch: WorkspaceSettingsPatch = {};
+        if (wsPrefs.pinned !== undefined) {
+          setPinnedIdsRaw(idList(wsPrefs.pinned));
+        } else {
+          const imported = (legacyPinned ?? []).filter((id) => nodeIds.has(id));
+          setPinnedIdsRaw(imported);
+          if (imported.length > 0) prefPatch.pinned = imported;
         }
         setDefaultPageTemplateIdRaw((wsPrefs.default_page_template ?? "").trim());
         if (wsPrefs.sidebar_order !== undefined) {
-          const dbOrder = wsPrefs.sidebar_order
-            .split(",")
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isFinite(n) && n > 0);
-          setSidebarOrderRaw(dbOrder);
-          saveJsonIds("trackr.sidebarOrder.v1", dbOrder);
+          setSidebarOrderRaw(idList(wsPrefs.sidebar_order));
+        } else {
+          const imported = (legacyOrder ?? []).filter((id) => nodeIds.has(id));
+          setSidebarOrderRaw(imported);
+          if (imported.length > 0) prefPatch.sidebarOrder = imported;
         }
+        // Vim mode lives on the device. A vault that still holds it hands it
+        // to a device that has not chosen yet, then forgets it.
         if (wsPrefs.vim_mode !== undefined) {
-          const dbVim =
-            wsPrefs.vim_mode.trim().toLowerCase() === "true" || wsPrefs.vim_mode.trim() === "1";
-          setVimMode(dbVim);
-          try {
-            localStorage.setItem("trackr_vim_mode", dbVim ? "1" : "0");
-          } catch {
-            // ignore
+          if (loadSavedVimMode() === null) {
+            const v = wsPrefs.vim_mode.trim().toLowerCase();
+            const on = v === "true" || v === "1";
+            setVimMode(on);
+            saveVimMode(on);
           }
-        } else if (vimMode()) {
-          // Migrate existing localStorage Vim preference into SQLite settings_dcf once
-          persistWorkspaceSettings({ vimMode: true });
+          prefPatch.dropVimMode = true;
         }
+        if (Object.keys(prefPatch).length > 0) persistWorkspaceSettings(prefPatch);
         // Snapshot latest event cursor for live multi-tab / external sync
         setEventCursorReady(false);
         void drainEventCursor(c, ws.id, 0)

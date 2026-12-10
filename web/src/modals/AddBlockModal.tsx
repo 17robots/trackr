@@ -1,6 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
 import {
-  COLLECTION_PRESETS,
   encodeFlatDcf,
   type PageBlock,
   type Model,
@@ -62,7 +61,6 @@ export function AddBlockModal(props: {
     },
   };
   const [title, setTitle] = createSignal("");
-  const [presetId, setPresetId] = createSignal("blank");
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
   const [colDisplay, setColDisplay] = createSignal<"inline" | "page">("inline");
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
@@ -113,20 +111,16 @@ export function AddBlockModal(props: {
           : mList.length > 0
             ? `${mList[0]}s`
             : "Collection");
-      const chosenPreset = COLLECTION_PRESETS.find((p) => p.id === presetId());
-      const starterViews =
-        chosenPreset?.views && chosenPreset.views.length > 0
-          ? chosenPreset.views
-          : [
-              {
-                id: "default",
-                name: "Table",
-                type: "table" as const,
-                filters: [],
-                sortField: "title",
-                sortDir: "asc" as const,
-              },
-            ];
+      const starterViews = [
+        {
+          id: "default",
+          name: "Table",
+          type: "table" as const,
+          filters: [],
+          sortField: "title",
+          sortDir: "asc" as const,
+        },
+      ];
       const useCustom = scope() === "custom";
       const isolateLocal = scope() === "local";
       const collectionTag = isolateLocal
@@ -147,14 +141,6 @@ export function AddBlockModal(props: {
         open_in: openIn(),
         display: colDisplay() === "page" ? "page" : "",
         views_json: JSON.stringify(starterViews),
-        fields_json:
-          chosenPreset && chosenPreset.fields.length > 0
-            ? JSON.stringify(chosenPreset.fields)
-            : "",
-        item_templates_json:
-          chosenPreset?.templates && chosenPreset.templates.length > 0
-            ? JSON.stringify(chosenPreset.templates)
-            : "",
         extra_fields: extraFields().trim(),
       };
       w = 12;
@@ -283,33 +269,6 @@ export function AddBlockModal(props: {
         </Show>
 
         <Show when={kind() === "collection"}>
-          <div class="field">
-            <label>
-              <span>Starter Preset</span>
-              <span>pre-configured properties & views</span>
-            </label>
-            <div class="preset-grid">
-              <For each={COLLECTION_PRESETS}>
-                {(p) => (
-                  <button
-                    type="button"
-                    class={presetId() === p.id ? "preset-pill active" : "preset-pill"}
-                    title={p.description}
-                    onClick={() => {
-                      setPresetId(p.id);
-                      setOpenIn(p.defaultOpenIn ?? "center");
-                      if (!title().trim() && p.id !== "blank") {
-                        setTitle(p.label);
-                      }
-                    }}
-                  >
-                    <span>{p.icon}</span>
-                    <span>{p.label}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
           <div class="field">
             <label>
               <span>Open entries in</span>

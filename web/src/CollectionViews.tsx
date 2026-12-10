@@ -11,7 +11,7 @@ import {
   isComputedField,
   notionColorForValue,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
+  type PageTemplate,
   type ModelForm,
   type PropValue,
   type SavedBaseView,
@@ -96,17 +96,16 @@ export interface CollectionProps {
   copiedItemCount?: number;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
-  itemTemplates?: CollectionItemTemplate[];
+  itemTemplates?: PageTemplate[];
   defaultTemplateId?: string;
   onSetDefaultTemplate?: (tplId: string | null) => void;
   onAddBlankNew?: () => void;
   /** New ▾: add a row that is a page, layout, canvas or collection. */
   onAddWithView?: (view: PageView) => void;
-  onCreateFromTemplate?: (tpl: CollectionItemTemplate) => void;
+  onCreateFromTemplate?: (tpl: PageTemplate) => void;
   onNewTemplate?: () => void;
-  onEditTemplate?: (tpl: CollectionItemTemplate) => void;
-  onDeleteTemplate?: (tpl: CollectionItemTemplate) => void;
-  onSaveTemplates?: (templates: CollectionItemTemplate[]) => void;
+  onEditTemplate?: (tpl: PageTemplate) => void;
+  onDeleteTemplate?: (tpl: PageTemplate) => void;
   openInMode?: OpenDisplayMode;
   onChangeOpenInMode?: (mode: OpenDisplayMode) => void;
   itemWidth?: "standard" | "full";

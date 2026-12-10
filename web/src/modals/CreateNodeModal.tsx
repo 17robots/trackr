@@ -5,7 +5,7 @@ import {
   isComputedField,
   relationTargetOf,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
+  type PageTemplate,
   type FormField,
   type ModelForm,
   type PropValue,
@@ -32,7 +32,7 @@ export function CreateNodeModal(props: {
   collectionFields?: CollectionFieldSpec[];
   extraFields?: string[];
   initialProps?: Record<string, PropValue>;
-  itemTemplates?: CollectionItemTemplate[];
+  itemTemplates?: PageTemplate[];
   defaultTemplateId?: string;
   startBlank?: boolean;
   /** The view to start with; none means the template's or collection's own. */
@@ -50,7 +50,7 @@ export function CreateNodeModal(props: {
       model: string;
       props: Record<string, PropValue>;
       body_md: string;
-      template?: CollectionItemTemplate | null;
+      template?: PageTemplate | null;
       /** The view the user picked here; null keeps the template's or collection's. */
       view?: PageView | null;
     },
@@ -92,7 +92,7 @@ export function CreateNodeModal(props: {
     viewInferredProps[k] = typeof v === "boolean" ? v : String(v);
   }
 
-  const resolveTemplateById = (id: string | null): CollectionItemTemplate | null =>
+  const resolveTemplateById = (id: string | null): PageTemplate | null =>
     id ? (props.itemTemplates ?? []).find((t) => t.id === id) ?? null : null;
 
   const initialDefaultTpl = resolveTemplateById(props.defaultTemplateId ?? null);
@@ -109,7 +109,7 @@ export function CreateNodeModal(props: {
   let bodyDirty = false;
 
   const buildPropsForTemplate = (
-    tpl: CollectionItemTemplate | null,
+    tpl: PageTemplate | null,
     currentMap?: Record<string, string | boolean>,
   ): Record<string, string | boolean> => {
     const next: Record<string, string | boolean> = { ...baseFieldDefaults };
@@ -173,10 +173,10 @@ export function CreateNodeModal(props: {
     return out;
   };
 
-  const templateHasBlocks = (tpl: CollectionItemTemplate): boolean =>
+  const templateHasBlocks = (tpl: PageTemplate): boolean =>
     Boolean(tpl.nodeId && (props.templateBlockCounts?.[tpl.nodeId] ?? 0) > 0);
 
-  function selectTemplate(tpl: CollectionItemTemplate | null, opts?: { keepFocus?: boolean }) {
+  function selectTemplate(tpl: PageTemplate | null, opts?: { keepFocus?: boolean }) {
     setActiveTplId(tpl ? tpl.id : null);
     setPropMap(buildPropsForTemplate(tpl, propMap()));
     if (!bodyDirty) {
@@ -186,7 +186,7 @@ export function CreateNodeModal(props: {
   }
 
   // Picker order: Blank first, then templates. Alt+0 Blank, Alt+1..9 templates, Alt+←/→ cycle.
-  const pickerOptions = (): (CollectionItemTemplate | null)[] => [null, ...(props.itemTemplates ?? [])];
+  const pickerOptions = (): (PageTemplate | null)[] => [null, ...(props.itemTemplates ?? [])];
 
   function handleTemplateKey(e: KeyboardEvent): boolean {
     if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return false;

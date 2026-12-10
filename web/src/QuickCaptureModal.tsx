@@ -154,7 +154,7 @@ export function QuickCaptureModal(props: {
   const allParentNodes = createMemo<TrackrNode[]>(() => {
     const src = props.nodes && props.nodes.length > 0 ? props.nodes : props.containers;
     return src
-      .filter((n) => !n.props?._trashed && !n.props?._page_template && !n.props?._collection_template)
+      .filter((n) => !n.props?._trashed && !n.props?._page_template)
       .sort((a, b) => a.title.localeCompare(b.title));
   });
 
@@ -203,14 +203,16 @@ export function QuickCaptureModal(props: {
         });
       }
     }
+    // Row templates of other collections make rows there, not here.
     for (const pt of props.pageTemplates ?? []) {
+      if (pt.collectionBlockId) continue;
       out.push({
         id: pt.id,
         name: pt.name,
         icon: pt.icon || "¶",
         scope: "page",
         body_md: pt.body_md || "",
-        builtin: pt.builtin,
+        builtin: Boolean(pt.builtin),
         nodeId: pt.nodeId,
       });
     }
@@ -490,7 +492,7 @@ export function QuickCaptureModal(props: {
         ...(tpl?.icon && !tpl.props?.icon ? { icon: tpl.icon } : {}),
         ...nextProps,
       };
-      delete mergedProps._collection_template;
+      delete mergedProps._template_collection;
       delete mergedProps._page_template;
       delete mergedProps._collection;
 

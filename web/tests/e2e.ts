@@ -192,7 +192,8 @@ async function run() {
         title: "World Hub",
         parent_id: fixture.pageId,
         props: {
-          _collection_template: String(fixture.colBlockId),
+          _page_template: "true",
+          _template_collection: String(fixture.colBlockId),
           full_width: true,
           status: "draft",
         },
@@ -221,7 +222,8 @@ async function run() {
         title: "Character Sheet",
         parent_id: fixture.pageId,
         props: {
-          _collection_template: String(fixture.colBlockId),
+          _page_template: "true",
+          _template_collection: String(fixture.colBlockId),
           status: "active",
           role: "Hero",
         },
@@ -679,10 +681,10 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("11. Universal Vim Mode is on in the page a peek opens, persists in SQLite across reload, and the peek hides internal props", async () => {
+    await test("11. Universal Vim Mode is on in the page a peek opens, persists on this device (not in the vault) across reload, and the peek hides internal props", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
-        // Toggle Standard -> Vim Mode in Trackr Settings (Ctrl+Shift+,) to persist vim_mode = true to SQLite
+        // Toggle Standard -> Vim Mode in Trackr Settings (Ctrl+Shift+,); it is kept on this device
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(180);
         Array.from(document.querySelectorAll('.modal button')).find(b => b.textContent?.trim() === 'Standard')?.click();
@@ -719,8 +721,6 @@ async function run() {
         const hasFatCursor = Boolean(document.querySelector('.node-page-shell .cm-fat-cursor'));
         const vimBar = document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent?.trim() || '';
 
-        // Clear localStorage vim key and check that SQLite settings_dcf re-hydrates Vim mode on reload!
-        localStorage.removeItem('trackr_vim_mode');
         return { hasPeek, peekHasEditor, peekClosed, openedAlpha, hasFatCursor, vimBar, hasUnderscoreProp };
       })()`);
       assert(
@@ -729,26 +729,25 @@ async function run() {
       );
       assert(!res.hasUnderscoreProp, `Internal _* property leaked into visible props: ${JSON.stringify(res)}`);
 
-      // Verify SQLite settings_dcf saved vim_mode = true, then hard-reload without localStorage!
+      // Vim mode is a device preference: the vault's shared settings never hold it.
       const metaAfter = (await (await fetch(`${baseUrl}/api/v1/meta`)).json()) as {
         workspaces: { settings_dcf?: string }[];
       };
       const savedDcf = metaAfter.workspaces[0]?.settings_dcf || "";
       assert(
-        savedDcf.includes("vim_mode = true"),
-        `Expected SQLite settings_dcf to include 'vim_mode = true', got: ${JSON.stringify(savedDcf)}`,
+        !savedDcf.includes("vim_mode"),
+        `Vim mode should stay on the device, not in the vault: ${JSON.stringify(savedDcf)}`,
       );
 
       await cdp.send("Page.reload", { ignoreCache: true });
       await Bun.sleep(600);
       const persisted = await cdp.eval(`(async () => {
-        for (let i = 0; i < 40; i++) {
-          if (localStorage.getItem('trackr_vim_mode') === '1') return '1';
+        for (let i = 0; i < 40 && !document.querySelector('.cm-editor'); i++) {
           await new Promise(r => setTimeout(r, 100));
         }
         return localStorage.getItem('trackr_vim_mode');
       })()`);
-      assert(persisted === "1", `Expected SQLite vim_mode persistence to restore '1', got ${persisted}`);
+      assert(persisted === "1", `Expected vim mode to persist on this device, got ${persisted}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -1354,7 +1353,7 @@ async function run() {
           n.id !== tplNode.id &&
           n.title === "World Hub" &&
           n.props?._collection === "e2e_col" &&
-          !n.props?._collection_template,
+          !n.props?._page_template,
       );
       assert(createdItem, `Expected newly created World Hub item in e2e_col`);
 
@@ -5721,7 +5720,6 @@ async function run() {
         select.value = 'node_${tpls[0].id}';
         select.dispatchEvent(new Event('change', { bubbles: true }));
         await sleep(150);
-        const presetsHidden = !modal.querySelector('.preset-grid');
         const name = modal.querySelector('input.input');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'T128 Copy');
         name.dispatchEvent(new Event('input', { bubbles: true }));
@@ -5732,14 +5730,12 @@ async function run() {
         return {
           step: 'done',
           options,
-          presetsHidden,
           title: document.title.split(' —')[0],
           table: Boolean(document.querySelector('.notion-fullpage-db')),
         };
-      })()`)) as { step: string; options: string[]; presetsHidden: boolean; title: string; table: boolean };
+      })()`)) as { step: string; options: string[]; title: string; table: boolean };
       assert(made.step === "done", `New page makes a page from the template: ${JSON.stringify(made)}`);
       assert(made.options.filter((o) => o.includes("T128 Shelf")).length === 1, `the template is listed once: ${JSON.stringify(made.options)}`);
-      assert(made.presetsHidden, "a chosen template stands in for the view's starting points");
       const copy = (await listNodes()).find((n) => n.title === "T128 Copy");
       assert(copy && copy.view_mode === "collection" && copy.body_md.includes("T128 intro"), `the new page is a collection page with the template's text: ${JSON.stringify(copy)}`);
       const copyBlocks = await blocksOf(copy.id);
@@ -5782,6 +5778,130 @@ async function run() {
       assert(JSON.stringify(shapes[0]) === JSON.stringify(shapes[1]), `the two templates are the same kind: ${JSON.stringify(shapes)}`);
       assert(shapes[0].text && JSON.stringify(shapes[0].blocks) === JSON.stringify(["section"]), `each keeps the text and the block: ${JSON.stringify(shapes)}`);
       assert(!(await api("GET", `${wsPath}/blocks`) as any).blocks.some((b: any) => b.kind === "template"), "no block template is made");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Picks a template in the New page form opened by the palette's one template command.
+    const newPageFromTemplate = (templateId: string, title: string) => cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      let modal = null;
+      for (let i = 0; i < 30 && !modal; i++) { await sleep(100); modal = document.querySelector('.new-page-modal'); }
+      if (!modal) return { step: 'modal' };
+      const select = modal.querySelector('select.new-page-template');
+      if (!select) return { step: 'select' };
+      const options = Array.from(select.options).map((o) => o.textContent.trim());
+      select.value = ${JSON.stringify(templateId)};
+      if (select.value !== ${JSON.stringify(templateId)}) return { step: 'option', options };
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(150);
+      const name = modal.querySelector('input.input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, ${JSON.stringify(title)});
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(150);
+      Array.from(modal.querySelectorAll('button')).find((b) => b.textContent.includes('Create page')).click();
+      for (let i = 0; i < 40 && document.querySelector('.new-page-modal'); i++) await sleep(100);
+      const peekTitle = () => document.querySelector('.peek-panel .page-title-input')?.value ?? '';
+      for (let i = 0; i < 40 && document.title.split(' —')[0] !== ${JSON.stringify(title)} && peekTitle() !== ${JSON.stringify(title)}; i++) await sleep(100);
+      return { step: 'done', options, title: document.title.split(' —')[0], peek: peekTitle() };
+    })()`) as Promise<{ step: string; options?: string[]; title?: string; peek?: string }>;
+
+    await test("130. [Templates] A row template is picked from the one template list and makes a row of its collection", async () => {
+      const { characterSheetId } = await ensureWorldTemplates();
+      await openPage(fixture.pageId);
+      assert((await runPaletteCommand("New page from template…")) === "ran", "the palette opens the template picker");
+      const made = await newPageFromTemplate(`node_${characterSheetId}`, "T130 Hero");
+      assert(made.step === "done", `the template list offers the row template: ${JSON.stringify(made)}`);
+      const listed = (made.options ?? []).filter((o) => o.includes("Character Sheet"));
+      assert(listed.length === 1 && listed[0].includes("— row of"), `the row template is listed once, as a row: ${JSON.stringify(made.options)}`);
+      assert(!(made.options ?? []).some((o) => o.includes("Preset") || o.includes("Blueprint")), `one list of templates: ${JSON.stringify(made.options)}`);
+      const row = (await listNodes()).find((n) => n.title === "T130 Hero");
+      assert(row, "the page is made");
+      assert(row.props?._collection === "e2e_col" && row.parent_id === fixture.pageId, `it is a row of the template's collection: ${JSON.stringify(row)}`);
+      assert(row.props?.role === "Hero" && row.body_md.includes("Character bio"), `it takes the template's fields and text: ${JSON.stringify(row)}`);
+      assert(!row.props?._page_template && !row.props?._template_collection, `the row is not a template: ${JSON.stringify(row.props)}`);
+      assert(made.title === "T130 Hero" || made.peek === "T130 Hero", `the row opens as its collection opens rows: ${JSON.stringify(made)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("131. [Sidebar] Pinned pages and the sidebar order are the vault's; old browser values move in once and the order survives reload", async () => {
+      const [a, b, c] = await Promise.all(["T131 A", "T131 B", "T131 C"].map(async (title) => (await post(`${wsPath}/nodes`, { title, body_md: title })) as { id: number }));
+      const settingsDcf = async () => {
+        const meta = (await (await fetch(`${baseUrl}/api/v1/meta`)).json()) as { workspaces: { id: number; settings_dcf?: string }[] };
+        return meta.workspaces.find((w) => w.id === fixture.wsId)?.settings_dcf ?? "";
+      };
+      const kept = (await settingsDcf()).split("\n").filter((l) => !/^\s*(pinned|sidebar_order)\b/.test(l)).join("\n");
+      await api("PATCH", wsPath, { settings_dcf: kept });
+
+      // A browser that kept pins and order for every vault: the vault without them takes them once.
+      await resetBrowserState();
+      await cdp.eval(`(() => {
+        localStorage.setItem('trackr.pinned.v1', JSON.stringify([${c.id}, ${a.id}, 99999999]));
+        localStorage.setItem('trackr.sidebarOrder.v1', JSON.stringify([${c.id}, ${b.id}, ${a.id}]));
+      })()`);
+      await cdp.navigate(`${baseUrl}/#node/${a.id}`);
+      const read = () => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 60 && !document.querySelector('.ws-tab'); i++) await sleep(100);
+        await sleep(400);
+        const sections = Array.from(document.querySelectorAll('.sidebar-section'));
+        const fav = sections.find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Favorites'));
+        const favorites = fav ? Array.from(fav.querySelectorAll('.tree-label')).map((e) => e.textContent.trim()) : [];
+        const tree = document.querySelector('.sidebar-tree');
+        const pages = tree ? Array.from(tree.querySelectorAll('[data-sidebar-node-id]')).map((e) => e.textContent.trim()).filter((t) => t.includes('T131')) : [];
+        return {
+          favorites, pages,
+          legacy: [localStorage.getItem('trackr.pinned.v1'), localStorage.getItem('trackr.sidebarOrder.v1')],
+        };
+      })()`) as Promise<{ favorites: string[]; pages: string[]; legacy: (string | null)[] }>;
+      const moved = await read();
+      assert(JSON.stringify(moved.favorites) === JSON.stringify(["T131 C", "T131 A"]), `the old pins move into the vault: ${JSON.stringify(moved)}`);
+      assert(moved.pages.map((t) => t.replace(/[^A-Z0-9 ]/gi, "").trim()).join("|").startsWith("T131 C|T131 B|T131 A"), `the old order moves into the vault: ${JSON.stringify(moved)}`);
+      assert(moved.legacy.every((v) => v === null), `the browser keys are read once and removed: ${JSON.stringify(moved.legacy)}`);
+      let dcf = "";
+      for (let i = 0; i < 30 && !(dcf = await settingsDcf()).includes(`${c.id},${a.id}`); i++) await Bun.sleep(100);
+      assert(dcf.includes(`${c.id},${a.id}`) && !dcf.includes("99999999") && dcf.includes(`${c.id},${b.id},${a.id}`), `the vault's settings hold the pins and the order: ${JSON.stringify(dcf)}`);
+
+      // Pin one more (a new pin goes first); a reload with a clean browser shows the vault's order.
+      await openPage(b.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.page-header .page-pin-btn'); i++) await new Promise(r => setTimeout(r, 100));
+        document.querySelector('.page-header .page-pin-btn').click();
+      })()`);
+      for (let i = 0; i < 30 && !(await settingsDcf()).includes(`${b.id},${c.id},${a.id}`); i++) await Bun.sleep(100);
+      await openPage(a.id);
+      const reloaded = await read();
+      assert(JSON.stringify(reloaded.favorites) === JSON.stringify(["T131 B", "T131 C", "T131 A"]), `the pinned order survives reload: ${JSON.stringify(reloaded)}`);
+      assert(reloaded.pages.map((t) => t.replace(/[^A-Z0-9 ]/gi, "").trim()).join("|").startsWith("T131 C|T131 B|T131 A"), `the sidebar order survives reload: ${JSON.stringify(reloaded)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("132. [Templates] A page made from a template gets its own copies of the template's child pages and their tables", async () => {
+      const kit = (await post(`${wsPath}/nodes`, { title: "T132 Kit", body_md: "T132 kit text", props: { _page_template: "true" } })) as { id: number };
+      const region = (await post(`${wsPath}/nodes`, { title: "T132 Region", parent_id: kit.id, body_md: "T132 region text" })) as { id: number };
+      const towns = await tableBlock(region.id, "T132 Towns", region.id, 1);
+      await api("PATCH", `${wsPath}/nodes/${region.id}`, { body_md: `T132 region text\n\n:::trackr-embed ${towns}:::\n` });
+      const tile = (await post(`${wsPath}/containers/${kit.id}/blocks`, {
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T132 Region", node_id: String(region.id) }), x: 0, y: 0, w: 12, h: 2,
+      })) as { id: number };
+      await api("PATCH", `${wsPath}/nodes/${kit.id}`, { body_md: `T132 kit text\n\n:::trackr-embed ${tile.id}:::\n` });
+
+      await openPage(fixture.pageId);
+      assert((await runPaletteCommand("New page from template…")) === "ran", "the palette opens the template picker");
+      const made = await newPageFromTemplate(`node_${kit.id}`, "T132 World");
+      assert(made.step === "done" && made.title === "T132 World", `a page is made from the template: ${JSON.stringify(made)}`);
+      const nodes = await listNodes();
+      const world = nodes.find((n) => n.title === "T132 World");
+      assert(world && !world.props?._page_template, `the page is not a template: ${JSON.stringify(world)}`);
+      const worldBlocks = await blocksOf(world.id);
+      const worldTile = worldBlocks.find((b) => b.kind === "page");
+      assert(worldTile && worldTile.id !== tile.id && world.body_md.includes(`:::trackr-embed ${worldTile.id}:::`), `the page's text places its own tile: ${JSON.stringify({ body: world.body_md, worldBlocks })}`);
+      const child = nodes.find((n) => n.title === "T132 Region" && n.parent_id === world.id);
+      assert(child && worldTile.config_dcf.includes(String(child.id)), `the tile opens a copy of the child page: ${JSON.stringify({ child, cfg: worldTile.config_dcf })}`);
+      const childBlocks = await blocksOf(child.id);
+      const table = childBlocks.find((b) => b.kind === "collection");
+      assert(table && table.id !== towns, `the child copy has its own table: ${JSON.stringify(childBlocks)}`);
+      assert(child.body_md.includes(`:::trackr-embed ${table.id}:::`) && !child.body_md.includes(`:::trackr-embed ${towns}:::`), `the child's text places its own table: ${JSON.stringify(child.body_md)}`);
+      assert((await blocksOf(region.id)).some((b) => b.id === towns), "the template's child keeps its table");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

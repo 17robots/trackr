@@ -4,7 +4,7 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  COLLECTION_PRESETS,
+  BUILTIN_TASKS,
   encodeFlatDcf,
   parseFlatDcf,
   type PageBlock,
@@ -19,7 +19,7 @@ import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
 import { PAGE_BLOCK_ADDED } from "../PageBody";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, CreateModalState } from "./modalState";
-import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { builtinCollectionConfig, fillFromTemplate, makeRowTemplates } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
@@ -49,6 +49,10 @@ export interface CreationDeps {
   setAddBlockKind: Setter<AddBlockKind | null>;
   takeOptimisticId: () => number;
   markLocalMutation: () => void;
+  createFromTemplate: (
+    tpl: PageTemplate,
+    opts: { parent: TrackrNode | null; title: string; open?: boolean },
+  ) => Promise<TrackrNode | null>;
 }
 
 export function createCreationActions(deps: CreationDeps) {
@@ -57,7 +61,7 @@ export function createCreationActions(deps: CreationDeps) {
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation,
+    takeOptimisticId, markLocalMutation, createFromTemplate,
   } = deps;
 
   /**
@@ -68,18 +72,11 @@ export function createCreationActions(deps: CreationDeps) {
   async function createChildPage(parent: TrackrNode | null): Promise<TrackrNode | null> {
     const ws = workspace();
     if (!ws) return null;
-    const defTplId = defaultPageTemplateId();
-    const defTpl = defTplId ? (pageTemplates().find((t) => t.id === defTplId) ?? null) : null;
+    const defTpl = defaultTemplate();
     const title = uniqueTitle(defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`, nodes());
-    const initProps: Record<string, PropValue> = {};
-    if (defTpl?.icon) initProps.icon = defTpl.icon;
+    if (defTpl) return createFromTemplate(defTpl, { parent, title, open: false });
     try {
-      const page = await client().createNode(ws.id, {
-        title,
-        parent_id: parent?.id ?? null,
-        body_md: defTpl?.body_md ?? "",
-        props: initProps,
-      });
+      const page = await client().createNode(ws.id, { title, parent_id: parent?.id ?? null, body_md: "" });
       setNodes((prev) => [...prev, page]);
       showToast(`Created "${title}"`);
       return page;
@@ -87,6 +84,12 @@ export function createCreationActions(deps: CreationDeps) {
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
     }
+  }
+
+  /** The vault's default page template, if it has one. */
+  function defaultTemplate(): PageTemplate | null {
+    const id = defaultPageTemplateId();
+    return id ? (pageTemplates().find((t) => t.id === id) ?? null) : null;
   }
 
   // n from outside the page (Alt+N, the palette): the page on screen makes the child
@@ -130,17 +133,7 @@ export function createCreationActions(deps: CreationDeps) {
         setAllBlocks((prev) => [...prev, created]);
         showToast("Added collapsible section");
       } else if (preset === "tasks") {
-        const tasksPreset = COLLECTION_PRESETS.find((p) => p.id === "tasks") ?? COLLECTION_PRESETS[1];
-        const presetViews = tasksPreset.views ?? [];
-        const cfg: Record<string, string> = {
-          title: "Tasks",
-          fields_json: JSON.stringify(tasksPreset.fields),
-          ...(presetViews.length > 0
-            ? { views_json: JSON.stringify(presetViews), active_view: presetViews[0].id }
-            : {}),
-          open_in: "center",
-          ...secPatch,
-        };
+        const cfg = { ...builtinCollectionConfig("Tasks", BUILTIN_TASKS), ...secPatch };
         const created = await client().upsertBlock(ws.id, cur.id, {
           kind: "collection",
           x: 0,
@@ -150,6 +143,8 @@ export function createCreationActions(deps: CreationDeps) {
           config_dcf: encodeFlatDcf(cfg),
         });
         setAllBlocks((prev) => [...prev, created]);
+        const rowTemplates = await makeRowTemplates(client(), ws.id, created, BUILTIN_TASKS);
+        setNodes((prev) => [...prev, ...rowTemplates]);
         showToast('Inserted "Tasks" collection');
       } else if (preset === "notes" || preset === "checklist") {
         const docNode = await client().createNode(ws.id, {
@@ -231,21 +226,18 @@ export function createCreationActions(deps: CreationDeps) {
   async function instantCreateDoc(title?: string, host: TrackrNode | null = currentPage()) {
     const ws = workspace();
     if (!ws) return;
-    const defTplId = defaultPageTemplateId();
-    const defTpl = defTplId ? (pageTemplates().find((t) => t.id === defTplId) ?? null) : null;
+    const defTpl = defaultTemplate();
     const docTitle = title?.trim() || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
-    const initProps: Record<string, PropValue> = {};
-    if (defTpl?.icon) initProps.icon = defTpl.icon;
     try {
-      const docNode = await client().createNode(ws.id, {
-        title: docTitle,
-        parent_id: host?.id ?? null,
-        body_md: defTpl?.body_md ?? "",
-        props: initProps,
-      });
-      setNodes((prev) => [...prev, docNode]);
+      const docNode = defTpl
+        ? await createFromTemplate(defTpl, { parent: host, title: docTitle, open: false })
+        : await client().createNode(ws.id, { title: docTitle, parent_id: host?.id ?? null, body_md: "" });
+      if (!docNode) return;
+      if (!defTpl) {
+        setNodes((prev) => [...prev, docNode]);
+        showToast(`Created "${docTitle}"`);
+      }
       patchActiveTab({ containerId: docNode.id, containerTab: "page", expandedBlockId: null });
-      showToast(`Created "${docTitle}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -394,24 +386,17 @@ export function createCreationActions(deps: CreationDeps) {
       }
       let extraNodes: TrackrNode[] = [];
       if (opts.templateNodeId) {
-        const cloned = await clonePageBlocks({
+        const filled = await fillFromTemplate({
           client: client(),
           workspaceId: ws.id,
-          sourceNodeId: opts.templateNodeId,
-          targetNodeId: created.id,
+          page: created,
+          template: { nodeId: opts.templateNodeId },
           allBlocks: allBlocks(),
           allNodes: nodes(),
         });
-        if (cloned.createdBlocks.length > 0) {
-          setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-        }
-        extraNodes = cloned.createdNodes;
-        if (cloned.blockIdMap.size > 0 && created.body_md) {
-          const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-          if (remappedBody !== created.body_md) {
-            created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-          }
-        }
+        created = filled.page;
+        extraNodes = filled.createdNodes;
+        if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
       }
       setNodes((prev) => [
         ...prev.map((n) => (n.id === tempId ? created : n)),

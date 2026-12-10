@@ -90,7 +90,7 @@ export function pageRowCount(n: { id: number }, all: readonly TrackrNode[]): num
   for (const x of all) {
     if (x.parent_id !== n.id) continue;
     const p = x.props;
-    if (p._trashed || p._collection_template || p._page_template) continue;
+    if (p._trashed || p._page_template) continue;
     count += 1;
   }
   return count;

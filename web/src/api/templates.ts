@@ -1,318 +1,422 @@
-import type { CollectionFieldSpec, CollectionItemTemplate } from "./fields";
-import type { SavedBaseView, TrackrNode } from "./types";
+import type { CollectionFieldSpec } from "./fields";
+import type { PropValue, SavedBaseView, TrackrNode } from "./types";
 
-// Collection presets and page templates.
+// Templates. A template is a page marked _page_template = "true": a new page
+// from it takes its title, view, body, props and blocks. A row template is a
+// template page scoped to one collection by _template_collection (the
+// collection block's id); a page from it is a row of that collection.
+// Built-in templates are the same starting points defined here in code: text
+// pages, pages with a starter set of blocks, and collection pages.
 
-interface CollectionPreset {
-  id: string;
-  label: string;
+/** A row template a built-in collection starts with; it becomes a template page scoped to the collection. */
+export interface BuiltinRowTemplate {
+  name: string;
   icon: string;
-  description: string;
-  defaultOpenIn?: "center" | "side" | "full";
-  fields: CollectionFieldSpec[];
-  views?: SavedBaseView[];
-  templates?: CollectionItemTemplate[];
+  props: Record<string, PropValue>;
+  body_md: string;
 }
 
-export const COLLECTION_PRESETS: CollectionPreset[] = [
-  {
-    id: "blank",
-    label: "Blank",
-    icon: "⊞",
-    description: "Empty database — add your own properties",
-    fields: [],
-  },
-  {
-    id: "tasks",
-    label: "Tasks",
-    icon: "✓",
-    description: "Status, Priority, Due date, Done + Table & Board views",
-    fields: [
-      {
-        name: "Status",
-        type: "select",
-        choices: ["Todo", "In Progress", "Done"],
-        choiceColors: { Todo: "gray", "In Progress": "blue", Done: "green" },
-        defaultValue: "Todo",
-      },
-      {
-        name: "Priority",
-        type: "select",
-        choices: ["Low", "Medium", "High"],
-        choiceColors: { Low: "green", Medium: "yellow", High: "red" },
-        defaultValue: "Medium",
-      },
-      { name: "Due", type: "date" },
-      { name: "Done", type: "checkbox" },
-    ],
-    views: [
-      {
-        id: "default",
-        name: "Table",
-        type: "table",
-        filters: [],
-        sortField: "title",
-        sortDir: "asc",
-      },
-      {
-        id: "v_board",
-        name: "Board",
-        type: "board",
-        filters: [],
-        sortField: "title",
-        sortDir: "asc",
-        groupBy: "Status",
-      },
-    ],
-    templates: [
-      {
-        id: "tpl_bug",
-        name: "Bug Report",
-        icon: "!",
-        props: { Status: "Todo", Priority: "High" },
-        body_md: "## Summary\n\n## Steps to Reproduce\n1. \n2. \n\n## Expected vs Actual\n- ",
-      },
-      {
-        id: "tpl_feature",
-        name: "Feature Task",
-        icon: "✦",
-        props: { Status: "Todo", Priority: "Medium" },
-        body_md: "## Goal\n\n## Checklist\n- [ ] Design\n- [ ] Implement\n- [ ] Verify",
-      },
-    ],
-  },
-  {
-    id: "projects",
-    label: "Projects",
-    icon: "↗",
-    description: "Stage, Priority, Target Date, Tags + Board & Timeline",
-    fields: [
-      {
-        name: "Stage",
-        type: "select",
-        choices: ["Planning", "Active", "On Hold", "Shipped"],
-        choiceColors: { Planning: "purple", Active: "blue", "On Hold": "orange", Shipped: "green" },
-        defaultValue: "Planning",
-      },
-      {
-        name: "Priority",
-        type: "select",
-        choices: ["Low", "Medium", "High"],
-        choiceColors: { Low: "gray", Medium: "yellow", High: "red" },
-        defaultValue: "Medium",
-      },
-      { name: "Target Date", type: "date" },
-      {
-        name: "Tags",
-        type: "multiselect",
-        choices: ["Product", "Design", "Engineering", "Ops"],
-        choiceColors: { Product: "purple", Design: "pink", Engineering: "blue", Ops: "orange" },
-      },
-    ],
-    views: [
-      { id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
-      { id: "v_board", name: "Board", type: "board", filters: [], sortField: "title", sortDir: "asc", groupBy: "Stage" },
-      { id: "v_timeline", name: "Timeline", type: "timeline", filters: [], sortField: "title", sortDir: "asc", startDateField: "Target Date" },
-    ],
-    templates: [
-      {
-        id: "tpl_brief",
-        name: "Project Brief",
-        icon: "⊞",
-        props: { Stage: "Planning" },
-        body_md: "## Overview\n\n## Goals\n- \n\n## Milestones\n- [ ] Kickoff\n- [ ] Launch\n\n## Notes\n",
-      },
-    ],
-  },
-  {
-    id: "reading",
-    label: "Reading List",
-    icon: "≡",
-    description: "Status, Author, Rating, Link, Tags",
-    fields: [
-      {
-        name: "Status",
-        type: "select",
-        choices: ["To Read", "Reading", "Finished"],
-        choiceColors: { "To Read": "gray", Reading: "blue", Finished: "green" },
-        defaultValue: "To Read",
-      },
-      { name: "Author", type: "text" },
-      {
-        name: "Rating",
-        type: "select",
-        choices: ["★★★★★", "★★★★", "★★★", "★★", "★"],
-        choiceColors: { "★★★★★": "yellow", "★★★★": "yellow", "★★★": "orange", "★★": "gray", "★": "gray" },
-      },
-      { name: "Link", type: "url" },
-      {
-        name: "Tags",
-        type: "multiselect",
-        choices: ["Tech", "Fiction", "Design", "Reference"],
-        choiceColors: { Tech: "blue", Fiction: "purple", Design: "pink", Reference: "green" },
-      },
-    ],
-    templates: [
-      {
-        id: "tpl_notes",
-        name: "Book Notes",
-        icon: "≡",
-        props: { Status: "Reading" },
-        body_md: "## Key Takeaways\n- \n\n## Favorite Quotes\n> \n\n## Reflections\n",
-      },
-    ],
-  },
-  {
-    id: "crm",
-    label: "CRM",
-    icon: "◉",
-    description: "Stage, Company, Email, Website, Last Contact",
-    fields: [
-      {
-        name: "Stage",
-        type: "select",
-        choices: ["Lead", "Contacted", "Active", "Closed"],
-        choiceColors: { Lead: "blue", Contacted: "yellow", Active: "green", Closed: "gray" },
-        defaultValue: "Lead",
-      },
-      { name: "Company", type: "text" },
-      { name: "Email", type: "email" },
-      { name: "Website", type: "url" },
-      { name: "Last Contact", type: "date", defaultValue: "today" },
-    ],
-  },
-  {
-    id: "wiki",
-    label: "Notes / Wiki",
-    icon: "¶",
-    description: "Obsidian-style pages with Category, Tags & Updated date",
-    defaultOpenIn: "full",
-    fields: [
-      {
-        name: "Category",
-        type: "select",
-        choices: ["Idea", "Meeting", "Reference", "Draft"],
-        choiceColors: { Idea: "purple", Meeting: "blue", Reference: "green", Draft: "gray" },
-        defaultValue: "Idea",
-      },
-      {
-        name: "Tags",
-        type: "multiselect",
-        choices: ["Work", "Personal", "Research"],
-        choiceColors: { Work: "blue", Personal: "green", Research: "purple" },
-      },
-      { name: "Updated", type: "date", defaultValue: "today" },
-    ],
-    templates: [
-      {
-        id: "tpl_meeting",
-        name: "Meeting Notes",
-        icon: "◷",
-        props: { Category: "Meeting" },
-        body_md: "## Agenda\n- \n\n## Notes\n- \n\n## Action Items\n- [ ] ",
-      },
-    ],
-  },
-  {
-    id: "characters",
-    label: "Characters",
-    icon: "◇",
-    description: "Full Obsidian character sheets with Role, Faction, Status & Tags",
-    defaultOpenIn: "full",
-    fields: [
-      {
-        name: "Role",
-        type: "select",
-        choices: ["Protagonist", "Ally", "Antagonist", "NPC"],
-        choiceColors: { Protagonist: "blue", Ally: "green", Antagonist: "red", NPC: "gray" },
-      },
-      { name: "Faction", type: "text" },
-      {
-        name: "Status",
-        type: "select",
-        choices: ["Alive", "Missing", "Deceased"],
-        choiceColors: { Alive: "green", Missing: "yellow", Deceased: "gray" },
-        defaultValue: "Alive",
-      },
-      {
-        name: "Tags",
-        type: "multiselect",
-        choices: ["Main Cast", "Noble", "Mage", "Recurring"],
-        choiceColors: { "Main Cast": "purple", Noble: "yellow", Mage: "blue", Recurring: "orange" },
-      },
-    ],
-    templates: [
-      {
-        id: "tpl_character",
-        name: "Character Sheet",
-        icon: "◉",
-        props: { Status: "Alive" },
-        body_md: "## Appearance\n\n## Personality & Motivation\n- \n\n## Backstory\n\n## Relationships\n- ",
-      },
-    ],
-  },
-];
+/** A collection a built-in template starts with: its properties, views and row templates. */
+export interface BuiltinCollection {
+  fields: CollectionFieldSpec[];
+  views?: SavedBaseView[];
+  openIn?: "center" | "side" | "full";
+  rowTemplates?: BuiltinRowTemplate[];
+}
 
-export interface PageTemplate {
+/** A block a built-in text template starts with, one full-width row each, in order. */
+export type BuiltinBlock =
+  | { kind: "collection"; title: string; collection: BuiltinCollection; openIn?: "center" | "side" | "full" }
+  | { kind: "page"; title: string; body_md: string }
+  | { kind: "button"; label: string; action: "create" | "daily" };
+
+export interface BuiltinTemplate {
   id: string;
   name: string;
   icon: string;
+  description: string;
+  /** A collection template's page is the collection: `collection` holds its setup. */
+  view: "text" | "collection";
+  /** New pages are titled this plus the date. */
   titlePrefix?: string;
   body_md: string;
-  builtin?: boolean;
-  nodeId?: number;
+  blocks?: BuiltinBlock[];
+  collection?: BuiltinCollection;
 }
 
-export const BUILTIN_PAGE_TEMPLATES: PageTemplate[] = [
+/** The built-in Tasks collection; the quick Tasks block uses it too. */
+export const BUILTIN_TASKS: BuiltinCollection = {
+  fields: [
+    {
+      name: "Status",
+      type: "select",
+      choices: ["Todo", "In Progress", "Done"],
+      choiceColors: { Todo: "gray", "In Progress": "blue", Done: "green" },
+      defaultValue: "Todo",
+    },
+    {
+      name: "Priority",
+      type: "select",
+      choices: ["Low", "Medium", "High"],
+      choiceColors: { Low: "green", Medium: "yellow", High: "red" },
+      defaultValue: "Medium",
+    },
+    { name: "Due", type: "date" },
+    { name: "Done", type: "checkbox" },
+  ],
+  views: [
+    {
+      id: "default",
+      name: "Table",
+      type: "table",
+      filters: [],
+      sortField: "title",
+      sortDir: "asc",
+    },
+    {
+      id: "v_board",
+      name: "Board",
+      type: "board",
+      filters: [],
+      sortField: "title",
+      sortDir: "asc",
+      groupBy: "Status",
+    },
+  ],
+  rowTemplates: [
+    {
+      name: "Bug Report",
+      icon: "!",
+      props: { Status: "Todo", Priority: "High" },
+      body_md: "## Summary\n\n## Steps to Reproduce\n1. \n2. \n\n## Expected vs Actual\n- ",
+    },
+    {
+      name: "Feature Task",
+      icon: "✦",
+      props: { Status: "Todo", Priority: "Medium" },
+      body_md: "## Goal\n\n## Checklist\n- [ ] Design\n- [ ] Implement\n- [ ] Verify",
+    },
+  ],
+};
+
+const PROJECTS: BuiltinCollection = {
+  fields: [
+    {
+      name: "Stage",
+      type: "select",
+      choices: ["Planning", "Active", "On Hold", "Shipped"],
+      choiceColors: { Planning: "purple", Active: "blue", "On Hold": "orange", Shipped: "green" },
+      defaultValue: "Planning",
+    },
+    {
+      name: "Priority",
+      type: "select",
+      choices: ["Low", "Medium", "High"],
+      choiceColors: { Low: "gray", Medium: "yellow", High: "red" },
+      defaultValue: "Medium",
+    },
+    { name: "Target Date", type: "date" },
+    {
+      name: "Tags",
+      type: "multiselect",
+      choices: ["Product", "Design", "Engineering", "Ops"],
+      choiceColors: { Product: "purple", Design: "pink", Engineering: "blue", Ops: "orange" },
+    },
+  ],
+  views: [
+    { id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+    { id: "v_board", name: "Board", type: "board", filters: [], sortField: "title", sortDir: "asc", groupBy: "Stage" },
+    { id: "v_timeline", name: "Timeline", type: "timeline", filters: [], sortField: "title", sortDir: "asc", startDateField: "Target Date" },
+  ],
+  rowTemplates: [
+    {
+      name: "Project Brief",
+      icon: "⊞",
+      props: { Stage: "Planning" },
+      body_md: "## Overview\n\n## Goals\n- \n\n## Milestones\n- [ ] Kickoff\n- [ ] Launch\n\n## Notes\n",
+    },
+  ],
+};
+
+const READING: BuiltinCollection = {
+  fields: [
+    {
+      name: "Status",
+      type: "select",
+      choices: ["To Read", "Reading", "Finished"],
+      choiceColors: { "To Read": "gray", Reading: "blue", Finished: "green" },
+      defaultValue: "To Read",
+    },
+    { name: "Author", type: "text" },
+    {
+      name: "Rating",
+      type: "select",
+      choices: ["★★★★★", "★★★★", "★★★", "★★", "★"],
+      choiceColors: { "★★★★★": "yellow", "★★★★": "yellow", "★★★": "orange", "★★": "gray", "★": "gray" },
+    },
+    { name: "Link", type: "url" },
+    {
+      name: "Tags",
+      type: "multiselect",
+      choices: ["Tech", "Fiction", "Design", "Reference"],
+      choiceColors: { Tech: "blue", Fiction: "purple", Design: "pink", Reference: "green" },
+    },
+  ],
+  rowTemplates: [
+    {
+      name: "Book Notes",
+      icon: "≡",
+      props: { Status: "Reading" },
+      body_md: "## Key Takeaways\n- \n\n## Favorite Quotes\n> \n\n## Reflections\n",
+    },
+  ],
+};
+
+const CRM: BuiltinCollection = {
+  fields: [
+    {
+      name: "Stage",
+      type: "select",
+      choices: ["Lead", "Contacted", "Active", "Closed"],
+      choiceColors: { Lead: "blue", Contacted: "yellow", Active: "green", Closed: "gray" },
+      defaultValue: "Lead",
+    },
+    { name: "Company", type: "text" },
+    { name: "Email", type: "email" },
+    { name: "Website", type: "url" },
+    { name: "Last Contact", type: "date", defaultValue: "today" },
+  ],
+};
+
+const WIKI_NOTES: BuiltinCollection = {
+  openIn: "full",
+  fields: [
+    {
+      name: "Category",
+      type: "select",
+      choices: ["Idea", "Meeting", "Reference", "Draft"],
+      choiceColors: { Idea: "purple", Meeting: "blue", Reference: "green", Draft: "gray" },
+      defaultValue: "Idea",
+    },
+    {
+      name: "Tags",
+      type: "multiselect",
+      choices: ["Work", "Personal", "Research"],
+      choiceColors: { Work: "blue", Personal: "green", Research: "purple" },
+    },
+    { name: "Updated", type: "date", defaultValue: "today" },
+  ],
+  rowTemplates: [
+    {
+      name: "Meeting Notes",
+      icon: "◷",
+      props: { Category: "Meeting" },
+      body_md: "## Agenda\n- \n\n## Notes\n- \n\n## Action Items\n- [ ] ",
+    },
+  ],
+};
+
+const CHARACTERS: BuiltinCollection = {
+  openIn: "full",
+  fields: [
+    {
+      name: "Role",
+      type: "select",
+      choices: ["Protagonist", "Ally", "Antagonist", "NPC"],
+      choiceColors: { Protagonist: "blue", Ally: "green", Antagonist: "red", NPC: "gray" },
+    },
+    { name: "Faction", type: "text" },
+    {
+      name: "Status",
+      type: "select",
+      choices: ["Alive", "Missing", "Deceased"],
+      choiceColors: { Alive: "green", Missing: "yellow", Deceased: "gray" },
+      defaultValue: "Alive",
+    },
+    {
+      name: "Tags",
+      type: "multiselect",
+      choices: ["Main Cast", "Noble", "Mage", "Recurring"],
+      choiceColors: { "Main Cast": "purple", Noble: "yellow", Mage: "blue", Recurring: "orange" },
+    },
+  ],
+  rowTemplates: [
+    {
+      name: "Character Sheet",
+      icon: "◉",
+      props: { Status: "Alive" },
+      body_md: "## Appearance\n\n## Personality & Motivation\n- \n\n## Backstory\n\n## Relationships\n- ",
+    },
+  ],
+};
+
+export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
   {
     id: "builtin_meeting",
     name: "Meeting Notes",
     icon: "◷",
+    description: "Attendees, agenda, discussion and action items",
+    view: "text",
     titlePrefix: "Meeting — ",
     body_md: "## Attendees\n- \n\n## Agenda\n- \n\n## Discussion\n- \n\n## Action Items\n- [ ] ",
-    builtin: true,
   },
   {
     id: "builtin_daily",
     name: "Daily Note",
     icon: "✦",
+    description: "Top priorities, notes and a wrap-up",
+    view: "text",
     titlePrefix: "Daily — ",
     body_md: "## Top Priorities\n- [ ] \n- [ ] \n- [ ] \n\n## Notes & Scratchpad\n\n## Wrap-Up\n- ",
-    builtin: true,
   },
   {
     id: "builtin_brief",
     name: "Project Brief",
     icon: "⊞",
+    description: "Problem, goals, plan and open questions",
+    view: "text",
     titlePrefix: "Brief: ",
     body_md: "## Problem & Context\n\n## Goals\n- \n\n## Plan\n1. \n\n## Open Questions\n- ",
-    builtin: true,
   },
   {
     id: "builtin_decision",
     name: "Decision Doc",
     icon: "◇",
+    description: "Context, options, decision and consequences",
+    view: "text",
     titlePrefix: "Decision: ",
     body_md: "## Context\n\n## Options Considered\n1. **Option A** — \n2. **Option B** — \n\n## Decision\n\n## Consequences\n- ",
-    builtin: true,
   },
+  {
+    id: "builtin_project_page",
+    name: "Project Page",
+    icon: "▣",
+    description: "Tasks board + table, action button, and project brief note",
+    view: "text",
+    body_md: "",
+    blocks: [
+      { kind: "button", label: "＋ New Task", action: "create" },
+      { kind: "collection", title: "Tasks", collection: BUILTIN_TASKS, openIn: "center" },
+      { kind: "page", title: "Project Brief", body_md: "## Goals\n- [ ] Define milestones\n- [ ] Ship v1\n\n## Key Links & Notes\n" },
+    ],
+  },
+  {
+    id: "builtin_personal_hq",
+    name: "Personal HQ",
+    icon: "✦",
+    description: "Today's Note button, priorities tracker, and daily focus checklist",
+    view: "text",
+    body_md: "",
+    blocks: [
+      { kind: "button", label: "◷ Open Today's Note", action: "daily" },
+      { kind: "page", title: "Daily Focus", body_md: "## Top 3 Today\n- [ ] \n- [ ] \n- [ ] \n" },
+      { kind: "collection", title: "Priorities", collection: BUILTIN_TASKS, openIn: "center" },
+    ],
+  },
+  {
+    id: "builtin_wiki_world",
+    name: "Wiki / World",
+    icon: "¶",
+    description: "Full-page Obsidian-style entries collection and index note",
+    view: "text",
+    body_md: "",
+    blocks: [
+      {
+        kind: "page",
+        title: "Index & Overview",
+        body_md: "Welcome to your Wiki. Type `[[` to link entries or `/` to insert callouts, tables, and templates.\n",
+      },
+      { kind: "collection", title: "Entries", collection: CHARACTERS, openIn: "full" },
+    ],
+  },
+  {
+    id: "builtin_crm_pipeline",
+    name: "CRM Pipeline",
+    icon: "@",
+    description: "Contacts & deals board, quick-add button, and outreach playbook",
+    view: "text",
+    body_md: "",
+    blocks: [
+      { kind: "button", label: "＋ New Lead", action: "create" },
+      { kind: "collection", title: "Pipeline", collection: CRM, openIn: "side" },
+      { kind: "page", title: "Outreach Playbook", body_md: "## Follow-up Cadence\n- [ ] Day 1: Intro note\n- [ ] Day 4: Check-in\n" },
+    ],
+  },
+  { id: "builtin_tasks", name: "Tasks", icon: "✓", description: "Status, Priority, Due date, Done + Table & Board views", view: "collection", body_md: "", collection: BUILTIN_TASKS },
+  { id: "builtin_projects", name: "Projects", icon: "↗", description: "Stage, Priority, Target Date, Tags + Board & Timeline", view: "collection", body_md: "", collection: PROJECTS },
+  { id: "builtin_reading", name: "Reading List", icon: "≡", description: "Status, Author, Rating, Link, Tags", view: "collection", body_md: "", collection: READING },
+  { id: "builtin_crm", name: "CRM", icon: "◉", description: "Stage, Company, Email, Website, Last Contact", view: "collection", body_md: "", collection: CRM },
+  { id: "builtin_wiki", name: "Notes / Wiki", icon: "¶", description: "Obsidian-style pages with Category, Tags & Updated date", view: "collection", body_md: "", collection: WIKI_NOTES },
+  { id: "builtin_characters", name: "Characters", icon: "◇", description: "Full Obsidian character sheets with Role, Faction, Status & Tags", view: "collection", body_md: "", collection: CHARACTERS },
 ];
 
-export function isPageTemplateNode(node: TrackrNode): boolean {
-  return String(node.props._page_template ?? "") === "true";
-}
-
-export function collectionTemplateBlockId(node: TrackrNode): number | null {
-  const raw = String(node.props._collection_template ?? "").trim();
-  if (!raw) return null;
-  const num = Number(raw);
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-function isCollectionTemplateNode(node: TrackrNode): boolean {
-  return collectionTemplateBlockId(node) !== null;
+/** One entry of the template list: a template page or a built-in. */
+export interface PageTemplate {
+  id: string;
+  name: string;
+  icon: string;
+  body_md: string;
+  props?: Record<string, PropValue>;
+  view?: string;
+  /** New pages are titled this plus the date (built-ins). */
+  titlePrefix?: string;
+  /** The template page. */
+  nodeId?: number;
+  /** A row template: the collection block whose rows it makes. */
+  collectionBlockId?: number;
+  /** A built-in template. */
+  builtin?: BuiltinTemplate;
 }
 
 export function isTemplateNode(node: TrackrNode): boolean {
-  return isPageTemplateNode(node) || isCollectionTemplateNode(node);
+  return String(node.props._page_template ?? "") === "true";
+}
+
+/** The collection block a row template makes rows for, or null for a page template. */
+export function templateCollectionId(node: TrackrNode): number | null {
+  if (!isTemplateNode(node)) return null;
+  const num = Number(String(node.props._template_collection ?? "").trim());
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+/** Props a template keeps for itself; a page made from it never copies them. */
+export const TEMPLATE_MARKER_PROPS = ["_page_template", "_template_collection", "_collection", "_trashed", "_trashed_at"];
+
+/** A template page as an entry of the template list. */
+export function templateOfNode(n: TrackrNode): PageTemplate {
+  const icon = typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "⊞";
+  const scope = templateCollectionId(n);
+  return {
+    id: `node_${n.id}`,
+    name: n.title,
+    icon,
+    body_md: n.body_md,
+    props: n.props,
+    view: n.view_mode,
+    nodeId: n.id,
+    ...(scope !== null ? { collectionBlockId: scope } : {}),
+  };
+}
+
+export function templateOfBuiltin(b: BuiltinTemplate): PageTemplate {
+  return {
+    id: b.id,
+    name: b.name,
+    icon: b.icon,
+    body_md: b.body_md,
+    view: b.view,
+    ...(b.titlePrefix ? { titlePrefix: b.titlePrefix } : {}),
+    builtin: b,
+  };
+}
+
+/** Every template: the vault's template pages (row templates too), then the built-ins. */
+export function templateList(nodes: readonly TrackrNode[]): PageTemplate[] {
+  const saved = nodes.filter((n) => isTemplateNode(n) && !n.props._trashed).map(templateOfNode);
+  return [...saved, ...BUILTIN_TEMPLATES.map(templateOfBuiltin)];
+}
+
+/** The row templates of one collection block. */
+export function rowTemplatesOf(blockId: number, nodes: readonly TrackrNode[]): PageTemplate[] {
+  return nodes.filter((n) => templateCollectionId(n) === blockId && !n.props._trashed).map(templateOfNode);
 }

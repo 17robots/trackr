@@ -4,7 +4,7 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   descendantIdSet,
-  collectionTemplateBlockId,
+  templateCollectionId,
   isCanvasBlock,
   isTrashedNode,
   parseFlatDcf,
@@ -333,7 +333,7 @@ export function createDeletionActions(deps: DeletionDeps) {
           );
         for (const n of rawNodes()) {
           if (isTrashedNode(n)) continue;
-          if (collectionTemplateBlockId(n) === blk.id) {
+          if (templateCollectionId(n) === blk.id) {
             trashIds.add(n.id);
           } else if (
             ownsItems &&

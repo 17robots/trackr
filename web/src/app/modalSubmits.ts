@@ -1,10 +1,9 @@
-// Submit handlers for the creation dialogs App opens: New page (any view,
-// with its template, blueprint or preset collection), a new row or item (with
-// its template's layout blocks), and the model editor's save.
+// Submit handlers for the creation dialogs App opens: New page (any view, or
+// from a template), a new row (with its template's blocks), and the model
+// editor's save.
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  COLLECTION_PRESETS,
   encodeFlatDcf,
   parseFlatDcf,
   type PageBlock,
@@ -20,12 +19,11 @@ import type { NewPageChoice } from "../modals/NewPageModal";
 import type { CreateNodeModal } from "../modals/CreateNodeModal";
 import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
-import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { fillFromTemplate } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { asView, explicitView } from "../pageView";
-import { PAGE_TILE } from "../pageTile";
+import { explicitView } from "../pageView";
 import { emptyCanvasJson } from "../canvasDiagram";
-import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import { addRowsTable, bodyForView, fullPageCollectionConfig, newRowView } from "./rowViews";
 
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
 type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
@@ -50,7 +48,7 @@ export interface ModalSubmitDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   workspace: Accessor<Workspace | null>;
   pageTemplates: () => PageTemplate[];
-  createFromPageTemplate: (tpl: PageTemplate, parent: TrackrNode | null, title: string) => Promise<void>;
+  createFromTemplate: (tpl: PageTemplate, opts: { parent: TrackrNode | null; title: string }) => Promise<TrackrNode | null>;
 }
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
@@ -59,7 +57,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
-    createFromPageTemplate,
+    createFromTemplate,
   } = deps;
 
   async function submitNewPageModal(cm: Accessor<NewPageModalState>, title: string, opts: NewPageChoice) {
@@ -73,7 +71,8 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
         : undefined;
       if (tpl) {
-        await createFromPageTemplate(tpl, parent, title);
+        const made = await createFromTemplate(tpl, { parent, title });
+        if (!made) return;
         if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
         setNewPageModal(null);
         return;
@@ -88,180 +87,21 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
       });
       setNodes((prev) => [...prev, created]);
-
-      const addedBlocks: PageBlock[] = [];
       if (isDb) {
-        const chosenPreset = opts?.presetId
-          ? COLLECTION_PRESETS.find((p) => p.id === opts.presetId)
-          : undefined;
-        const starterViews =
-          chosenPreset?.views && chosenPreset.views.length > 0
-            ? chosenPreset.views
-            : [
-                {
-                  id: "default",
-                  name: "Table",
-                  type: "table" as const,
-                  filters: [],
-                  sortField: "title",
-                  sortDir: "asc" as const,
-                },
-              ];
-        const dbBlock = await client().upsertBlock(ws.id, created.id, {
+        const table = await client().upsertBlock(ws.id, created.id, {
           kind: "collection",
           config_dcf: encodeFlatDcf({
-            title,
-            scope: "local",
-            model: opts?.model ?? "",
-            models: opts?.model ?? "",
-            view: starterViews[0].type,
-            active_view: starterViews[0].id,
-            open_in: opts?.openIn ?? chosenPreset?.defaultOpenIn ?? "center",
-            views_json: JSON.stringify(starterViews),
-            fields_json:
-              chosenPreset && chosenPreset.fields.length > 0
-                ? JSON.stringify(chosenPreset.fields)
-                : "",
-            item_templates_json:
-              chosenPreset?.templates && chosenPreset.templates.length > 0
-                ? JSON.stringify(chosenPreset.templates)
-                : "",
+            ...fullPageCollectionConfig(title),
+            model: opts.model ?? "",
+            models: opts.model ?? "",
+            open_in: opts.openIn ?? "center",
           }),
           x: 0,
           y: 0,
           w: 12,
           h: 8,
         });
-        addedBlocks.push(dbBlock);
-      } else if (opts?.blueprintId) {
-        const bp = opts.blueprintId;
-        const newDocs: TrackrNode[] = [];
-        const makeNoteBlock = async (noteTitle: string, md: string, y: number) => {
-          const doc = await client().createNode(ws.id, {
-            title: noteTitle,
-            parent_id: created.id,
-            body_md: md,
-            models: [],
-            props: {},
-          });
-          newDocs.push(doc);
-          const blk = await client().upsertBlock(ws.id, created.id, {
-            kind: PAGE_TILE,
-            x: 0,
-            y,
-            w: 12,
-            h: 4,
-            config_dcf: encodeFlatDcf({ title: noteTitle, node_id: String(doc.id) }),
-          });
-          addedBlocks.push(blk);
-        };
-        const makePresetColBlock = async (
-          presetKey: string,
-          colTitle: string,
-          y: number,
-          openInMode?: "center" | "side" | "full",
-        ) => {
-          const pr =
-            COLLECTION_PRESETS.find((p) => p.id === presetKey) ?? COLLECTION_PRESETS[1];
-          const views = pr.views ?? [];
-          const blk = await client().upsertBlock(ws.id, created.id, {
-            kind: "collection",
-            x: 0,
-            y,
-            w: 12,
-            h: 6,
-            config_dcf: encodeFlatDcf({
-              title: colTitle,
-              scope: "local",
-              view: views[0]?.type ?? "table",
-              active_view: views[0]?.id ?? "default",
-              open_in: openInMode ?? pr.defaultOpenIn ?? "center",
-              views_json: views.length > 0 ? JSON.stringify(views) : "",
-              fields_json: pr.fields.length > 0 ? JSON.stringify(pr.fields) : "",
-              item_templates_json:
-                pr.templates && pr.templates.length > 0
-                  ? JSON.stringify(pr.templates)
-                  : "",
-            }),
-          });
-          addedBlocks.push(blk);
-        };
-
-        if (bp === "project_hub") {
-          addedBlocks.push(
-            await client().upsertBlock(ws.id, created.id, {
-              kind: "button",
-              x: 0,
-              y: 0,
-              w: 4,
-              h: 1,
-              config_dcf: encodeFlatDcf({
-                label: "＋ New Task",
-                action: "create",
-              }),
-            }),
-          );
-          await makePresetColBlock("tasks", "Tasks", 1, "center");
-          await makeNoteBlock(
-            "Project Brief",
-            "## Goals\n- [ ] Define milestones\n- [ ] Ship v1\n\n## Key Links & Notes\n",
-            7,
-          );
-        } else if (bp === "personal_hq") {
-          addedBlocks.push(
-            await client().upsertBlock(ws.id, created.id, {
-              kind: "button",
-              x: 0,
-              y: 0,
-              w: 4,
-              h: 1,
-              config_dcf: encodeFlatDcf({
-                label: "◷ Open Today's Note",
-                action: "daily",
-              }),
-            }),
-          );
-          await makeNoteBlock(
-            "Daily Focus",
-            "## Top 3 Today\n- [ ] \n- [ ] \n- [ ] \n",
-            1,
-          );
-          await makePresetColBlock("tasks", "Priorities", 5, "center");
-        } else if (bp === "wiki") {
-          await makeNoteBlock(
-            "Index & Overview",
-            "Welcome to your Wiki. Type `[[` to link entries or `/` to insert callouts, tables, and templates.\n",
-            0,
-          );
-          await makePresetColBlock("characters", "Entries", 4, "full");
-        } else if (bp === "crm_pipeline") {
-          addedBlocks.push(
-            await client().upsertBlock(ws.id, created.id, {
-              kind: "button",
-              x: 0,
-              y: 0,
-              w: 4,
-              h: 1,
-              config_dcf: encodeFlatDcf({
-                label: "＋ New Lead",
-                action: "create",
-              }),
-            }),
-          );
-          await makePresetColBlock("crm", "Pipeline", 1, "side");
-          await makeNoteBlock(
-            "Outreach Playbook",
-            "## Follow-up Cadence\n- [ ] Day 1: Intro note\n- [ ] Day 4: Check-in\n",
-            7,
-          );
-        }
-        if (newDocs.length > 0) {
-          setNodes((prev) => [...prev, ...newDocs]);
-        }
-      }
-
-      if (addedBlocks.length > 0) {
-        setAllBlocks((prev) => [...prev, ...addedBlocks]);
+        setAllBlocks((prev) => [...prev, table]);
       }
       if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
       setNewPageModal(null);
@@ -277,42 +117,34 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     setModalError("");
     try {
       const tpl = data.template ?? null;
-      const liveTplNode = tpl?.nodeId
-        ? nodes().find((n) => n.id === tpl.nodeId)
-        : undefined;
+      const tplNode = tpl?.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
+      // The form shows the template's fields and text; its hidden props come along.
       const tplMetaProps: Record<string, PropValue> = {};
-      if (tpl) {
-        const srcProps = liveTplNode ? liveTplNode.props : (tpl.props ?? {});
-        for (const key of ["full_width", "icon", "source_format"]) {
-          if (srcProps[key] !== undefined) tplMetaProps[key] = srcProps[key];
-        }
-        if (tpl.icon && tplMetaProps.icon === undefined) {
-          tplMetaProps.icon = tpl.icon;
-        }
+      for (const key of ["full_width", "icon", "source_format"]) {
+        if (tplNode?.props[key] !== undefined) tplMetaProps[key] = tplNode.props[key];
       }
       const finalProps: Record<string, PropValue> = {
         ...tplMetaProps,
         ...data.props,
       };
-      delete finalProps._collection_template;
+      delete finalProps._template_collection;
       delete finalProps._page_template;
 
       const finalModels = data.model
         ? [data.model]
-        : liveTplNode && liveTplNode.models.length > 0
-          ? liveTplNode.models
+        : tplNode && tplNode.models.length > 0
+          ? tplNode.models
           : [];
 
-      const tplView = liveTplNode ? explicitView(liveTplNode) : tpl ? asView(tpl.view) : null;
       const view =
         data.view ??
-        tplView ??
+        (tplNode ? explicitView(tplNode) : null) ??
         newRowView(
           { parent_id: cm().parentId, models: finalModels, props: finalProps },
           allBlocks(),
           cm().collectionBlockId,
         );
-      let created = await client().createNode(ws.id, {
+      const made = await client().createNode(ws.id, {
         title: data.title,
         parent_id: cm().parentId,
         body_md: bodyForView(view, data.body_md),
@@ -320,37 +152,16 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         models: finalModels,
         props: finalProps,
       });
+      const filled = tpl
+        ? await fillFromTemplate({ client: client(), workspaceId: ws.id, page: made, template: tpl, allBlocks: allBlocks(), allNodes: nodes() })
+        : { page: made, createdBlocks: [], createdNodes: [] };
+      const created = filled.page;
+      const extraNodes = filled.createdNodes;
+      if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
       // A row made as a collection holds its own table of child pages.
-      if (view === "collection" && !liveTplNode) {
+      if (view === "collection" && filled.createdBlocks.length === 0) {
         const colBlock = await addRowsTable(client(), ws.id, created);
         setAllBlocks((prev) => [...prev, colBlock]);
-      }
-
-      let extraNodes: TrackrNode[] = [];
-      if (liveTplNode) {
-        const cloned = await clonePageBlocks({
-          client: client(),
-          workspaceId: ws.id,
-          sourceNodeId: liveTplNode.id,
-          targetNodeId: created.id,
-          allBlocks: allBlocks(),
-          allNodes: nodes(),
-        });
-        if (cloned.createdBlocks.length > 0) {
-          setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-        }
-        extraNodes = cloned.createdNodes;
-        if (cloned.blockIdMap.size > 0 && created.body_md) {
-          const remappedBody = remapEmbedMarkersInBody(
-            created.body_md,
-            cloned.blockIdMap,
-          );
-          if (remappedBody !== created.body_md) {
-            created = await client().updateNode(ws.id, created.id, {
-              body_md: remappedBody,
-            });
-          }
-        }
       }
 
       setNodes((prev) => [...prev, created, ...extraNodes]);

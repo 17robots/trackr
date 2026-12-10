@@ -50,7 +50,6 @@ import { createTabManager } from "./app/useTabManager";
 import {
   buildTabPickerCandidates,
   computeTabDisplayInfo,
-  loadJsonIds,
   nodeIconOf,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
@@ -62,6 +61,7 @@ import {
   normalizeVaultUrl,
   pageVaultPrefix,
   type WorkspaceTab,
+  VIM_STORAGE_KEY,
 } from "./workspacePrefs";
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
@@ -101,9 +101,8 @@ export function App() {
   } = createFeedback({ setGlobalError });
 
   // Sidebar order & inline rename
-  const [sidebarOrder, setSidebarOrderRaw] = createSignal<number[]>(
-    loadJsonIds("trackr.sidebarOrder.v1"),
-  );
+  // The vault's setting (sidebar_order), read as it loads.
+  const [sidebarOrder, setSidebarOrderRaw] = createSignal<number[]>([]);
   const [sidebarRenameId, setSidebarRenameId] = createSignal<number | null>(null);
   const [sidebarRenameDraft, setSidebarRenameDraft] = createSignal("");
 
@@ -170,6 +169,7 @@ export function App() {
     showToast, setGlobalError, setAllBlocks,
     recordRecent: (id) => recordRecent(id),
     openNode: (n) => openNode(n),
+    pageTemplates,
   });
 
   const {
@@ -356,13 +356,11 @@ export function App() {
     handleSetCollectionDefaultTemplate,
     handleToggleDefaultTemplateNode,
     handleSavePageAsTemplate,
-    handleCreateDocFromTemplate,
-    handleCreateItemFromTemplate,
+    createFromTemplate,
     handleNewCollectionTemplate,
     handleEditCollectionTemplate,
     handleDeleteCollectionTemplate,
     handleUseTemplateNode,
-    handleSaveCollectionTemplates,
   } = createTemplateActions({
     workspace,
     client,
@@ -446,7 +444,7 @@ export function App() {
     setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
-    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
+    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, getCachedClient, setCachedClient,
     setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
@@ -516,7 +514,7 @@ export function App() {
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
     nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation,
+    takeOptimisticId, markLocalMutation, createFromTemplate,
   });
 
   const {
@@ -532,7 +530,7 @@ export function App() {
     models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
-    createFromPageTemplate: (tpl, parent, title) => handleCreateDocFromTemplate(tpl, parent, title),
+    createFromTemplate,
   });
 
   const {
@@ -570,8 +568,8 @@ export function App() {
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
-    deleteExtraFieldOnBlock, handleCreateItemFromTemplate, handleNewCollectionTemplate,
-    handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
+    deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
+    handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, openBlueprint,
@@ -609,7 +607,7 @@ export function App() {
   onSettled(() => {
     const stopMutationStatus = trackMutations();
     const onStorageSync = (e: StorageEvent) => {
-      if (e.key === "trackr_vim_mode") {
+      if (e.key === VIM_STORAGE_KEY) {
         setVimMode(e.newValue === "1");
       }
     };
@@ -682,7 +680,7 @@ export function App() {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
-    handleCreateDocFromTemplate, handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
+    handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,

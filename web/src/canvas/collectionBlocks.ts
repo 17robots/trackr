@@ -1,14 +1,13 @@
 import type { Accessor } from "solid-js";
 import {
-  collectionTemplateBlockId,
   encodeFlatDcf,
   mergeCollectionForm,
   parseCollectionFields,
-  parseCollectionTemplates,
   parseCsvStrings,
   parseFlatDcf,
   resolveDefaultProps,
-  type CollectionItemTemplate,
+  rowTemplatesOf,
+  type PageTemplate,
   type PageBlock,
   type PropValue,
   type SavedBaseView,
@@ -18,31 +17,11 @@ import type { BlockSurfaceProps } from "./blockSurface";
 import { isCollectionPage, type PageView } from "../pageView";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 
-// Collection-block helpers for the Layout canvas: item templates, the Create
+// Collection-block helpers: row templates, the Create
 // form options, paste targets, collapse and display toggles. Extracted from
 // GridCanvas.
 
 export type CreateChildOpts = Parameters<BlockSurfaceProps["onCreateChild"]>[0];
-
-/** A collection's item templates: template nodes bound to the block, then templates in its config. */
-export function collectionItemTemplates(
-  colBlk: PageBlock,
-  cfg: Record<string, string>,
-  allNodes: TrackrNode[],
-): CollectionItemTemplate[] {
-  const nodeTpls: CollectionItemTemplate[] = allNodes
-    .filter((n) => collectionTemplateBlockId(n) === colBlk.id)
-    .map((n) => ({
-      id: `node_${n.id}`,
-      name: n.title,
-      icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "¶",
-      props: n.props,
-      body_md: n.body_md,
-      nodeId: n.id,
-      view: n.view_mode,
-    }));
-  return [...nodeTpls, ...parseCollectionTemplates(cfg)];
-}
 
 /** The options for the Create form that adds a page to a collection block. */
 export function collectionCreateOpts(
@@ -65,7 +44,7 @@ export function collectionCreateOpts(
     collectionFields: parseCollectionFields(c),
     extraFields: parseCsvStrings(c.extra_fields),
     initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
-    itemTemplates: collectionItemTemplates(colBlk, c, allNodes),
+    itemTemplates: rowTemplatesOf(colBlk.id, allNodes),
     defaultTemplateId: defId || undefined,
     startBlank: opts?.useDefaultTemplate === false,
     collectionBlockId: colBlk.id,
@@ -125,8 +104,8 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     });
   }
 
-  function collectionTemplatesFor(colBlk: PageBlock): CollectionItemTemplate[] {
-    return collectionItemTemplates(colBlk, cfgOf(colBlk), props.allNodes);
+  function collectionTemplatesFor(colBlk: PageBlock): PageTemplate[] {
+    return rowTemplatesOf(colBlk.id, props.allNodes);
   }
 
   // One Create form for every "add to this collection" entry point (New button,

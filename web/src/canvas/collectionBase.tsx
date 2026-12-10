@@ -10,7 +10,7 @@ import {
   resolveCollectionNodes,
   resolveDefaultProps,
   type BaseViewStyle,
-  type CollectionItemTemplate,
+  type PageTemplate,
   type PageBlock,
   type PropValue,
   type TrackrNode,
@@ -106,7 +106,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       ),
     );
 
-    const collectionTemplates = (): CollectionItemTemplate[] => collectionTemplatesFor(liveBlock());
+    const collectionTemplates = (): PageTemplate[] => collectionTemplatesFor(liveBlock());
     const defaultTplId = () => (cfg().default_template_id || "").trim();
     const defaultTpl = () => {
       const id = defaultTplId();
@@ -341,7 +341,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 const rawDefProps: Record<string, PropValue> = def
                   ? { ...(liveDefNode ? liveDefNode.props : (def.props ?? {})) }
                   : {};
-                delete rawDefProps._collection_template;
+                delete rawDefProps._template_collection;
                 delete rawDefProps._page_template;
                 delete rawDefProps._collection;
                 const defModels =
@@ -461,19 +461,13 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onEditTemplate={
           liveBlock().kind === "collection" &&
           props.onEditCollectionTemplate
-            ? (tpl) => props.onEditCollectionTemplate?.(liveBlock(), tpl)
+            ? (tpl) => props.onEditCollectionTemplate?.(tpl)
             : undefined
         }
         onDeleteTemplate={
           liveBlock().kind === "collection" &&
           props.onDeleteCollectionTemplate
             ? (tpl) => props.onDeleteCollectionTemplate?.(liveBlock(), tpl)
-            : undefined
-        }
-        onSaveTemplates={
-          liveBlock().kind === "collection" &&
-          props.onSaveCollectionTemplates
-            ? (templates) => props.onSaveCollectionTemplates?.(liveBlock(), templates)
             : undefined
         }
         onQuickPropChange={props.onQuickPropChange}

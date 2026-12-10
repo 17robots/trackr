@@ -1,5 +1,5 @@
 import {
-  collectionTemplateBlockId,
+  templateCollectionId,
   isTemplateNode,
   parseCollectionFields,
   parseFlatDcf,
@@ -18,7 +18,7 @@ export function owningCollectionsForNode(
   node: TrackrNode,
   allBlocks: PageBlock[],
 ): PageBlock[] {
-  const tplBlkId = collectionTemplateBlockId(node);
+  const tplBlkId = templateCollectionId(node);
   if (tplBlkId !== null) {
     const tplBlk = allBlocks.find((b) => b.id === tplBlkId);
     return tplBlk ? [tplBlk] : [];
@@ -128,7 +128,7 @@ export function templateContextLabelForNode(
   node: TrackrNode,
   allBlocks: PageBlock[],
 ): string | undefined {
-  const tplBlkId = collectionTemplateBlockId(node);
+  const tplBlkId = templateCollectionId(node);
   if (tplBlkId !== null) {
     const blk = allBlocks.find((b) => b.id === tplBlkId);
     if (blk) return parseFlatDcf(blk.config_dcf).title || "Collection";

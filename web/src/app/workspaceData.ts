@@ -4,13 +4,12 @@
 
 import { createMemo, createSignal, type Accessor } from "solid-js";
 import {
-  BUILTIN_PAGE_TEMPLATES,
-  collectionTemplateBlockId,
+  templateCollectionId,
   isCanvasBlock,
-  isPageTemplateNode,
   isTemplateNode,
   isTrashedNode,
   parseFlatDcf,
+  templateList,
   resolveCollectionNodes,
   resolveModelsForScope,
   type PageBlock,
@@ -71,7 +70,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
 
   function isOrphanedNode(n: TrackrNode): boolean {
     if (!blocksLoaded()) return false;
-    const tplBlkId = collectionTemplateBlockId(n);
+    const tplBlkId = templateCollectionId(n);
     if (tplBlkId !== null) {
       return !activeBlockIdSet().has(tplBlkId);
     }
@@ -142,7 +141,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     (): TrackrNode[] => {
       const today = todayIso();
       return nodes().filter((n) => {
-        if (n.props._collection_template || n.props._page_template) return false;
+        if (n.props._page_template) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
           if (typeof v === "string" && v.slice(0, 10) === today) return true;
@@ -234,19 +233,8 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     return pagesByParentId().get(parentId) ?? [];
   }
 
-  const pageTemplates = (): PageTemplate[] => {
-    const custom: PageTemplate[] = nodes()
-      .filter(isPageTemplateNode)
-      .map((n) => ({
-        id: `node_${n.id}`,
-        name: n.title,
-        icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "⊞",
-        body_md: n.body_md,
-        builtin: false,
-        nodeId: n.id,
-      }));
-    return [...custom, ...BUILTIN_PAGE_TEMPLATES];
-  };
+  // Every template, saved and built in: the one list the template pickers show.
+  const pageTemplates = createMemo((): PageTemplate[] => templateList(nodes()));
 
   const owningCollectionsForNode = (node: TrackrNode) =>
     resolveOwningCollections(node, allBlocks());

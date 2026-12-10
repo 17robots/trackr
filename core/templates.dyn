@@ -7,6 +7,11 @@
 // (fold_block_templates) turns each one into a template page: its specs
 // become the page's blocks, placed in its body as rows by their old grid
 // (see rows.dyn), and the template block goes.
+//
+// A collection's row template is a template page scoped to the collection by
+// _template_collection = its block id. A collection could also keep fixed
+// row presets in its config (item_templates_json); the sweep fold_row_presets
+// turns each into such a page, once, when migration 8 asks for it.
 
 use "core/bytes"
 use "core/io"
@@ -226,5 +231,102 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     }
     _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", tpl.id)
   }
+  try orm.commit(arena, &tx)
+}
+
+struct PresetBlockRow {
+  id: i64,
+  workspace_id: i64,
+  container_id: i64,
+  config_dcf: str,
+}
+
+// The config without any `key` line.
+fn config_without(arena: *mem.Arena, config_dcf: str, key: str) str {
+  kept := array.make_borrowing<str>(arena)
+  for line in strings.split(arena, config_dcf, "\n") {
+    if !is_config_line(line, key) { array.push(&kept, line) }
+  }
+  return strings.join(arena, kept.items, "\n")
+}
+
+// Props a template page keeps for itself, never copied from a preset.
+fn is_template_marker(key: str) bool {
+  return bytes.equal(key, "_collection") || bytes.equal(key, "_page_template") || bytes.equal(key, "_template_collection") || bytes.equal(key, "_collection_template")
+}
+
+// Turns each collection's fixed row presets (item_templates_json) into
+// template pages under the collection's page, scoped to the collection, and
+// points its default template at the page its default preset became. Runs
+// once when a vault opens on its home copy; a synced device gets the result
+// by sync.
+pub fn fold_row_presets(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'row_presets'")
+  if pending.len == 0 { return }
+  found := try orm.query_sql<PresetBlockRow>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, container_id, config_dcf FROM container_blocks WHERE kind = 'collection' AND config_dcf LIKE '%item_templates_json%' ORDER BY id",
+  )
+  now := now_iso(arena)
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for blk in found {
+    presets := json.parse(arena, config_text(arena, blk.config_dcf, "item_templates_json")) catch &json.Nil
+    default_id := bytes.trim(config_text(arena, blk.config_dcf, "default_template_id"))
+    new_default: str = ""
+    scope := strings.format(arena, "{}", blk.id)
+    for i in 0..json.count(presets) {
+      preset := json.at(presets, i)
+      name := bytes.trim(json.get<str>(preset, "name") catch "")
+      if name.len == 0 { continue }
+      page_id := try next_id(arena, eng, "nodes")
+      _ = try orm.exec_sql(
+        arena,
+        &eng.db,
+        "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+        page_id,
+        blk.workspace_id,
+        blk.container_id,
+        PageKind,
+        name,
+        json.get<str>(preset, "body_md") catch "",
+        normalize_view(json.get<str>(preset, "view") catch ""),
+        now,
+      )
+      props := json.object_get(preset, "props")
+      member := props.first
+      for json.is_object(props) && member != nil {
+        key := bytes.trim(member.key)
+        if key.len > 0 && !is_template_marker(key) {
+          text := json_value_text(arena, member)
+          p := PropInput{ key: key, val_type: .String, val_text: text }
+          if json.kind(member) == .Number || json.kind(member) == .Bool { p = prop_from_text(key, text) }
+          try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, p)
+        }
+        member = member.next
+      }
+      icon := bytes.trim(json.get<str>(preset, "icon") catch "")
+      if icon.len > 0 {
+        try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "icon", val_type: .String, val_text: icon })
+      }
+      try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
+      try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "_template_collection", val_type: .String, val_text: scope })
+      preset_id := bytes.trim(json.get<str>(preset, "id") catch "")
+      if preset_id.len > 0 && bytes.equal(preset_id, default_id) {
+        new_default = strings.format(arena, "node_{}", page_id)
+      }
+    }
+    next := config_without(arena, blk.config_dcf, "item_templates_json")
+    if new_default.len > 0 {
+      next = config_with(arena, next, "default_template_id", new_default)
+    } else if default_id.len > 0 && !bytes.starts_with(default_id, "node_") {
+      // A default naming a preset that is gone falls back to a blank row.
+      next = config_without(arena, next, "default_template_id")
+    }
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+  }
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'row_presets'")
   try orm.commit(arena, &tx)
 }

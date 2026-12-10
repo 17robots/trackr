@@ -3,15 +3,14 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  collectionTemplateBlockId,
   isTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
-  parseCollectionTemplates,
   parseFlatDcf,
   resolveDefaultProps,
-  type CollectionItemTemplate,
+  rowTemplatesOf,
   type PageBlock,
+  type PageTemplate,
   type ModelForm,
   type PropValue,
   type TrackrClient,
@@ -20,9 +19,9 @@ import {
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
-import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { fillFromTemplate } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { asView, explicitView, type PageView } from "../pageView";
+import { explicitView, type PageView } from "../pageView";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 
 export interface QuickCaptureDeps {
@@ -39,12 +38,13 @@ export interface QuickCaptureDeps {
   setGlobalError: Setter<string>;
   setAllBlocks: Setter<PageBlock[]>;
   recordRecent: (id: number) => void;
+  pageTemplates: () => PageTemplate[];
 }
 
 export function createQuickCaptureActions(deps: QuickCaptureDeps) {
   const {
     currentPageId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
-    showToast, openNode, setGlobalError, setAllBlocks, recordRecent,
+    showToast, openNode, setGlobalError, setAllBlocks, recordRecent, pageTemplates,
   } = deps;
 
   function allCollectionTargets(): CaptureCollectionTarget[] {
@@ -67,18 +67,6 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           modelsRaw[0] ? formsByModel()[modelsRaw[0]] : undefined,
           parseCollectionFields(cfg),
         );
-        const nodeTpls: CollectionItemTemplate[] = allNodesList
-          .filter((n) => collectionTemplateBlockId(n) === b.id)
-          .map((n) => ({
-            id: `node_${n.id}`,
-            name: n.title,
-            icon: typeof n.props.icon === "string" ? n.props.icon : undefined,
-            props: n.props,
-            body_md: n.body_md,
-            nodeId: n.id,
-            view: n.view_mode,
-          }));
-        const allTpls = [...nodeTpls, ...parseCollectionTemplates(cfg)];
         return {
           block: b,
           title: (cfg.title || "Collection").trim() || "Collection",
@@ -87,7 +75,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           tag: (cfg.collection_tag || "").trim(),
           models: modelsRaw,
           fields: merged?.fields ?? [],
-          templates: allTpls,
+          templates: rowTemplatesOf(b.id, allNodesList),
           defaultTemplateId: (cfg.default_template_id || "").trim() || undefined,
         };
       })
@@ -112,7 +100,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
       const cleanProps: Record<string, PropValue> = { ...opts.props };
       delete cleanProps._collection;
       delete cleanProps._page_template;
-      delete cleanProps._collection_template;
+      delete cleanProps._template_collection;
 
       if (opts.collectionBlockId !== null) {
         const targetCol = allCollectionTargets().find((c) => c.block.id === opts.collectionBlockId);
@@ -124,7 +112,8 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
           models: primaryModel ? [primaryModel] : [],
           props: {
             ...cleanProps,
-            _collection_template: String(opts.collectionBlockId),
+            _page_template: "true",
+            _template_collection: String(opts.collectionBlockId),
           },
         });
         setNodes((prev) => [...prev, created]);
@@ -175,97 +164,62 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     const isCanvas = !targetCol && opts.view === "canvas";
     const isCollection = !targetCol && opts.view === "collection";
 
+    // The modal has already merged the template's text and props; the
+    // template also brings its view, models and blocks.
+    const tpl = opts.templateId
+      ? ((targetCol?.templates ?? []).find((t) => t.id === opts.templateId) ??
+        pageTemplates().find((t) => t.id === opts.templateId) ??
+        null)
+      : null;
+    const tplNode = tpl?.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
+
     const modelsToAttach =
       opts.models && opts.models.length > 0
         ? opts.models
-        : targetCol && targetCol.models.length > 0
-          ? [targetCol.models[0]]
-          : [];
-
-    // Inherit default template from target Collection ONLY when caller did not explicitly specify templateId
-    let defTplBody = "";
-    let defTplProps: Record<string, PropValue> = {};
-    let defTplModels: string[] = [];
-    let defTplNodeId: number | undefined;
-    let defTplView: PageView | null = null;
-    if (targetCol && opts.templateId === undefined) {
-      const colCfg = parseFlatDcf(targetCol.block.config_dcf);
-      const defId = (colCfg.default_template_id || "").trim();
-      if (defId) {
-        const hit = (targetCol.templates ?? []).find((t) => t.id === defId);
-        if (hit) {
-          const liveNode = hit.nodeId ? nodes().find((n) => n.id === hit.nodeId) : undefined;
-          defTplNodeId = liveNode?.id;
-          defTplBody = liveNode ? liveNode.body_md : hit.body_md;
-          defTplModels = liveNode && liveNode.models.length > 0 ? liveNode.models : [];
-          defTplView = liveNode ? explicitView(liveNode) : asView(hit.view);
-          const rawP: Record<string, PropValue> = {
-            ...(liveNode ? liveNode.props : (hit.props ?? {})),
-          };
-          delete rawP._collection_template;
-          delete rawP._page_template;
-          delete rawP._collection;
-          if (hit.icon && !rawP.icon) rawP.icon = hit.icon;
-          defTplProps = rawP;
-        }
-      }
-    }
+        : tplNode && tplNode.models.length > 0
+          ? tplNode.models
+          : targetCol && targetCol.models.length > 0
+            ? [targetCol.models[0]]
+            : [];
+    const tplView: PageView | null = tplNode ? explicitView(tplNode) : tpl?.builtin?.view === "collection" ? "collection" : null;
 
     const mergedProps: Record<string, PropValue> = {
       ...(modelsToAttach[0] ? resolveDefaultProps(formsByModel()[modelsToAttach[0]]) : {}),
-      ...defTplProps,
       ...(isCanvas ? { source_format: "obsidian_canvas", icon: "❖" } : {}),
       ...(targetCol?.tag ? { _collection: targetCol.tag } : {}),
       ...opts.props,
     };
 
-    const finalModels = defTplModels.length > 0 ? defTplModels : modelsToAttach;
     const viewMode: PageView | null = isCanvas
       ? "canvas"
       : isCollection
         ? "collection"
-        : (defTplView ??
+        : (tplView ??
           (targetCol
             ? newRowView(
-                { parent_id: destParentId, models: finalModels, props: mergedProps },
+                { parent_id: destParentId, models: modelsToAttach, props: mergedProps },
                 allBlocks(),
                 targetCol.block.id,
               )
             : null));
-    let created = await client().createNode(ws.id, {
+    const made = await client().createNode(ws.id, {
       title: opts.title,
       parent_id: destParentId,
-      body_md: isCanvas ? emptyCanvasJson() : bodyForView(viewMode, opts.body_md || defTplBody),
+      body_md: isCanvas ? emptyCanvasJson() : bodyForView(viewMode, opts.body_md),
       ...(viewMode ? { view_mode: viewMode } : {}),
-      models: finalModels,
+      models: modelsToAttach,
       props: mergedProps,
     });
-    let extraNodes: TrackrNode[] = [];
-    if (defTplNodeId) {
-      const cloned = await clonePageBlocks({
-        client: client(),
-        workspaceId: ws.id,
-        sourceNodeId: defTplNodeId,
-        targetNodeId: created.id,
-        allBlocks: allBlocks(),
-        allNodes: nodes(),
-      });
-      if (cloned.createdBlocks.length > 0) {
-        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-      }
-      extraNodes = cloned.createdNodes;
-      if (cloned.blockIdMap.size > 0 && created.body_md) {
-        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-        if (remappedBody !== created.body_md) {
-          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-        }
-      }
-    }
-    if (viewMode === "collection" && !defTplNodeId) {
+    const filled = tpl
+      ? await fillFromTemplate({ client: client(), workspaceId: ws.id, page: made, template: tpl, allBlocks: allBlocks(), allNodes: nodes() })
+      : { page: made, createdBlocks: [], createdNodes: [] };
+    const created = filled.page;
+    if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
+    if (viewMode === "collection" && filled.createdBlocks.length === 0) {
       const colBlock = await addRowsTable(client(), ws.id, created);
       setAllBlocks((prev) => [...prev, colBlock]);
     }
-    setNodes((prev) => [...prev, created, ...extraNodes]);
+    setNodes((prev) => [...prev, created, ...filled.createdNodes]);
     recordRecent(created.id);
 
     const destLabel = targetCol

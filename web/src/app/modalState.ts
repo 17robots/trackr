@@ -3,7 +3,7 @@
 
 import type {
   CollectionFieldSpec,
-  CollectionItemTemplate,
+  PageTemplate,
   PageBlock,
   Model,
   PropValue,
@@ -30,7 +30,7 @@ export interface CreateModalState {
   collectionFields?: CollectionFieldSpec[];
   extraFields?: string[];
   initialProps?: Record<string, PropValue>;
-  itemTemplates?: CollectionItemTemplate[];
+  itemTemplates?: PageTemplate[];
   defaultTemplateId?: string;
   startBlank?: boolean;
   collectionBlockId?: number;

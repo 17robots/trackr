@@ -5,6 +5,7 @@ const LAST_SESSION_KEY = "trackr.lastSession.v1";
 const THEME_STORAGE_KEY = "trackr.theme.v2";
 const SCALE_STORAGE_KEY = "trackr.scale.v1";
 export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
+export const VIM_STORAGE_KEY = "trackr_vim_mode";
 const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
 export type ContainerTab = "page" | "base" | "automations" | "graph" | "health" | "empty";
@@ -64,6 +65,45 @@ export function loadSavedSidebarCollapsed(): boolean {
     return false;
   }
 }
+/**
+ * Vim mode is how this person types on this device, like the theme and the
+ * scale, so it lives here and not in the vault, which every member and synced
+ * device shares. null when this device has not chosen yet.
+ */
+export function loadSavedVimMode(): boolean | null {
+  try {
+    const raw = localStorage.getItem(VIM_STORAGE_KEY);
+    return raw === null ? null : raw === "1";
+  } catch {
+    return null;
+  }
+}
+
+export function saveVimMode(on: boolean) {
+  try {
+    localStorage.setItem(VIM_STORAGE_KEY, on ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Pinned pages and the sidebar order were once also kept in browser storage
+ * shared by every vault: the ids stored under key, removed as they are read,
+ * so a vault takes them at most once.
+ */
+export function takeLegacyIds(key: "trackr.pinned.v1" | "trackr.sidebarOrder.v1"): number[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    localStorage.removeItem(key);
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === "number") : [];
+  } catch {
+    return null;
+  }
+}
+
 export type ThemeId = "notion" | "notion-light" | "graphite" | "nordic" | "rosepine" | "paper";
 export type ScaleId = "compact" | "comfortable" | "spacious";
 

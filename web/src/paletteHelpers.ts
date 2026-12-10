@@ -1,4 +1,4 @@
-import type { CollectionItemTemplate, PageBlock, FormField, TrackrNode } from "./api";
+import type { PageTemplate, PageBlock, FormField, TrackrNode } from "./api";
 import { addDays, isoDate } from "./dates";
 
 export type CaptureCreateKind = "page" | "canvas" | "collection" | "item";
@@ -11,7 +11,7 @@ export interface CaptureCollectionTarget {
   tag: string;
   models: string[];
   fields?: FormField[];
-  templates?: CollectionItemTemplate[];
+  templates?: PageTemplate[];
   defaultTemplateId?: string;
 }
 

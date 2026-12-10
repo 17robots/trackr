@@ -311,8 +311,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   }
 
   /**
-   * One-time upgrade: older automations, container Inputs, webhook Outputs and
-   * Integrations become version-2 automations; tokens and webhook URLs move
+   * One-time upgrade: container Inputs, webhook Outputs and Integrations
+   * become automations; tokens and webhook URLs move
    * into secrets. Safe to call on every load and from several tabs: it plans
    * from the server's current blocks, each new automation records the block it
    * replaces (migratedFrom) and that block is deleted right after, so an
@@ -341,7 +341,6 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
             draft = renameSecretRefs(draft, sec.name, final);
           }
           const saved = await client().upsertBlock(ws.id, a.containerId, {
-            id: a.blockId,
             kind: "automation",
             config_dcf: encodeAutomationConfig(draft),
             x: 0,
@@ -351,7 +350,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
           });
           upsertLocalBlock(saved);
           upgraded += 1;
-          const source = a.sourceBlockId !== undefined ? byId.get(a.sourceBlockId) : undefined;
+          const source = byId.get(a.sourceBlockId);
           if (!source) continue;
           // Buttons that ran an Integration or a webhook Output now run its automation.
           await repointButtons(ws.id, source.id, saved.id);

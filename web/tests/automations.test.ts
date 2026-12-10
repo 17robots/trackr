@@ -7,7 +7,6 @@ import {
   misplacedSecretSteps,
   planLegacyMigration,
   renameSecretRefs,
-  type AutomationDraft,
 } from "../src/automations/model";
 
 // Legacy-block upgrade cases from the 2026-12-08 audit (area B).
@@ -92,32 +91,6 @@ describe("[B] automation upgrade (automations/model)", () => {
     expect(created?.trigger).toMatchObject({ kind: "item_created", containerId: 7, directChildren: true });
     const changed = draftOf([output(1, { name: "P", kind: "webhook", event: "prop.changed", filterField: "status", url: "https://e.com" })], "P");
     expect(changed?.trigger).toMatchObject({ kind: "prop_changed", containerId: 7, directChildren: true, prop: "status" });
-  });
-
-  test("v1 step.N maps to the step that created the Nth item; items land in the step's container", () => {
-    const v1 = block(3, "automation", {
-      automation_json: JSON.stringify({
-        name: "Project kit",
-        trigger: { kind: "manual" },
-        steps: [
-          { kind: "notify", message: "starting" },
-          { kind: "create_container", title: "Project {{input.name}}" },
-          { kind: "update_prop", target: "matching", propKey: "x" },
-          { kind: "create_item", title: "Kickoff for {{step.1.title}}" },
-          { kind: "create_item", title: "Fixed", containerId: 42 },
-          { kind: "notify", message: "{{step.1.id}} {{step.2.title}} {{step.9.title}}" },
-        ],
-      }),
-    });
-    const draft = planLegacyMigration([v1]).automations[0].draft as AutomationDraft;
-    expect(draft.steps.map((s) => s.kind)).toEqual(["notify", "create_item", "create_item", "create_item", "notify"]);
-    expect(draft.steps[1]).toMatchObject({ title: "Project {{input.name}}" });
-    expect(draft.steps[1].view).toBeUndefined();
-    expect(draft.steps[1].containerStep).toBeUndefined();
-    expect(draft.steps[2]).toMatchObject({ title: "Kickoff for {{steps.2.title}}", containerStep: 2 });
-    expect(draft.steps[3]).toMatchObject({ containerId: 42 });
-    expect(draft.steps[3].containerStep).toBeUndefined();
-    expect(draft.steps[4].message).toBe("{{steps.2.id}} {{steps.3.title}} ");
   });
 
   test("secrets outside a URL or header are flagged", () => {

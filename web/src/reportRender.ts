@@ -5,7 +5,7 @@
  * the part that runs the same Studio renderer the app uses.
  */
 import {
-  collectionTemplateBlockId,
+  templateCollectionId,
   isTrashedNode,
   resolveModelsForScope,
   type PageBlock,
@@ -60,7 +60,7 @@ function liveNodes(nodes: TrackrNode[], blocks: PageBlock[]): TrackrNode[] {
   const blockIds = new Set(blocks.map((b) => b.id));
   return nodes.filter((n) => {
     if (isTrashedNode(n)) return false;
-    const tpl = collectionTemplateBlockId(n);
+    const tpl = templateCollectionId(n);
     return tpl === null || blockIds.has(tpl);
   });
 }

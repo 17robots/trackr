@@ -2,11 +2,10 @@ import { createSignal, onSettled, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type {
   Attachment,
-  CollectionItemTemplate,
+  PageTemplate,
   CollectionFieldSpec,
   PageBlock,
   ModelForm,
-  PageTemplate,
   PropValue,
   TrackrNode,
 } from "../api";
@@ -67,7 +66,7 @@ export interface BlockSurfaceProps {
     collectionFields?: CollectionFieldSpec[];
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
-    itemTemplates?: CollectionItemTemplate[];
+    itemTemplates?: PageTemplate[];
     defaultTemplateId?: string;
     startBlank?: boolean;
     collectionBlockId?: number;
@@ -99,13 +98,12 @@ export interface BlockSurfaceProps {
   onDeleteExtraField?: (block: PageBlock, fieldName: string) => void;
   onCreateItemFromTemplate?: (
     block: PageBlock,
-    tpl: CollectionItemTemplate,
+    tpl: PageTemplate,
     extraProps?: Record<string, PropValue>,
   ) => void;
   onNewCollectionTemplate?: (block: PageBlock) => void;
-  onEditCollectionTemplate?: (block: PageBlock, tpl: CollectionItemTemplate) => void;
-  onDeleteCollectionTemplate?: (block: PageBlock, tpl: CollectionItemTemplate) => void;
-  onSaveCollectionTemplates?: (block: PageBlock, templates: CollectionItemTemplate[]) => void;
+  onEditCollectionTemplate?: (tpl: PageTemplate) => void;
+  onDeleteCollectionTemplate?: (block: PageBlock, tpl: PageTemplate) => void;
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPasteNodes?: (opts: {
     parentId?: number;

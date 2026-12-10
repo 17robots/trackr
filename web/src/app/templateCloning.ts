@@ -1,13 +1,24 @@
+// Filling a new page from a template: copying a template page's blocks (with
+// the pages its tiles show and the row templates of its collections, each
+// with their own blocks), or building a built-in template's blocks. Every
+// path that makes a page from a template goes through fillFromTemplate.
+
 import {
   encodeFlatDcf,
   isCanvasBlock,
   parseFlatDcf,
+  TEMPLATE_MARKER_PROPS,
+  templateCollectionId,
+  type BuiltinCollection,
+  type BuiltinTemplate,
   type PageBlock,
+  type PageTemplate,
+  type PropValue,
   type TrackrClient,
   type TrackrNode,
 } from "../api";
 import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
-import { formatBlockRow, parseBlockLine } from "../docEmbeds";
+import { formatBlockRow, formatEmbedMarker, parseBlockLine } from "../docEmbeds";
 
 function makeUniqueCollectionTag(prefix = "col"): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -133,70 +144,96 @@ export function remapEmbedMarkersInBody(
     .join("\n");
 }
 
-interface CloneBlocksResult {
+/** A page filled from a template, and everything made for it. */
+export interface FilledPage {
+  page: TrackrNode;
   createdBlocks: PageBlock[];
   createdNodes: TrackrNode[];
+}
+
+interface CloneCtx {
+  client: TrackrClient;
+  workspaceId: number;
+  allBlocks: PageBlock[];
+  allNodes: Map<number, TrackrNode>;
   blockIdMap: Map<number, number>;
+  createdBlocks: PageBlock[];
+  createdNodes: TrackrNode[];
+}
+
+// Pages inside pages are copied this deep at most.
+const MAX_DEPTH = 8;
+
+/** The props a copy of a template or page takes: everything but the template's own markers. */
+export function copiedProps(props: Record<string, PropValue>): Record<string, PropValue> {
+  const out: Record<string, PropValue> = { ...props };
+  for (const k of TEMPLATE_MARKER_PROPS) delete out[k];
+  return out;
+}
+
+/** A copy of page under parentId with its blocks, and the pages and row templates they hold. */
+async function copyPage(
+  ctx: CloneCtx,
+  page: TrackrNode,
+  parentId: number,
+  props: Record<string, PropValue> | undefined,
+  depth: number,
+): Promise<TrackrNode> {
+  const created = await ctx.client.createNode(ctx.workspaceId, {
+    title: page.title || "Page",
+    parent_id: parentId,
+    body_md: page.body_md,
+    view_mode: page.view_mode,
+    models: page.models,
+    props,
+  });
+  const saved = await cloneBlocksOnto(ctx, page.id, created, depth + 1);
+  ctx.createdNodes.push(saved);
+  return saved;
 }
 
 /**
- * Clone all canvas/layout blocks owned by `sourceNodeId` onto `targetNodeId`:
- * - Creates a fresh copy of each page tile's page that lives on the source
- * - Assigns fresh isolated `collection_tag`s to local sub-collections
- * - Remaps `section_id`, `source_collections`, and `source_containers`
- * - Also clones node-backed collection item templates (`_collection_template`) attached to cloned sub-collections
+ * Copies every block of sourceId onto target, and points target's body
+ * markers at the copies; returns target as saved.
+ * - A tile of a page that lives on the source gets a copy of that page, with
+ *   its own blocks; a tile of a page elsewhere keeps linking to it.
+ * - Local sub-collections get a fresh tag, so the copy lists its own rows.
+ * - section_id, source_collections and source_containers follow the copies.
+ * - A copied collection's row templates are copied too, scoped to the copy.
  */
-export async function clonePageBlocks(opts: {
-  client: TrackrClient;
-  workspaceId: number;
-  sourceNodeId: number;
-  targetNodeId: number;
-  allBlocks: PageBlock[];
-  allNodes: TrackrNode[];
-}): Promise<CloneBlocksResult> {
-  const sourceBlocks = opts.allBlocks
-    .filter((b) => b.container_id === opts.sourceNodeId && isCanvasBlock(b))
+async function cloneBlocksOnto(ctx: CloneCtx, sourceId: number, target: TrackrNode, depth: number): Promise<TrackrNode> {
+  const sourceBlocks = ctx.allBlocks
+    .filter((b) => b.container_id === sourceId && isCanvasBlock(b))
     .sort((a, b) => (a.kind === "section" ? -1 : b.kind === "section" ? 1 : a.y - b.y || a.x - b.x));
+  if (sourceBlocks.length === 0 || depth > MAX_DEPTH) return target;
 
-  if (sourceBlocks.length === 0) {
-    return { createdBlocks: [], createdNodes: [], blockIdMap: new Map() };
-  }
-
-  const byId = new Map(opts.allNodes.map((n) => [n.id, n]));
-  const blockIdMap = new Map<number, number>();
-  const createdNodes: TrackrNode[] = [];
-  const createdBlocks: PageBlock[] = [];
-
+  const made: PageBlock[] = [];
   for (const src of sourceBlocks) {
-    const cfg = prepareClonedBlockConfig(src.kind, src.config_dcf, {
-      sourceNodeId: opts.sourceNodeId,
-      targetNodeId: opts.targetNodeId,
-    });
-
-    // A tile of a page that lives on the source gets a copy of that page; a
-    // tile of a page elsewhere keeps linking to it.
+    const cfg = prepareClonedBlockConfig(src.kind, src.config_dcf, { sourceNodeId: sourceId, targetNodeId: target.id });
     const tile = isPageTile(src);
     if (tile) {
-      const oldPage = byId.get(pageTileTargetId(cfg));
-      if (!oldPage || oldPage.parent_id === opts.sourceNodeId) {
-        const newPage = await opts.client.createNode(opts.workspaceId, {
-          title: oldPage?.title || cfg.title || "Page",
-          parent_id: opts.targetNodeId,
-          body_md: oldPage?.body_md ?? cfg.body ?? "",
-          view_mode: oldPage?.view_mode ?? "",
-          props:
-            oldPage && typeof oldPage.props.icon === "string" && oldPage.props.icon.trim()
-              ? { icon: oldPage.props.icon.trim() }
-              : undefined,
-        });
-        createdNodes.push(newPage);
-        cfg.node_id = String(newPage.id);
-      } else {
+      const oldPage = ctx.allNodes.get(pageTileTargetId(cfg));
+      if (oldPage && oldPage.parent_id !== sourceId) {
         cfg.node_id = String(oldPage.id);
+      } else {
+        const fallback: TrackrNode = oldPage ?? {
+          id: 0,
+          workspace_id: ctx.workspaceId,
+          parent_id: sourceId,
+          kind: "page",
+          title: cfg.title || "Page",
+          body_md: cfg.body ?? "",
+          view_mode: "",
+          updated_at: "",
+          models: [],
+          props: {},
+        };
+        const icon = typeof fallback.props.icon === "string" && fallback.props.icon.trim() ? fallback.props.icon.trim() : "";
+        const copy = await copyPage(ctx, fallback, target.id, icon ? { icon } : undefined, depth);
+        cfg.node_id = String(copy.id);
       }
     }
-
-    const created = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
+    const created = await ctx.client.upsertBlock(ctx.workspaceId, target.id, {
       kind: tile ? PAGE_TILE : src.kind,
       config_dcf: encodeFlatDcf(cfg),
       x: src.x,
@@ -204,20 +241,19 @@ export async function clonePageBlocks(opts: {
       w: src.w,
       h: src.h,
     });
-    blockIdMap.set(src.id, created.id);
-    createdBlocks.push(created);
+    ctx.blockIdMap.set(src.id, created.id);
+    made.push(created);
   }
 
-  // Pass 2: remap cross-block references (`section_id`, `source_collections`, `source_containers`)
-  for (let i = 0; i < createdBlocks.length; i += 1) {
-    const blk = createdBlocks[i];
+  for (let i = 0; i < made.length; i += 1) {
+    const blk = made[i];
     const { nextDcf, changed } = remapClonedBlockRefs(blk.config_dcf, {
-      blockIdMap,
-      sourceNodeId: opts.sourceNodeId,
-      targetNodeId: opts.targetNodeId,
+      blockIdMap: ctx.blockIdMap,
+      sourceNodeId: sourceId,
+      targetNodeId: target.id,
     });
     if (changed) {
-      const updated = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
+      made[i] = await ctx.client.upsertBlock(ctx.workspaceId, target.id, {
         id: blk.id,
         kind: blk.kind,
         config_dcf: nextDcf,
@@ -226,31 +262,133 @@ export async function clonePageBlocks(opts: {
         w: blk.w,
         h: blk.h,
       });
-      createdBlocks[i] = updated;
     }
   }
+  ctx.createdBlocks.push(...made);
 
-  // Also clone node-backed collection item templates attached to any cloned collection block
   for (const src of sourceBlocks) {
     if (src.kind !== "collection") continue;
-    const newColId = blockIdMap.get(src.id);
+    const newColId = ctx.blockIdMap.get(src.id);
     if (!newColId) continue;
-    const attachedTpls = opts.allNodes.filter(
-      (n) => Number(n.props?._collection_template || 0) === src.id,
-    );
-    for (const tplNode of attachedTpls) {
-      const nextProps = { ...tplNode.props, _collection_template: String(newColId) };
-      const clonedTpl = await opts.client.createNode(opts.workspaceId, {
-        title: tplNode.title,
-        parent_id: opts.targetNodeId,
-        view_mode: tplNode.view_mode,
-        models: tplNode.models,
-        props: nextProps,
-        body_md: tplNode.body_md,
-      });
-      createdNodes.push(clonedTpl);
+    for (const tplNode of ctx.allNodes.values()) {
+      if (templateCollectionId(tplNode) !== src.id) continue;
+      await copyPage(ctx, tplNode, target.id, { ...tplNode.props, _template_collection: String(newColId) }, depth);
     }
   }
 
-  return { createdBlocks, createdNodes, blockIdMap };
+  const body = remapEmbedMarkersInBody(target.body_md, ctx.blockIdMap);
+  if (body === target.body_md) return target;
+  return ctx.client.updateNode(ctx.workspaceId, target.id, { body_md: body });
+}
+
+/** A built-in collection's block config: local rows, its views, properties and how rows open. */
+export function builtinCollectionConfig(
+  title: string,
+  spec: BuiltinCollection,
+  opts: { openIn?: string } = {},
+): Record<string, string> {
+  const views = spec.views && spec.views.length > 0
+    ? spec.views
+    : [{ id: "default", name: "Table", type: "table" as const, filters: [], sortField: "title", sortDir: "asc" as const }];
+  return {
+    title,
+    scope: "local",
+    view: views[0].type,
+    active_view: views[0].id,
+    open_in: opts.openIn ?? spec.openIn ?? "center",
+    views_json: JSON.stringify(views),
+    ...(spec.fields.length > 0 ? { fields_json: JSON.stringify(spec.fields) } : {}),
+  };
+}
+
+/** Makes a built-in collection's row templates as template pages scoped to its block. */
+export async function makeRowTemplates(
+  client: TrackrClient,
+  workspaceId: number,
+  block: PageBlock,
+  spec: BuiltinCollection,
+): Promise<TrackrNode[]> {
+  const out: TrackrNode[] = [];
+  for (const rt of spec.rowTemplates ?? []) {
+    out.push(
+      await client.createNode(workspaceId, {
+        title: rt.name,
+        parent_id: block.container_id,
+        body_md: rt.body_md,
+        props: { ...rt.props, icon: rt.icon, _page_template: "true", _template_collection: String(block.id) },
+      }),
+    );
+  }
+  return out;
+}
+
+/** Builds a built-in template's blocks on page: one full-width row each after its text, or its rows table. */
+async function applyBuiltin(ctx: CloneCtx, b: BuiltinTemplate, page: TrackrNode): Promise<TrackrNode> {
+  const addBlock = async (kind: string, cfg: Record<string, string>): Promise<PageBlock> => {
+    const blk = await ctx.client.upsertBlock(ctx.workspaceId, page.id, {
+      kind,
+      config_dcf: encodeFlatDcf(cfg),
+      x: 0,
+      y: ctx.createdBlocks.length,
+      w: 12,
+      h: kind === "collection" ? 6 : kind === "button" ? 1 : 4,
+    });
+    ctx.createdBlocks.push(blk);
+    return blk;
+  };
+  if (b.view === "collection" && b.collection) {
+    const table = await addBlock("collection", builtinCollectionConfig(page.title, b.collection));
+    ctx.createdNodes.push(...(await makeRowTemplates(ctx.client, ctx.workspaceId, table, b.collection)));
+    return page;
+  }
+  const markers: string[] = [];
+  for (const spec of b.blocks ?? []) {
+    let blk: PageBlock;
+    if (spec.kind === "button") {
+      blk = await addBlock("button", { label: spec.label, action: spec.action });
+    } else if (spec.kind === "page") {
+      const child = await ctx.client.createNode(ctx.workspaceId, {
+        title: spec.title,
+        parent_id: page.id,
+        body_md: spec.body_md,
+      });
+      ctx.createdNodes.push(child);
+      blk = await addBlock(PAGE_TILE, { title: spec.title, node_id: String(child.id) });
+    } else {
+      blk = await addBlock("collection", builtinCollectionConfig(spec.title, spec.collection, { openIn: spec.openIn }));
+      ctx.createdNodes.push(...(await makeRowTemplates(ctx.client, ctx.workspaceId, blk, spec.collection)));
+    }
+    markers.push(formatEmbedMarker(blk.id));
+  }
+  if (markers.length === 0) return page;
+  const body = [page.body_md.trimEnd(), ...markers].filter(Boolean).join("\n\n");
+  return ctx.client.updateNode(ctx.workspaceId, page.id, { body_md: body });
+}
+
+/**
+ * Gives page, just made from template (or a page being saved as one), the
+ * template's blocks: a template page's are copied, a built-in's are built.
+ * page should already have the template's title, view, body and props.
+ */
+export async function fillFromTemplate(opts: {
+  client: TrackrClient;
+  workspaceId: number;
+  page: TrackrNode;
+  template: Pick<PageTemplate, "nodeId" | "builtin">;
+  allBlocks: PageBlock[];
+  allNodes: TrackrNode[];
+}): Promise<FilledPage> {
+  const ctx: CloneCtx = {
+    client: opts.client,
+    workspaceId: opts.workspaceId,
+    allBlocks: opts.allBlocks,
+    allNodes: new Map(opts.allNodes.map((n) => [n.id, n])),
+    blockIdMap: new Map(),
+    createdBlocks: [],
+    createdNodes: [],
+  };
+  let page = opts.page;
+  if (opts.template.nodeId) page = await cloneBlocksOnto(ctx, opts.template.nodeId, page, 0);
+  else if (opts.template.builtin) page = await applyBuiltin(ctx, opts.template.builtin, page);
+  return { page, createdBlocks: ctx.createdBlocks, createdNodes: ctx.createdNodes };
 }

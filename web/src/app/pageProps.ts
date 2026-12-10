@@ -3,16 +3,14 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  isPageTemplateNode,
   isTemplateNode,
   type Attachment,
   type BaseViewStyle,
   type CollectionFieldSpec,
-  type CollectionItemTemplate,
+  type PageTemplate,
   type PageBlock,
   type Model,
   type ModelForm,
-  type PageTemplate,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
@@ -93,11 +91,10 @@ export interface PagePropsDeps {
   upsertCollectionField: (b: PageBlock, spec: CollectionFieldSpec, prevName?: string, choiceRenames?: Record<string, string>) => Promise<void>;
   renameExtraFieldOnBlock: (b: PageBlock, oldName: string, newName: string) => Promise<void>;
   deleteExtraFieldOnBlock: (b: PageBlock, fieldName: string) => Promise<void>;
-  handleCreateItemFromTemplate: (b: PageBlock, tpl: CollectionItemTemplate, extraProps?: Record<string, PropValue>) => Promise<void>;
+  createFromTemplate: (tpl: PageTemplate, opts?: { collectionBlock?: PageBlock; extraProps?: Record<string, PropValue> }) => Promise<TrackrNode | null>;
   handleNewCollectionTemplate: (b: PageBlock) => Promise<void>;
-  handleEditCollectionTemplate: (b: PageBlock, tpl: CollectionItemTemplate) => Promise<void>;
-  handleDeleteCollectionTemplate: (b: PageBlock, tpl: CollectionItemTemplate) => Promise<void>;
-  handleSaveCollectionTemplates: (b: PageBlock, nextTemplates: CollectionItemTemplate[]) => Promise<void>;
+  handleEditCollectionTemplate: (tpl: PageTemplate) => void;
+  handleDeleteCollectionTemplate: (b: PageBlock, tpl: PageTemplate) => Promise<void>;
   handleDropNodesToCollectionBlock: (nodeIds: number[], targetBlock: PageBlock) => Promise<void>;
   handleDropNodesOnPage: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number; }) => Promise<void>;
   handleDropNodesToHostPage: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
@@ -160,8 +157,8 @@ export function createPageProps(deps: PagePropsDeps) {
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
-    deleteExtraFieldOnBlock, handleCreateItemFromTemplate, handleNewCollectionTemplate,
-    handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
+    deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
+    handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, openBlueprint,
@@ -266,7 +263,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get canvasBlocks() { return canvasBlocksForNode(page().id); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
-      get templates() { return nodes().filter(isPageTemplateNode); },
+      get templates() { return nodes().filter(isTemplateNode); },
       get models() { return modelsForScope(page().id); },
       get formsByModel() { return formsForScope(page().id); },
       onRenamePage: async (nextTitle: string) => {
@@ -372,11 +369,10 @@ export function createPageProps(deps: PagePropsDeps) {
       onPromoteCollectionToModel: (b: PageBlock) => void handlePromoteCollectionToModel(b),
       get pageTemplates() { return pageTemplates(); },
       onCreateItemFromTemplate: ((b, tpl, extraProps) =>
-        void handleCreateItemFromTemplate(b, tpl, extraProps)) satisfies BlockHandlers["onCreateItemFromTemplate"],
+        void createFromTemplate(tpl, { collectionBlock: b, extraProps })) satisfies BlockHandlers["onCreateItemFromTemplate"],
       onNewCollectionTemplate: (b: PageBlock) => void handleNewCollectionTemplate(b),
-      onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies BlockHandlers["onEditCollectionTemplate"],
+      onEditCollectionTemplate: ((tpl) => handleEditCollectionTemplate(tpl)) satisfies BlockHandlers["onEditCollectionTemplate"],
       onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies BlockHandlers["onDeleteCollectionTemplate"],
-      onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies BlockHandlers["onSaveCollectionTemplates"],
       onDuplicateNode: (n: TrackrNode) => void handleDuplicateNode(n),
       onCopyNodes: handleCopyNodes,
       onPasteNodes: handlePasteNodes,

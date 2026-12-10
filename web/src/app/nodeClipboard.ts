@@ -88,7 +88,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         ...(opts.defaultProps ?? {}),
         ...src.props,
       };
-      delete nextProps._collection_template;
+      delete nextProps._template_collection;
       delete nextProps._page_template;
       delete nextProps._collection;
       if (opts.overrideProps) {

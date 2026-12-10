@@ -1,15 +1,13 @@
 import type { Accessor, Setter } from "solid-js";
 import {
-  collectionTemplateBlockId,
   encodeFlatDcf,
   isCanvasBlock,
-  isPageTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
-  parseCollectionTemplates,
   parseFlatDcf,
   resolveDefaultProps,
-  type CollectionItemTemplate,
+  templateCollectionId,
+  templateOfNode,
   type PageBlock,
   type ModelForm,
   type PageTemplate,
@@ -20,13 +18,15 @@ import {
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
-import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { copiedProps, fillFromTemplate, type FilledPage } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
-import { asView, explicitView } from "../pageView";
+import { explicitView } from "../pageView";
+import { bodyForView } from "./rowViews";
 
-// Page and collection-item template actions: save as template, create
-// from template, edit, delete, and per-collection default templates.
+// Template actions: save a page as a template, make a page from one, and the
+// templates of a collection (new, edit, delete, default). A row template is a
+// page template scoped to its collection, so one path makes pages from both.
 // Extracted from App.tsx; App passes its state in.
 export function createTemplateActions(deps: TemplateActionDeps) {
   const {
@@ -53,17 +53,14 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     resolveTemplateContextLabel(node, allBlocks());
 
   const isTemplateNodeDefault = (node: TrackrNode): boolean => {
-    const colBlkId = collectionTemplateBlockId(node);
+    const colBlkId = templateCollectionId(node);
     if (colBlkId !== null) {
       const blk = allBlocks().find((b) => b.id === colBlkId);
       if (!blk) return false;
       const cfg = parseFlatDcf(blk.config_dcf);
       return (cfg.default_template_id || "").trim() === `node_${node.id}`;
     }
-    if (isPageTemplateNode(node)) {
-      return defaultPageTemplateId() === `node_${node.id}`;
-    }
-    return false;
+    return defaultPageTemplateId() === `node_${node.id}`;
   };
 
   async function handleSetCollectionDefaultTemplate(blockId: number, tplId: string | null) {
@@ -73,57 +70,33 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     nextCfg.default_template_id = tplId ?? "";
     await commitBlock({ ...blk, config_dcf: encodeFlatDcf(nextCfg) });
     if (tplId) {
-      const liveMatch = tplId.startsWith("node_")
-        ? nodes().find((n) => n.id === Number(tplId.slice(5)))
-        : undefined;
-      const cfgMatch = parseCollectionTemplates(nextCfg).find((t) => t.id === tplId);
-      const tplLabel = liveMatch?.title || cfgMatch?.name || "template";
-      showToast(`Set "${tplLabel}" as default template for "${nextCfg.title || "Collection"}"`);
+      const hit = tplId.startsWith("node_") ? nodes().find((n) => n.id === Number(tplId.slice(5))) : undefined;
+      showToast(`Set "${hit?.title || "template"}" as default template for "${nextCfg.title || "Collection"}"`);
     } else {
       showToast(`Cleared default template for "${nextCfg.title || "Collection"}"`);
     }
   }
 
   async function handleToggleDefaultTemplateNode(node: TrackrNode) {
-    const colBlkId = collectionTemplateBlockId(node);
+    const colBlkId = templateCollectionId(node);
     const tplId = `node_${node.id}`;
+    const already = isTemplateNodeDefault(node);
     if (colBlkId !== null) {
-      const already = isTemplateNodeDefault(node);
       await handleSetCollectionDefaultTemplate(colBlkId, already ? null : tplId);
       return;
     }
-    if (isPageTemplateNode(node)) {
-      const already = defaultPageTemplateId() === tplId;
-      setDefaultPageTemplate(already ? null : tplId);
-      showToast(
-        already
-          ? `Removed "${node.title}" as default page template`
-          : `Set "${node.title}" as default page template`,
-      );
-    }
+    setDefaultPageTemplate(already ? null : tplId);
+    showToast(
+      already
+        ? `Removed "${node.title}" as default page template`
+        : `Set "${node.title}" as default page template`,
+    );
   }
 
-  // Copies a template's (or page's) blocks onto a new page and points the new
-  // page's block markers at the copies; returns the page as saved.
-  async function copyBlocksInto(wsId: number, source: TrackrNode, created: TrackrNode): Promise<TrackrNode> {
-    const cloned = await clonePageBlocks({
-      client: client(),
-      workspaceId: wsId,
-      sourceNodeId: source.id,
-      targetNodeId: created.id,
-      allBlocks: allBlocks(),
-      allNodes: nodes(),
-    });
-    let saved = created;
-    if (cloned.blockIdMap.size > 0 && created.body_md) {
-      const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-      if (remappedBody !== created.body_md) {
-        saved = await client().updateNode(wsId, created.id, { body_md: remappedBody });
-      }
-    }
-    setNodes((prev) => [...prev, saved, ...cloned.createdNodes]);
-    if (cloned.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-    return saved;
+  /** Puts a filled page and everything made for it into the app's state. */
+  function addFilled(filled: FilledPage) {
+    setNodes((prev) => [...prev, filled.page, ...filled.createdNodes]);
+    if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
   }
 
   async function handleSavePageAsTemplate(node: TrackrNode) {
@@ -131,43 +104,32 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     if (!ws) return;
     try {
       const tplTitle = node.title.trim() || "Untitled Template";
+      // A row saved as a template is a row template of its collection.
       const ownerCol = owningCollectionsForNode(node)[0] ?? null;
-      const baseProps: Record<string, PropValue> = { ...node.props };
-      delete baseProps._collection;
-      delete baseProps._collection_template;
-      delete baseProps._page_template;
-      delete baseProps._trashed;
-      delete baseProps._trashed_at;
-      const tplView = explicitView(node) ?? "";
-
-      const tplProps: Record<string, PropValue> = ownerCol
-        ? {
-            ...baseProps,
-            _collection_template: String(ownerCol.id),
-          }
-        : {
-            _page_template: "true",
-            ...(typeof baseProps.icon === "string" && baseProps.icon.trim()
-              ? { icon: baseProps.icon.trim() }
-              : {}),
-            ...(baseProps.full_width !== undefined && baseProps.full_width !== ""
-              ? { full_width: baseProps.full_width }
-              : {}),
-          };
-
       const created = await client().createNode(ws.id, {
         title: tplTitle,
         parent_id: ownerCol ? ownerCol.container_id : null,
-        view_mode: tplView,
-        models: ownerCol ? node.models : [],
+        view_mode: explicitView(node) ?? "",
+        models: node.models,
         body_md: node.body_md,
-        props: tplProps,
+        props: {
+          ...copiedProps(node.props),
+          _page_template: "true",
+          ...(ownerCol ? { _template_collection: String(ownerCol.id) } : {}),
+        },
       });
       const blockCount = allBlocks().filter((b) => b.container_id === node.id && isCanvasBlock(b)).length;
-      await copyBlocksInto(ws.id, node, created);
-      const colLabel = ownerCol
-        ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim()
-        : "";
+      addFilled(
+        await fillFromTemplate({
+          client: client(),
+          workspaceId: ws.id,
+          page: created,
+          template: { nodeId: node.id },
+          allBlocks: allBlocks(),
+          allNodes: nodes(),
+        }),
+      );
+      const colLabel = ownerCol ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim() : "";
       const blkNote = blockCount > 0 ? ` (${blockCount} ${blockCount === 1 ? "block" : "blocks"})` : "";
       showToast(
         ownerCol
@@ -179,101 +141,84 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  // A page from a page template under parent (top level when null).
-  async function handleCreateDocFromTemplate(
+  /**
+   * Makes a page from a template: its title, view, body, props and blocks. A
+   * row template (or any template given a collection) makes a row of that
+   * collection, with the collection's defaults; any other goes under parent
+   * (the current page when not given; top level when null).
+   */
+  async function createFromTemplate(
     tpl: PageTemplate,
-    parent: TrackrNode | null = currentPage(),
-    titleOverride?: string,
-  ) {
+    opts: {
+      parent?: TrackrNode | null;
+      title?: string;
+      collectionBlock?: PageBlock;
+      extraProps?: Record<string, PropValue>;
+      /** false leaves the new page closed. */
+      open?: boolean;
+    } = {},
+  ): Promise<TrackrNode | null> {
     const ws = workspace();
-    const cur = parent;
-    if (!ws) return;
+    if (!ws) return null;
     try {
-      const liveTplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
-      const dateStamp = new Date().toLocaleDateString();
-      const title =
-        titleOverride?.trim() || (tpl.titlePrefix ? `${tpl.titlePrefix}${dateStamp}` : `${tpl.name} (${dateStamp})`);
-      const initProps: Record<string, PropValue> = {};
-      if (tpl.icon) initProps.icon = tpl.icon;
-      if (liveTplNode) {
-        if (liveTplNode.props.full_width !== undefined && liveTplNode.props.full_width !== "") {
-          initProps.full_width = liveTplNode.props.full_width;
-        }
+      const tplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
+      const colId = opts.collectionBlock?.id ?? tpl.collectionBlockId;
+      const col = colId ? (allBlocks().find((b) => b.id === colId) ?? opts.collectionBlock) : undefined;
+      let props: Record<string, PropValue> = tplNode ? copiedProps(tplNode.props) : {};
+      if (!tplNode && tpl.icon) props.icon = tpl.icon;
+      let models = tplNode?.models ?? [];
+      let parentId = opts.parent === undefined ? (currentPage()?.id ?? null) : (opts.parent?.id ?? null);
+      let openIn: OpenDisplayMode = "center";
+      if (col) {
+        const cfg = parseFlatDcf(col.config_dcf);
+        const primaryModel = (cfg.models || cfg.model || "").split(",")[0]?.trim() || "";
+        const merged = mergeCollectionForm(
+          primaryModel ? formsByModel()[primaryModel] : undefined,
+          parseCollectionFields(cfg),
+          cfg.title || "Collection",
+        );
+        const colTag = (cfg.collection_tag || "").trim();
+        props = { ...resolveDefaultProps(merged), ...props, ...(opts.extraProps ?? {}), ...(colTag ? { _collection: colTag } : {}) };
+        if (models.length === 0 && primaryModel) models = [primaryModel];
+        parentId = col.container_id;
+        if (cfg.open_in === "side" || cfg.open_in === "full") openIn = cfg.open_in;
+      } else if (opts.extraProps) {
+        props = { ...props, ...opts.extraProps };
       }
-      let created = await client().createNode(ws.id, {
+      const view = tplNode ? explicitView(tplNode) : tpl.builtin?.view === "collection" ? "collection" : null;
+      const stamp = new Date().toLocaleDateString();
+      const title =
+        opts.title?.trim() ||
+        (tpl.titlePrefix ? `${tpl.titlePrefix}${stamp}` : col ? tpl.name : `${tpl.name} (${stamp})`);
+      const created = await client().createNode(ws.id, {
         title,
-        parent_id: cur?.id ?? null,
-        view_mode: liveTplNode ? (explicitView(liveTplNode) ?? "") : "",
-        body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
-        props: Object.keys(initProps).length > 0 ? initProps : undefined,
+        parent_id: parentId,
+        view_mode: view ?? "",
+        models,
+        props: Object.keys(props).length > 0 ? props : undefined,
+        body_md: bodyForView(view, tplNode ? tplNode.body_md : tpl.body_md),
       });
-      if (liveTplNode) created = await copyBlocksInto(ws.id, liveTplNode, created);
-      else setNodes((prev) => [...prev, created]);
-      openNode(created);
-      showToast(`Created page from "${tpl.name}"`);
+      const filled = await fillFromTemplate({
+        client: client(),
+        workspaceId: ws.id,
+        page: created,
+        template: tpl,
+        allBlocks: allBlocks(),
+        allNodes: nodes(),
+      });
+      addFilled(filled);
+      if (opts.open === false) {
+        // The caller shows it.
+      } else if (col) {
+        openNodeFromCollection(filled.page, col, openIn);
+      } else {
+        openNode(filled.page);
+      }
+      showToast(`Created "${filled.page.title}" from "${tpl.name}"`);
+      return filled.page;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function handleCreateItemFromTemplate(
-    b: PageBlock,
-    tpl: CollectionItemTemplate,
-    extraProps?: Record<string, PropValue>,
-  ) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-      const cfg = parseFlatDcf(fresh.config_dcf);
-      const localSpecs = parseCollectionFields(cfg);
-      const primaryModel = (cfg.models || cfg.model || "").split(",")[0]?.trim() || "";
-      const merged = mergeCollectionForm(
-        primaryModel ? formsByModel()[primaryModel] : undefined,
-        localSpecs,
-        cfg.title || "Collection",
-      );
-      const liveTplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
-      const tplTitle = liveTplNode ? liveTplNode.title : tpl.name;
-      const tplBody = liveTplNode ? liveTplNode.body_md : tpl.body_md;
-      const tplModels =
-        liveTplNode && liveTplNode.models.length > 0
-          ? liveTplNode.models
-          : primaryModel
-            ? [primaryModel]
-            : [];
-      const colTag = (cfg.collection_tag || "").trim();
-      const rawTplProps: Record<string, PropValue> = {
-        ...(liveTplNode ? liveTplNode.props : (tpl.props ?? {})),
-      };
-      delete rawTplProps._collection_template;
-      delete rawTplProps._page_template;
-      delete rawTplProps._collection;
-      const propsOut: Record<string, PropValue> = {
-        ...resolveDefaultProps(merged),
-        ...(tpl.icon && !rawTplProps.icon ? { icon: tpl.icon } : {}),
-        ...rawTplProps,
-        ...(extraProps ?? {}),
-        ...(colTag ? { _collection: colTag } : {}),
-      };
-      let created = await client().createNode(ws.id, {
-        title: tpl.titlePrefix ? `${tpl.titlePrefix}${tplTitle}` : tplTitle,
-        parent_id: fresh.container_id,
-        view_mode: (liveTplNode ? explicitView(liveTplNode) : asView(tpl.view)) ?? "",
-        models: tplModels,
-        props: propsOut,
-        body_md: tplBody,
-      });
-      if (liveTplNode) created = await copyBlocksInto(ws.id, liveTplNode, created);
-      else setNodes((prev) => [...prev, created]);
-      const openMode: OpenDisplayMode =
-        cfg.open_in === "side" || cfg.open_in === "full"
-          ? (cfg.open_in as OpenDisplayMode)
-          : "center";
-      openNodeFromCollection(created, fresh, openMode);
-      showToast(`Created from "${tplTitle}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
     }
   }
 
@@ -296,7 +241,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         models: primaryModel ? [primaryModel] : [],
         props: {
           ...resolveDefaultProps(merged),
-          _collection_template: String(fresh.id),
+          _page_template: "true",
+          _template_collection: String(fresh.id),
         },
         body_md: "",
       });
@@ -307,68 +253,25 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleEditCollectionTemplate(b: PageBlock, tpl: CollectionItemTemplate) {
-    if (tpl.nodeId) {
-      const existing = nodes().find((n) => n.id === tpl.nodeId);
-      if (existing) {
-        openNode(existing);
-        return;
-      }
-    }
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-      const cfg = parseFlatDcf(fresh.config_dcf);
-      const primaryModel = (cfg.models || cfg.model || "").split(",")[0]?.trim() || "";
-      const created = await client().createNode(ws.id, {
-        title: tpl.name,
-        parent_id: fresh.container_id,
-        models: primaryModel ? [primaryModel] : [],
-        props: {
-          ...(tpl.icon ? { icon: tpl.icon } : {}),
-          ...(tpl.props ?? {}),
-          _collection_template: String(fresh.id),
-        },
-        body_md: tpl.body_md,
-      });
-      setNodes((prev) => [...prev, created]);
-      // Remove the static preset copy so there are no duplicates
-      const remaining = parseCollectionTemplates(cfg).filter((x) => x.id !== tpl.id);
-      if (remaining.length > 0) cfg.item_templates_json = JSON.stringify(remaining);
-      else delete cfg.item_templates_json;
-      await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-      openNode(created);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+  function handleEditCollectionTemplate(tpl: PageTemplate) {
+    const existing = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
+    if (existing) openNode(existing);
   }
 
-  async function handleDeleteCollectionTemplate(b: PageBlock, tpl: CollectionItemTemplate) {
+  async function handleDeleteCollectionTemplate(b: PageBlock, tpl: PageTemplate) {
     const ws = workspace();
-    if (!ws) return;
+    const tplNodeId = tpl.nodeId;
+    if (!ws || !tplNodeId) return;
     try {
       const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
       const cfg = parseFlatDcf(fresh.config_dcf);
-      let cfgDirty = false;
+      const tplParentId = nodes().find((n) => n.id === tplNodeId)?.parent_id ?? null;
+      await client().deleteNode(ws.id, tplNodeId);
+      setNodes((prev) => prev.filter((n) => n.id !== tplNodeId));
+      setTabs((prev) => moveTabsOffPages(prev, new Set([tplNodeId]), (id) =>
+        id === tplNodeId ? tplParentId : nodes().find((n) => n.id === id)?.parent_id));
       if (cfg.default_template_id === tpl.id) {
         delete cfg.default_template_id;
-        cfgDirty = true;
-      }
-      if (tpl.nodeId) {
-        const tplNodeId = tpl.nodeId;
-        const tplParentId = nodes().find((n) => n.id === tplNodeId)?.parent_id ?? null;
-        await client().deleteNode(ws.id, tplNodeId);
-        setNodes((prev) => prev.filter((n) => n.id !== tplNodeId));
-        setTabs((prev) => moveTabsOffPages(prev, new Set([tplNodeId]), (id) =>
-          id === tplNodeId ? tplParentId : nodes().find((n) => n.id === id)?.parent_id));
-      } else {
-        const remaining = parseCollectionTemplates(cfg).filter((x) => x.id !== tpl.id);
-        if (remaining.length > 0) cfg.item_templates_json = JSON.stringify(remaining);
-        else delete cfg.item_templates_json;
-        cfgDirty = true;
-      }
-      if (cfgDirty) {
         await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
       }
       showToast(`Deleted template "${tpl.name}"`);
@@ -378,42 +281,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
   }
 
   async function handleUseTemplateNode(tplNode: TrackrNode) {
-    const tplBlkId = collectionTemplateBlockId(tplNode);
-    if (tplBlkId !== null) {
-      const blk = allBlocks().find((b) => b.id === tplBlkId);
-      if (blk) {
-        await handleCreateItemFromTemplate(blk, {
-          id: `node_${tplNode.id}`,
-          name: tplNode.title,
-          icon: typeof tplNode.props.icon === "string" ? tplNode.props.icon : undefined,
-          props: tplNode.props,
-          body_md: tplNode.body_md,
-          nodeId: tplNode.id,
-        });
-        return;
-      }
-    }
-    await handleCreateDocFromTemplate({
-      id: `node_${tplNode.id}`,
-      name: tplNode.title,
-      icon: typeof tplNode.props.icon === "string" ? tplNode.props.icon : "⊞",
-      body_md: tplNode.body_md,
-      nodeId: tplNode.id,
-    });
+    await createFromTemplate(templateOfNode(tplNode));
   }
-
-  async function handleSaveCollectionTemplates(
-    b: PageBlock,
-    nextTemplates: CollectionItemTemplate[],
-  ) {
-    const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    if (nextTemplates.length > 0) cfg.item_templates_json = JSON.stringify(nextTemplates);
-    else delete cfg.item_templates_json;
-    await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-    showToast("Saved templates");
-  }
-
 
   return {
     templateContextLabelForNode,
@@ -421,13 +290,11 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     handleSetCollectionDefaultTemplate,
     handleToggleDefaultTemplateNode,
     handleSavePageAsTemplate,
-    handleCreateDocFromTemplate,
-    handleCreateItemFromTemplate,
+    createFromTemplate,
     handleNewCollectionTemplate,
     handleEditCollectionTemplate,
     handleDeleteCollectionTemplate,
     handleUseTemplateNode,
-    handleSaveCollectionTemplates,
   };
 }
 

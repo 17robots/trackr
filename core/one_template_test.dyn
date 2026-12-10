@@ -1,0 +1,206 @@
+// Tests for migration 8 and its sweeps: a row template is a page template
+// scoped to its collection, a collection's fixed row presets become such
+// pages, the unread views table is gone, and version-1 automations are
+// version 2.
+
+use "core/bytes"
+use "heap/mem"
+use "heap/strings"
+use "std/testing"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+struct PropKeyRow {
+  key: str,
+  val_text: str,
+}
+
+struct TableNameRow {
+  name: str,
+}
+
+struct LogTableRow {
+  tbl: str,
+}
+
+struct ScopedPageRow {
+  id: i64,
+  parent_id: i64,
+  title: str,
+  body_md: str,
+  view_mode: str,
+}
+
+fn text_has(text: str, needle: str) bool {
+  _ = bytes.find(text, needle) catch { return false }
+  return true
+}
+
+fn stored_props(arena: *mem.Arena, eng: *const Engine, node_id: i64) []PropKeyRow {
+  return orm.query_sql<PropKeyRow>(arena, &eng.db, "SELECT key, val_text FROM node_props WHERE node_id = {} ORDER BY key", node_id) catch []
+}
+
+fn stored_prop(rows: []const PropKeyRow, key: str) str {
+  for r in rows {
+    if bytes.equal(r.key, key) { return r.val_text }
+  }
+  return "<none>"
+}
+
+fn run_migration_8(arena: *mem.Arena, eng: *Engine) bool {
+  _ = orm.exec_compiled(arena, &eng.db, orm.Compiled{ sql: #load("migrations/008_one_template.sql") }) catch {
+    testing.expect(false, "migration 8 runs")
+    return false
+  }
+  return true
+}
+
+fn test_row_templates_become_scoped_page_templates() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Worlds" }) catch { break Node{} }
+  row_tpl := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "World", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
+  cleared := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Cleared", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
+  // As the old client marked them: a row template of block 113, and one whose
+  // marker was emptied.
+  set_prop(arena, eng, ws.id, row_tpl.id, PropInput{ key: "_collection_template", val_type: .String, val_text: "113" }, "test") catch {}
+  set_prop(arena, eng, ws.id, cleared.id, PropInput{ key: "_collection_template", val_type: .String, val_text: "" }, "test") catch {}
+
+  if !run_migration_8(arena, eng) { return }
+
+  p := stored_props(arena, eng, row_tpl.id)
+  testing.expect(bytes.equal(stored_prop(p, "_page_template"), "true"), "a row template is a page template")
+  testing.expect(bytes.equal(stored_prop(p, "_template_collection"), "113"), "scoped to the collection it made rows for")
+  testing.expect(bytes.equal(stored_prop(p, "_collection_template"), "<none>"), "the old marker is gone")
+  testing.expect(is_template_page(arena, eng, row_tpl.id), "core counts it as a template")
+  c := stored_props(arena, eng, cleared.id)
+  testing.expect(c.len == 0, "an emptied marker leaves a plain page")
+}
+
+fn test_views_table_and_its_sync_entry_are_gone() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  gone := orm.query_sql<TableNameRow>(arena, &eng.db, "SELECT name FROM sqlite_master WHERE name = 'views' OR name LIKE 'sync_views_%'") catch []
+  testing.expect(gone.len == 0, "a new vault has no views table or views triggers")
+
+  // An older vault: the table, its triggers' leftovers in the change log.
+  _ = orm.exec_sql(arena, &eng.db, "CREATE TABLE views (id INTEGER PRIMARY KEY, workspace_id INTEGER, container_id INTEGER, name TEXT, view_type TEXT, query_dcf TEXT, config_dcf TEXT)") catch 0
+  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('views', '[1]', 1)") catch 0
+  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO sync_base (tbl, pk, body) VALUES ('views', '[1]', NULL)") catch 0
+  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('nodes', '[1]', 1)") catch 0
+
+  if !run_migration_8(arena, eng) { return }
+  ensure_sync_tables(arena, &eng.db) catch { testing.expect(false, "sync tables set up") }
+
+  left := orm.query_sql<TableNameRow>(arena, &eng.db, "SELECT name FROM sqlite_master WHERE name = 'views'") catch []
+  testing.expect(left.len == 0, "the views table is dropped")
+  logged := orm.query_sql<LogTableRow>(arena, &eng.db, "SELECT tbl FROM sync_log UNION ALL SELECT tbl FROM sync_base") catch []
+  only_nodes := logged.len == 1 && bytes.equal(logged[0].tbl, "nodes")
+  testing.expect(only_nodes, "changes logged for views are dropped; other changes stay")
+}
+
+fn test_row_presets_become_template_pages() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Campaign" }) catch { break Node{} }
+
+  presets := strings.replace(arena, "[{'id':'tpl_session','name':'Session','titlePrefix':'Session ','icon':'◷','props':{'type':'session','campaign':'[[Summer 2026]]','round':3,'_collection':'x'},'body_md':'# Agenda\\n- '},{'id':'tpl_note','name':'Note','body_md':'','view':'canvas'},{'id':'tpl_blank','name':' '}]", "'", "\"")
+  cfg := strings.format(arena, "title = Sessions\nscope = local\ncollection_tag = col_s\nitem_templates_json = {}\ndefault_template_id = tpl_session\nopen_in = center", dcf_str_lit(arena, presets))
+  col := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg, x: 0, y: 0, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  // A collection whose default names a preset that is not there.
+  stale := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone", x: 0, y: 4, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets')") catch 0
+
+  fold_row_presets(arena, eng) catch { testing.expect(false, "the sweep failed") }
+
+  pages := orm.query_sql<ScopedPageRow>(
+    arena,
+    &eng.db,
+    "SELECT n.id, n.parent_id, n.title, n.body_md, n.view_mode FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_template_collection' AND p.val_text = {} ORDER BY n.id",
+    strings.format(arena, "{}", col.id),
+  ) catch []
+  testing.expect(pages.len == 2, "each named preset is a template page scoped to the collection")
+  if pages.len != 2 { return }
+  s := pages[0]
+  testing.expect(bytes.equal(s.title, "Session") && s.parent_id == host.id, "it lives under the collection's page with the preset's name")
+  testing.expect(bytes.equal(s.body_md, "# Agenda\n- ") && s.view_mode.len == 0, "it keeps the preset's body")
+  sp := stored_props(arena, eng, s.id)
+  testing.expect(bytes.equal(stored_prop(sp, "_page_template"), "true"), "it is a page template")
+  testing.expect(bytes.equal(stored_prop(sp, "type"), "session") && bytes.equal(stored_prop(sp, "campaign"), "[[Summer 2026]]"), "it has the preset's props")
+  testing.expect(bytes.equal(stored_prop(sp, "round"), "3") && bytes.equal(stored_prop(sp, "icon"), "◷"), "numbers and the icon come along")
+  testing.expect(bytes.equal(stored_prop(sp, "_collection"), "<none>"), "it is not a row of the collection")
+  testing.expect(bytes.equal(pages[1].view_mode, "canvas"), "a preset's view is the page's view")
+
+  after := get_block(arena, eng, ws.id, col.id) catch { break ContainerBlock{} }
+  testing.expect(!text_has(after.config_dcf, "item_templates_json"), "the presets are gone from the config")
+  want_default := strings.format(arena, "default_template_id = node_{}", s.id)
+  testing.expect(text_has(after.config_dcf, want_default), "the default template is the page its preset became")
+  testing.expect(text_has(after.config_dcf, "open_in = center") && text_has(after.config_dcf, "collection_tag = col_s"), "other settings stay")
+  o := get_block(arena, eng, ws.id, stale.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(o.config_dcf, "title = Other"), "a default naming a missing preset goes")
+
+  // Once: a second run finds nothing to do.
+  fold_row_presets(arena, eng) catch { testing.expect(false, "the second sweep failed") }
+  again := orm.query_sql<ScopedPageRow>(arena, &eng.db, "SELECT n.id, n.parent_id, n.title, n.body_md, n.view_mode FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_template_collection'") catch []
+  testing.expect(again.len == 2, "the sweep runs once")
+}
+
+fn test_v1_automations_become_version_2() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Ops" }) catch { break Node{} }
+
+  // A v1 automation: a container step, an item step inside it naming the
+  // first item made, an update of the trigger page, a bulk update (dropped),
+  // a webhook and a notify.
+  v1 := strings.replace(arena, "{'name':'Kickoff','enabled':false,'trigger':{'kind':'prop.changed','model':'task','field':'Status','equals':'Done'},'inputs':[{'name':'who','label':'Who','type':'select','choices':'a, b,,c','defaultVal':'a'},{'id':'x','type':'weird'}],'steps':[{'kind':'create_container','title':'Room for {{trigger.title}}','templateId':4},{'kind':'create_item','title':'','body':'by {{ step.1.title }} in {{container.title}}','props':{'n':5,'who':'{{input.who}}','gone':'{{step.9.id}}'},'model':'task'},{'kind':'update_prop','target':'trigger','propKey':'Seen','propValue':'{{step.2.id}}'},{'kind':'update_prop','target':'all','propKey':'X','propValue':'1'},{'kind':'webhook','url':'https://x.test/h','payloadJson':'{\\\"t\\\":\\\"{{trigger.title}}\\\"}'},{'kind':'notify','message':'done {{step.1.title}}'}]}", "'", "\"")
+  cfg := strings.format(arena, "title = Old\nautomation_json = {}", dcf_str_lit(arena, v1))
+  blk := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+  v2 := "{\"version\":2,\"name\":\"New\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}"
+  kept_cfg := strings.format(arena, "title = New\nautomation_json = {}", dcf_str_lit(arena, v2))
+  kept := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: kept_cfg }, "test") catch { break ContainerBlock{} }
+  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_automations')") catch 0
+
+  upgrade_v1_automations(arena, eng) catch { testing.expect(false, "the sweep failed") }
+
+  after := get_block(arena, eng, ws.id, blk.id) catch { break ContainerBlock{} }
+  def := parse_automation(arena, after) catch {
+    testing.expect(false, "the upgraded block parses as version 2")
+    return
+  }
+  testing.expect(bytes.equal(def.name, "Kickoff") && !def.enabled && bytes.equal(def.trigger_kind, "prop_changed"), "name, enabled and trigger kind carry over")
+  got := config_text(arena, after.config_dcf, "automation_json")
+  want := strings.replace(arena, "{'version':2,'name':'Kickoff','description':'Upgraded: its block template is no longer applied; a step that updated every matching page was removed.','enabled':false,'trigger':{'kind':'prop_changed','model':'task','prop':'Status','to':'Done'},'inputs':[{'id':'who','label':'Who','type':'select','choices':['a','b','c'],'default':'a'},{'id':'x','label':'Field 2','type':'text'}],'steps':[{'kind':'create_item','title':'Room for {{item.title}}','body':'','props':{}},{'kind':'create_item','title':'New Page','body':'by {{steps.1.title}} in ','props':{'n':'5','who':'{{input.who}}','gone':''},'containerStep':1,'model':'task'},{'kind':'update_item','target':'item','props':{'Seen':'{{steps.2.id}}'}},{'kind':'send_webhook','preset':'generic','url':'https://x.test/h','headers':[],'body':'{\\'t\\':\\'{{item.title}}\\'}'},{'kind':'notify','message':'done {{steps.1.title}}'}]}", "'", "\"")
+  testing.expect(bytes.equal(got, want), "the steps, inputs and placeholders are version 2")
+  if !bytes.equal(got, want) {
+    testing.expect(false, got)
+  }
+  testing.expect(bytes.equal(config_text(arena, after.config_dcf, "title"), "Kickoff"), "the block's title is the automation's name")
+  k := get_block(arena, eng, ws.id, kept.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(k.config_dcf, kept_cfg), "a version-2 automation is left alone")
+  left := orm.query_sql<TableNameRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_automations'") catch []
+  testing.expect(left.len == 0, "the sweep runs once")
+}

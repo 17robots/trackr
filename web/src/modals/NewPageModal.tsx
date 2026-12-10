@@ -1,24 +1,21 @@
 import { createSignal, For, Show } from "solid-js";
-import { COLLECTION_PRESETS, type Model, type PageTemplate } from "../api";
+import type { Model, PageTemplate } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
-import { CONTAINER_BLUEPRINTS, focusInput } from "./dcfFields";
+import { focusInput } from "./dcfFields";
 
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
   view: PageView;
   /** A template, whose view and blocks the page takes; the view is then ignored. */
   pageTemplateId?: string;
-  /** Text: a starter blueprint. */
-  blueprintId?: string;
-  /** Collection: a model, a starter preset and how its rows open. */
+  /** Collection: a model and how its rows open. */
   model?: string;
-  presetId?: string;
   openIn?: "center" | "side" | "full";
 }
 
 /**
- * The one New page form: a title, and either a template or a view (text,
- * canvas or collection) with the starting points each view has.
+ * The one New page form: a title, and either a template (saved or built in,
+ * one list) or a view (text, canvas or collection).
  */
 export function NewPageModal(props: {
   /** The page the new page goes under; null at the top level. */
@@ -27,6 +24,8 @@ export function NewPageModal(props: {
   fromTemplate?: boolean;
   models?: Model[];
   pageTemplates?: PageTemplate[];
+  /** The collection a row template makes rows in, for its label. */
+  collectionTitle?: (blockId: number) => string;
   error: string;
   onClose: () => void;
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
@@ -35,12 +34,16 @@ export function NewPageModal(props: {
   const [title, setTitle] = createSignal("");
   const [view, setView] = createSignal<PageView>("text");
   const [template, setTemplate] = createSignal(firstTemplate());
-  // A template decides the page's view and blocks, so the view's own starting points step aside.
+  // A template decides the page's view and blocks, so the view's own options step aside.
   const viewOptions = (v: PageView) => !template() && view() === v;
-  const [blueprintId, setBlueprintId] = createSignal("blank");
   const [dbModel, setDbModel] = createSignal("");
-  const [presetId, setPresetId] = createSignal("blank");
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
+  const saved = () => (props.pageTemplates ?? []).filter((t) => !t.builtin);
+  const builtins = () => (props.pageTemplates ?? []).filter((t) => t.builtin);
+  const label = (tpl: PageTemplate) => {
+    const where = tpl.collectionBlockId ? props.collectionTitle?.(tpl.collectionBlockId) : "";
+    return `${tpl.icon || "¶"} ${tpl.name}${where ? ` — row of ${where}` : ""}`;
+  };
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -53,13 +56,7 @@ export function NewPageModal(props: {
       await props.onSubmit(name, {
         view: v,
         model: dbModel() || undefined,
-        presetId: presetId() !== "blank" ? presetId() : undefined,
         openIn: openIn(),
-      });
-    } else if (v === "text") {
-      await props.onSubmit(name, {
-        view: v,
-        blueprintId: blueprintId() !== "blank" ? blueprintId() : undefined,
       });
     } else {
       await props.onSubmit(name, { view: v });
@@ -118,70 +115,31 @@ export function NewPageModal(props: {
               class="input new-page-template"
               value={template()}
               onChange={(e) => {
-                setTemplate(e.currentTarget.value);
-                if (e.currentTarget.value) setBlueprintId("blank");
+                const id = e.currentTarget.value;
+                setTemplate(id);
+                const tpl = (props.pageTemplates ?? []).find((t) => t.id === id);
+                if (tpl?.builtin && !tpl.titlePrefix && !title().trim()) setTitle(tpl.name);
               }}
             >
               <option value="">No template</option>
-              <For each={props.pageTemplates ?? []}>
-                {(tpl) => <option value={tpl.id}>{tpl.icon || "¶"} {tpl.name}</option>}
-              </For>
+              <Show when={saved().length > 0}>
+                <optgroup label="Saved">
+                  <For each={saved()}>{(tpl) => <option value={tpl.id}>{label(tpl)}</option>}</For>
+                </optgroup>
+              </Show>
+              <optgroup label="Built in">
+                <For each={builtins()}>
+                  {(tpl) => (
+                    <option value={tpl.id} title={tpl.builtin?.description}>
+                      {label(tpl)}
+                    </option>
+                  )}
+                </For>
+              </optgroup>
             </select>
           </div>
         </Show>
-        <Show when={viewOptions("text")}>
-          <div class="field">
-            <label>
-              <span>Starter blueprint</span>
-              <span>blocks, views &amp; buttons</span>
-            </label>
-            <div class="preset-grid">
-              <For each={CONTAINER_BLUEPRINTS}>
-                {(bp) => (
-                  <button
-                    type="button"
-                    class={blueprintId() === bp.id ? "preset-pill active" : "preset-pill"}
-                    title={bp.description}
-                    onClick={() => {
-                      setBlueprintId(bp.id);
-                      if (bp.id !== "blank") setTemplate("");
-                      if (!title().trim() && bp.defaultTitle) setTitle(bp.defaultTitle);
-                    }}
-                  >
-                    <span>{bp.icon}</span>
-                    <span>{bp.label}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-        </Show>
         <Show when={viewOptions("collection")}>
-          <div class="field">
-            <label>
-              <span>Starter preset</span>
-              <span>properties &amp; views</span>
-            </label>
-            <div class="preset-grid">
-              <For each={COLLECTION_PRESETS}>
-                {(p) => (
-                  <button
-                    type="button"
-                    class={presetId() === p.id ? "preset-pill active" : "preset-pill"}
-                    title={p.description}
-                    onClick={() => {
-                      setPresetId(p.id);
-                      setOpenIn(p.defaultOpenIn ?? "center");
-                      if (!title().trim() && p.id !== "blank") setTitle(p.label);
-                    }}
-                  >
-                    <span>{p.icon}</span>
-                    <span>{p.label}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
           <div class="field">
             <label>
               <span>Open rows in</span>

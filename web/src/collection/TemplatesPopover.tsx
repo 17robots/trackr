@@ -1,17 +1,16 @@
 import { For, Show } from "solid-js";
-import type { CollectionItemTemplate } from "../api";
+import type { PageTemplate } from "../api";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
 export interface TemplatesPopoverProps {
-  templates: CollectionItemTemplate[];
+  templates: PageTemplate[];
   defaultTemplateId?: string;
   addLabel?: string;
   onClose: () => void;
-  onCreateFromTemplate?: (tpl: CollectionItemTemplate) => void;
+  onCreateFromTemplate?: (tpl: PageTemplate) => void;
   onSetDefaultTemplate?: (tplId: string | null) => void;
-  onEditTemplate?: (tpl: CollectionItemTemplate) => void;
-  onDeleteTemplate?: (tpl: CollectionItemTemplate) => void;
-  onSaveTemplates?: (templates: CollectionItemTemplate[]) => void;
+  onEditTemplate?: (tpl: PageTemplate) => void;
+  onDeleteTemplate?: (tpl: PageTemplate) => void;
   onAddBlankNew?: () => void;
   onAddWithView?: (view: PageView) => void;
   onNewTemplate?: () => void;
@@ -117,18 +116,14 @@ export function TemplatesPopover(props: TemplatesPopoverProps) {
                         ✎
                       </button>
                     </Show>
-                    <Show when={props.onDeleteTemplate || props.onSaveTemplates}>
+                    <Show when={props.onDeleteTemplate}>
                       <button
                         type="button"
                         class="icon-btn danger-hover"
                         title={`Delete "${tpl.name}" template`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (props.onDeleteTemplate) {
-                            props.onDeleteTemplate(tpl);
-                          } else {
-                            props.onSaveTemplates?.(props.templates.filter((x) => x.id !== tpl.id));
-                          }
+                          props.onDeleteTemplate?.(tpl);
                         }}
                       >
                         ×

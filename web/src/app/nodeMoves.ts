@@ -17,7 +17,8 @@ import {
 import { removeBlockFromBody } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
-import { saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
+import { type NodesUpdate } from "./workspaceHelpers";
+import type { WorkspaceSettingsPatch } from "./workspaceSettings";
 import { isRow } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
@@ -40,7 +41,7 @@ export interface NodeMoveDeps {
   setTabs: Setter<WorkspaceTab[]>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   setSidebarOrderRaw: Setter<number[]>;
-  persistWorkspaceSettings: (patch: { pinned?: number[] | undefined; defaultPageTemplate?: string; sidebarOrder?: number[] | undefined; vimMode?: boolean; }) => void;
+  persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
 }
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
@@ -336,7 +337,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       filtered.splice(tIdx + 1, 0, srcId);
     }
     setSidebarOrderRaw(filtered);
-    saveJsonIds("trackr.sidebarOrder.v1", filtered);
     persistWorkspaceSettings({ sidebarOrder: filtered });
     if (srcNode.parent_id === targetNode.parent_id) {
       showToast("Reordered page");

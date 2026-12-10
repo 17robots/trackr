@@ -624,7 +624,7 @@ export function buildWorkspaceZip(
 
   // A page with child pages becomes a folder that holds its own note too.
   const skipped = (n: TrackrNode) =>
-    Boolean(n.props?._trashed || n.props?._page_template || n.props?._collection_template);
+    Boolean(n.props?._trashed || n.props?._page_template);
   const parentIds = new Set<number>();
   for (const n of nodes) {
     if (n.parent_id !== null && !skipped(n)) parentIds.add(n.parent_id);

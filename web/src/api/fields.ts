@@ -430,31 +430,6 @@ export function mergeCollectionForm(
   };
 }
 
-export interface CollectionItemTemplate {
-  id: string;
-  name: string;
-  icon?: string;
-  titlePrefix?: string;
-  props?: Record<string, PropValue>;
-  body_md: string;
-  nodeId?: number;
-  /** The view of pages made from a template node (its view_mode). */
-  view?: string;
-}
-
-export function parseCollectionTemplates(cfg: Record<string, string>): CollectionItemTemplate[] {
-  if (!cfg.item_templates_json) return [];
-  try {
-    const parsed = JSON.parse(cfg.item_templates_json) as CollectionItemTemplate[];
-    if (Array.isArray(parsed)) {
-      return parsed.filter((t) => t && typeof t.name === "string" && t.name.trim().length > 0);
-    }
-  } catch {
-    // ignore malformed json
-  }
-  return [];
-}
-
 // --- Field annotations ---
 
 export function relationTargetOf(field: FormField): string | null {

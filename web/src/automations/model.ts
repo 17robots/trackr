@@ -1,7 +1,8 @@
 // Automations: "when X happens, do Y". The server runs them (core/automations.dyn);
 // this module is the web side of the same format: types, labels, defaults,
-// and the one-time upgrade of older blocks (v1 automations, container Inputs,
-// webhook Outputs and Integrations) into version-2 automations.
+// and the upgrade of older blocks (container Inputs, webhook Outputs and
+// Integrations) into automations. Version-1 automations are upgraded by the
+// server when the vault opens (core/automation_v1.dyn).
 
 import { encodeFlatDcf, parseFlatDcf, type PageBlock } from "../api";
 import type { PageView } from "../pageView";
@@ -396,33 +397,23 @@ export interface MigratedSecret {
 
 export interface LegacyMigration {
   /**
-   * Version-2 automation configs to write. blockId: rewrite that automation
-   * block in place. sourceBlockId: the legacy block this replaces (delete it
-   * once this is saved; buttons pointing at it are repointed). secrets: the
+   * Automations to add. sourceBlockId: the legacy block this replaces (delete
+   * it once this is saved; buttons pointing at it are repointed). secrets: the
    * secrets this draft names, by their planned names.
    */
-  automations: { blockId?: number; sourceBlockId?: number; containerId: number; draft: AutomationDraft; secrets: MigratedSecret[] }[];
+  automations: { sourceBlockId: number; containerId: number; draft: AutomationDraft; secrets: MigratedSecret[] }[];
   /** Legacy blocks to delete: every sourceBlockId, plus sources an earlier (interrupted) upgrade already replaced. */
   deleteBlocks: PageBlock[];
   /** Every planned secret; one per distinct value. */
   secrets: MigratedSecret[];
 }
 
-/** Old `step.N` meant the Nth item the run created; `steps.N` is the item step N created. */
-function rewriteTemplate(tpl: string | undefined, createdSteps: number[] = []): string {
+/** An old output's payload template in today's placeholders: trigger.X is item.X; step and container values are gone. */
+function rewriteTemplate(tpl: string | undefined): string {
   return (tpl ?? "")
     .replace(/\{\{\s*trigger\.([^}\s]+)\s*\}\}/g, "{{item.$1}}")
-    .replace(/\{\{\s*step\.(\d+)\.([^}\s]+)\s*\}\}/g, (_m, n: string, field: string) => {
-      const step = createdSteps[Number(n) - 1];
-      return step ? `{{steps.${step}.${field}}}` : "";
-    })
+    .replace(/\{\{\s*step\.\d+\.[^}\s]+\s*\}\}/g, "")
     .replace(/\{\{\s*container\.title\s*\}\}/g, "");
-}
-
-function rewriteProps(props: Record<string, unknown> | undefined, createdSteps: number[] = []): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(props ?? {})) out[k] = rewriteTemplate(String(v ?? ""), createdSteps);
-  return out;
 }
 
 /** Names secrets uniquely within one plan; the same value always gets the same name. */
@@ -469,17 +460,17 @@ function parseJsonKey<T>(block: PageBlock, key: string): T | null {
   }
 }
 
-interface V1Automation {
-  version?: number;
+/** A field of an old container Input block. */
+interface LegacyField {
+  id?: string;
   name?: string;
-  description?: string;
-  enabled?: boolean;
-  trigger?: { kind?: string; model?: string; field?: string; equals?: string };
-  inputs?: { id?: string; name?: string; label?: string; type?: string; choices?: string; defaultVal?: string }[];
-  steps?: Record<string, unknown>[];
+  label?: string;
+  type?: string;
+  choices?: string;
+  defaultVal?: string;
 }
 
-function migrateV1Inputs(inputs: V1Automation["inputs"]): AutomationInput[] {
+function migrateLegacyInputs(inputs: LegacyField[] | undefined): AutomationInput[] {
   return (inputs ?? []).map((i, idx) => ({
     id: (i.name || i.id || `field${idx + 1}`).trim(),
     label: i.label || i.name || `Field ${idx + 1}`,
@@ -487,81 +478,6 @@ function migrateV1Inputs(inputs: V1Automation["inputs"]): AutomationInput[] {
     choices: i.choices ? i.choices.split(",").map((c) => c.trim()).filter(Boolean) : undefined,
     default: i.defaultVal || undefined,
   }));
-}
-
-/**
- * v1 steps in order. Old runs numbered the items they created (step.N) and
- * put create_item steps without a container into the container the latest
- * create_container step made; both map onto version-2 step numbers.
- */
-function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): AutomationStep[] {
-  const out: AutomationStep[] = [];
-  /** createdSteps[k] = the v2 step number (1-based) that created the (k+1)th item. */
-  const createdSteps: number[] = [];
-  let lastContainerStep = 0;
-  for (const s of steps) {
-    const str = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : undefined);
-    const num = (k: string) => (typeof s[k] === "number" && (s[k] as number) > 0 ? (s[k] as number) : undefined);
-    const tpl = (k: string) => rewriteTemplate(str(k), createdSteps);
-    switch (s.kind) {
-      case "create_item":
-      case "create_container": {
-        const isContainer = s.kind === "create_container";
-        if (isContainer && num("templateId")) notes.push("its block template is no longer applied");
-        const step: AutomationStep = {
-          kind: "create_item",
-          title: tpl("title") || "New Page",
-          body: tpl("body"),
-          props: rewriteProps(s.props as Record<string, unknown> | undefined, createdSteps),
-        };
-        if (num("containerId")) step.containerId = num("containerId");
-        else if (!isContainer && lastContainerStep) step.containerStep = lastContainerStep;
-        if (str("model")) step.model = str("model");
-        out.push(step);
-        createdSteps.push(out.length);
-        if (isContainer) lastContainerStep = out.length;
-        break;
-      }
-      case "update_prop": {
-        const target = str("target");
-        if (target !== "trigger" && target !== "prev_step") {
-          notes.push("a step that updated every matching page was removed");
-          break;
-        }
-        const key = (str("propKey") || "").trim();
-        if (!key) break;
-        out.push({ kind: "update_item", target: target === "prev_step" ? "created" : "item", props: { [key]: tpl("propValue") } });
-        break;
-      }
-      case "webhook":
-        out.push({ kind: "send_webhook", preset: "generic", url: str("url") || "", headers: [], body: tpl("payloadJson") });
-        break;
-      case "notify":
-        out.push({ kind: "notify", message: tpl("message") });
-        break;
-    }
-  }
-  return out;
-}
-
-function migrateV1Automation(p: V1Automation): AutomationDraft {
-  const notes: string[] = [];
-  const t = p.trigger ?? {};
-  let trigger: AutomationTrigger = { kind: "manual" };
-  if (t.kind === "node.created") trigger = { kind: "item_created", model: t.model || undefined };
-  else if (t.kind === "prop.changed") {
-    trigger = { kind: "prop_changed", model: t.model || undefined, prop: t.field || "", to: t.equals || undefined };
-  } else if (t.kind === "webhook") trigger = { kind: "webhook" };
-  const steps = migrateV1Steps(Array.isArray(p.steps) ? p.steps : [], notes);
-  const note = notes.length ? `Upgraded: ${[...new Set(notes)].join("; ")}.` : "";
-  return {
-    name: p.name || "Automation",
-    description: [p.description, note].filter(Boolean).join(" "),
-    enabled: p.enabled !== false,
-    trigger,
-    inputs: migrateV1Inputs(p.inputs),
-    steps,
-  };
 }
 
 interface LegacyInput {
@@ -577,7 +493,7 @@ interface LegacyInput {
 }
 
 function migrateInputBlock(block: PageBlock, p: LegacyInput): AutomationDraft {
-  const inputs = migrateV1Inputs(p.fields?.map((f) => ({ ...f, defaultVal: undefined })));
+  const inputs = migrateLegacyInputs(p.fields?.map((f) => ({ ...f, defaultVal: undefined })));
   const titleField = p.titleField || "title";
   const bodyField = p.bodyField || "body";
   if (!inputs.some((i) => i.id === titleField)) inputs.unshift({ id: titleField, label: "Title", type: "text", required: true });
@@ -753,10 +669,7 @@ export function planLegacyMigration(blocks: PageBlock[], existingSecrets: string
     plan.deleteBlocks.push(b);
   };
   for (const b of blocks) {
-    if (b.kind === "automation") {
-      const p = parseJsonKey<V1Automation>(b, "automation_json");
-      if (p && p.version !== 2) plan.automations.push({ blockId: b.id, containerId: b.container_id, draft: migrateV1Automation(p), secrets: [] });
-    } else if (b.kind === "input") {
+    if (b.kind === "input") {
       const p = parseJsonKey<LegacyInput>(b, "input_json");
       if (p) replace(b, () => migrateInputBlock(b, p));
     } else if (b.kind === "report") {

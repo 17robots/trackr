@@ -1,9 +1,19 @@
-// Workspace preferences kept locally and in the workspace's settings: pinned
-// pages, recent visits, the default page template and vim mode.
+// Preferences: the vault's own settings (pinned pages, the sidebar order and
+// the default page template, shared by everyone who opens the vault), and
+// this device's (recent visits and vim mode).
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type PageTemplate, type TrackrClient, type Workspace } from "../api";
 import { loadJsonIds, saveJsonIds } from "./workspaceHelpers";
+import { loadSavedVimMode, saveVimMode } from "../workspacePrefs";
+
+/** A change to the vault's settings. */
+export interface WorkspaceSettingsPatch {
+  pinned?: number[];
+  defaultPageTemplate?: string;
+  sidebarOrder?: number[];
+  dropVimMode?: boolean;
+}
 
 export interface WorkspaceSettingsDeps {
   workspace: Accessor<Workspace | null>;
@@ -16,26 +26,14 @@ export interface WorkspaceSettingsDeps {
 export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const { workspace, setWorkspace, client, pageTemplates, showToast } = deps;
 
-  const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.pinned.v1"));
+  // The vault's setting (pinned), read as it loads.
+  const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>([]);
   const [recentIds, setRecentIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.recent.v1"));
   // The vault's own setting (default_page_template), read as it loads.
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
-  const [vimMode, setVimMode] = createSignal(
-    (() => {
-      try {
-        return localStorage.getItem("trackr_vim_mode") === "1";
-      } catch {
-        return false;
-      }
-    })(),
-  );
+  const [vimMode, setVimMode] = createSignal(loadSavedVimMode() ?? false);
 
-  function persistWorkspaceSettings(patch: {
-    pinned?: number[];
-    defaultPageTemplate?: string;
-    sidebarOrder?: number[];
-    vimMode?: boolean;
-  }) {
+  function persistWorkspaceSettings(patch: WorkspaceSettingsPatch) {
     const ws = workspace();
     if (!ws) return;
     const curMap = parseFlatDcf(ws.settings_dcf || "");
@@ -48,9 +46,8 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     if (patch.sidebarOrder !== undefined) {
       curMap.sidebar_order = patch.sidebarOrder.join(",");
     }
-    if (patch.vimMode !== undefined) {
-      curMap.vim_mode = patch.vimMode ? "true" : "false";
-    }
+    // Vim mode moved to the device (workspacePrefs); the vault forgets it.
+    if (patch.dropVimMode) delete curMap.vim_mode;
     const nextDcf = encodeFlatDcf(curMap);
     setWorkspace({ ...ws, settings_dcf: nextDcf });
     void client()
@@ -78,7 +75,6 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     const cur = pinnedIds();
     const next = cur.includes(id) ? cur.filter((x) => x !== id) : [id, ...cur];
     setPinnedIdsRaw(next);
-    saveJsonIds("trackr.pinned.v1", next);
     persistWorkspaceSettings({ pinned: next });
     if (label) {
       showToast(cur.includes(id) ? `Unpinned "${label}"` : `Pinned "${label}"`);
@@ -107,21 +103,16 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     const nextPinned = pinnedIds().filter((id) => !removedIds.has(id));
     if (nextPinned.length !== pinnedIds().length) {
       setPinnedIdsRaw(nextPinned);
-      saveJsonIds("trackr.pinned.v1", nextPinned);
+      persistWorkspaceSettings({ pinned: nextPinned });
     }
   }
 
   const setVimModeEnabled = (next: boolean) => {
     const changed = next !== vimMode();
     setVimMode(next);
-    try {
-      localStorage.setItem("trackr_vim_mode", next ? "1" : "0");
-    } catch {
-      // ignore
-    }
-    persistWorkspaceSettings({ vimMode: next });
+    saveVimMode(next);
     if (changed) {
-      showToast(next ? "Vim mode enabled globally (:w to save)" : "Vim mode disabled");
+      showToast(next ? "Vim mode enabled on this device (:w to save)" : "Vim mode disabled");
     }
   };
   const toggleVimMode = () => setVimModeEnabled(!vimMode());

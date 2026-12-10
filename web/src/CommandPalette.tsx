@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { PageBlock, Model, PageTemplate, TrackrNode } from "./api";
+import type { PageBlock, Model, TrackrNode } from "./api";
 import type { AddBlockKind } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
@@ -104,7 +104,6 @@ export function CommandPaletteModal(props: {
   openNodeIds?: number[];
   models: Model[];
   automations: Automation[];
-  pageTemplates?: PageTemplate[];
   hasActivePage: boolean;
   sidebarCollapsed: boolean;
   themes: { id: string; label: string }[];
@@ -135,7 +134,6 @@ export function CommandPaletteModal(props: {
   onNewPageFromTemplate: () => void;
   onOpenPageSettings?: () => void;
   onStepTopLevelPage?: (delta: -1 | 1) => void;
-  onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
   onSaveAsTemplate: () => void;
   onNewModel: (initialName?: string) => void;
   onNewAutomation: () => void;
@@ -226,7 +224,7 @@ export function CommandPaletteModal(props: {
 
   const visibleNodes = createMemo(() =>
     props.nodes.filter(
-      (n) => !n.props?._collection_template && !n.props?._page_template && !n.props?._trashed,
+      (n) => !n.props?._page_template && !n.props?._trashed,
     ),
   );
 
@@ -506,7 +504,7 @@ export function CommandPaletteModal(props: {
     if (!inFilter && !modelFilter && !isFilter && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
       for (const hit of serverHits()) {
         if (seenNodeIds.has(hit.id)) continue;
-        if (hit.props?._collection_template || hit.props?._page_template || hit.props?._trashed) {
+        if (hit.props?._page_template || hit.props?._trashed) {
           continue;
         }
         const liveNode = byId.get(hit.id) ?? hit;
@@ -1006,17 +1004,6 @@ export function CommandPaletteModal(props: {
       });
     }
 
-    for (const pt of props.pageTemplates ?? []) {
-      cmds.push({
-        id: `pagetpl:${pt.id}`,
-        group: "Templates",
-        icon: pt.icon || "⊞",
-        label: `New page from template: ${pt.name}`,
-        keywords: `template doc page ${pt.name}`,
-        run: () => props.onCreateDocFromTemplate?.(pt),
-      });
-    }
-
     for (const t of props.themes) {
       cmds.push({
         id: `theme:${t.id}`,
@@ -1033,12 +1020,12 @@ export function CommandPaletteModal(props: {
     const recent = recentCmdIds();
 
     if (!q) {
-      // Pin the last-used command(s) at the very top (even if from Appearance or Templates!),
+      // Pin the last-used command(s) at the very top (even from Appearance),
       // then show the primary commands below.
       const ordered = orderCommandsWithMru(cmds, recent, false);
       const recentSet = new Set(recent.slice(0, 4));
       return ordered
-        .filter((c) => recentSet.has(c.id) || (c.group !== "Appearance" && c.group !== "Templates"))
+        .filter((c) => recentSet.has(c.id) || c.group !== "Appearance")
         .slice(0, 20);
     }
 
