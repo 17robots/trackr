@@ -70,7 +70,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
       : (initialField?.default ?? ""),
   );
 
-  const canEditLocal = () => props.col !== "container" && !props.isSharedCol;
+  const canEditLocal = () => props.col !== "page" && !props.isSharedCol;
 
   return (
     <div

@@ -8,7 +8,6 @@ import {
   parseFlatDcf,
   type CollectionItemTemplate,
   type PageBlock,
-  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -118,7 +117,6 @@ export interface AppModalsCtx {
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   newPageModal: Accessor<NewPageModalState | null>;
   models: Accessor<Model[]>;
-  templates: Accessor<PageBlocksTemplate[]>;
   modalError: Accessor<string>;
   setNewPageModal: Setter<NewPageModalState | null>;
   submitNewPageModal: (cm: Accessor<NewPageModalState>, title: string, choice: NewPageChoice) => Promise<void>;
@@ -202,9 +200,8 @@ export interface AppModalsCtx {
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
-  instantiateTemplateIntoPage: (containerId: number, templateId: number) => Promise<void>;
   handleCreateDocFromTemplate: (tpl: PageTemplate, parent?: TrackrNode | null) => Promise<void>;
-  saveCurrentPageAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
+  handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
   setStudioRequest: Setter<number | "new" | null>;
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
@@ -301,7 +298,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
     handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
-    models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
+    models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, treePages,
     workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
@@ -318,8 +315,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
-    instantiateTemplateIntoPage, handleCreateDocFromTemplate,
-    saveCurrentPageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
+    handleCreateDocFromTemplate, handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
@@ -447,7 +443,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             parentLabel={cm().parentId === null ? null : cm().parentLabel}
             fromTemplate={cm().fromTemplate}
             models={models()}
-            templates={templates()}
             pageTemplates={pageTemplates()}
             error={modalError()}
             onClose={() => setNewPageModal(null)}
@@ -656,7 +651,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           collections={workspaceCollections()}
           models={models()}
           automations={automations()}
-          templates={templates()}
           pageTemplates={pageTemplates()}
           hasActivePage={currentPage() !== null}
           sidebarCollapsed={sidebarCollapsed()}
@@ -704,24 +698,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           }}
           onOpenPageSettings={currentPage() ? () => openCurrentPageSettings("general") : undefined}
           onStepTopLevelPage={stepTopLevelPage}
-          onNewPageFromBlocksTemplate={(tpl) => {
-            const ws = workspace();
-            if (!ws) return;
-            void (async () => {
-              const created = await client().createNode(ws.id, {
-                title: tpl.name.replace(/\s*Template$/i, "").trim() || tpl.name,
-                parent_id: currentPage()?.id ?? null,
-              });
-              setNodes((prev) => [...prev, created]);
-              await instantiateTemplateIntoPage(created.id, tpl.id);
-              openNode(created);
-              showToast(`Created "${created.title}" from template`);
-            })();
-          }}
           onCreateDocFromTemplate={(tpl) => void handleCreateDocFromTemplate(tpl, currentPage())}
           onSaveAsTemplate={() => {
             const cur = currentPage();
-            if (cur) void saveCurrentPageAsTemplate(`${cur.title} Template`);
+            if (cur) void handleSavePageAsTemplate(cur);
           }}
           onNewModel={(initialName) => {
             setModalError("");

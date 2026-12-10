@@ -3,13 +3,13 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
+  isPageTemplateNode,
   isTemplateNode,
   type Attachment,
   type BaseViewStyle,
   type CollectionFieldSpec,
   type CollectionItemTemplate,
   type PageBlock,
-  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -24,7 +24,7 @@ import type { PageSettingsTab, PageSettingsViewProps } from "../PageSettingsView
 import type { BlockHandlers } from "../canvas/blockSurface";
 import type { NodePageViewProps } from "../NodePageView";
 import type { PeekEditKey } from "../PagePeek";
-import { pageViewOf, type PageView } from "../pageView";
+import type { PageView } from "../pageView";
 import type { ReportDef, ImportedEntry } from "../reports";
 import type {
   NewPageModalState,
@@ -108,9 +108,6 @@ export interface PagePropsDeps {
   setSettingsSection: Setter<PageSettingsTab>;
   showToast: (msg: string, canUndo?: boolean) => void;
   canvasBlocksForNode: (nodeId: number) => PageBlock[];
-  templates: Accessor<PageBlocksTemplate[]>;
-  saveCurrentPageAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
-  deleteTemplate: (tpl: PageBlocksTemplate) => Promise<void>;
   openBlueprint: () => Promise<void>;
   setModelModal: Setter<ModelModalState | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -167,7 +164,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
-    canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
+    canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
@@ -269,7 +266,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get canvasBlocks() { return canvasBlocksForNode(page().id); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
-      get templates() { return templates(); },
+      get templates() { return nodes().filter(isPageTemplateNode); },
       get models() { return modelsForScope(page().id); },
       get formsByModel() { return formsForScope(page().id); },
       onRenamePage: async (nextTitle: string) => {
@@ -277,18 +274,8 @@ export function createPageProps(deps: PagePropsDeps) {
       },
       onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(page(), "full_width", fw),
       onMovePage: () => setMoveNodeTarget(page()),
-      onSaveBlocksTemplate: async (name: string) => {
-        const target = page();
-        // A collection page keeps its blocks as a block template; any other page its text as a page template.
-        if (pageViewOf(target) === "collection") {
-          await saveCurrentPageAsTemplate(name, "", target);
-        } else {
-          await handleSavePageAsTemplate(target);
-        }
-      },
-      onDeleteBlocksTemplate: async (tpl: PageBlocksTemplate) => {
-        await deleteTemplate(tpl);
-      },
+      onSaveAsTemplate: () => handleSavePageAsTemplate(page()),
+      onDeleteTemplate: (tpl: TrackrNode) => handleDeletePageNode(tpl),
       onExportBlueprint: () => openBlueprint(),
       onNewModel: () => {
         setModalError("");

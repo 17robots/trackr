@@ -3,7 +3,6 @@ import {
   isCanvasBlock,
   parseFlatDcf,
   type PageBlock,
-  type TemplateBlockSpec,
   type TrackrClient,
   type TrackrNode,
 } from "../api";
@@ -250,78 +249,6 @@ export async function clonePageBlocks(opts: {
         body_md: tplNode.body_md,
       });
       createdNodes.push(clonedTpl);
-    }
-  }
-
-  return { createdBlocks, createdNodes, blockIdMap };
-}
-
-/**
- * Instantiate saved PageBlocksTemplate specs onto `targetNodeId` with fresh isolated
- * collection tags and remapped `section_id` / `source_collections` references.
- */
-export async function instantiateTemplateSpecsToPage(opts: {
-  client: TrackrClient;
-  workspaceId: number;
-  targetNodeId: number;
-  specs: (TemplateBlockSpec & { source_id?: number })[];
-}): Promise<CloneBlocksResult> {
-  const blockIdMap = new Map<number, number>();
-  const createdNodes: TrackrNode[] = [];
-  const createdBlocks: PageBlock[] = [];
-
-  for (const spec of opts.specs) {
-    const cfg = prepareClonedBlockConfig(spec.kind, spec.config_dcf, {
-      targetNodeId: opts.targetNodeId,
-    });
-
-    // A tile saved as a copy (no page id) makes a new page each use; one saved
-    // with a page id keeps linking to it.
-    const tile = isPageTile(spec);
-    if (tile && pageTileTargetId(cfg) === 0) {
-      const page = await opts.client.createNode(opts.workspaceId, {
-        title: spec.doc_title || cfg.title || "Page",
-        parent_id: opts.targetNodeId,
-        body_md: spec.doc_body ?? "",
-        view_mode: spec.doc_view ?? "",
-      });
-      createdNodes.push(page);
-      cfg.node_id = String(page.id);
-    } else if (tile) {
-      cfg.node_id = String(pageTileTargetId(cfg));
-    }
-
-    const created = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
-      kind: tile ? PAGE_TILE : spec.kind,
-      config_dcf: encodeFlatDcf(cfg),
-      x: spec.x,
-      y: spec.y,
-      w: spec.w,
-      h: spec.h,
-    });
-    if (spec.source_id) blockIdMap.set(spec.source_id, created.id);
-    createdBlocks.push(created);
-  }
-
-  if (blockIdMap.size > 0) {
-    for (let i = 0; i < createdBlocks.length; i += 1) {
-      const blk = createdBlocks[i];
-      const { nextDcf, changed } = remapClonedBlockRefs(blk.config_dcf, {
-        blockIdMap,
-        targetNodeId: opts.targetNodeId,
-      });
-      if (changed) {
-        const updated = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
-          id: blk.id,
-          kind: blk.kind,
-          config_dcf: nextDcf,
-          x: blk.x,
-          y: blk.y,
-          w: blk.w,
-          h: blk.h,
-        });
-        createdBlocks[i] = updated;
-      }
     }
   }
 

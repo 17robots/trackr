@@ -11,11 +11,9 @@ import {
   isTemplateNode,
   isTrashedNode,
   parseFlatDcf,
-  parseTemplateBlock,
   resolveCollectionNodes,
   resolveModelsForScope,
   type PageBlock,
-  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -153,12 +151,6 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
       });
     },
     { equals: shallowArrayEqual },
-  );
-
-  const templates = createMemo((): PageBlocksTemplate[] =>
-    allBlocks()
-      .map(parseTemplateBlock)
-      .filter((t): t is PageBlocksTemplate => t !== null),
   );
 
   function canvasBlocksForNode(nodeId: number): PageBlock[] {
@@ -317,7 +309,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
     setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
-    templates, canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
+    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
     collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
     siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,

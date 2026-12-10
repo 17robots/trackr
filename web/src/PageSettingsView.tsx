@@ -2,14 +2,12 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   parseFlatDcf,
   type PageBlock,
-  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type TrackrNode,
 } from "./api";
 import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { ReportsPanel } from "./ReportsPanel";
-import { pageViewOf } from "./pageView";
 import {
   parseBulkImportText,
   type ReportDef,
@@ -36,7 +34,8 @@ export interface PageSettingsViewProps {
   canvasBlocks: PageBlock[];
   allBlocks?: PageBlock[];
   allNodes: TrackrNode[];
-  templates: PageBlocksTemplate[];
+  /** The workspace's saved templates: template pages. */
+  templates: TrackrNode[];
   models: Model[];
   formsByModel: Record<string, ModelForm>;
 
@@ -44,8 +43,9 @@ export interface PageSettingsViewProps {
   onRenamePage: (nextTitle: string) => Promise<void>;
   onToggleFullWidth: (fullWidth: boolean) => void;
   onMovePage?: () => void;
-  onSaveBlocksTemplate: (name: string) => Promise<void>;
-  onDeleteBlocksTemplate: (tpl: PageBlocksTemplate) => Promise<void>;
+  onSaveAsTemplate: () => Promise<void>;
+  onOpenTemplate: (tpl: TrackrNode) => void;
+  onDeleteTemplate: (tpl: TrackrNode) => Promise<void>;
   onExportBlueprint: () => Promise<void>;
   onDeletePage: () => Promise<void>;
 
@@ -78,10 +78,6 @@ export interface PageSettingsViewProps {
 
 export function PageSettingsView(props: PageSettingsViewProps) {
   const [titleDraft, setTitleDraft] = createSignal(props.page.title);
-  const [tplNameDraft, setTplNameDraft] = createSignal("");
-  // A collection page saves a named block template; any other page a page template
-  // that takes the page's own title (app/pageProps.ts).
-  const savesBlockTemplate = () => pageViewOf(props.page) === "collection";
   const blockCount = () => `${props.canvasBlocks.length} ${props.canvasBlocks.length === 1 ? "block" : "blocks"}`;
 
   // Local collection blocks inside this container (for targeting Inputs & Integrations!)
@@ -284,49 +280,36 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 <strong>Templates</strong>
               </div>
               <div class="muted" style="font-size: 12.5px">
-                {savesBlockTemplate()
-                  ? `Save this page's ${blockCount()} as a block template for new pages.`
-                  : `Save this page, its text and its ${blockCount()}, as a page template.`}
+                {`Save this page, its text, its view and its ${blockCount()}, as a template for new pages.`}
               </div>
               <div class="row">
-                <Show when={savesBlockTemplate()}>
-                  <input
-                    class="input"
-                    style="flex: 1"
-                    value={tplNameDraft()}
-                    onInput={(e) => setTplNameDraft(e.currentTarget.value)}
-                    placeholder={`Template name (e.g. ${props.page.title} Template)...`}
-                  />
-                </Show>
                 <button
                   type="button"
-                  class="btn primary"
-                  onClick={() => {
-                    const n = tplNameDraft().trim() || `${props.page.title} Template`;
-                    setTplNameDraft("");
-                    void props.onSaveBlocksTemplate(n);
-                  }}
+                  class="btn primary page-settings-save-template"
+                  onClick={() => void props.onSaveAsTemplate()}
                 >
                   ⊞ Save as template
                 </button>
               </div>
               <Show when={props.templates.length > 0}>
                 <div class="muted" style="font-size: 12px; margin-top: 6px">
-                  Block templates ({props.templates.length})
+                  Templates ({props.templates.length})
                 </div>
-                <div class="run-log-list">
+                <div class="run-log-list page-settings-templates">
                   <For each={props.templates}>
                     {(tpl) => (
-                      <div class="run-log-row">
-                        <span class="pill accent">⊞</span>
-                        <strong style="flex: 1">{tpl.name}</strong>
-                        <span class="muted" style="font-size: 12px">
-                          {tpl.blocks.length} {tpl.blocks.length === 1 ? "block" : "blocks"}
+                      <div class="run-log-row" data-template-id={tpl.id}>
+                        <span class="pill accent">
+                          {typeof tpl.props.icon === "string" && tpl.props.icon.trim() ? tpl.props.icon.trim() : "⊞"}
                         </span>
+                        <strong style="flex: 1">{tpl.title}</strong>
+                        <button type="button" class="popover-ghost" onClick={() => props.onOpenTemplate(tpl)}>
+                          Edit
+                        </button>
                         <button
                           type="button"
                           class="popover-ghost danger"
-                          onClick={() => void props.onDeleteBlocksTemplate(tpl)}
+                          onClick={() => void props.onDeleteTemplate(tpl)}
                         >
                           Delete
                         </button>

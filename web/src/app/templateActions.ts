@@ -2,6 +2,7 @@ import type { Accessor, Setter } from "solid-js";
 import {
   collectionTemplateBlockId,
   encodeFlatDcf,
+  isCanvasBlock,
   isPageTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
@@ -102,6 +103,29 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
+  // Copies a template's (or page's) blocks onto a new page and points the new
+  // page's block markers at the copies; returns the page as saved.
+  async function copyBlocksInto(wsId: number, source: TrackrNode, created: TrackrNode): Promise<TrackrNode> {
+    const cloned = await clonePageBlocks({
+      client: client(),
+      workspaceId: wsId,
+      sourceNodeId: source.id,
+      targetNodeId: created.id,
+      allBlocks: allBlocks(),
+      allNodes: nodes(),
+    });
+    let saved = created;
+    if (cloned.blockIdMap.size > 0 && created.body_md) {
+      const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
+      if (remappedBody !== created.body_md) {
+        saved = await client().updateNode(wsId, created.id, { body_md: remappedBody });
+      }
+    }
+    setNodes((prev) => [...prev, saved, ...cloned.createdNodes]);
+    if (cloned.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
+    return saved;
+  }
+
   async function handleSavePageAsTemplate(node: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
@@ -131,7 +155,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
               : {}),
           };
 
-      let created = await client().createNode(ws.id, {
+      const created = await client().createNode(ws.id, {
         title: tplTitle,
         parent_id: ownerCol ? ownerCol.container_id : null,
         view_mode: tplView,
@@ -139,34 +163,12 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         body_md: node.body_md,
         props: tplProps,
       });
-
-      const cloned = await clonePageBlocks({
-        client: client(),
-        workspaceId: ws.id,
-        sourceNodeId: node.id,
-        targetNodeId: created.id,
-        allBlocks: allBlocks(),
-        allNodes: nodes(),
-      });
-
-      if (cloned.blockIdMap.size > 0 && created.body_md) {
-        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-        if (remappedBody !== created.body_md) {
-          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-        }
-      }
-
-      setNodes((prev) => [...prev, created, ...cloned.createdNodes]);
-      if (cloned.createdBlocks.length > 0) {
-        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-      }
+      const blockCount = allBlocks().filter((b) => b.container_id === node.id && isCanvasBlock(b)).length;
+      await copyBlocksInto(ws.id, node, created);
       const colLabel = ownerCol
         ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim()
         : "";
-      const blkNote =
-        cloned.createdBlocks.length > 0
-          ? ` (${cloned.createdBlocks.length} ${cloned.createdBlocks.length === 1 ? "block" : "blocks"})`
-          : "";
+      const blkNote = blockCount > 0 ? ` (${blockCount} ${blockCount === 1 ? "block" : "blocks"})` : "";
       showToast(
         ownerCol
           ? `Saved "${tplTitle}" as a template in "${colLabel}"${blkNote}`
@@ -205,30 +207,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         body_md: liveTplNode ? liveTplNode.body_md : tpl.body_md,
         props: Object.keys(initProps).length > 0 ? initProps : undefined,
       });
-      const extraNodes: TrackrNode[] = [];
-      const extraBlocks: PageBlock[] = [];
-      if (liveTplNode) {
-        const cloned = await clonePageBlocks({
-          client: client(),
-          workspaceId: ws.id,
-          sourceNodeId: liveTplNode.id,
-          targetNodeId: created.id,
-          allBlocks: allBlocks(),
-          allNodes: nodes(),
-        });
-        extraNodes.push(...cloned.createdNodes);
-        extraBlocks.push(...cloned.createdBlocks);
-        if (cloned.blockIdMap.size > 0 && created.body_md) {
-          const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-          if (remappedBody !== created.body_md) {
-            created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-          }
-        }
-      }
-      setNodes((prev) => [...prev, created, ...extraNodes]);
-      if (extraBlocks.length > 0) {
-        setAllBlocks((prev) => [...prev, ...extraBlocks]);
-      }
+      if (liveTplNode) created = await copyBlocksInto(ws.id, liveTplNode, created);
+      else setNodes((prev) => [...prev, created]);
       openNode(created);
       showToast(`Created page from "${tpl.name}"`);
     } catch (e) {
@@ -284,26 +264,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         props: propsOut,
         body_md: tplBody,
       });
-      const cloned = liveTplNode
-        ? await clonePageBlocks({
-            client: client(),
-            workspaceId: ws.id,
-            sourceNodeId: liveTplNode.id,
-            targetNodeId: created.id,
-            allBlocks: allBlocks(),
-            allNodes: nodes(),
-          })
-        : { createdBlocks: [], createdNodes: [], blockIdMap: new Map<number, number>() };
-      if (cloned.blockIdMap.size > 0 && created.body_md) {
-        const remappedBody = remapEmbedMarkersInBody(created.body_md, cloned.blockIdMap);
-        if (remappedBody !== created.body_md) {
-          created = await client().updateNode(ws.id, created.id, { body_md: remappedBody });
-        }
-      }
-      setNodes((prev) => [...prev, created, ...cloned.createdNodes]);
-      if (cloned.createdBlocks.length > 0) {
-        setAllBlocks((prev) => [...prev, ...cloned.createdBlocks]);
-      }
+      if (liveTplNode) created = await copyBlocksInto(ws.id, liveTplNode, created);
+      else setNodes((prev) => [...prev, created]);
       const openMode: OpenDisplayMode =
         cfg.open_in === "side" || cfg.open_in === "full"
           ? (cfg.open_in as OpenDisplayMode)

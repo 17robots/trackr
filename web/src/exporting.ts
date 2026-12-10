@@ -96,7 +96,7 @@ export function toCsv(rows: string[][]): string {
 }
 
 export function isExportedProp(key: string): boolean {
-  return !key.startsWith("_") && key !== "container";
+  return !key.startsWith("_") && key !== "page";
 }
 
 /** Frontmatter keys Trackr writes for its own fields; props with these names are nested under `props:`. */

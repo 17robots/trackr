@@ -63,7 +63,7 @@ export interface CollectionProps {
   availableModels?: string[];
   formsByModel?: Record<string, ModelForm>;
   extraColumns?: string[];
-  showContainerColumn?: boolean;
+  showPageColumn?: boolean;
   headerLeft?: SolidElement;
   headerRight?: SolidElement;
   headerDraggable?: boolean;
@@ -448,7 +448,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               persistKey={`${activeView().id}:${activeView().dateField || defaultDateField()}`}
               dateField={activeView().dateField || defaultDateField()}
               endDateField={activeView().endDateField ?? defaultEndDateField()}
-              dateFieldOptions={allColumns().filter((c) => c !== "container")}
+              dateFieldOptions={allColumns().filter((c) => c !== "page")}
               onChangeDateField={(field) => patchActiveView({ dateField: field })}
               statusField={statusFieldObj()?.name}
               statusColors={statusFieldColors()}

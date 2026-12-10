@@ -53,7 +53,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   // A rename must not take the name of another field: it would merge the two
   // and overwrite the other field's values.
   function fieldNameTaken(block: PageBlock, cfg: Record<string, string>, name: string): boolean {
-    if (name === "title" || name === "kind" || name === "view" || name === "updated_at" || name === "container") return true;
+    if (name === "title" || name === "kind" || name === "view" || name === "updated_at" || name === "page") return true;
     if (parseCollectionFields(cfg).some((f) => f.name === name)) return true;
     const extra = (cfg.extra_fields || "").split(",").map((s) => s.trim());
     if (extra.includes(name)) return true;

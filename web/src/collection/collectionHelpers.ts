@@ -211,8 +211,8 @@ export function virtualRowWindow(
   };
 }
 
-// Built-in columns (container, kind, ...) are not properties: nothing to prefill.
-const BUILTIN_COLUMNS = new Set(["title", "kind", "view", "updated_at", "container"]);
+// Built-in columns (page, view, ...) are not properties: nothing to prefill.
+const BUILTIN_COLUMNS = new Set(["title", "view", "updated_at", "page"]);
 
 // The props a new item gets when added from a view, so it shows up in that
 // view: field defaults, "is" filter values, the group it was added in (the

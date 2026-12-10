@@ -232,8 +232,8 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <For each={props.allColumns}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
-                    <Show when={!props.allColumns.includes("container")}>
-                      <option value="container">container (source)</option>
+                    <Show when={!props.allColumns.includes("page")}>
+                      <option value="page">page (where each row lives)</option>
                     </Show>
                     <option value="view">view (text / canvas / collection)</option>
                   </select>
@@ -251,7 +251,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       props.onPatchViewById(ev().id, { dateField: e.currentTarget.value })
                     }
                   >
-                    <For each={props.allColumns.filter((c) => c !== "container")}>
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                     <option value="updated_at">updated_at</option>
@@ -271,7 +271,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                         props.onPatchViewById(ev().id, { startDateField: e.currentTarget.value })
                       }
                     >
-                      <For each={props.allColumns.filter((c) => c !== "container")}>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
                         {(c) => <option value={c}>{c}</option>}
                       </For>
                       <option value="updated_at">updated_at</option>
@@ -287,7 +287,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       }
                     >
                       <option value="">None (3-day bar)</option>
-                      <For each={props.allColumns.filter((c) => c !== "container")}>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
                         {(c) => <option value={c}>{c}</option>}
                       </For>
                     </select>
@@ -326,8 +326,8 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <For each={props.allColumns}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
-                    <Show when={!props.allColumns.includes("container")}>
-                      <option value="container">container (source)</option>
+                    <Show when={!props.allColumns.includes("page")}>
+                      <option value="page">page (where each row lives)</option>
                     </Show>
                     <option value="view">view</option>
                   </select>

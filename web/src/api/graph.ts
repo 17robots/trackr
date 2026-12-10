@@ -10,7 +10,6 @@ import { isTrashedNode, type BaseViewStyle, type PageBlock, type ModelForm, type
 export function isCanvasBlock(b: PageBlock): boolean {
   return (
     b.kind !== "automation" &&
-    b.kind !== "template" &&
     b.kind !== "integration" &&
     b.kind !== "input" &&
     b.kind !== "report"

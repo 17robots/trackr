@@ -35,7 +35,6 @@ export interface ModalSubmitDeps {
   client: () => TrackrClient;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   formsByModelId: Accessor<Record<number, ModelForm>>;
-  instantiateTemplateIntoPage: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
   nodes: Accessor<TrackrNode[]>;
   openNode: (n: TrackrNode) => void;
@@ -57,7 +56,7 @@ export interface ModalSubmitDeps {
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoPage, models, nodes, openNode, setAllBlocks,
+    models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromPageTemplate,
@@ -70,7 +69,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     const parentId = cm().parentId;
     const parent = parentId !== null ? (nodes().find((n) => n.id === parentId) ?? null) : null;
     try {
-      const tpl = opts.view === "text" && opts.pageTemplateId
+      const tpl = opts.pageTemplateId
         ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
         : undefined;
       if (tpl) {
@@ -134,8 +133,6 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           h: 8,
         });
         addedBlocks.push(dbBlock);
-      } else if (opts?.templateId) {
-        await instantiateTemplateIntoPage(created.id, opts.templateId);
       } else if (opts?.blueprintId) {
         const bp = opts.blueprintId;
         const newDocs: TrackrNode[] = [];

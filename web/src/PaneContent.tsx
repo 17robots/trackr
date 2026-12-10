@@ -210,6 +210,10 @@ export function PaneContent(props: PaneContentProps) {
           <PageSettingsView
             {...ctx.sharedSettingsProps(cur)}
             onBackToPage={() => ctx.setNodeSettingsId(null)}
+            onOpenTemplate={(tpl) => {
+              ctx.setNodeSettingsId(null);
+              props.openPage(tpl);
+            }}
             onOpenAutomations={() => {
               ctx.setNodeSettingsId(null);
               props.patchTab({ containerTab: "automations" });

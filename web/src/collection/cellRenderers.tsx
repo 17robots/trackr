@@ -336,7 +336,7 @@ export function createCellRenderers(deps: CollectionActions) {
         </span>
       );
     }
-    if (col === "container") {
+    if (col === "page") {
       const parent =
         node.parent_id !== null
           ? poolNodes().find((x) => x.id === node.parent_id) ?? null
@@ -431,7 +431,7 @@ export function createCellRenderers(deps: CollectionActions) {
         </span>
       );
     }
-    if (col === "container") {
+    if (col === "page") {
       const parent = node.parent_id !== null
         ? poolNodes().find((x) => x.id === node.parent_id) ?? null
         : null;
@@ -705,7 +705,7 @@ export function createCellRenderers(deps: CollectionActions) {
         </td>
       );
     }
-    if (col === "container") {
+    if (col === "page") {
       const parent = node.parent_id !== null
         ? poolNodesById().get(node.parent_id) ?? null
         : null;

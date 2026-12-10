@@ -210,7 +210,7 @@ export function createCollectionState(props: CollectionProps) {
         props.nodes,
         props.modelForm,
         props.extraColumns,
-        props.showContainerColumn,
+        props.showPageColumn,
       );
       const savedOrder = activeView().colOrder;
       if (!savedOrder || savedOrder.length === 0) return raw;
@@ -240,8 +240,8 @@ export function createCollectionState(props: CollectionProps) {
   const defaultChartGroupBy = () => {
     const sel = props.modelForm?.fields.find((f) => f.widget === "select");
     if (sel) return sel.name;
-    if (props.showContainerColumn) return "container";
-    return allColumns()[0] ?? "kind";
+    if (props.showPageColumn) return "page";
+    return allColumns()[0] ?? "view";
   };
 
   const numericColumns = createMemo(() => {
@@ -323,10 +323,10 @@ export function createCollectionState(props: CollectionProps) {
         rules.length > 0 ? rules : [{ field: "title", dir: "asc" }];
 
       // Only subscribe to workspace-wide `poolNodes()` when a filter, script, search, or sort
-      // actually touches a relation, computed, or container column — prevents multi-collection
+      // actually touches a relation, computed, or page column — prevents multi-collection
       // pages from re-sorting unaffected collections when editing an unrelated note!
       const fieldNeedsPool = (fname: string): boolean => {
-        if (fname === "container") return true;
+        if (fname === "page") return true;
         const f = fieldByCol(fname);
         return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
       };

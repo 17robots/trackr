@@ -696,7 +696,7 @@ export function readNodeField(
   if (low === "id") return node.id;
   if (low === "updated_at") return node.updated_at;
   if (low === "models") return node.models.join(", ");
-  if (low === "container") {
+  if (low === "page") {
     if (node.parent_id === null || !ctx?.allNodes) return "Root";
     return ctx.allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
   }
@@ -747,18 +747,7 @@ export function evaluateFormula(
   try {
     const result = evalNode(compileExprOrThrow(trimmed), {
       node,
-      resolveVar: (name) => {
-        if (name === "title") return node.title;
-        if (name === "kind") return node.kind;
-        if (name === "id") return node.id;
-        if (name === "container") {
-          if (node.parent_id === null || !allNodes) return "Root";
-          return allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
-        }
-        const raw = node.props[name];
-        if (raw === undefined) return null;
-        return raw;
-      },
+      resolveVar: (name) => readNodeField(node, name, { allNodes }),
     });
     if (result === null || result === undefined) {
       return { display: "", kind: "formula" };
@@ -929,7 +918,7 @@ function stripScriptComments(raw: string): string {
   return out;
 }
 
-const BUILTIN_FIELDS = new Set(["title", "body", "body_md", "notes", "kind", "id", "updated_at", "models", "container"]);
+const BUILTIN_FIELDS = new Set(["title", "body", "body_md", "notes", "kind", "id", "updated_at", "models", "page"]);
 
 function resolveFilterVar(
   node: TrackrNode,

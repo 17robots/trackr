@@ -609,7 +609,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   {(col) => {
                     const fld = () => fieldByCol(col);
                     const isReadonly = () =>
-                      col === "container" || col === "view" || Boolean(fld() && isComputedField(fld()!));
+                      col === "page" || col === "view" || Boolean(fld() && isComputedField(fld()!));
                     const val = () => quickAddProps()[col];
                     const setVal = (v: PropValue) =>
                       setQuickAddProps((prev) => ({ ...prev, [col]: v }));

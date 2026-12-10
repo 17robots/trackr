@@ -1557,6 +1557,28 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(cols).toEqual(["view", "priority", "type", "category"]);
   });
 
+  test("a collection over several pages names each row's page in the built-in page column", () => {
+    const home = makeNode({ id: 1, title: "Home" });
+    const work = makeNode({ id: 2, title: "Work" });
+    const a = makeNode({ id: 3, title: "A", parent_id: 1, props: { status: "Todo" } });
+    const b = makeNode({ id: 4, title: "B", parent_id: 2, props: { status: "Done" } });
+    const all = [home, work, a, b];
+    const cols = collectColumns([a, b], undefined, [], true);
+    expect(cols[0]).toBe("page");
+    expect(cols).not.toContain("container");
+    const grouped = boardGrouping([a, b], undefined, "page", all);
+    expect(grouped.isEditableProp).toBe(false);
+    expect(grouped.columns.map(([k, rows]) => [k, rows.map((r) => r.title)])).toEqual([
+      ["Home", ["A"]],
+      ["Work", ["B"]],
+    ]);
+    // Formulas and filters read it by the same name; the old name is just an unknown field.
+    expect(evaluateFormula(a, "page", all).display).toBe("Home");
+    const byPage = compileFilterScript('page == "Work"');
+    expect(byPage.ok && [a, b].filter((n) => byPage.test(n, { allNodes: all })).map((n) => n.title)).toEqual(["B"]);
+    expect(evaluateFormula(a, "container", all).display).toBe("");
+  });
+
   test("nodeInheritance resolves the collection's row view & width with per-item overrides", async () => {
     const {
       collectionDefaultFullWidthForNode,
@@ -2274,7 +2296,7 @@ describe("Export", () => {
   ];
 
   test("collection CSV keeps the visible columns, quotes commas, and drops internal keys", () => {
-    expect(collectionToCsv(items, ["status", "_rank", "container"])).toBe('Title,status\nFix login,Done\n"Ship, v2",Todo');
+    expect(collectionToCsv(items, ["status", "_rank", "page"])).toBe('Title,status\nFix login,Done\n"Ship, v2",Todo');
   });
 
   test("collection Markdown and JSON list each item without embed markers or internal keys", () => {
@@ -2403,25 +2425,25 @@ describe("[D] collection filters, view migration and quick-add props", () => {
         groupBy: "project",
         filters: [
           { id: "a", field: "points", op: "is", value: "3" },
-          { id: "b", field: "container", op: "is", value: "Inbox" },
+          { id: "b", field: "page", op: "is", value: "Inbox" },
         ],
       }),
       groupValue: "42",
       defaultDateField: "due",
       today: "2026-12-08",
     });
-    // The relation group stores the target id, never its title; "container" is not a property.
+    // The relation group stores the target id, never its title; "page" is not a property.
     expect(props).toEqual({ status: "Todo", points: 3, project: "42" });
 
-    const byContainer = inferQuickAddProps({
+    const byPage = inferQuickAddProps({
       fields,
       fieldByCol: byName,
-      view: view({ groupBy: "container" }),
+      view: view({ groupBy: "page" }),
       groupValue: "Inbox",
       defaultDateField: "due",
       today: "2026-12-08",
     });
-    expect(byContainer).toEqual({ status: "Todo" });
+    expect(byPage).toEqual({ status: "Todo" });
 
     expect(cleanQuickAddProps({ status: "Todo", points: "5", note: "" }, byName)).toEqual({
       status: "Todo",

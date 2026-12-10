@@ -99,13 +99,13 @@ export function collectColumns(
   nodes: TrackrNode[],
   modelForm?: ModelForm,
   extraColumns?: string[],
-  showContainerColumn?: boolean,
+  showPageColumn?: boolean,
 ): string[] {
   const cols: string[] = [];
   const seen = new Set<string>();
-  if (showContainerColumn) {
-    seen.add("container");
-    cols.push("container");
+  if (showPageColumn) {
+    seen.add("page");
+    cols.push("page");
   }
   // Rows can be any kind of page; once they differ, a view column says which.
   if (nodes.some((n) => pageViewOf(n) !== "text") && !nodes.some((n) => n.props.view !== undefined)) {
@@ -144,7 +144,7 @@ export function collectColumns(
   return cols;
 }
 
-function containerNameOf(node: TrackrNode, allNodes?: TrackrNode[]): string {
+function parentTitleOf(node: TrackrNode, allNodes?: TrackrNode[]): string {
   if (node.parent_id === null || !allNodes) return "Root";
   return allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
 }
@@ -157,9 +157,9 @@ export function fieldValueOf(
   formsByModel?: Record<string, ModelForm>,
 ): string {
   if (field === "title") return node.title;
-  if (field === "kind" || field === "view") return VIEW_LABELS[pageViewOf(node)];
+  if (field === "view") return VIEW_LABELS[pageViewOf(node)];
   if (field === "updated_at") return node.updated_at;
-  if (field === "container") return containerNameOf(node, allNodes);
+  if (field === "page") return parentTitleOf(node, allNodes);
   const f = form?.fields.find((x) => x.name === field);
   if (f && isComputedField(f)) {
     const res = evaluateComputedField(node, f, allNodes ?? [], formsByModel);
@@ -278,10 +278,10 @@ export function boardGrouping(
 
   for (const n of nodes) {
     let bucket: string;
-    if (groupKey === "kind" || groupKey === "view") {
+    if (groupKey === "view") {
       bucket = VIEW_LABELS[pageViewOf(n)];
-    } else if (groupKey === "container") {
-      bucket = containerNameOf(n, allNodes);
+    } else if (groupKey === "page") {
+      bucket = parentTitleOf(n, allNodes);
     } else {
       const raw = n.props[groupKey];
       bucket = raw !== undefined && String(raw) !== "" ? String(raw) : UNASSIGNED_GROUP;
@@ -294,7 +294,7 @@ export function boardGrouping(
   return {
     groupKey,
     choices,
-    isEditableProp: groupKey !== "kind" && groupKey !== "view" && groupKey !== "container",
+    isEditableProp: groupKey !== "view" && groupKey !== "page",
     columns: Array.from(buckets.entries()),
   };
 }

@@ -75,9 +75,12 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   }
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
-  // Columns blocks become sections before the layout fold places them; layout
-  // pages before promotion, so a promoted block's tile takes its grid row's
-  // place.
+  // Block templates become template pages first, so their blocks go through
+  // the sweeps after; columns blocks become sections before the layout fold
+  // places them; layout pages before promotion, so a promoted block's tile
+  // takes its grid row's place.
+  try fold_block_templates(arena, eng)
+  try rename_builtin_columns(arena, eng)
   try split_columns_blocks(arena, eng)
   try fold_layout_pages(arena, eng)
   try promote_page_collections(arena, eng)
@@ -1078,11 +1081,11 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 
 // --- Snap-to-Grid Container Blocks ---
 
-// Block kinds that migration 6 and the columns sweep rewrote. Nothing draws
-// them any more, so a client still sending one gets an error instead of a
-// block that never shows.
+// Block kinds that migration 6 and the columns and template sweeps
+// rewrote. Nothing draws them any more, so a client still sending one gets an
+// error instead of a block that never shows.
 fn is_retired_block_kind(kind: str) bool {
-  kinds: [6]str = ["doc", "node", "container", "containers", "output", "columns"]
+  kinds: [7]str = ["doc", "node", "container", "containers", "output", "columns", "template"]
   for k in kinds {
     if bytes.equal(kind, k) { return true }
   }

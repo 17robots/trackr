@@ -290,9 +290,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           setPinnedIdsRaw(dbPinned);
           saveJsonIds("trackr.pinned.v1", dbPinned);
         }
-        if (wsPrefs.default_page_template !== undefined) {
-          setDefaultPageTemplateIdRaw(wsPrefs.default_page_template.trim());
-        }
+        setDefaultPageTemplateIdRaw((wsPrefs.default_page_template ?? "").trim());
         if (wsPrefs.sidebar_order !== undefined) {
           const dbOrder = wsPrefs.sidebar_order
             .split(",")

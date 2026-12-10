@@ -1,0 +1,285 @@
+// The built-in "page" and "view" columns.
+//
+// A collection that reads rows from several pages shows, for each row, the
+// page it lives under in a built-in column named "page". It was "container",
+// and views, reports and formulas name it inside JSON and expressions. The
+// row's view (text, canvas or collection) was also offered as a "kind" column
+// beside "view". The sweep at open (rename_builtin_columns) rewrites both
+// once, when migration 7 asks for it, so readers know only "page" and "view".
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use json "heap/encoding/json"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+const OldColumn: str = "container"
+const NewColumn: str = "page"
+const OldViewColumn: str = "kind"
+const ViewColumn: str = "view"
+
+// JSON keys whose value names one column, or a list of them.
+column_keys: [12]str = [
+  "field", "sortField", "groupBy", "dateField", "startDateField", "endDateField",
+  "chartGroupBy", "chartValueField", "hiddenCols", "colOrder", "sourceField", "filterField",
+]
+
+// JSON keys whose value is an expression, or a comma-separated column list.
+expression_keys: [5]str = ["formula", "filterScript", "expr", "evalExpr", "fields"]
+
+// Block config keys that hold JSON naming columns.
+json_config_keys: [3]str = ["views_json", "fields_json", "report_json"]
+
+struct SweepRow {
+  name: str,
+}
+
+struct ConfigRow {
+  id: i64,
+  config_dcf: str,
+}
+
+struct ModelSchemaRow {
+  id: i64,
+  schema_dcf: str,
+}
+
+fn is_ident_start(c: u8) bool {
+  return bytes.ascii_is_alpha(c) || c == '_'
+}
+
+fn is_ident_byte(c: u8) bool {
+  return bytes.ascii_is_alnum(c) || c == '_' || c == '.'
+}
+
+fn in_list(word: str, list: []const str) bool {
+  for k in list {
+    if bytes.equal(word, k) { return true }
+  }
+  return false
+}
+
+// Whether `text` before `at`, spaces skipped, ends with a call of prop( or
+// field(, whose string argument names a column.
+fn after_column_call(text: str, at: usize) bool {
+  end := at
+  for end > 0 && bytes.ascii_is_whitespace(text[end - 1]) { end -= 1 }
+  if end == 0 || text[end - 1] != '(' { return false }
+  end -= 1
+  for end > 0 && bytes.ascii_is_whitespace(text[end - 1]) { end -= 1 }
+  start := end
+  for start > 0 && is_ident_byte(text[start - 1]) { start -= 1 }
+  name := text[start..end]
+  return bytes.equal_ascii_fold(name, "prop") || bytes.equal_ascii_fold(name, "field")
+}
+
+// A formula with the old column renamed where it is a name: a bare or
+// backquoted identifier, or the string given to prop() or field(). Other
+// strings are values and stay.
+fn rename_in_expression(arena: *mem.Arena, text: str) str {
+  b := strings.make_builder(arena, text.len + 8)
+  i: usize = 0
+  for i < text.len {
+    c := text[i]
+    if c == '"' || c == '\'' || c == '`' {
+      j := i + 1
+      for j < text.len && text[j] != c {
+        if text[j] == '\\' && c != '`' { j += 1 }
+        j += 1
+      }
+      end := j
+      if end > text.len { end = text.len }
+      inner := text[i + 1..end]
+      names := c == '`' || after_column_call(text, i)
+      if names && bytes.equal_ascii_fold(inner, OldColumn) {
+        strings.push_byte(&b, c)
+        strings.push(&b, NewColumn)
+        strings.push_byte(&b, c)
+      } else {
+        stop := end + 1
+        if stop > text.len { stop = text.len }
+        strings.push(&b, text[i..stop])
+      }
+      i = end + 1
+      continue
+    }
+    if bytes.ascii_is_digit(c) {
+      j := i
+      for j < text.len && (bytes.ascii_is_digit(text[j]) || text[j] == '.') { j += 1 }
+      strings.push(&b, text[i..j])
+      i = j
+      continue
+    }
+    if is_ident_start(c) {
+      j := i
+      for j < text.len && is_ident_byte(text[j]) { j += 1 }
+      word := text[i..j]
+      if bytes.equal_ascii_fold(word, OldColumn) {
+        strings.push(&b, NewColumn)
+      } else {
+        strings.push(&b, word)
+      }
+      i = j
+      continue
+    }
+    strings.push_byte(&b, c)
+    i += 1
+  }
+  return strings.bytes(&b)
+}
+
+// Text with the old column renamed inside each @formula(...) annotation, as
+// model schemas and collection fields keep their formulas.
+fn rename_in_formula_annotations(arena: *mem.Arena, text: str) str {
+  tag := "@formula("
+  b := strings.make_builder(arena, text.len + 8)
+  rest := text
+  for rest.len > 0 {
+    at := bytes.find(rest, tag) catch rest.len
+    strings.push(&b, rest[..at])
+    if at == rest.len { break }
+    open := at + tag.len
+    strings.push(&b, rest[at..open])
+    depth: usize = 1
+    j := open
+    quote: u8 = 0
+    for j < rest.len && depth > 0 {
+      c := rest[j]
+      if quote != 0 {
+        if c == '\\' {
+          j += 1
+        } else if c == quote {
+          quote = 0
+        }
+      } else if c == '"' || c == '\'' {
+        quote = c
+      } else if c == '(' {
+        depth += 1
+      } else if c == ')' {
+        depth -= 1
+        if depth == 0 { break }
+      }
+      j += 1
+    }
+    if j > rest.len { j = rest.len }
+    strings.push(&b, rename_in_expression(arena, rest[open..j]))
+    rest = rest[j..]
+  }
+  return strings.bytes(&b)
+}
+
+// JSON with the old column renamed where views, fields and reports name a
+// column: object keys (column widths and summaries), the values of column
+// keys, expressions, and formulas in field annotations.
+fn rename_in_json(arena: *mem.Arena, src: str) str {
+  b := strings.make_builder(arena, src.len + 16)
+  last_key: str = ""
+  i: usize = 0
+  for i < src.len {
+    c := src[i]
+    if c != '"' {
+      strings.push_byte(&b, c)
+      i += 1
+      continue
+    }
+    j := i + 1
+    for j < src.len && src[j] != '"' {
+      if src[j] == '\\' { j += 1 }
+      j += 1
+    }
+    if j >= src.len {
+      strings.push(&b, src[i..])
+      break
+    }
+    raw := src[i..j + 1]
+    i = j + 1
+    text := json.as<str>(json.parse(arena, raw) catch &json.Nil) catch {
+      strings.push(&b, raw)
+      continue
+    }
+    k := i
+    for k < src.len && bytes.ascii_is_whitespace(src[k]) { k += 1 }
+    if k < src.len && src[k] == ':' {
+      last_key = text
+      if bytes.equal(text, OldColumn) {
+        strings.push(&b, json.write_string(arena, NewColumn))
+      } else {
+        strings.push(&b, raw)
+      }
+      continue
+    }
+    out := text
+    if in_list(last_key, column_keys[..]) {
+      if bytes.equal(text, OldColumn) { out = NewColumn }
+      if bytes.equal(text, OldViewColumn) { out = ViewColumn }
+    } else if in_list(last_key, expression_keys[..]) {
+      out = rename_in_expression(arena, text)
+    } else if bytes.contains(text, "@formula(") {
+      out = rename_in_formula_annotations(arena, text)
+    }
+    if bytes.equal(out, text) {
+      strings.push(&b, raw)
+    } else {
+      strings.push(&b, json.write_string(arena, out))
+    }
+  }
+  return strings.bytes(&b)
+}
+
+// A block config with the old column renamed in its JSON keys.
+fn rename_in_block_config(arena: *mem.Arena, config_dcf: str) str {
+  lines := strings.split(arena, config_dcf, "\n")
+  changed := false
+  for i in 0..lines.len {
+    for key in json_config_keys {
+      if !is_config_line(lines[i], key) { continue }
+      parsed := dcf.parse_value(arena, lines[i]) catch { continue }
+      before := dcf.text(dcf.get(parsed, key))
+      after := rename_in_json(arena, before)
+      if !bytes.equal(before, after) {
+        lines[i] = strings.format(arena, "{} = {}", key, dcf_str_lit(arena, after))
+        changed = true
+      }
+    }
+  }
+  if !changed { return config_dcf }
+  return strings.join(arena, lines, "\n")
+}
+
+// Renames the built-in "container" column to "page" in every view, report,
+// collection field and model formula, and the "kind" column to "view" where a
+// view or report names a column, once, when migration 7 asks for it.
+// Runs when a vault opens on its home copy; a synced device gets the result
+// by sync.
+pub fn rename_builtin_columns(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'builtin_columns'")
+  if pending.len == 0 { return }
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  blocks := try orm.query_sql<ConfigRow>(
+    arena,
+    &eng.db,
+    "SELECT id, config_dcf FROM container_blocks WHERE config_dcf LIKE '%container%' OR config_dcf LIKE '%kind%' ORDER BY id",
+  )
+  for blk in blocks {
+    next := rename_in_block_config(arena, blk.config_dcf)
+    if bytes.equal(next, blk.config_dcf) { continue }
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+  }
+  models := try orm.query_sql<ModelSchemaRow>(
+    arena,
+    &eng.db,
+    "SELECT id, schema_dcf FROM models WHERE schema_dcf LIKE '%@formula(%container%' ORDER BY id",
+  )
+  for m in models {
+    next := rename_in_formula_annotations(arena, m.schema_dcf)
+    if bytes.equal(next, m.schema_dcf) { continue }
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE models SET schema_dcf = {} WHERE id = {}", next, m.id)
+  }
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'builtin_columns'")
+  try orm.commit(arena, &tx)
+}

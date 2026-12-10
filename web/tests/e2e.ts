@@ -5662,6 +5662,129 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    // Runs a command-palette command by its exact label.
+    const runPaletteCommand = (label: string) => cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      document.activeElement?.blur?.();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+      let input = null;
+      for (let i = 0; i < 30 && !input; i++) { await sleep(100); input = document.querySelector('.cmd-input'); }
+      if (!input) return 'no palette';
+      input.value = ${JSON.stringify(label)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(150);
+      const item = Array.from(document.querySelectorAll('.cmd-item')).find((b) => b.querySelector('.cmd-item-label')?.textContent?.trim() === ${JSON.stringify(label)});
+      if (!item) return 'no command';
+      item.click();
+      await sleep(300);
+      return 'ran';
+    })()`);
+    const templatesTitled = async (title: string) =>
+      (await listNodes()).filter((n) => n.title === title && String(n.props?._page_template ?? "") === "true");
+
+    await test("128. [Templates] A collection page saved as a template makes new collection pages with their own table", async () => {
+      const shelf = (await post(`${wsPath}/nodes`, { title: "T128 Shelf", view_mode: "collection", body_md: "T128 intro" })) as { id: number };
+      await tableBlock(shelf.id, "T128 Books", shelf.id, 2);
+      await openPage(shelf.id);
+      for (let i = 0; i < 40 && !(await cdp.eval(`Boolean(document.querySelector('.page-header[data-view="collection"]'))`)); i++) await Bun.sleep(100);
+      assert((await runPaletteCommand("Page settings")) === "ran", "the palette opens the page's settings");
+      const saved = (await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let btn = null;
+        for (let i = 0; i < 50 && !btn; i++) { await sleep(100); btn = document.querySelector('.page-settings-save-template'); }
+        if (!btn) return { step: 'button' };
+        btn.click();
+        let row = null;
+        for (let i = 0; i < 50 && !row; i++) {
+          await sleep(100);
+          row = Array.from(document.querySelectorAll('.page-settings-templates [data-template-id]')).find((r) => r.textContent.includes('T128 Shelf'));
+        }
+        return { step: row ? 'listed' : 'list', blockTemplates: document.body.textContent.includes('Block templates') };
+      })()`)) as { step: string; blockTemplates: boolean };
+      assert(saved.step === "listed" && !saved.blockTemplates, `settings saves the page and lists it under one Templates list: ${JSON.stringify(saved)}`);
+      const tpls = await templatesTitled("T128 Shelf");
+      assert(tpls.length === 1 && tpls[0].view_mode === "collection", `the template is a collection page: ${JSON.stringify(tpls)}`);
+      const tplBlocks = await blocksOf(tpls[0].id);
+      assert(tplBlocks.some((b) => b.kind === "collection"), `the template keeps the page's table: ${JSON.stringify(tplBlocks)}`);
+      assert(!(await api("GET", `${wsPath}/blocks`) as any).blocks.some((b: any) => b.kind === "template"), "no block template is made");
+
+      // The one New page form lists it with the other templates, and the new page is a collection page.
+      assert((await runPaletteCommand("New page…")) === "ran", "the palette opens New page");
+      const made = (await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let modal = null;
+        for (let i = 0; i < 30 && !modal; i++) { await sleep(100); modal = document.querySelector('.new-page-modal'); }
+        if (!modal) return { step: 'modal' };
+        const select = modal.querySelector('select.new-page-template');
+        if (!select) return { step: 'select' };
+        const options = Array.from(select.options).map((o) => o.textContent.trim());
+        select.value = 'node_${tpls[0].id}';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(150);
+        const presetsHidden = !modal.querySelector('.preset-grid');
+        const name = modal.querySelector('input.input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'T128 Copy');
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        Array.from(modal.querySelectorAll('button')).find((b) => b.textContent.includes('Create page')).click();
+        for (let i = 0; i < 40 && document.querySelector('.new-page-modal'); i++) await sleep(100);
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="collection"] .notion-fullpage-db, .notion-fullpage-db'); i++) await sleep(100);
+        return {
+          step: 'done',
+          options,
+          presetsHidden,
+          title: document.title.split(' —')[0],
+          table: Boolean(document.querySelector('.notion-fullpage-db')),
+        };
+      })()`)) as { step: string; options: string[]; presetsHidden: boolean; title: string; table: boolean };
+      assert(made.step === "done", `New page makes a page from the template: ${JSON.stringify(made)}`);
+      assert(made.options.filter((o) => o.includes("T128 Shelf")).length === 1, `the template is listed once: ${JSON.stringify(made.options)}`);
+      assert(made.presetsHidden, "a chosen template stands in for the view's starting points");
+      const copy = (await listNodes()).find((n) => n.title === "T128 Copy");
+      assert(copy && copy.view_mode === "collection" && copy.body_md.includes("T128 intro"), `the new page is a collection page with the template's text: ${JSON.stringify(copy)}`);
+      const copyBlocks = await blocksOf(copy.id);
+      const table = copyBlocks.find((b) => b.kind === "collection");
+      assert(table && !tplBlocks.some((b) => b.id === table.id), `it gets its own table: ${JSON.stringify(copyBlocks)}`);
+      assert(made.title === "T128 Copy" && made.table, `the new collection page opens on its table: ${JSON.stringify(made)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("129. [Templates] The palette and the ⋯ menu save a page as the same kind of template", async () => {
+      const plan = (await post(`${wsPath}/nodes`, { title: "T129 Plan", body_md: "T129 text" })) as { id: number };
+      const section = (await post(`${wsPath}/containers/${plan.id}/blocks`, {
+        kind: "section",
+        config_dcf: encodeFlatDcf({ title: "T129 Section" }),
+        x: 0, y: 0, w: 12, h: 2,
+      })) as { id: number };
+      await api("PATCH", `${wsPath}/nodes/${plan.id}`, { body_md: `T129 text\n\n:::trackr-embed ${section.id}:::\n` });
+      await openPage(plan.id);
+      const menu = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="text"] .page-menu-anchor button'); i++) await sleep(100);
+        document.querySelector('.page-header .page-menu-anchor button').click();
+        await sleep(150);
+        const item = document.querySelector('.page-menu-popover .page-menu-template');
+        if (!item) return 'no item';
+        item.click();
+        await sleep(300);
+        return 'ran';
+      })()`);
+      assert(menu === "ran", `the ⋯ menu saves the page as a template: ${menu}`);
+      for (let i = 0; i < 40 && (await templatesTitled("T129 Plan")).length < 1; i++) await Bun.sleep(100);
+      assert((await runPaletteCommand("Save page as template")) === "ran", "the palette saves the page as a template");
+      for (let i = 0; i < 40 && (await templatesTitled("T129 Plan")).length < 2; i++) await Bun.sleep(100);
+      const tpls = await templatesTitled("T129 Plan");
+      assert(tpls.length === 2, `both save a template page: ${JSON.stringify(tpls)}`);
+      const shapes = await Promise.all(tpls.map(async (t) => {
+        const blocks = await blocksOf(t.id);
+        return { view: t.view_mode, text: t.body_md.includes("T129 text"), blocks: blocks.map((b) => b.kind), marked: blocks.every((b) => t.body_md.includes(`${b.id}`)) };
+      }));
+      assert(JSON.stringify(shapes[0]) === JSON.stringify(shapes[1]), `the two templates are the same kind: ${JSON.stringify(shapes)}`);
+      assert(shapes[0].text && JSON.stringify(shapes[0].blocks) === JSON.stringify(["section"]), `each keeps the text and the block: ${JSON.stringify(shapes)}`);
+      assert(!(await api("GET", `${wsPath}/blocks`) as any).blocks.some((b: any) => b.kind === "template"), "no block template is made");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
       const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
       removeVault(db);

@@ -1,7 +1,7 @@
-import { encodeFlatDcf, parseFlatDcf, type CollectionFieldSpec, type CollectionItemTemplate } from "./fields";
-import type { PageBlock, SavedBaseView, TrackrNode } from "./types";
+import type { CollectionFieldSpec, CollectionItemTemplate } from "./fields";
+import type { SavedBaseView, TrackrNode } from "./types";
 
-// Collection presets, page templates, and saved page blueprints (kind = "template" blocks).
+// Collection presets and page templates.
 
 interface CollectionPreset {
   id: string;
@@ -315,51 +315,4 @@ function isCollectionTemplateNode(node: TrackrNode): boolean {
 
 export function isTemplateNode(node: TrackrNode): boolean {
   return isPageTemplateNode(node) || isCollectionTemplateNode(node);
-}
-
-// --- Saved page blueprints ---
-
-export interface TemplateBlockSpec {
-  source_id?: number;
-  kind: string;
-  config_dcf: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  /** A page tile whose page lives on the saved page: the copy each use makes. */
-  doc_title?: string;
-  doc_body?: string;
-  doc_view?: string;
-}
-
-export interface PageBlocksTemplate {
-  id: number;
-  name: string;
-  description: string;
-  blocks: TemplateBlockSpec[];
-}
-
-export function parseTemplateBlock(block: PageBlock): PageBlocksTemplate | null {
-  if (block.kind !== "template") return null;
-  const cfg = parseFlatDcf(block.config_dcf);
-  if (!cfg.template_json) return null;
-  try {
-    const parsed = JSON.parse(cfg.template_json) as Omit<PageBlocksTemplate, "id">;
-    return {
-      id: block.id,
-      name: parsed.name || cfg.title || "Untitled Template",
-      description: parsed.description || "",
-      blocks: Array.isArray(parsed.blocks) ? parsed.blocks : [],
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function encodeTemplateConfig(tpl: Omit<PageBlocksTemplate, "id">): string {
-  return encodeFlatDcf({
-    title: tpl.name,
-    template_json: JSON.stringify(tpl),
-  });
 }

@@ -18,15 +18,8 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
 
   const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.pinned.v1"));
   const [recentIds, setRecentIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.recent.v1"));
-  const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>(
-    (() => {
-      try {
-        return localStorage.getItem("trackr.defaultPageTemplate.v1") || "";
-      } catch {
-        return "";
-      }
-    })(),
-  );
+  // The vault's own setting (default_page_template), read as it loads.
+  const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
   const [vimMode, setVimMode] = createSignal(
     (() => {
       try {
@@ -68,12 +61,6 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   function setDefaultPageTemplate(tplId: string | null) {
     const clean = tplId?.trim() || "";
     setDefaultPageTemplateIdRaw(clean);
-    try {
-      if (clean) localStorage.setItem("trackr.defaultPageTemplate.v1", clean);
-      else localStorage.removeItem("trackr.defaultPageTemplate.v1");
-    } catch {
-      // ignore
-    }
     persistWorkspaceSettings({ defaultPageTemplate: clean });
     if (clean) {
       const hit = pageTemplates().find((t) => t.id === clean);

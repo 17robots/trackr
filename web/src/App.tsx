@@ -22,7 +22,6 @@ import { createNodeEditActions } from "./app/nodeEdits";
 import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
-import { createPageTemplateActions } from "./app/pageTemplates";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
 import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
@@ -113,7 +112,7 @@ export function App() {
     models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
     setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
-    templates, canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
+    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
     collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
     siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,
@@ -486,13 +485,6 @@ export function App() {
   });
 
   const {
-    saveCurrentPageAsTemplate, deleteTemplate, instantiateTemplateIntoPage,
-  } = createPageTemplateActions({
-    currentPage, workspace, rootPages, nodes, canvasBlocksForNode, client, setAllBlocks,
-    showToast, allBlocks, refreshPageBlocks, templates, setNodes,
-  });
-
-  const {
     hostReports, automationReports, handlePromoteCollectionBlock, savePageReport,
     deletePageReport, handleRunReportById,
   } = createReportActions({
@@ -537,7 +529,7 @@ export function App() {
 
   const { submitNewPageModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, formsByModelId,
-    instantiateTemplateIntoPage, models, nodes, openNode, setAllBlocks,
+    models, nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromPageTemplate: (tpl, parent, title) => handleCreateDocFromTemplate(tpl, parent, title),
@@ -582,7 +574,7 @@ export function App() {
     handleEditCollectionTemplate, handleDeleteCollectionTemplate, handleSaveCollectionTemplates,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
-    canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
+    canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
@@ -673,7 +665,7 @@ export function App() {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
     handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
-    models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
+    models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, treePages,
     workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
@@ -690,8 +682,7 @@ export function App() {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
-    instantiateTemplateIntoPage, handleCreateDocFromTemplate,
-    saveCurrentPageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
+    handleCreateDocFromTemplate, handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,

@@ -291,7 +291,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     // Edit focused property column shortcut: Shift+E
     if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
       const col = visibleColumns()[focusedColIdx() - 1];
-      if (col && col !== "container") {
+      if (col && col !== "page") {
         const anchor =
           refs.root?.querySelector(`th[data-col-name="${col}"]`) ??
           refs.root?.querySelector(
@@ -847,7 +847,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       // Shift+Delete on a focused property column deletes that property column; plain Delete deletes the focused row (or clears the focused cell with Alt+Delete!)
       if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
         const col = visibleColumns()[focusedColIdx() - 1];
-        if (col && col !== "container" && !isSharedModelField(col)) {
+        if (col && col !== "page" && !isSharedModelField(col)) {
           e.preventDefault();
           e.stopPropagation();
           props.onDeleteProperty(col);

@@ -202,7 +202,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         availableModels={Object.keys(props.formsByModel)}
         formsByModel={props.formsByModel}
         extraColumns={extraFields()}
-        showContainerColumn={isMultiSource()}
+        showPageColumn={isMultiSource()}
         headerLeft={
           !expanded ? (
             <span class="block-title notion-db-title">

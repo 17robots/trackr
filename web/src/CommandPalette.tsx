@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { PageBlock, PageBlocksTemplate, Model, PageTemplate, TrackrNode } from "./api";
+import type { PageBlock, Model, PageTemplate, TrackrNode } from "./api";
 import type { AddBlockKind } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
@@ -104,7 +104,6 @@ export function CommandPaletteModal(props: {
   openNodeIds?: number[];
   models: Model[];
   automations: Automation[];
-  templates: PageBlocksTemplate[];
   pageTemplates?: PageTemplate[];
   hasActivePage: boolean;
   sidebarCollapsed: boolean;
@@ -136,7 +135,6 @@ export function CommandPaletteModal(props: {
   onNewPageFromTemplate: () => void;
   onOpenPageSettings?: () => void;
   onStepTopLevelPage?: (delta: -1 | 1) => void;
-  onNewPageFromBlocksTemplate: (tpl: PageBlocksTemplate) => void;
   onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
   onSaveAsTemplate: () => void;
   onNewModel: (initialName?: string) => void;
@@ -1016,17 +1014,6 @@ export function CommandPaletteModal(props: {
         label: `New page from template: ${pt.name}`,
         keywords: `template doc page ${pt.name}`,
         run: () => props.onCreateDocFromTemplate?.(pt),
-      });
-    }
-
-    for (const tpl of props.templates) {
-      cmds.push({
-        id: `tpl:${tpl.id}`,
-        group: "Templates",
-        icon: "▣",
-        label: `New page from template: ${tpl.name}`,
-        keywords: `template blocks ${tpl.name}`,
-        run: () => props.onNewPageFromBlocksTemplate(tpl),
       });
     }
 

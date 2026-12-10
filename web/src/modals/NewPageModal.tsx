@@ -1,19 +1,14 @@
 import { createSignal, For, Show } from "solid-js";
-import {
-  COLLECTION_PRESETS,
-  type PageBlocksTemplate,
-  type Model,
-  type PageTemplate,
-} from "../api";
+import { COLLECTION_PRESETS, type Model, type PageTemplate } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { CONTAINER_BLUEPRINTS, focusInput } from "./dcfFields";
 
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
   view: PageView;
-  /** Text: a page template, a saved block template, or else a starter blueprint. */
+  /** A template, whose view and blocks the page takes; the view is then ignored. */
   pageTemplateId?: string;
-  templateId?: number;
+  /** Text: a starter blueprint. */
   blueprintId?: string;
   /** Collection: a model, a starter preset and how its rows open. */
   model?: string;
@@ -22,8 +17,8 @@ export interface NewPageChoice {
 }
 
 /**
- * The one New page form: a title and a view (text, canvas or collection),
- * with the starting points each view has.
+ * The one New page form: a title, and either a template or a view (text,
+ * canvas or collection) with the starting points each view has.
  */
 export function NewPageModal(props: {
   /** The page the new page goes under; null at the top level. */
@@ -31,24 +26,17 @@ export function NewPageModal(props: {
   /** Open with the first template picked (New page from template). */
   fromTemplate?: boolean;
   models?: Model[];
-  templates?: PageBlocksTemplate[];
   pageTemplates?: PageTemplate[];
   error: string;
   onClose: () => void;
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
 }) {
-  const firstPageTpl = () => (props.pageTemplates ?? [])[0];
-  const firstBlockTpl = () => (props.templates ?? [])[0];
-  // One select holds both kinds of template: "page:<id>" or "blocks:<id>".
-  const firstTemplate = (): string => {
-    if (!props.fromTemplate) return "";
-    if (firstPageTpl()) return `page:${firstPageTpl()!.id}`;
-    if (firstBlockTpl()) return `blocks:${firstBlockTpl()!.id}`;
-    return "";
-  };
+  const firstTemplate = (): string => (props.fromTemplate ? (props.pageTemplates ?? [])[0]?.id ?? "" : "");
   const [title, setTitle] = createSignal("");
   const [view, setView] = createSignal<PageView>("text");
   const [template, setTemplate] = createSignal(firstTemplate());
+  // A template decides the page's view and blocks, so the view's own starting points step aside.
+  const viewOptions = (v: PageView) => !template() && view() === v;
   const [blueprintId, setBlueprintId] = createSignal("blank");
   const [dbModel, setDbModel] = createSignal("");
   const [presetId, setPresetId] = createSignal("blank");
@@ -59,7 +47,9 @@ export function NewPageModal(props: {
     const name = title().trim();
     if (!name) return;
     const v = view();
-    if (v === "collection") {
+    if (template()) {
+      await props.onSubmit(name, { view: v, pageTemplateId: template() });
+    } else if (v === "collection") {
       await props.onSubmit(name, {
         view: v,
         model: dbModel() || undefined,
@@ -67,14 +57,9 @@ export function NewPageModal(props: {
         openIn: openIn(),
       });
     } else if (v === "text") {
-      const t = template();
-      const pageTemplateId = t.startsWith("page:") ? t.slice(5) : undefined;
-      const templateId = t.startsWith("blocks:") ? Number(t.slice(7)) : undefined;
       await props.onSubmit(name, {
         view: v,
-        pageTemplateId,
-        templateId,
-        blueprintId: !t && blueprintId() !== "blank" ? blueprintId() : undefined,
+        blueprintId: blueprintId() !== "blank" ? blueprintId() : undefined,
       });
     } else {
       await props.onSubmit(name, { view: v });
@@ -123,7 +108,28 @@ export function NewPageModal(props: {
             </For>
           </div>
         </div>
-        <Show when={view() === "text"}>
+        <Show when={(props.pageTemplates ?? []).length > 0}>
+          <div class="field">
+            <label>
+              <span>Template</span>
+              <span>optional</span>
+            </label>
+            <select
+              class="input new-page-template"
+              value={template()}
+              onChange={(e) => {
+                setTemplate(e.currentTarget.value);
+                if (e.currentTarget.value) setBlueprintId("blank");
+              }}
+            >
+              <option value="">No template</option>
+              <For each={props.pageTemplates ?? []}>
+                {(tpl) => <option value={tpl.id}>{tpl.icon || "¶"} {tpl.name}</option>}
+              </For>
+            </select>
+          </div>
+        </Show>
+        <Show when={viewOptions("text")}>
           <div class="field">
             <label>
               <span>Starter blueprint</span>
@@ -149,36 +155,8 @@ export function NewPageModal(props: {
               </For>
             </div>
           </div>
-          <Show when={(props.pageTemplates ?? []).length + (props.templates ?? []).length > 0}>
-            <div class="field">
-              <label>
-                <span>Start from template</span>
-                <span>optional</span>
-              </label>
-              <select
-                class="input new-page-template"
-                value={template()}
-                onChange={(e) => {
-                  setTemplate(e.currentTarget.value);
-                  if (e.currentTarget.value) setBlueprintId("blank");
-                }}
-              >
-                <option value="">Blank page</option>
-                <For each={props.pageTemplates ?? []}>
-                  {(tpl) => <option value={`page:${tpl.id}`}>{tpl.icon || "¶"} {tpl.name}</option>}
-                </For>
-                <For each={props.templates ?? []}>
-                  {(tpl) => (
-                    <option value={`blocks:${tpl.id}`}>
-                      ▣ {tpl.name} ({tpl.blocks.length} {tpl.blocks.length === 1 ? "block" : "blocks"})
-                    </option>
-                  )}
-                </For>
-              </select>
-            </div>
-          </Show>
         </Show>
-        <Show when={view() === "collection"}>
+        <Show when={viewOptions("collection")}>
           <div class="field">
             <label>
               <span>Starter preset</span>
