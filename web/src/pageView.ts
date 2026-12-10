@@ -8,6 +8,7 @@
 // "container" kind and text for everything else.
 
 import type { PropValue, TrackrNode } from "./api";
+import { splitCanvasBody } from "./canvasBody";
 
 export type PageView = "text" | "layout" | "canvas" | "collection";
 
@@ -82,10 +83,12 @@ export function isLayoutOrCollection(n: RoleSource): boolean {
  * Whether a collection without a tag lists this child of its host. Rows
  * always do; a child that is itself a layout or a collection shows its own
  * blocks or rows, so it is left out unless the collection asks for those
- * (the older item_kind "container").
+ * (the older item_kind "container"), or makes its new rows collections
+ * (rowView, its default row view), which then list as its rows.
  */
-export function listsInUntaggedCollection(n: RoleSource, itemKind?: string): boolean {
+export function listsInUntaggedCollection(n: RoleSource, itemKind?: string, rowView?: PageView | null): boolean {
   if (itemKind === "container") return isLayoutOrCollection(n);
+  if (rowView === "collection" && explicitView(n) === "collection") return true;
   return isRow(n) || !isLayoutOrCollection(n);
 }
 
@@ -161,14 +164,12 @@ export const VIEW_NAMES: Record<PageView, string> = {
 /** The views a page can switch between, in picker order. */
 export const PAGE_VIEWS: readonly PageView[] = ["text", "layout", "canvas", "collection"];
 
-/** The views a collection can give its new rows; a row picks canvas or collection itself. */
-export const ROW_VIEWS: readonly PageView[] = ["text", "layout"];
-
 /** Whether a canvas body holds any cards. */
 function canvasHasCards(body: string): boolean {
-  if (!body.trim()) return false;
+  const diagram = splitCanvasBody(body).diagram;
+  if (!diagram.trim()) return false;
   try {
-    const parsed = JSON.parse(body) as { nodes?: unknown };
+    const parsed = JSON.parse(diagram) as { nodes?: unknown };
     return Array.isArray(parsed?.nodes) && parsed.nodes.length > 0;
   } catch {
     // Text a canvas can't read would be dropped by the canvas, so keep it.

@@ -34,7 +34,7 @@ const SHORTCUT_GROUPS: {
     items: [
       { keys: ["I", "A", "O"], desc: "Edit the text: start, end or a new last line" },
       { keys: ["C"], desc: "Add a checklist line" },
-      { keys: ["N"], desc: "New child page, then open it (a layout page adds a tile, a text page a [[link]]); on a collection page, a new row named in place" },
+      { keys: ["N"], desc: "New child page, then open it (a layout page adds a tile, a text or canvas page a [[link]]); on a collection page, a new row named in place" },
       { keys: ["M"], desc: "Pick the page's models" },
       { keys: ["[", "]"], desc: "Previous / next sibling page (in its collection, else in the sidebar)" },
       { keys: ["1", "2", "3"], desc: "Peek over the parent: Card / Side / Full page" },
@@ -45,7 +45,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["⌘", "⇧", "↵"], desc: "Open the page in a new tab" },
       { keys: ["U"], desc: "Go to the parent page (also ⌫ · a peek closes)" },
       { keys: ["J", "K"], desc: "On a collection page, step into the rows (the keys above act on the page until a row is focused or selected)" },
-      { keys: ["↑", "↓"], desc: "Move through title, properties, text & blocks (or j / k)" },
+      { keys: ["↑", "↓"], desc: "Move through title, properties, text & blocks (or j / k); on a canvas page, ↓ past the text gives the diagram its keys and Esc hands them back" },
       { keys: ["P"], desc: "Show / hide properties" },
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width" },
       { keys: ["⌘", "F"], desc: "Find in Page (⌘H Find & Replace · ↵ / ⇧↵ step matches)" },

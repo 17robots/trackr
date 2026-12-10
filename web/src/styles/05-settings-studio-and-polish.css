@@ -3341,7 +3341,7 @@ tr.row-drag-over,
 .cd-page-body {
   position: relative;
   flex: 1 1 auto;
-  min-height: 420px;
+  min-height: 240px;
   overflow: hidden;
   display: flex;
 }
@@ -4596,11 +4596,6 @@ tr.row-drag-over,
 .page-body-layout .page-flow-seg-tail,
 .page-body-layout .page-flow-seg-tail .obsidian-wrap {
   min-height: 0;
-}
-
-/* The grid follows the text, so the unlinked-mentions list would sit between them. */
-.page-body-layout .unlinked-panel {
-  display: none;
 }
 
 .page-body-layout .vim-bottom-bar.inline-vim-bar {

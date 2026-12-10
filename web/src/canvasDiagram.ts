@@ -1,6 +1,9 @@
 import type { TrackrNode } from "./api";
 import { downloadFile } from "./exporting";
 import { explicitView } from "./pageView";
+import { splitCanvasBody } from "./canvasBody";
+
+export { joinCanvasBody, splitCanvasBody } from "./canvasBody";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 type CanvasEnd = "none" | "arrow";
@@ -163,11 +166,11 @@ const VALID_SIDES = new Set<CanvasSide>(["top", "right", "bottom", "left"]);
 const VALID_ENDS = new Set<CanvasEnd>(["none", "arrow"]);
 const VALID_TYPES = new Set<CanvasNodeType>(["text", "file", "link", "group"]);
 
-/** Parse a JSON Canvas 1.0 string safely into a normalized CanvasDocument. */
+/** Parse a JSON Canvas 1.0 string, or a canvas page's body, into a normalized CanvasDocument. */
 export function parseCanvasDocument(raw: string): CanvasDocument {
   if (!raw || !raw.trim()) return { nodes: [], edges: [] };
   try {
-    const parsed = JSON.parse(raw) as { nodes?: unknown[]; edges?: unknown[] };
+    const parsed = JSON.parse(splitCanvasBody(raw).diagram) as { nodes?: unknown[]; edges?: unknown[] };
     if (!parsed || typeof parsed !== "object") return { nodes: [], edges: [] };
 
     const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];

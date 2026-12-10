@@ -17,7 +17,13 @@ const DocEmbeddedBlock = lazy(() => import("./DocEmbeddedCollections"), {
   export: "DocEmbeddedBlock",
 });
 import { runPageKey, type PageKeyActions } from "./pageKeys";
-import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
+import {
+  downloadCanvasFile,
+  isCanvasPageNode,
+  joinCanvasBody,
+  parseCanvasDocument,
+  splitCanvasBody,
+} from "./canvasDiagram";
 import { viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
@@ -190,7 +196,7 @@ export function NodePageView(props: NodePageViewProps) {
   let pageRootEl: HTMLDivElement | undefined;
   let titleInputEl: HTMLInputElement | undefined;
 
-  // The text, its blocks, attachments and history: the body every text and layout page shares.
+  // The text, its blocks, attachments and history: the body every page shares.
   const body = createPageBody({
     get node() { return props.node; },
     get allNodes() { return props.allNodes; },
@@ -256,6 +262,10 @@ export function NodePageView(props: NodePageViewProps) {
         focusSlot(Math.max(0, notesSlotIdx() - 1));
       }
     },
+    // A canvas page's diagram is below its text.
+    get onExitDown() {
+      return isCanvasPageNode(props.node) ? () => void focusDiagram() : undefined;
+    },
     onFocusBody: () => setFocusedSlot(notesSlotIdx()),
     onRestored: () => setTitleDraft(null),
   });
@@ -315,8 +325,35 @@ export function NodePageView(props: NodePageViewProps) {
 
   function totalNavSlots(): number {
     // Slot 0 = Title, 1..propCount = visible property rows, propCount+1 = + Add property,
-    // propCount+2 = the page text (with its blocks inline).
-    return visiblePropCount() + 3;
+    // propCount+2 = the page text (with its blocks inline), and on a canvas page
+    // propCount+3 = the diagram.
+    return visiblePropCount() + (isCanvasPageNode(props.node) ? 4 : 3);
+  }
+
+  function diagramSlotIdx(): number {
+    return isCanvasPageNode(props.node) ? notesSlotIdx() + 1 : -1;
+  }
+
+  function diagramViewport(): HTMLElement | null {
+    const el = pageRootEl?.querySelector(".cd-viewport");
+    return el instanceof HTMLElement ? el : null;
+  }
+
+  /** Gives the diagram the keys (j past the text, Enter on its highlight); false while it loads. */
+  function focusDiagram(): boolean {
+    const vp = diagramViewport();
+    if (!vp) return false;
+    setFocusedSlot(diagramSlotIdx());
+    vp.focus({ preventScroll: true });
+    return true;
+  }
+
+  // Escape in the diagram with nothing selected hands the keys back to the page,
+  // with the diagram highlighted, so k reaches the text again.
+  function leaveDiagram() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".cd-viewport")) active.blur();
+    setFocusedSlot(diagramSlotIdx());
   }
 
   function enterTextSegment(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4) {
@@ -329,7 +366,7 @@ export function NodePageView(props: NodePageViewProps) {
   createEffect(
     () => props.startEdit ?? null,
     (how) => {
-      if (!how || isCanvasPageNode(props.node)) return;
+      if (!how) return;
       props.onStartedEdit?.();
       if (how === "c") {
         addChecklistLine(60);
@@ -349,6 +386,10 @@ export function NodePageView(props: NodePageViewProps) {
 
   function focusSlot(idx: number) {
     const maxSlot = totalNavSlots() - 1;
+    if (diagramSlotIdx() >= 0 && idx >= diagramSlotIdx()) {
+      if (!focusDiagram()) setFocusedSlot(diagramSlotIdx());
+      return;
+    }
     if (idx >= notesSlotIdx() && noteMode() === "preview") {
       setFocusedSlot(notesSlotIdx());
       return;
@@ -378,6 +419,10 @@ export function NodePageView(props: NodePageViewProps) {
     }
     if (slotIdx === addPropSlotIdx()) {
       setStartAddTick((t) => t + 1);
+      return;
+    }
+    if (slotIdx === diagramSlotIdx()) {
+      focusDiagram();
       return;
     }
     if (slotIdx >= notesSlotIdx()) {
@@ -440,8 +485,13 @@ export function NodePageView(props: NodePageViewProps) {
     if (isCanvasPageNode(props.node)) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (t?.closest(".cd-viewport") || active?.closest(".cd-viewport")) return;
-      runPageKey(e, pageKeyActions());
-      return;
+      if (e.key === "Escape" && focusedSlot() === diagramSlotIdx()) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setFocusedSlot(-1);
+        return;
+      }
     }
 
     if (expandedDocBlock() !== null) {
@@ -473,7 +523,8 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (readingTextFocused()) {
+      // A canvas page's text in reading view sits in a short box: j goes on to the diagram.
+      if (readingTextFocused() && !isCanvasPageNode(props.node)) {
         pageScroller()?.scrollBy({ top: READING_STEP_PX });
         return;
       }
@@ -517,7 +568,7 @@ export function NodePageView(props: NodePageViewProps) {
       setPropsCollapsed(!propsCollapsed());
       return;
     }
-    if (e.shiftKey && low === "w") {
+    if (e.shiftKey && low === "w" && !isCanvasPageNode(props.node)) {
       e.preventDefault();
       e.stopPropagation();
       setItemFullWidth(!isFullWidth());
@@ -555,15 +606,14 @@ export function NodePageView(props: NodePageViewProps) {
     }
   }
 
-  // The page keys (pageKeys.ts) as this page does them. A canvas page has no text to type in.
+  // The page keys (pageKeys.ts) as this page does them.
   function pageKeyActions(): PageKeyActions {
-    const textPage = !isCanvasPageNode(props.node);
     return {
       editText: (how) => {
-        if (textPage) enterTextSegment(how === "i" ? "start" : "end", how);
+        enterTextSegment(how === "i" ? "start" : "end", how);
       },
       addChecklist: () => {
-        if (textPage) addChecklistLine();
+        addChecklistLine();
       },
       openModelPicker:
         props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
@@ -597,14 +647,14 @@ export function NodePageView(props: NodePageViewProps) {
     body.addChecklistLine(attempts);
   }
 
-  // n: a child page. A text page links to it at the end of its text, so it is found
-  // where it was made; a page shown as a layout gets a tile for it instead.
+  // n: a child page. A text or canvas page links to it at the end of its text, so it
+  // is found where it was made; a page shown as a layout gets a tile for it instead.
   async function newChildPage() {
     flushDrafts();
     const parent = props.node;
     const made = await props.onNewChildPage?.(parent);
     if (!made) return;
-    if (!made.tiled && !isCanvasPageNode(parent) && parent.id === props.node.id) {
+    if (!made.tiled && parent.id === props.node.id) {
       body.appendLine(`[[${made.page.title}]]`);
     }
     props.onOpenNode(made.page);
@@ -662,6 +712,15 @@ export function NodePageView(props: NodePageViewProps) {
     }
   }
 
+  // A canvas page's diagram, without its text.
+  const diagramJson = () => splitCanvasBody(displayBody()).diagram;
+
+  // The diagram saves its JSON; the page's stored text goes with it.
+  function saveDiagram(json: string) {
+    const next = joinCanvasBody(splitCanvasBody(props.node.body_md).prose, json);
+    if (next !== props.node.body_md) props.onUpdateBody(props.node, next);
+  }
+
   // The view this screen shows the page in.
   const currentView = (): PageView => (isCanvasPageNode(props.node) ? "canvas" : "text");
 
@@ -676,7 +735,7 @@ export function NodePageView(props: NodePageViewProps) {
 
   function renderCanvasStats() {
     const stats = createMemo(() => {
-      const d = parseCanvasDocument(displayBody());
+      const d = parseCanvasDocument(diagramJson());
       return { cards: d.nodes.length, edges: d.edges.length };
     });
     return (
@@ -766,7 +825,7 @@ export function NodePageView(props: NodePageViewProps) {
         fullWidth={isFullWidth()}
         onSetFullWidth={isCanvasPageNode(props.node) ? undefined : setItemFullWidth}
         editorMode={noteMode()}
-        onSetEditorMode={isCanvasPageNode(props.node) ? undefined : body.setNoteMode}
+        onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
         onDelete={() => void props.onDelete(props.node)}
         exportExtra={
@@ -777,7 +836,7 @@ export function NodePageView(props: NodePageViewProps) {
                   class="popover-item"
                   onClick={() => {
                     close();
-                    downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(displayBody()));
+                    downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(diagramJson()));
                   }}
                 >
                   <span class="base-view-icon">❖</span>
@@ -835,11 +894,10 @@ export function NodePageView(props: NodePageViewProps) {
             setFocusedSlot(0);
             return;
           }
-          if (e.key === "Enter" || (e.key === "ArrowDown" && !isCanvasPageNode(props.node))) {
+          if (e.key === "Enter" || e.key === "ArrowDown") {
             e.preventDefault();
             flushTitle();
-            if (isCanvasPageNode(props.node)) e.currentTarget.blur();
-            else enterTextSegment("start");
+            enterTextSegment("start");
           }
         }}
         titleFocused={focusedSlot() === 0}
@@ -889,7 +947,7 @@ export function NodePageView(props: NodePageViewProps) {
         slotBase={1}
         startAddTick={startAddTick()}
         onExitUp={() => focusSlot(0)}
-        onExitDown={isCanvasPageNode(props.node) ? undefined : () => focusSlot(notesSlotIdx())}
+        onExitDown={() => focusSlot(notesSlotIdx())}
         paneActive={props.paneActive}
       />
     );
@@ -1054,7 +1112,7 @@ export function NodePageView(props: NodePageViewProps) {
         </div>
       </Show>
 
-      {/* A canvas page draws its diagram full-bleed; every other page draws its text. */}
+      {/* A canvas page draws its text above the diagram, which fills the rest of the pane. */}
       <Show
         when={!isCanvasPageNode(props.node)}
         fallback={
@@ -1062,18 +1120,23 @@ export function NodePageView(props: NodePageViewProps) {
             <div class="cd-page-top">
               {renderHeader()}
               {renderProps()}
+              <div class="cd-page-text">
+                <body.View />
+              </div>
             </div>
-            <div class="cd-page-body">
+            <div
+              class={focusedSlot() === diagramSlotIdx() ? "cd-page-body slot-focused" : "cd-page-body"}
+              data-item-slot={diagramSlotIdx()}
+              onFocusIn={() => setFocusedSlot(diagramSlotIdx())}
+            >
               <Loading fallback={<div class="muted" style="padding: 24px">Loading diagram…</div>}>
                 <CanvasDiagramView
                   nodeId={props.node.id}
                   title={titleDraft() ?? props.node.title}
-                  bodyMd={displayBody()}
+                  bodyMd={diagramJson()}
                   allNodes={props.allNodes}
-                  onSaveBody={(next) => {
-                    body.setDraft(next);
-                    props.onUpdateBody(props.node, next);
-                  }}
+                  onSaveBody={saveDiagram}
+                  onExit={leaveDiagram}
                   onOpenNode={(target, inNewTab) => {
                     if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
                     else props.onOpenNode(target);
@@ -1081,6 +1144,9 @@ export function NodePageView(props: NodePageViewProps) {
                   onOpenWikilink={props.onOpenWikilink}
                 />
               </Loading>
+            </div>
+            <div class="cd-page-foot">
+              <body.Links />
             </div>
           </div>
         }

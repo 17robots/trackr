@@ -1105,7 +1105,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       {/* Backlinks Footer (visible in expanded docs when references exist) */}
       <BacklinksPanel
-        expanded={props.expanded}
+        expanded={props.expanded && props.linkPanels !== false}
         backlinks={props.backlinks}
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
@@ -1113,7 +1113,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       {/* Unlinked Mentions Footer (computed lazily when expanded — 0ms cost on open/save) */}
       <UnlinkedMentionsPanel
-        expanded={props.expanded}
+        expanded={props.expanded && props.linkPanels !== false}
         currentNode={props.currentNode}
         allNodes={props.allNodes}
         onOpenNode={props.onOpenNode}

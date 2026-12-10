@@ -1,6 +1,6 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
-import { isLayoutOrCollection, listsInUntaggedCollection } from "./pageView";
+import { collectionRowView, isLayoutOrCollection, listsInUntaggedCollection } from "./pageView";
 import { isPageTile, normalizePageTile, pageTileTargetId } from "./pageTile";
 
 export interface Workspace {
@@ -1219,12 +1219,15 @@ export function resolveCollectionNodes(
     // Never include saved Page or Collection Template nodes in regular collections
     list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
 
+    const rowView = collectionRowView(cfg);
     if (itemKind === "container") {
       list = list.filter((n) => listsInUntaggedCollection(n, itemKind));
     } else if (itemKind === "doc" || itemKind === "item") {
-      list = list.filter((n) => listsInUntaggedCollection(n) && (itemKind === "doc" || !pinnedDocIds.has(n.id)));
+      list = list.filter(
+        (n) => listsInUntaggedCollection(n, "", rowView) && (itemKind === "doc" || !pinnedDocIds.has(n.id)),
+      );
     } else if (models.length === 0) {
-      list = list.filter((n) => listsInUntaggedCollection(n) && !pinnedDocIds.has(n.id));
+      list = list.filter((n) => listsInUntaggedCollection(n, "", rowView) && !pinnedDocIds.has(n.id));
     } else {
       list = list.filter((n) => !pinnedDocIds.has(n.id));
     }

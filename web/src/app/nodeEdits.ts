@@ -18,7 +18,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode, splitCanvasBody } from "../canvasDiagram";
 import { rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "../markdownHelpers";
 import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
 import type { WorkspaceTab } from "../workspacePrefs";
@@ -283,8 +283,11 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
     setNodeSettingsId(null);
     setExpandedBlockId(null);
-    // An empty canvas still keeps its (empty) canvas data as its text; drop it.
-    if (current === "canvas" && node.body_md.trim()) await handleQuickBodyChange(node, "");
+    // An empty diagram still keeps its (empty) canvas data in the body; the text stays.
+    if (current === "canvas") {
+      const prose = splitCanvasBody(node.body_md).prose;
+      if (prose !== node.body_md) await handleQuickBodyChange(node, prose);
+    }
     const fresh = nodesById().get(node.id) ?? node;
     if (target === "collection") {
       const parentContId = nearestTreeParentId(node);

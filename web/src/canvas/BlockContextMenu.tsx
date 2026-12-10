@@ -8,7 +8,7 @@ import {
 } from "../api";
 import type { LayoutRow } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
-import { collectionRowView, isCollectionPage, ROW_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
+import { collectionRowView, isCollectionPage, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { isPageTile } from "../pageTile";
 
 export interface BlockContextMenuProps {
@@ -178,12 +178,12 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
           <div class="popover-label" style="padding: 6px 2px 0">
             Default view
           </div>
-          <div class="doc-mode-pills" style="width: 100%">
-            <For each={ROW_VIEWS}>
+          <div class="doc-mode-pills" style="width: 100%; flex-wrap: wrap">
+            <For each={PAGE_VIEWS}>
               {(view) => (
                 <button
                   type="button"
-                  style="flex: 1"
+                  style="flex: 1 1 45%"
                   class={currentRowView() === view ? "ghost-pill active" : "ghost-pill"}
                   title={`Open entries in the ${VIEW_NAMES[view]} view by default`}
                   onClick={() => setCollectionRowView(view)}

@@ -5641,13 +5641,254 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         return { step: 'done', labels, active };
       })()`);
-      assert(res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout"]), `the default view offers Text and Layout: ${JSON.stringify(res)}`);
+      assert(
+        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout", "❖ Canvas", "⊞ Collection"]),
+        `the default view offers every view: ${JSON.stringify(res)}`,
+      );
       assert(res.active === "¶ Text", `an older "doc" value reads as Text: ${JSON.stringify(res)}`);
       await until("the block saves the view name", async () => {
         const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
         const b = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((x) => x.id === blk);
         return parseFlatDcf(String(b?.config_dcf ?? "")).item_surface;
       }, (v) => v === "layout");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // A real key press, so focus and the page's own key handlers see it as a user's.
+    const tapKey = async (k: string, wait = 300) => {
+      const named: Record<string, [string, number]> = {
+        Escape: ["Escape", 27], Enter: ["Enter", 13], ArrowDown: ["ArrowDown", 40], ArrowUp: ["ArrowUp", 38],
+      };
+      const [code, vk] = named[k] ?? ["Key" + k.toUpperCase(), k.toUpperCase().charCodeAt(0)];
+      const text = k === "Enter" ? "\r" : k.length === 1 ? k : "";
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+      await Bun.sleep(wait);
+    };
+    const canvasJson = (cards: number) =>
+      JSON.stringify({
+        nodes: Array.from({ length: cards }, (_, i) => ({ id: `c${i}`, type: "text", text: `Card ${i}`, x: i * 300, y: 0, width: 250, height: 140 })),
+        edges: [],
+      }, null, "\t");
+    const where = () => cdp.eval(`(() => {
+      const a = document.activeElement;
+      return a?.closest?.('.cd-viewport') ? 'diagram' : a?.closest?.('.page-body-layout') ? 'text' : a?.closest?.('.base-wrap') ? 'rows' : (a?.tagName ?? 'none');
+    })()`) as Promise<string>;
+
+    await test("117. [Canvas] A canvas page has its text above the diagram; i types, ↓ and Escape move between text and diagram, a click gives the diagram its keys", async () => {
+      const page = (await post(`${wsPath}/nodes`, { title: "C117 Map", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      await openPage(page.id);
+      assert((await waitForEditor(".cd-page-text .page-body-layout .cm-editor")) === true, "the canvas page should show its text editor");
+      const shown = (await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.cd-viewport'); i++) await new Promise(r => setTimeout(r, 100));
+        const body = document.querySelector('.cd-page-text .page-body-layout');
+        const diagram = document.querySelector('.cd-viewport');
+        return {
+          placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
+          text: body?.querySelector('.cm-content')?.textContent || '',
+          bodyAbove: Boolean(diagram && body && (body.compareDocumentPosition(diagram) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          stats: document.querySelector('.cd-page-stats')?.textContent?.trim() || '',
+        };
+      })()`)) as { placeholder: string; text: string; bodyAbove: boolean; stats: string };
+      assert(shown.placeholder.startsWith("Start writing") && !shown.text.includes("nodes"), `the text shows its placeholder, not the diagram's data: ${JSON.stringify(shown)}`);
+      assert(shown.bodyAbove && shown.stats.startsWith("1 card"), `the text sits above the diagram: ${JSON.stringify(shown)}`);
+
+      // i types into the text; the stored body keeps the diagram after it.
+      await tapKey("i");
+      assert((await where()) === "text", "i puts the cursor in the canvas page's text");
+      await cdp.send("Input.insertText", { text: "C117 notes" });
+      await Bun.sleep(900);
+      // ↓ on the last line leaves the text for the diagram, which then has the keys.
+      await tapKey("Escape");
+      await tapKey("ArrowDown");
+      assert((await where()) === "diagram", `↓ at the end of the text moves into the diagram, got ${await where()}`);
+      const saved = await until("the text saves with the diagram", () => nodeBody(page.id), (b) => b.includes("C117 notes") && b.includes("```trackr-canvas"));
+      assert(saved.indexOf("C117 notes") < saved.indexOf('"c0"'), `the text comes first and the card stays: ${JSON.stringify(saved)}`);
+      // Escape with nothing selected hands the keys back to the page; k reaches the text again.
+      await tapKey("Escape");
+      const out = await cdp.eval(`({ at: document.activeElement?.closest?.('.cd-viewport') ? 'diagram' : 'page', lit: Boolean(document.querySelector('.cd-page-body.slot-focused')) })`) as { at: string; lit: boolean };
+      assert(out.at === "page" && out.lit, `Escape leaves the diagram highlighted: ${JSON.stringify(out)}`);
+      await tapKey("k");
+      assert((await where()) === "text", "k from the diagram goes back to the text");
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await Bun.sleep(300);
+
+      // A click on the diagram gives it the keys: n adds a card, and the text is kept.
+      const box = (await cdp.eval(`(() => { const r = document.querySelector('.cd-viewport').getBoundingClientRect(); return { x: r.left + 20, y: r.bottom - 20 }; })()`)) as { x: number; y: number };
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await cdp.send("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
+      }
+      await Bun.sleep(300);
+      assert((await where()) === "diagram", "a click on the diagram focuses it");
+      await tapKey("n");
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 30 && !document.querySelector('.cd-page-stats')?.textContent?.startsWith('2 cards'); i++) await new Promise(r => setTimeout(r, 100));
+      })()`);
+      await tapKey("Escape");
+      const both = await until("the new card saves next to the text", () => nodeBody(page.id), (b) => b.includes("C117 notes") && (b.match(/"type": "text"/g) ?? []).length === 2);
+      assert(both.trimEnd().endsWith("```"), `the diagram stays fenced after the text: ${JSON.stringify(both.slice(-40))}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("118. [Body] A collection page always shows its text as one light placeholder line; j still enters the rows and i types the text", async () => {
+      const parent = (await post(`${wsPath}/nodes`, { title: "L118 Parent", kind: "page", body_md: "" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "L118 List", kind: "page", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      await tableBlock(list.id, "L118 Rows", list.id, 2);
+      await openPage(list.id);
+      assert((await waitForEditor(".notion-fullpage-db .page-body-layout .cm-editor")) === true, "the collection page should show its text editor before any key");
+      const shown = (await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100));
+        const body = document.querySelector('.notion-fullpage-db .page-body-layout');
+        const rows = document.querySelector('.notion-fullpage-db .base-wrap');
+        return {
+          placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
+          height: Math.round(body?.getBoundingClientRect().height ?? 0),
+          lines: body?.querySelectorAll('.cm-line').length ?? 0,
+          aboveRows: Boolean(rows && body && (body.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        };
+      })()`)) as { placeholder: string; height: number; lines: number; aboveRows: boolean };
+      assert(shown.placeholder.startsWith("Start writing") && shown.lines === 1 && shown.aboveRows, `the text is there with its placeholder above the rows: ${JSON.stringify(shown)}`);
+      assert(shown.height > 0 && shown.height < 64, `an empty text is one light line, not a tall box: ${JSON.stringify(shown)}`);
+
+      // j with nothing focused still steps into the rows; Escape lets go again.
+      await tapKey("j");
+      const row = await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent.trim() ?? ''`);
+      assert(row === "L118 Rows 1", `j focuses the first row: ${row}`);
+      await tapKey("Escape");
+      await tapKey("Escape");
+      // i types into the text, and it saves.
+      await tapKey("i");
+      assert((await where()) === "text", "i puts the cursor in the collection page's text");
+      await cdp.send("Input.insertText", { text: "L118 intro" });
+      await Bun.sleep(900);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await until("the collection page's text saves", () => nodeBody(list.id), (b) => b.includes("L118 intro"));
+      // ↓ from the end of the text goes into the rows.
+      await tapKey("a");
+      await tapKey("Escape");
+      await tapKey("ArrowDown");
+      const into = await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent.trim() ?? ''`);
+      assert(into === "L118 Rows 1", `↓ at the end of the text steps into the first row: ${into}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("119. [Collections] The default row view offers all four views, and a new row opens in a canvas or collection default", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "C119 Host", view_mode: "layout" })) as { id: number };
+      const blk = await collectionBlock(host.id, "C119 Rows", 0);
+      await openPage(host.id);
+      const res = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50 && !document.querySelector('[data-block-id="${blk}"] .block-dots-btn'); i++) await sleep(100);
+        document.querySelector('[data-block-id="${blk}"] .block-dots-btn')?.click();
+        await sleep(200);
+        const group = Array.from(document.querySelectorAll('.block-context-menu .doc-mode-pills'))[2];
+        if (!group) return { step: 'menu' };
+        const labels = Array.from(group.querySelectorAll('button')).map(b => b.textContent.trim());
+        Array.from(group.querySelectorAll('button')).find(b => b.textContent.includes('Canvas'))?.click();
+        await sleep(300);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return { step: 'done', labels };
+      })()`);
+      assert(
+        res.step === "done" && JSON.stringify(res.labels) === JSON.stringify(["¶ Text", "▣ Layout", "❖ Canvas", "⊞ Collection"]),
+        `the default view offers the four views: ${JSON.stringify(res)}`,
+      );
+      await until("the block saves the canvas view", async () => {
+        const blocks = (await api("GET", `${wsPath}/containers/${host.id}/blocks`)) as any;
+        const b = ((Array.isArray(blocks) ? blocks : blocks.blocks) as any[]).find((x) => x.id === blk);
+        return parseFlatDcf(String(b?.config_dcf ?? "")).item_surface;
+      }, (v) => v === "canvas");
+
+      // Adds a row through the collection's New line.
+      const addRow = async (title: string) => {
+        await cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 40 && !document.querySelector('.base-wrap'); i++) await sleep(100);
+          document.querySelector('.base-wrap').dispatchEvent(new CustomEvent('trackr:collection-add', { detail: { mode: 'quick' } }));
+          for (let i = 0; i < 30 && !document.activeElement?.closest?.('.inline-quick-add'); i++) await sleep(100);
+          const input = document.activeElement;
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          set.call(input, ${JSON.stringify(title)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await Bun.sleep(150);
+        await tapKey("Enter", 400);
+        return until(`${title} is made`, async () => (await listNodes()).find((n: any) => n.title === title), (n) => Boolean(n));
+      };
+      const drawn = await addRow("C119 Sketch");
+      assert(drawn.view_mode === "canvas" && drawn.body_md.includes('"nodes"'), `a canvas default makes a canvas row with an empty diagram: ${JSON.stringify(drawn)}`);
+      await patchBlockConfig(host.id, blk, { item_surface: "collection" });
+      await openPage(host.id);
+      const nested = await addRow("C119 Shelf");
+      const own = await pageBlockIds(nested.id);
+      assert(nested.view_mode === "collection" && own.length === 1, `a collection default makes a collection row with its own table: ${JSON.stringify({ nested, own })}`);
+
+      // A collection page's own table without a tag lists the collection rows it makes.
+      const page = (await post(`${wsPath}/nodes`, { title: "C119 Page", kind: "page", view_mode: "collection" })) as { id: number };
+      await post(`${wsPath}/containers/${page.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "C119 Page", scope: "local", view: "table", item_surface: "collection" }),
+        x: 0, y: 0, w: 12, h: 8,
+      });
+      await openPage(page.id);
+      const inner = await addRow("C119 Inner");
+      const listed = await cdp.eval(`(async () => {
+        for (let i = 0; i < 30 && !Array.from(document.querySelectorAll('.editable-title-text')).some(e => e.textContent.includes('C119 Inner')); i++) await new Promise(r => setTimeout(r, 100));
+        return Array.from(document.querySelectorAll('.editable-title-text')).map(e => e.textContent.trim());
+      })()`) as string[];
+      assert(inner.view_mode === "collection" && listed.includes("C119 Inner"), `the new collection row stays in its table: ${JSON.stringify({ inner, listed })}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("120. [Links] Backlinks and unlinked mentions show after the main content on every view; a text page keeps them under its text", async () => {
+      const layout = (await post(`${wsPath}/nodes`, { title: "L120 Layout", view_mode: "layout", body_md: "Layout text" })) as { id: number };
+      const grid = await collectionBlock(layout.id, "L120 Grid", 0);
+      const chart = (await post(`${wsPath}/nodes`, { title: "L120 Chart", kind: "page", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", kind: "page", view_mode: "collection" })) as { id: number };
+      await tableBlock(shelf.id, "L120 Books", shelf.id, 1);
+      const note = (await post(`${wsPath}/nodes`, { title: "L120 Note", kind: "page", body_md: "Note text" })) as { id: number };
+      await post(`${wsPath}/nodes`, {
+        title: "L120 Source",
+        kind: "page",
+        body_md: "See [[L120 Layout]], [[L120 Chart]], [[L120 Shelf]] and [[L120 Note]].\n\nL120 Layout, L120 Chart, L120 Shelf and L120 Note again.",
+      });
+      const read = (main: string) => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50 && !document.querySelector('.backlinks-panel'); i++) await sleep(100);
+        await sleep(300);
+        const back = document.querySelector('.backlinks-panel:not(.unlinked-panel)');
+        const unlinked = document.querySelector('.unlinked-panel');
+        unlinked?.querySelector('.backlinks-toggle')?.click();
+        await sleep(300);
+        const main = document.querySelector(${JSON.stringify(main)});
+        return {
+          backlinks: back?.querySelector('.backlinks-toggle')?.textContent?.trim() ?? '',
+          mentions: Array.from(document.querySelectorAll('.unlinked-panel .unlinked-title-btn')).map(b => b.textContent.trim()),
+          footer: Boolean(back?.closest('.page-links-footer')),
+          afterMain: Boolean(main && back && (main.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          inText: Boolean(back?.closest('.page-body')),
+          visible: (() => { const r = back?.getBoundingClientRect(); return Boolean(r && r.height > 0 && r.top < window.innerHeight + 2000); })(),
+        };
+      })()`) as Promise<{ backlinks: string; mentions: string[]; footer: boolean; afterMain: boolean; inText: boolean; visible: boolean }>;
+
+      for (const [id, main, label] of [
+        [layout.id, `[data-block-id="${grid}"]`, "layout"],
+        [chart.id, ".cd-viewport", "canvas"],
+        [shelf.id, ".notion-fullpage-db .base-wrap", "collection"],
+      ] as const) {
+        await openPage(id);
+        const got = await read(main);
+        assert(
+          got.backlinks.includes("Backlinks (1)") && got.mentions.includes("L120 Source") && got.footer && got.afterMain && !got.inText && got.visible,
+          `the ${label} page shows its links after its main content: ${JSON.stringify(got)}`,
+        );
+      }
+      await openPage(note.id);
+      const text = await read(".page-editor-wrap .cm-content");
+      assert(
+        text.backlinks.includes("Backlinks (1)") && text.mentions.includes("L120 Source") && !text.footer && text.inText,
+        `a text page keeps its links under its text: ${JSON.stringify(text)}`,
+      );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

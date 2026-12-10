@@ -26,7 +26,6 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
     bodyInPath,
     bodyHasText,
     focusBody,
-    closeEmptyBody,
     focusProperties,
     propsInPath,
     togglePropsCollapsed,
@@ -135,10 +134,6 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       if (blockMenu() !== null) {
         e.preventDefault();
         setBlockMenu(null);
-        return;
-      }
-      if (closeEmptyBody()) {
-        e.preventDefault();
         return;
       }
       if (titleFocused()) {
@@ -552,8 +547,6 @@ interface CanvasKeyboardDeps {
   bodyInPath: () => boolean;
   bodyHasText: () => boolean;
   focusBody: (edge?: "start" | "end", vimInsert?: "i" | "a" | "o") => boolean;
-  /** Closes a collection page's text left empty; true when it did. */
-  closeEmptyBody: () => boolean;
   focusProperties: (edge?: "first" | "last") => boolean;
   propsInPath: () => boolean;
   togglePropsCollapsed: () => void;

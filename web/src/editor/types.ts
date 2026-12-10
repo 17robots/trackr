@@ -16,6 +16,8 @@ export interface ObsidianEditorProps {
   allNodes?: TrackrNode[];
   currentNode?: TrackrNode;
   backlinks?: BacklinkEntry[];
+  /** Backlinks and unlinked mentions under the text; off where the page draws them after its other content. */
+  linkPanels?: boolean;
   onLinkUnlinkedMention?: (sourceNode: TrackrNode, nextBody: string) => void;
   pageTemplates?: PageTemplate[];
   blobBaseUrl?: string;

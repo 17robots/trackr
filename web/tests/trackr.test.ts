@@ -2936,3 +2936,140 @@ describe("Page tiles (pageTile)", () => {
     expect(resolveCollectionNodes(blocks[2], nodes, blocks).map((n) => n.title)).toEqual(["Loose"]);
   });
 });
+
+describe("Block markers keep their place when prose-only text saves (mergeProseWithPreservedEmbeds)", () => {
+  const M = (id: number) => `:::trackr-embed ${id}:::`;
+  const merge = async (prose: string, stored: string) =>
+    (await import("../src/docEmbeds")).mergeProseWithPreservedEmbeds(prose, stored);
+
+  test("an edit inside the paragraph before a marker keeps it after that paragraph", async () => {
+    const stored = `Intro line\n\n${M(1)}\n\nMiddle\n\n${M(2)}\n\nEnd`;
+    expect(await merge("Intro line, edited\n\nMiddle\n\nEnd", stored)).toBe(
+      `Intro line, edited\n\n${M(1)}\n\nMiddle\n\n${M(2)}\n\nEnd`,
+    );
+    // A word typed into the middle of a paragraph that has a marker after it.
+    expect(await merge("Intro line\n\nMiddle part\n\nEnd", stored)).toBe(
+      `Intro line\n\n${M(1)}\n\nMiddle part\n\n${M(2)}\n\nEnd`,
+    );
+    // A line added to the paragraph goes before its marker.
+    expect(await merge("Intro line\nmore intro\n\nMiddle\n\nEnd", stored)).toBe(
+      `Intro line\nmore intro\n\n${M(1)}\n\nMiddle\n\n${M(2)}\n\nEnd`,
+    );
+  });
+
+  test("a paragraph inserted before a marker leaves the marker after its own paragraph", async () => {
+    const stored = `A\n\n${M(1)}\n\nB`;
+    expect(await merge("New top\n\nA\n\nB", stored)).toBe(`New top\n\nA\n\n${M(1)}\n\nB`);
+    // Inserted between the marker's paragraph and the next one: the marker stays with A.
+    expect(await merge("A\n\nInserted\n\nB", stored)).toBe(`A\n\n${M(1)}\n\nInserted\n\nB`);
+  });
+
+  test("a deleted paragraph hands its markers to the paragraph after them; with both gone they go to the end", async () => {
+    const stored = `A\n\n${M(1)}\n\nB\n\nC`;
+    expect(await merge("B\n\nC", stored)).toBe(`${M(1)}\n\nB\n\nC`);
+    expect(await merge("C", stored)).toBe(`C\n\n${M(1)}\n`);
+  });
+
+  test("a marker at the start stays at the start", async () => {
+    const stored = `${M(5)}\n\nFirst\n\nSecond`;
+    expect(await merge("Above\n\nFirst\n\nSecond changed", stored)).toBe(`${M(5)}\n\nAbove\n\nFirst\n\nSecond changed`);
+  });
+
+  test("several markers in a row keep their order and their spacing", async () => {
+    const stored = `A\n\n${M(1)}\n\n${M(2)}\n${M(3)}\n\nB`;
+    expect(await merge("A\n\nB changed", stored)).toBe(`A\n\n${M(1)}\n\n${M(2)}\n${M(3)}\n\nB changed`);
+    expect(await merge("A changed\n\nB", stored)).toBe(`A changed\n\n${M(1)}\n\n${M(2)}\n${M(3)}\n\nB`);
+    // The older merge's own shape (all markers at the end) still round-trips.
+    const old = `# Erganhelm\n\nIntro\n\n${M(114)}\n${M(122)}\n`;
+    expect(await merge("# Erganhelm\n\nUpdated intro", old)).toBe(`# Erganhelm\n\nUpdated intro\n\n${M(114)}\n${M(122)}\n`);
+  });
+
+  test("duplicate paragraph text: each marker stays with its own copy", async () => {
+    const stored = `Note\n\n${M(1)}\n\nMiddle\n\nNote\n\n${M(2)}\n\nTail`;
+    expect(await merge("Note\n\nMiddle edited\n\nNote\n\nTail", stored)).toBe(
+      `Note\n\n${M(1)}\n\nMiddle edited\n\nNote\n\n${M(2)}\n\nTail`,
+    );
+    // A third copy typed at the end leaves both markers with their own copies.
+    expect(await merge("Note\n\nMiddle\n\nNote\n\nTail\n\nNote", stored)).toBe(
+      `Note\n\n${M(1)}\n\nMiddle\n\nNote\n\n${M(2)}\n\nTail\n\nNote`,
+    );
+    // The first copy deleted: its marker moves on to the paragraph after it, the second stays.
+    expect(await merge("Middle\n\nNote\n\nTail", stored)).toBe(
+      `${M(1)}\n\nMiddle\n\nNote\n\n${M(2)}\n\nTail`,
+    );
+  });
+
+  test("a marker right against a line stays against it; saving the same prose changes nothing", async () => {
+    expect(await merge("A\nB changed", `A\n${M(1)}\nB`)).toBe(`A\n${M(1)}\nB changed`);
+    const stored = `A\n\n${M(1)}\n\nB\n`;
+    expect(await merge("A\n\nB", stored)).toBe(stored);
+    expect(await merge("", `${M(1)}\n`)).toBe(`${M(1)}\n`);
+    expect(await merge("Just text\n\n", "Old text")).toBe("Just text");
+  });
+});
+
+describe("Canvas page bodies hold text and a diagram (canvasBody)", () => {
+  test("an older diagram-only body reads as a diagram with no text, and saves back the same", async () => {
+    const { joinCanvasBody, splitCanvasBody } = await import("../src/canvasBody");
+    const json = '{\n\t"nodes": [],\n\t"edges": []\n}';
+    expect(splitCanvasBody(json)).toEqual({ prose: "", diagram: json });
+    expect(joinCanvasBody("", json)).toBe(json);
+    expect(splitCanvasBody("")).toEqual({ prose: "", diagram: "" });
+    expect(splitCanvasBody("Only words")).toEqual({ prose: "Only words", diagram: "" });
+    // Text appended after an older diagram-only body reads as text.
+    expect(splitCanvasBody(`${json}\n\nAdded by the API`)).toEqual({ prose: "Added by the API", diagram: json });
+  });
+
+  test("text and diagram round-trip, and text added after the fence stays text", async () => {
+    const { joinCanvasBody, splitCanvasBody } = await import("../src/canvasBody");
+    const { parseCanvasDocument } = await import("../src/canvasDiagram");
+    const json = JSON.stringify({ nodes: [{ id: "a", type: "text", text: "```\nx", x: 0, y: 0, width: 100, height: 60 }], edges: [] }, null, "\t");
+    const body = joinCanvasBody("# Plan\n\n```js\nlet a = 1;\n```", json);
+    expect(splitCanvasBody(body)).toEqual({ prose: "# Plan\n\n```js\nlet a = 1;\n```", diagram: json });
+    expect(parseCanvasDocument(body).nodes.map((n) => n.text)).toEqual(["```\nx"]);
+    expect(splitCanvasBody(`${body}\nAppended later`).prose).toBe("# Plan\n\n```js\nlet a = 1;\n```\n\nAppended later");
+    // An empty diagram still gets its fence once there is text.
+    expect(splitCanvasBody(joinCanvasBody("Words", "")).diagram).toBe(JSON.stringify({ nodes: [], edges: [] }, null, "\t"));
+  });
+
+  test("a canvas with text but no cards can switch view; one with cards can't", async () => {
+    const { joinCanvasBody } = await import("../src/canvasBody");
+    const { viewSwitchBlocked } = await import("../src/pageView");
+    const empty = joinCanvasBody("Some text", "");
+    const full = joinCanvasBody("Some text", JSON.stringify({ nodes: [{ id: "a", type: "text", text: "", x: 0, y: 0, width: 90, height: 40 }], edges: [] }));
+    expect(viewSwitchBlocked("canvas", "text", empty)).toBeNull();
+    expect(viewSwitchBlocked("canvas", "text", full)).not.toBeNull();
+  });
+});
+
+describe("A collection's default row view (rowViews)", () => {
+  test("new rows of a canvas or collection default are made with that view; text and layout stay read as the row opens", async () => {
+    const { newRowView, bodyForView } = await import("../src/app/rowViews");
+    const block = (surface: string, extra: Record<string, string> = {}) =>
+      makeBlock({ id: 30, kind: "collection", container_id: 1, config_dcf: encodeFlatDcf({ title: "Rows", collection_tag: "rows", item_surface: surface, ...extra }) });
+    const row = { parent_id: 1, kind: "item" as const, models: [], props: { _collection: "rows" } };
+    expect(newRowView(row, [block("canvas")])).toBe("canvas");
+    expect(newRowView(row, [block("collection")])).toBe("collection");
+    expect(newRowView(row, [block("layout")])).toBeNull();
+    expect(newRowView(row, [block("grid")])).toBeNull();
+    expect(newRowView(row, [block("doc")])).toBeNull();
+    // An untagged collection beside a page tile on the same host.
+    const local = makeBlock({ id: 31, kind: "collection", container_id: 1, config_dcf: encodeFlatDcf({ title: "Rows", scope: "local", item_surface: "collection" }) });
+    const tile = makeBlock({ id: 32, kind: "page", container_id: 1, config_dcf: encodeFlatDcf({ title: "Other" }) });
+    expect(newRowView({ ...row, props: {} }, [local, tile])).toBe("collection");
+    expect(bodyForView("canvas", "")).toContain('"nodes"');
+    expect(bodyForView("text", "")).toBe("");
+  });
+
+  test("an untagged collection whose rows are collections lists its collection pages", async () => {
+    const nodes = [
+      makeNode({ id: 1, title: "Host", parent_id: null, view_mode: "collection" }),
+      makeNode({ id: 2, title: "Plain", parent_id: 1 }),
+      makeNode({ id: 3, title: "Nested", parent_id: 1, view_mode: "collection" }),
+    ];
+    const plain = makeBlock({ id: 40, kind: "collection", container_id: 1, config_dcf: encodeFlatDcf({ title: "Rows", scope: "local" }) });
+    const lists = makeBlock({ ...plain, config_dcf: encodeFlatDcf({ title: "Rows", scope: "local", item_surface: "collection" }) });
+    expect(resolveCollectionNodes(plain, nodes, [plain]).map((n) => n.title)).toEqual(["Plain"]);
+    expect(resolveCollectionNodes(lists, nodes, [lists]).map((n) => n.title).sort()).toEqual(["Nested", "Plain"]);
+  });
+});

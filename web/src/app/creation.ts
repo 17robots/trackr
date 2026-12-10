@@ -23,6 +23,7 @@ import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateClonin
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage } from "../pageView";
 import { isPageTile, PAGE_TILE } from "../pageTile";
+import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 
 export interface CreationDeps {
   activeLayoutHostNode: Accessor<TrackrNode | null>;
@@ -449,6 +450,11 @@ export function createCreationActions(deps: CreationDeps) {
     const finalModels =
       opts.models && opts.models.length > 0 ? opts.models : opts.model ? [opts.model] : [];
     const finalProps = opts.props ?? {};
+    // A template brings its own view and blocks.
+    const view = opts.templateNodeId
+      ? null
+      : newRowView({ parent_id: targetParent, kind: opts.kind, models: finalModels, props: finalProps }, allBlocks());
+    const body = bodyForView(view, opts.body_md ?? "");
     const tempId = takeOptimisticId();
     const optimistic: TrackrNode = {
       id: tempId,
@@ -456,8 +462,8 @@ export function createCreationActions(deps: CreationDeps) {
       parent_id: targetParent,
       kind: opts.kind,
       title: cleanTitle,
-      body_md: opts.body_md ?? "",
-      view_mode: "",
+      body_md: body,
+      view_mode: view ?? "",
       updated_at: new Date().toISOString(),
       models: finalModels,
       props: finalProps,
@@ -471,9 +477,14 @@ export function createCreationActions(deps: CreationDeps) {
         kind: opts.kind,
         parent_id: targetParent,
         models: finalModels,
-        body_md: opts.body_md ?? "",
+        body_md: body,
+        ...(view ? { view_mode: view } : {}),
         props: finalProps,
       });
+      if (view === "collection") {
+        const table = await addRowsTable(client(), ws.id, created);
+        setAllBlocks((prev) => [...prev, table]);
+      }
       let extraNodes: TrackrNode[] = [];
       if (opts.templateNodeId) {
         const cloned = await cloneNodeLayoutBlocks({

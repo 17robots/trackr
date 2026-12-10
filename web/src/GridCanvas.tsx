@@ -210,8 +210,6 @@ export interface GridCanvasProps {
 }
 
 export function GridCanvas(props: GridCanvasProps) {
-  // A collection page shows its text only once it has some, or while i / a / o / c adds it.
-  const [collectionBodyOpen, setCollectionBodyOpen] = createSignal(false);
   const [propsCollapsed, setPropsCollapsed] = createSignal(loadPropsCollapsed());
   const [focusedPropSlot, setFocusedPropSlot] = createSignal<number>(-1);
   // Keyboard highlight on the title input in the header (k past the top of the page).
@@ -321,21 +319,13 @@ export function GridCanvas(props: GridCanvasProps) {
     },
     onRestored: () => setTitleDraft(null),
   });
-  const bodyShown = () => !isFullPageDb() || collectionBodyOpen() || body.hasProse();
   // The text is on the j / k path when it has some, or when there is nothing below it.
-  const bodyInPath = () =>
-    isFullPageDb() ? bodyShown() : body.hasProse() || orderedVisibleBlocks().length === 0;
-  // A collection page's text closes again when it is left empty.
-  function closeEmptyBody(): boolean {
-    if (!isFullPageDb() || !collectionBodyOpen() || body.hasProse()) return false;
-    setCollectionBodyOpen(false);
-    return true;
-  }
+  // A collection page's rows take j / k themselves, so its text is always on the path.
+  const bodyInPath = () => isFullPageDb() || body.hasProse() || orderedVisibleBlocks().length === 0;
   function focusBody(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o"): boolean {
     setTitleFocused(false);
     setFocusedBlockId(null);
     setFocusedPropSlot(-1);
-    if (isFullPageDb()) setCollectionBodyOpen(true);
     return body.focus(edge, vimInsert, 6);
   }
   let lastPageId: number | null = props.page.id;
@@ -344,7 +334,6 @@ export function GridCanvas(props: GridCanvasProps) {
     (nextId) => {
       if (nextId === lastPageId) return;
       lastPageId = nextId;
-      setCollectionBodyOpen(false);
       setFocusedPropSlot(-1);
       setTitleFocused(false);
       setTitleDraft(null);
@@ -415,13 +404,11 @@ export function GridCanvas(props: GridCanvasProps) {
   const bodyExitUp = () => {
     if (propsInPath()) {
       return () => {
-        closeEmptyBody();
         focusProperties("last");
       };
     }
     if (!hasTitle()) return undefined;
     return () => {
-      closeEmptyBody();
       focusTitle();
     };
   };
@@ -438,10 +425,17 @@ export function GridCanvas(props: GridCanvasProps) {
     };
   };
   const bodyExitDown = () => {
+    // A collection page's text leads into its first row.
+    if (isFullPageDb()) {
+      return () => {
+        canvasRootEl
+          ?.querySelector(".base-wrap")
+          ?.dispatchEvent(new CustomEvent("trackr:collection-focus-edge", { detail: { edge: "start" } }));
+      };
+    }
     const first = orderedVisibleBlocks()[0];
     if (!first) return undefined;
     return () => {
-      closeEmptyBody();
       focusBlockById(first.id);
     };
   };
@@ -729,7 +723,6 @@ export function GridCanvas(props: GridCanvasProps) {
         setTitleFocused(false);
         setFocusedBlockId(null);
         setFocusedPropSlot(-1);
-        if (isFullPageDb()) setCollectionBodyOpen(true);
         body.addChecklistLine(6);
       },
       openModelPicker:
@@ -784,7 +777,6 @@ export function GridCanvas(props: GridCanvasProps) {
     bodyInPath,
     bodyHasText: () => body.hasProse(),
     focusBody,
-    closeEmptyBody,
     focusProperties,
     propsInPath,
     togglePropsCollapsed,
@@ -892,11 +884,7 @@ export function GridCanvas(props: GridCanvasProps) {
         viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, props.page.body_md)}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin}
-        barRight={
-          <Show when={bodyShown()}>
-            <body.ModeMenu />
-          </Show>
-        }
+        barRight={<body.ModeMenu />}
         menu={
           <PageMenu
             page={() => ({ ...props.page, title: titleDraft() ?? props.page.title, body_md: body.displayBody() })}
@@ -918,7 +906,7 @@ export function GridCanvas(props: GridCanvasProps) {
             onAttach={props.onUploadFile ? body.openAttach : undefined}
             attachBusy={body.attUploading()}
             editorMode={body.noteMode()}
-            onSetEditorMode={bodyShown() ? body.setNoteMode : undefined}
+            onSetEditorMode={body.setNoteMode}
             isPinned={props.isPinned}
             onTogglePin={props.onTogglePin}
             fullWidth={isFullWidth()}
@@ -988,9 +976,7 @@ export function GridCanvas(props: GridCanvasProps) {
               {renderHeader()}
               {renderProps(false)}
 
-              <Show when={bodyShown()}>
-                <body.View />
-              </Show>
+              <body.View />
               <Show
                 when={primaryDbBlockId()}
                 fallback={
@@ -1059,6 +1045,7 @@ export function GridCanvas(props: GridCanvasProps) {
                   );
                 }}
               </Show>
+              <body.Links />
             </div>
           }
         >
@@ -1104,6 +1091,8 @@ export function GridCanvas(props: GridCanvasProps) {
           />
 
           <Show when={props.editMode && props.expandedBlockId === null}>{renderAddBar()}</Show>
+
+          <body.Links />
         </div>
         </Show>
       }

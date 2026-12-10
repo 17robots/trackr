@@ -4,7 +4,6 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   collectionTemplateBlockId,
-  encodeFlatDcf,
   isTemplateNode,
   mergeCollectionForm,
   parseCollectionFields,
@@ -24,7 +23,7 @@ import type { CaptureCollectionTarget, CaptureCreateKind } from "../QuickCapture
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView, type PageView } from "../pageView";
-import { fullPageCollectionConfig } from "./modalSubmits";
+import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 
 export interface QuickCaptureDeps {
   currentPageId: () => number | null;
@@ -237,21 +236,28 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
       ...opts.props,
     };
 
+    const finalModels = defTplModels.length > 0 ? defTplModels : modelsToAttach;
+    const viewMode: PageView | null = isCanvas
+      ? "canvas"
+      : isLayout
+        ? "layout"
+        : isCollection
+          ? "collection"
+          : (defTplView ??
+            (targetCol
+              ? newRowView(
+                  { parent_id: destParentId, kind: desiredKind, models: finalModels, props: mergedProps },
+                  allBlocks(),
+                  targetCol.block.id,
+                )
+              : null));
     let created = await client().createNode(ws.id, {
       title: opts.title,
       kind: desiredKind,
       parent_id: destParentId,
-      body_md: isCanvas ? emptyCanvasJson() : opts.body_md || defTplBody,
-      ...(isCanvas
-        ? { view_mode: "canvas" }
-        : isLayout
-          ? { view_mode: "layout" }
-          : isCollection
-            ? { view_mode: "collection" }
-            : defTplView
-            ? { view_mode: defTplView }
-            : {}),
-      models: defTplModels.length > 0 ? defTplModels : modelsToAttach,
+      body_md: isCanvas ? emptyCanvasJson() : bodyForView(viewMode, opts.body_md || defTplBody),
+      ...(viewMode ? { view_mode: viewMode } : {}),
+      models: finalModels,
       props: mergedProps,
     });
     let extraNodes: TrackrNode[] = [];
@@ -275,15 +281,8 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         }
       }
     }
-    if (isCollection) {
-      const colBlock = await client().upsertBlock(ws.id, created.id, {
-        kind: "collection",
-        config_dcf: encodeFlatDcf(fullPageCollectionConfig(created.title)),
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 8,
-      });
+    if (viewMode === "collection" && !defTplNodeId) {
+      const colBlock = await addRowsTable(client(), ws.id, created);
       setAllBlocks((prev) => [...prev, colBlock]);
     }
     setNodes((prev) => [...prev, created, ...extraNodes]);

@@ -1,8 +1,9 @@
 // A page's body: its Markdown text in the page editor, with the attachments
-// strip, the checklist bar, the history and the embed menu. Text and layout
-// pages draw this same body. A text page shows its blocks inline at their
-// embed markers; a layout page has its blocks in the grid below, so its body
-// shows the prose only and keeps the markers in place when it saves.
+// strip, the checklist bar, the history and the embed menu. Every page draws
+// this same body. A text page shows its blocks inline at their embed markers.
+// A layout page has its blocks in the grid below, a collection page its rows
+// and a canvas page its diagram, so their body shows the prose only and keeps
+// the markers (and a canvas page's diagram) in place when it saves.
 
 import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -32,7 +33,8 @@ import {
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
-import { isCanvasPageNode } from "./canvasDiagram";
+import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
+import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 
@@ -98,7 +100,7 @@ type BodyBlockHandlers = Partial<Pick<
 
 export interface PageBodyProps extends BodyBlockHandlers {
   node: TrackrNode;
-  /** The page shows as a layout: its blocks live in the grid, so the body is prose only. */
+  /** The page shows as a layout or a collection: its blocks live below, so the body is prose only. */
   layout?: boolean;
   allNodes: TrackrNode[];
   allBlocks?: ContainerBlock[];
@@ -176,9 +178,12 @@ export function createDraftOwner(
 }
 
 export function createPageBody(props: PageBodyProps) {
-  const layout = () => props.layout === true;
+  // A canvas page's body also holds its diagram, which the canvas edits.
+  const canvas = createMemo(() => isCanvasPageNode(props.node));
+  // The page's blocks show somewhere else, so the editor shows the prose only.
+  const proseOnly = createMemo(() => props.layout === true || canvas());
   const isTemplate = () => isTemplateNode(props.node);
-  // Text page: the whole body as typed. Layout page: the prose as typed.
+  // Text page: the whole body as typed. Other pages: the prose as typed.
   const [draft, setDraft] = createSignal<string | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [vimBarInfo, setVimBarInfo] = createSignal<{ mode: string; line: number; col: number }>({
@@ -215,7 +220,7 @@ export function createPageBody(props: PageBodyProps) {
     },
   );
 
-  const docBlocks = () => (layout() ? [] : (props.docBlocks ?? []));
+  const docBlocks = () => (proseOnly() ? [] : (props.docBlocks ?? []));
   const docBlockIds = createMemo(() => docBlocks().map((b) => b.id), { equals: shallowArrayEqual });
   const docBlockById = createMemo(() => {
     const m = new Map<number, ContainerBlock>();
@@ -223,31 +228,36 @@ export function createPageBody(props: PageBodyProps) {
     return m;
   });
 
+  // The stored text without a canvas page's diagram.
+  const storedProse = (body: string) => (canvas() ? splitCanvasBody(body).prose : body);
+
+  // The body to store for editor text. Prose only keeps the markers where they
+  // were, and a canvas page's diagram.
+  function toBody(text: string, ownerBody: string): string {
+    if (!proseOnly()) return text;
+    const merged = mergeProseWithPreservedEmbeds(text, storedProse(ownerBody));
+    return canvas() ? joinCanvasBody(merged, splitCanvasBody(ownerBody).diagram) : merged;
+  }
+
   /** The body with the markers, drafts included. */
   const displayBody = () => {
     const d = draft();
-    if (d === null) return props.node.body_md;
-    return layout() ? mergeProseWithPreservedEmbeds(d, props.node.body_md) : d;
+    return d === null ? props.node.body_md : toBody(d, props.node.body_md);
   };
   /** What the editor shows. */
   const editorText = createMemo(() => {
     const d = draft();
-    if (layout()) return d ?? stripAllEmbedMarkers(props.node.body_md);
+    if (proseOnly()) return d ?? stripAllEmbedMarkers(storedProse(props.node.body_md));
     return ensureEmbedMarkersInBody(d ?? props.node.body_md, docBlocks());
   });
-  const hasProse = () => stripAllEmbedMarkers(displayBody()).trim().length > 0;
+  const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
 
-  // The body to store for editor text, keeping a layout page's markers.
-  function toBody(text: string, owner: TrackrNode): string {
-    return layout() ? mergeProseWithPreservedEmbeds(text, owner.body_md) : text;
-  }
-
-  // Saves editor text. A layout page keeps its draft while the editor has focus: the
+  // Saves editor text. Prose only keeps its draft while the editor has focus: the
   // stored body drops trailing blank lines, which must not move the cursor.
   function save(text: string, owner = loaded.owner(), keepDraft = false) {
     setDraft(keepDraft ? text : null);
     if (!owner) return;
-    const next = toBody(text, owner);
+    const next = toBody(text, owner.body_md);
     if (next !== owner.body_md) {
       if (owner.body_md.trim().length > 0) savePageSnapshot(owner.id, owner.title, owner.body_md);
       props.onUpdateBody(owner, next);
@@ -347,11 +357,11 @@ export function createPageBody(props: PageBodyProps) {
 
   /** Puts the cursor in the text (i / a / o, Enter, j into it); false when it can't take one. */
   function focus(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4): boolean {
-    if (noteMode() === "preview" && (vimInsert || layout())) setNoteMode("live");
+    if (noteMode() === "preview" && (vimInsert || proseOnly())) setNoteMode("live");
     const focusNow = () => {
       const host = editorHost();
       if (host) {
-        if (layout()) host.scrollIntoView({ block: "nearest" });
+        if (proseOnly()) host.scrollIntoView({ block: "nearest" });
         host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge, vimInsert } }));
         return true;
       }
@@ -371,7 +381,7 @@ export function createPageBody(props: PageBodyProps) {
 
   function addChecklistLine(attempts = 4) {
     const cur = editorText();
-    save(cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ", undefined, layout());
+    save(cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ", undefined, proseOnly());
     focus("end", "a", attempts);
   }
 
@@ -381,16 +391,16 @@ export function createPageBody(props: PageBodyProps) {
     save(cur.trim() ? `${cur.trimEnd()}\n\n${md}\n` : `${md}\n`);
   }
 
-  /** Clears the text; a text page's blocks keep their markers. */
+  /** Clears the text; the blocks keep their markers and a canvas its diagram. */
   function clearText() {
     setDraft(null);
-    const next = layout() ? mergeProseWithPreservedEmbeds("", props.node.body_md) : "";
+    const next = proseOnly() ? toBody("", props.node.body_md) : "";
     if (props.node.body_md !== next) props.onUpdateBody(props.node, next);
   }
 
   // A block added from outside the body goes at the cursor, else at the end of the text.
   function placeBlockMarker(blockId: number) {
-    if (layout()) return;
+    if (proseOnly()) return;
     const host = editorHost();
     if (host && noteMode() !== "preview") {
       host.dispatchEvent(
@@ -409,7 +419,7 @@ export function createPageBody(props: PageBodyProps) {
   function insertNewEmbed(created: ContainerBlock | null, intoEditor: boolean): number | null {
     if (!created) return null;
     // A layout page puts the block in its grid, so the text gets no marker.
-    if (layout()) return null;
+    if (proseOnly()) return null;
     if (intoEditor) {
       queueMicrotask(() => {
         editorHost()?.dispatchEvent(
@@ -771,10 +781,10 @@ export function createPageBody(props: PageBodyProps) {
     );
   }
 
-  // In a layout page the body saves when focus leaves it, so its draft goes back to
-  // following the stored text.
+  // Prose only saves when focus leaves it, so its draft goes back to following the
+  // stored text.
   function onEditorFocusOut(e: FocusEvent) {
-    if (!layout()) return;
+    if (!proseOnly()) return;
     const wrap = e.currentTarget as HTMLElement;
     const to = e.relatedTarget;
     if (to instanceof Node && wrap.contains(to)) return;
@@ -790,7 +800,7 @@ export function createPageBody(props: PageBodyProps) {
         ref={(el) => {
           bodyEl = el;
         }}
-        class={layout() ? "page-body page-body-layout page-notes-wrap" : "page-body page-notes-wrap page-doc-flow"}
+        class={proseOnly() ? "page-body page-body-layout page-notes-wrap" : "page-body page-notes-wrap page-doc-flow"}
         onClick={(e) => {
           if (window.getSelection()?.toString()) return;
           if (e.target === e.currentTarget) {
@@ -817,20 +827,21 @@ export function createPageBody(props: PageBodyProps) {
               value={editorText()}
               mode={noteMode()}
               expanded={true}
-              tailPad={!layout()}
+              tailPad={!proseOnly()}
               scrollToHeading={props.scrollToHeading}
               onClickTag={props.onClickTag}
               vimMode={props.vimMode}
-              onVimStatusChange={layout() ? undefined : setVimBarInfo}
+              onVimStatusChange={proseOnly() ? undefined : setVimBarInfo}
               placeholder="Start writing… Type / for commands, [[ to link a page, # for headings"
               allNodes={props.allNodes}
               currentNode={props.node}
               backlinks={backlinks()}
+              linkPanels={!proseOnly()}
               onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
               pageTemplates={props.pageTemplates}
               blobBaseUrl={props.blobBaseUrl}
               embedBlockIds={docBlockIds()}
-              renderEmbed={props.onCommitBlock && !layout() ? renderEmbedBlock : undefined}
+              renderEmbed={props.onCommitBlock && !proseOnly() ? renderEmbedBlock : undefined}
               onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
               onFinishUploadInNode={finishUploadInNode}
               onEmbedCollection={
@@ -843,20 +854,20 @@ export function createPageBody(props: PageBodyProps) {
                 props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
               }
               onEmbedColumns={
-                props.onAddDocColumns && canEmbed() && !layout() ? () => embedColumns(false) : undefined
+                props.onAddDocColumns && canEmbed() && !proseOnly() ? () => embedColumns(false) : undefined
               }
               onEmbedSection={
-                props.onAddDocSection && canEmbed() && !layout() ? () => embedSection("Section", false) : undefined
+                props.onAddDocSection && canEmbed() && !proseOnly() ? () => embedSection("Section", false) : undefined
               }
               onEmbedButton={props.onAddDocButton && canEmbed() ? () => embedButton(false) : undefined}
               onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? () => embedCanvas(false) : undefined}
               onOpenEmbedMenu={
-                (props.onAddDocNode || props.onAddDocContainer || props.onAddDocCollection) && canEmbed() && !layout()
+                (props.onAddDocNode || props.onAddDocContainer || props.onAddDocCollection) && canEmbed() && !proseOnly()
                   ? () => setEmbedMenuOpen(true)
                   : undefined
               }
               onDropNodesIntoEditor={
-                props.onDropNodesToHostPage && canEmbed() && !layout()
+                props.onDropNodesToHostPage && canEmbed() && !proseOnly()
                   ? (ids) => props.onDropNodesToHostPage!(ids, props.node)
                   : undefined
               }
@@ -867,11 +878,38 @@ export function createPageBody(props: PageBodyProps) {
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onModeChange={setNoteMode}
               onChange={(next) => setDraft(next)}
-              onSave={(next) => save(next, undefined, layout())}
+              onSave={(next) => save(next, undefined, proseOnly())}
             />
           </Loading>
         </div>
       </div>
+    );
+  }
+
+  /**
+   * Backlinks and unlinked mentions. A text page has them under its text; every
+   * other page draws them after its grid, rows or diagram.
+   */
+  function Links(): JSX.Element {
+    return (
+      <Show when={proseOnly()}>
+        <div class="page-links-footer">
+          <BacklinksPanel
+            expanded={true}
+            backlinks={backlinks()}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+          />
+          <UnlinkedMentionsPanel
+            expanded={true}
+            currentNode={props.node}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
+          />
+        </div>
+      </Show>
     );
   }
 
@@ -898,7 +936,7 @@ export function createPageBody(props: PageBodyProps) {
           />
         </Show>
 
-        <Show when={!layout() && !isCanvasPageNode(props.node) && props.vimMode && noteMode() !== "preview"}>
+        <Show when={!proseOnly() && props.vimMode && noteMode() !== "preview"}>
           <div
             class={`vim-bottom-bar mode-${vimBarInfo().mode.toLowerCase()}`}
             title="Vim mode active · :w to save · / to search · Esc for Normal mode"
@@ -976,7 +1014,7 @@ export function createPageBody(props: PageBodyProps) {
     return (
       <Show
         when={
-          (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) && canEmbed() && !layout()
+          (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) && canEmbed() && !proseOnly()
         }
       >
         <div class="popover-anchor embed-menu-anchor">
@@ -1153,7 +1191,7 @@ export function createPageBody(props: PageBodyProps) {
   /** The header's editor mode switch: Live preview, Source, Reading view. */
   function ModeMenu(): JSX.Element {
     return (
-      <Show when={!isCanvasPageNode(props.node)}>
+      <>
         <div class="popover-anchor note-mode-anchor">
           <button
             type="button"
@@ -1219,7 +1257,7 @@ export function createPageBody(props: PageBodyProps) {
             </div>
           </Show>
         </div>
-      </Show>
+      </>
     );
   }
 
@@ -1227,8 +1265,6 @@ export function createPageBody(props: PageBodyProps) {
     owner: loaded.owner,
     lastNode: loaded.last,
     displayBody,
-    /** Holds body text typed elsewhere (a canvas page's diagram). */
-    setDraft,
     flush,
     focus,
     addChecklistLine,
@@ -1249,6 +1285,7 @@ export function createPageBody(props: PageBodyProps) {
     openAttach: () => attachInputEl?.click(),
     attUploading,
     View,
+    Links,
     Overlays,
     EmbedMenu,
     ModeMenu,

@@ -36,6 +36,8 @@ export interface CanvasDiagramViewProps {
   bodyMd: string;
   allNodes: TrackrNode[];
   onSaveBody: (nextBodyMd: string) => void;
+  /** Escape with nothing selected: the page takes the keys back. */
+  onExit?: () => void;
   onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
 }
@@ -1104,10 +1106,13 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
     }
 
     if (e.key === "Escape") {
+      const busy =
+        selectedNodeIds().size > 0 || selectedEdgeId() !== null || notePickerOpen() || linkPromptOpen();
       setSelectedNodeIds(new Set<string>());
       setSelectedEdgeId(null);
       setNotePickerOpen(false);
       setLinkPromptOpen(false);
+      if (!busy) props.onExit?.();
       return;
     }
 

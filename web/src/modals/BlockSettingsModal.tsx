@@ -10,7 +10,7 @@ import {
 } from "../api";
 import type { Automation } from "../automations/model";
 import { isPageTile, pageTileTargetId } from "../pageTile";
-import { collectionRowView, ROW_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
+import { collectionRowView, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { REPORT_KIND_META, reportIdOfButton, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
@@ -261,7 +261,7 @@ export function BlockSettingsModal(props: {
               <span>{VIEW_NAMES[rowView()]} view for all entries</span>
             </label>
             <div class="segmented" style="width: 100%">
-              <For each={ROW_VIEWS}>
+              <For each={PAGE_VIEWS}>
                 {(view) => (
                   <button
                     type="button"
