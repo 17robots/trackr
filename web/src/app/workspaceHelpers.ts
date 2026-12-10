@@ -4,7 +4,7 @@ import {
   type PageBlock,
   type TrackrNode,
 } from "../api";
-import type { WorkspaceTab } from "../workspacePrefs";
+import { loadVaultItem, saveVaultItem, type WorkspaceTab } from "../workspacePrefs";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 import { isPageTile } from "../pageTile";
 
@@ -37,9 +37,10 @@ export type PickerCandidate =
       node: TrackrNode;
     };
 
-export function loadJsonIds(key: string): number[] {
+/** Ids kept in the open vault's browser storage under base. */
+export function loadJsonIds(base: string): number[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = loadVaultItem(base);
     if (!raw) return [];
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === "number") : [];
@@ -48,14 +49,9 @@ export function loadJsonIds(key: string): number[] {
   }
 }
 
-export function saveJsonIds(key: string, ids: number[]): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(ids));
-  } catch {
-    // ignore storage errors
-  }
+export function saveJsonIds(base: string, ids: number[]): void {
+  saveVaultItem(base, JSON.stringify(ids));
 }
-
 
 /** base, or base with the first free number after it, so no live page has the same title. */
 export function uniqueTitle(base: string, nodes: readonly { title: string }[]): string {

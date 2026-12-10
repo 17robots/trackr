@@ -1,5 +1,5 @@
 import type { Element as SolidElement } from "solid-js";
-import type { Attachment, BacklinkEntry, PageTemplate, TrackrNode } from "../api";
+import type { Attachment, BacklinkEntry, PageTemplate, TemplateInsert, TrackrNode } from "../api";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -20,6 +20,8 @@ export interface ObsidianEditorProps {
   linkPanels?: boolean;
   onLinkUnlinkedMention?: (sourceNode: TrackrNode, nextBody: string) => void;
   pageTemplates?: PageTemplate[];
+  /** Inserts a template (its text and blocks) where `/` was typed; without it the `/` menu lists no templates. */
+  onInsertTemplate?: (tpl: PageTemplate) => Promise<TemplateInsert | null>;
   blobBaseUrl?: string;
   onUploadFile?: (file: File) => Promise<Attachment | null>;
   /** Finishes an upload in a page the editor no longer shows: swap `placeholder` for `replacement` there. */

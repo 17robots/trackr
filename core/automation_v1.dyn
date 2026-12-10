@@ -134,20 +134,29 @@ fn is_input_type(t: str) bool {
   return bytes.equal(t, "text") || bytes.equal(t, "number") || bytes.equal(t, "date") || bytes.equal(t, "select")
 }
 
-fn push_v1_inputs(arena: *mem.Arena, b: *strings.Builder, inputs: *const json.Value) {
+// A v1 input's id: its name, else its id, else fieldN.
+fn v1_input_id(arena: *mem.Arena, inp: *const json.Value, i: usize) str {
+  id := v1_str(inp, "name")
+  if id.len == 0 { id = v1_str(inp, "id") }
+  if id.len == 0 { id = strings.format(arena, "field{}", i + 1) }
+  return bytes.trim(id)
+}
+
+// The v1 inputs as a version-2 list, after `lead` (an input already written
+// as JSON) when it is not empty.
+fn push_v1_inputs(arena: *mem.Arena, b: *strings.Builder, inputs: *const json.Value, lead: str) {
   strings.push(b, "[")
+  strings.push(b, lead)
   for i in 0..json.count(inputs) {
     inp := json.at(inputs, i)
-    if i > 0 { strings.push(b, ",") }
-    id := v1_str(inp, "name")
-    if id.len == 0 { id = v1_str(inp, "id") }
-    if id.len == 0 { id = strings.format(arena, "field{}", i + 1) }
+    if i > 0 || lead.len > 0 { strings.push(b, ",") }
+    id := v1_input_id(arena, inp, i)
     label := v1_str(inp, "label")
     if label.len == 0 { label = v1_str(inp, "name") }
     if label.len == 0 { label = strings.format(arena, "Field {}", i + 1) }
     kind := v1_str(inp, "type")
     if !is_input_type(kind) { kind = "text" }
-    strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(arena, bytes.trim(id)), json.write_string(arena, label), json.write_string(arena, kind))
+    strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(arena, id), json.write_string(arena, label), json.write_string(arena, kind))
     choices := v1_str(inp, "choices")
     if choices.len > 0 {
       strings.push(b, ",\"choices\":[")
@@ -260,7 +269,7 @@ pub fn upgrade_v1_automation_json(arena: *mem.Arena, doc: *const json.Value) str
   strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":", json.write_string(arena, name), json.write_string(arena, description), enabled)
   push_v1_trigger(arena, &b, json.object_get(doc, "trigger"))
   strings.push(&b, ",\"inputs\":")
-  push_v1_inputs(arena, &b, json.object_get(doc, "inputs"))
+  push_v1_inputs(arena, &b, json.object_get(doc, "inputs"), "")
   strings.push(&b, ",\"steps\":")
   strings.push(&b, steps.text)
   strings.push(&b, "}")

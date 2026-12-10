@@ -64,7 +64,7 @@ export function reportIdOfButton(cfg: Record<string, string>): number {
   return Number(cfg.report_id || 0);
 }
 
-/** A report block, or null for anything else (including old webhook outputs, which became automations). */
+/** A report block, or null for anything else. */
 export function parseReportBlock(block: PageBlock): ReportDef | null {
   if (!isReportBlock(block)) return null;
   const cfg = parseFlatDcf(block.config_dcf);

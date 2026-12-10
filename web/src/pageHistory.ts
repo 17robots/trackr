@@ -1,3 +1,5 @@
+import { loadVaultItem, saveVaultItem, vaultKey } from "./workspacePrefs";
+
 /* ============================================================================
  * Local Page Snapshots & Line Diff Engine
  * ============================================================================ */
@@ -20,13 +22,14 @@ interface DiffLine {
 const MAX_SNAPSHOTS_PER_NODE = 20;
 const AUTO_SNAPSHOT_MIN_INTERVAL_MS = 45_000;
 
+// Kept per vault (loadVaultItem): page ids repeat across vaults.
 function storageKey(nodeId: number): string {
   return `trackr_page_history_v1_${nodeId}`;
 }
 
 export function loadPageSnapshots(nodeId: number): PageSnapshot[] {
   try {
-    const raw = localStorage.getItem(storageKey(nodeId));
+    const raw = loadVaultItem(storageKey(nodeId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -68,25 +71,17 @@ export function savePageSnapshot(
   };
   const next = [snap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NODE);
   try {
-    localStorage.setItem(storageKey(nodeId), JSON.stringify(next));
+    localStorage.setItem(vaultKey(storageKey(nodeId)), JSON.stringify(next));
   } catch {
     // Quota exceeded — trim older half and retry once
-    try {
-      localStorage.setItem(storageKey(nodeId), JSON.stringify(next.slice(0, 8)));
-    } catch {
-      // Ignore storage failures cleanly
-    }
+    saveVaultItem(storageKey(nodeId), JSON.stringify(next.slice(0, 8)));
   }
   return next;
 }
 
 export function deletePageSnapshot(nodeId: number, snapId: string): PageSnapshot[] {
   const next = loadPageSnapshots(nodeId).filter((s) => s.id !== snapId);
-  try {
-    localStorage.setItem(storageKey(nodeId), JSON.stringify(next));
-  } catch {
-    // ignore
-  }
+  saveVaultItem(storageKey(nodeId), JSON.stringify(next));
   return next;
 }
 

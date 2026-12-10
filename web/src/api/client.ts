@@ -342,11 +342,10 @@ export class TrackrClient {
     return this.request<{ secrets: SecretInfo[] }>(`/api/v1/workspaces/${wsId}/secrets`);
   }
 
-  /** `onlyIfNew`: never replace; fails ("…another value") when the name already holds a different value. */
-  setSecret(wsId: number, name: string, value: string, opts: { onlyIfNew?: boolean } = {}) {
+  setSecret(wsId: number, name: string, value: string) {
     return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
       method: "PUT",
-      body: JSON.stringify(opts.onlyIfNew ? { value, only_if_new: true } : { value }),
+      body: JSON.stringify({ value }),
     });
   }
 

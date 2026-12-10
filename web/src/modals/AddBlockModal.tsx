@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import {
   encodeFlatDcf,
+  type BuiltinTemplate,
   type PageBlock,
   type Model,
   type TrackrNode,
@@ -9,6 +10,7 @@ import type { AddBlockKind } from "../app/modalState";
 import type { Automation } from "../automations/model";
 import { PAGE_TILE } from "../pageTile";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
+import { builtinCollectionConfig } from "../app/templateCloning";
 import { focusInput } from "./dcfFields";
 
 export function AddBlockModal(props: {
@@ -20,6 +22,8 @@ export function AddBlockModal(props: {
   allCollections: { block: PageBlock; containerTitle: string; title: string }[];
   automations: Automation[];
   reports?: ReportDef[];
+  /** The built-in collection templates a new collection can start from. */
+  starters: BuiltinTemplate[];
   onClose: () => void;
   onAdd: (block: {
     kind: string;
@@ -28,6 +32,8 @@ export function AddBlockModal(props: {
     w: number;
     h: number;
     existingPageId?: number;
+    /** The built-in template a collection started from, whose row templates it gets. */
+    starter?: string;
   }) => Promise<void>;
 }) {
   const kind = () => props.initialKind;
@@ -61,6 +67,8 @@ export function AddBlockModal(props: {
     },
   };
   const [title, setTitle] = createSignal("");
+  const [starterId, setStarterId] = createSignal("");
+  const starter = () => props.starters.find((b) => b.id === starterId()) ?? null;
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
   const [colDisplay, setColDisplay] = createSignal<"inline" | "page">("inline");
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
@@ -143,6 +151,12 @@ export function AddBlockModal(props: {
         views_json: JSON.stringify(starterViews),
         extra_fields: extraFields().trim(),
       };
+      // A built-in starting point brings its properties and views.
+      const from = starter()?.collection;
+      if (from) {
+        const { view, active_view, views_json, fields_json } = builtinCollectionConfig(blockTitle, from);
+        cfg = { ...cfg, view, active_view, views_json, fields_json: fields_json ?? "" };
+      }
       w = 12;
       h = 6;
     } else if (k === "hoist") {
@@ -217,7 +231,14 @@ export function AddBlockModal(props: {
       w = 3;
       h = 1;
     }
-    await props.onAdd({ kind: k, title: blockTitle, config_dcf: encodeFlatDcf(cfg), w, h });
+    await props.onAdd({
+      kind: k,
+      title: blockTitle,
+      config_dcf: encodeFlatDcf(cfg),
+      w,
+      h,
+      ...(k === "collection" && starter() ? { starter: starterId() } : {}),
+    });
   }
 
   return (
@@ -265,6 +286,35 @@ export function AddBlockModal(props: {
               onInput={(e) => setTitle(e.currentTarget.value)}
               placeholder={kind() === "page" ? "e.g. Meeting Notes" : "Title..."}
             />
+          </div>
+        </Show>
+
+        <Show when={kind() === "collection" && props.starters.length > 0}>
+          <div class="field">
+            <label>
+              <span>Start from</span>
+              <span>built-in properties, views and templates</span>
+            </label>
+            <select
+              class="input add-block-starter"
+              value={starterId()}
+              onChange={(e) => {
+                // Read from the event: the signal holds the new id only after this batch.
+                const b = props.starters.find((x) => x.id === e.currentTarget.value) ?? null;
+                setStarterId(e.currentTarget.value);
+                if (b && !title().trim()) setTitle(b.name);
+                setOpenIn(b?.collection?.openIn ?? "center");
+              }}
+            >
+              <option value="">Blank</option>
+              <For each={props.starters}>
+                {(b) => (
+                  <option value={b.id} title={b.description}>
+                    {b.icon} {b.name}
+                  </option>
+                )}
+              </For>
+            </select>
           </div>
         </Show>
 

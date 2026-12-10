@@ -138,7 +138,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       const created = await client().createNode(ws.id, {
         title: cfg.title || "Notes",
         parent_id: b.container_id,
-        body_md: cfg.body || "",
+        body_md: "",
       });
       setNodes((prev) => [...prev, created]);
       targetNode = created;

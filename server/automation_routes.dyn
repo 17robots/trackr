@@ -253,9 +253,7 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
   try send_json(res, 200, json.finish(&w) catch "{\"secrets\":[]}")
 }
 
-// PUT /workspaces/:ws/secrets/:name  {"value": "...", "only_if_new": false}
-// With only_if_new, an existing secret is never replaced: the answer is 200
-// when it already holds this value and 409 when it holds another.
+// PUT /workspaces/:ws/secrets/:name  {"value": "..."}
 fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
   if on_device(app) {
@@ -280,18 +278,6 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
   }
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  if json.get<bool>(body, "only_if_new") catch false {
-    same := core.claim_secret(arena, app.engine, ws_id, name, value) catch {
-      try send_json(res, 500, encode_error(arena, "failed to save secret"))
-      return
-    }
-    if !same {
-      try send_json(res, 409, encode_error(arena, "a secret with this name already holds another value"))
-      return
-    }
-    try send_json(res, 200, "{\"ok\":true}")
-    return
-  }
   core.set_secret(arena, app.engine, ws_id, name, value) catch {
     try send_json(res, 500, encode_error(arena, "failed to save secret"))
     return

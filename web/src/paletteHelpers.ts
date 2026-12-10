@@ -1,5 +1,6 @@
-import type { PageTemplate, PageBlock, FormField, TrackrNode } from "./api";
+import type { PageBlock, FormField, TrackrNode } from "./api";
 import { addDays, isoDate } from "./dates";
+import { loadVaultItem, saveVaultItem } from "./workspacePrefs";
 
 export type CaptureCreateKind = "page" | "canvas" | "collection" | "item";
 
@@ -11,7 +12,6 @@ export interface CaptureCollectionTarget {
   tag: string;
   models: string[];
   fields?: FormField[];
-  templates?: PageTemplate[];
   defaultTemplateId?: string;
 }
 
@@ -26,12 +26,13 @@ export interface ParsedCapture {
   targetCollectionTitle?: string;
 }
 
+// Kept per vault: commands name the vault's pages, collections and automations.
 const RECENT_COMMANDS_STORAGE_KEY = "trackr.palette.recentCmds.v1";
 const MAX_RECENT_COMMANDS = 16;
 
 export function loadRecentCommandIds(): string[] {
   try {
-    const raw = localStorage.getItem(RECENT_COMMANDS_STORAGE_KEY);
+    const raw = loadVaultItem(RECENT_COMMANDS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -46,11 +47,7 @@ export function loadRecentCommandIds(): string[] {
 export function recordRecentCommandId(id: string): string[] {
   const prev = loadRecentCommandIds();
   const next = [id, ...prev.filter((x) => x !== id)].slice(0, MAX_RECENT_COMMANDS);
-  try {
-    localStorage.setItem(RECENT_COMMANDS_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
+  saveVaultItem(RECENT_COMMANDS_STORAGE_KEY, JSON.stringify(next));
   return next;
 }
 

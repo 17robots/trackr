@@ -460,12 +460,6 @@
   color: var(--muted);
 }
 
-.create-modal-tpl-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .create-modal-tpl-summary {
   display: flex;
   align-items: center;
@@ -1901,42 +1895,28 @@
  * ============================================================================ */
 
 .qc-tpl-wrap {
-  position: relative;
-}
-
-.qc-tpl-pill.active-tpl {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-soft);
-}
-
-.qc-tpl-popover {
-  min-width: 270px;
-}
-
-.qc-tpl-actions {
-  border-top: 1px solid var(--border);
-  padding: 5px;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  background: color-mix(in srgb, var(--subtle-bg) 50%, var(--surface));
+}
+
+.qc-tpl-wrap .template-picker {
+  width: auto;
+  max-width: 220px;
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
 .qc-tpl-action-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
   border: none;
   background: transparent;
   color: var(--accent);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 6px 8px;
+  font-size: 13px;
+  padding: 4px 6px;
   border-radius: 6px;
   cursor: pointer;
-  text-align: left;
 }
 
 .qc-tpl-action-btn:hover:not(:disabled) {

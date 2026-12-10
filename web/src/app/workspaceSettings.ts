@@ -1,6 +1,6 @@
 // Preferences: the vault's own settings (pinned pages, the sidebar order and
 // the default page template, shared by everyone who opens the vault), and
-// this device's (recent visits and vim mode).
+// this device's (recent visits, kept per vault, and vim mode).
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type PageTemplate, type TrackrClient, type Workspace } from "../api";
@@ -23,12 +23,16 @@ export interface WorkspaceSettingsDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
 }
 
+const RECENT_KEY = "trackr.recent.v1";
+
 export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const { workspace, setWorkspace, client, pageTemplates, showToast } = deps;
 
   // The vault's setting (pinned), read as it loads.
   const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>([]);
-  const [recentIds, setRecentIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.recent.v1"));
+  // This device's recent visits in the open vault, read as it connects.
+  const [recentIds, setRecentIdsRaw] = createSignal<number[]>([]);
+  const loadRecent = () => setRecentIdsRaw(loadJsonIds(RECENT_KEY));
   // The vault's own setting (default_page_template), read as it loads.
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
   const [vimMode, setVimMode] = createSignal(loadSavedVimMode() ?? false);
@@ -84,13 +88,13 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   function recordRecent(id: number) {
     const next = [id, ...recentIds().filter((x) => x !== id)].slice(0, 8);
     setRecentIdsRaw(next);
-    saveJsonIds("trackr.recent.v1", next);
+    saveJsonIds(RECENT_KEY, next);
   }
 
   function dismissRecent(id: number) {
     const next = recentIds().filter((x) => x !== id);
     setRecentIdsRaw(next);
-    saveJsonIds("trackr.recent.v1", next);
+    saveJsonIds(RECENT_KEY, next);
   }
 
   function pruneNodeIdsFromHistory(removedIds: Set<number>) {
@@ -98,7 +102,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     const nextRecent = recentIds().filter((id) => !removedIds.has(id));
     if (nextRecent.length !== recentIds().length) {
       setRecentIdsRaw(nextRecent);
-      saveJsonIds("trackr.recent.v1", nextRecent);
+      saveJsonIds(RECENT_KEY, nextRecent);
     }
     const nextPinned = pinnedIds().filter((id) => !removedIds.has(id));
     if (nextPinned.length !== pinnedIds().length) {
@@ -118,7 +122,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const toggleVimMode = () => setVimModeEnabled(!vimMode());
 
   return {
-    pinnedIds, setPinnedIdsRaw, recentIds, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,

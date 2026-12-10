@@ -532,11 +532,10 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(220);
         const viewTabs = document.querySelectorAll('.qc-view-tab').length;
-        const tplPill = document.querySelector('.qc-tpl-pill');
-        tplPill?.click();
-        await sleep(80);
-        const hasSaveTplBtn = Array.from(document.querySelectorAll('.qc-tpl-action-btn')).some(
-          b => b.textContent?.includes('Save')
+        // The one template picker, beside the button that saves the draft as a template.
+        const tplPicker = document.querySelector('.qc-tpl-wrap select.template-picker');
+        const hasSaveTplBtn = Boolean(tplPicker) && Array.from(document.querySelectorAll('.qc-tpl-action-btn')).some(
+          b => b.title?.includes('Save')
         );
         // Save current draft as a new template
         const qcTitle = document.querySelector('.qc-title-input');
@@ -553,7 +552,8 @@ async function run() {
         const saveBtn = document.querySelector('.qc-tpl-action-btn');
         saveBtn?.click();
         await sleep(240);
-        const activeTplName = document.querySelector('.qc-tpl-pill .qc-dest-name')?.textContent?.trim() || '';
+        const picked = document.querySelector('.qc-tpl-wrap select.template-picker');
+        const activeTplName = picked?.selectedOptions?.[0]?.dataset.name || '';
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(80);
 
@@ -1435,7 +1435,14 @@ async function run() {
         baseWrap?.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', shiftKey: true, bubbles: true, cancelable: true }));
         await sleep(250);
 
-        const activeTplOnOpen = document.querySelector('.create-modal-tpl-bar .tpl-choice.active')?.textContent?.trim() || '';
+        const picker = document.querySelector('.modal select.template-picker');
+        const activeTplOnOpen = picker?.selectedOptions?.[0]?.textContent?.trim() || '';
+        const pickTemplate = (name) => {
+          const opt = Array.from(picker?.options ?? []).find((o) => o.dataset.name === name);
+          if (!opt) return;
+          picker.value = opt.value;
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        };
         const getFieldVal = (labelName) => {
           const fields = Array.from(document.querySelectorAll('.modal .field'));
           const hit = fields.find(f => f.querySelector('label span')?.textContent?.trim() === labelName);
@@ -1452,20 +1459,14 @@ async function run() {
         const bodyOnOpen = document.querySelector('.modal textarea')?.value || '';
 
         // Switch template inside Shift+N modal to "Character Sheet"
-        const charChip = Array.from(document.querySelectorAll('.create-modal-tpl-bar button')).find(
-          (b) => b.textContent && b.textContent.includes('Character Sheet')
-        );
-        charChip?.click();
+        pickTemplate('Character Sheet');
         await sleep(150);
         const statusAfterChar = getFieldVal('status');
         const roleAfterChar = getFieldVal('role');
         const bodyAfterChar = document.querySelector('.modal textarea')?.value || '';
 
         // Switch back to "World Hub", fill title + override status, and submit!
-        const worldChip = Array.from(document.querySelectorAll('.create-modal-tpl-bar button')).find(
-          (b) => b.textContent && b.textContent.includes('World Hub')
-        );
-        worldChip?.click();
+        pickTemplate('World Hub');
         await sleep(150);
 
         const titleInp = document.querySelector('.modal input[placeholder*="Title"]');
@@ -1683,10 +1684,11 @@ async function run() {
           (document.activeElement || title).dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, bubbles: true, cancelable: true }));
           await sleep(120);
         };
-        const active = () => document.querySelector('.tpl-choice.active .tpl-choice-name')?.textContent?.trim() || '';
+        const picker = document.querySelector('.modal select.template-picker');
+        const active = () => picker?.selectedOptions?.[0]?.dataset.name || '';
         const summary = () => document.querySelector('.create-modal-tpl-fills')?.textContent?.trim() || '';
         const field = (name) => Array.from(document.querySelectorAll('.modal .field')).find(f => f.querySelector('label span')?.textContent?.trim() === name);
-        const names = Array.from(document.querySelectorAll('.tpl-choice .tpl-choice-name')).map(el => el.textContent.trim());
+        const names = Array.from(picker?.options ?? []).map((o) => o.dataset.name);
         const onOpen = { active: active(), summary: summary(), statusMarked: Boolean(field('status')?.classList.contains('from-template')) };
         const charIdx = names.indexOf('Character Sheet');
         await alt(String(charIdx), 'Digit' + charIdx);
@@ -1721,6 +1723,10 @@ async function run() {
       })()`);
       const r = JSON.stringify(res);
       assert(res.names[0] === "Blank" && res.charIdx > 0, `Picker should list Blank first, then templates: ${r}`);
+      assert(
+        res.names.includes("Meeting Notes") && res.names.indexOf("World Hub") < res.names.indexOf("Meeting Notes"),
+        `The picker is the one template list, the collection's own templates first: ${r}`,
+      );
       assert(
         res.onOpen.active === "World Hub" && res.onOpen.summary.startsWith("Fills status") && res.onOpen.statusMarked,
         `Default template should be selected with a summary and marked fields: ${r}`,
@@ -2041,37 +2047,27 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("28. Legacy intake inputs upgrade to form automations whose form creates items", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "Legacy Hub", view_mode: "text" })) as { id: number };
-      const legacy = {
+    await test("28. A form automation's public form makes its page, keeping edits made in the same tick", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Form Hub", view_mode: "text" })) as { id: number };
+      const def = {
+        version: 2,
         name: "Bug report",
-        kind: "intake_form",
         enabled: true,
-        fields: [
-          { id: "f1", name: "title", label: "Title", type: "text" },
-          { id: "f2", name: "severity", label: "Severity", type: "select", choices: "low, high" },
+        trigger: { kind: "form" },
+        inputs: [
+          { id: "title", label: "Title", type: "text", required: true },
+          { id: "severity", label: "Severity", type: "select", choices: ["low", "high"] },
         ],
-        titleField: "title",
+        steps: [{ kind: "create_item", containerId: hub.id, title: "{{input.title}}", props: { severity: "{{input.severity}}" } }],
       };
-      const inputBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
-        kind: "input",
-        config_dcf: encodeFlatDcf({ input_json: JSON.stringify(legacy) }),
+      const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "automation",
+        config_dcf: encodeFlatDcf({ title: def.name, automation_json: JSON.stringify(def) }),
         x: 0,
         y: 0,
-        w: 0,
-        h: 0,
+        w: 1,
+        h: 1,
       })) as { id: number };
-      await openPage(hub.id);
-      let auto: any = null;
-      let blocks: any[] = [];
-      for (let i = 0; i < 40 && !auto; i++) {
-        await new Promise((r) => setTimeout(r, 200));
-        blocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks;
-        auto = blocks.find((b) => b.kind === "automation");
-      }
-      assert(auto && !blocks.some((b) => b.id === inputBlk.id), `Input block should be replaced: ${JSON.stringify(blocks.map((b) => b.kind))}`);
-      const def = JSON.parse(parseFlatDcf(auto.config_dcf).automation_json);
-      assert(def.version === 2 && def.trigger.kind === "form", `Upgraded automation should be a form: ${JSON.stringify(def)}`);
 
       await resetBrowserState();
       await cdp.navigate(`${baseUrl}/#form=${auto.id}`);
@@ -2464,7 +2460,7 @@ async function run() {
         tabs: [tab("t_d45_left", left.id), tab("t_d45_right", right.id)],
         activeTabId: "t_d45_left", splitTabId: "t_d45_right", splitRatio: 50,
       };
-      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
+      await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
       await cdp.navigate(baseUrl);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2559,40 +2555,6 @@ async function run() {
       const viaForm = nodes.find((n) => n.title === "B46 via form");
       assert(viaForm && viaForm.props?.sev === "low", `The first choice should be the default: ${JSON.stringify(viaForm)}`);
       assert(nodes.some((n) => n.title === "B46 via API" && n.props?.sev === "high"), "The token-carrying /run should have created its item");
-      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
-    });
-
-    await test("47. [B] Legacy Slack outputs upgrade once, reuse their secret and leave unreadable blocks alone", async () => {
-      const hub = (await post(`${wsPath}/nodes`, { title: "B47 Hub", view_mode: "text" })) as { id: number };
-      const hookUrl = "http://127.0.0.1:9/b47-hook";
-      // As if an earlier, interrupted upgrade had already stored the secret...
-      await api("PUT", `${wsPath}/secrets/b47_ping_url`, { value: hookUrl });
-      const output = (cfg: Record<string, unknown>) =>
-        post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "report", config_dcf: encodeFlatDcf({ report_json: JSON.stringify(cfg) }), x: 0, y: 0, w: 0, h: 0 }) as Promise<{ id: number }>;
-      const ping = await output({ name: "B47 Ping", kind: "slack", event: "node.created", url: hookUrl });
-      // ...and replaced this output without deleting it.
-      const done = await output({ name: "B47 Done", kind: "discord", event: "node.created", url: "http://127.0.0.1:9/b47-done" });
-      const replaced = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "B47 Done", trigger: { kind: "manual" }, steps: [], migratedFrom: done.id }))) as { id: number };
-      const broken = (await post(`${wsPath}/containers/${hub.id}/blocks`, { kind: "input", config_dcf: encodeFlatDcf({ input_json: "{broken" }), x: 0, y: 0, w: 0, h: 0 })) as { id: number };
-      await openPage(hub.id);
-      let blocks: any[] = [];
-      for (let i = 0; i < 40; i++) {
-        await new Promise((r) => setTimeout(r, 200));
-        blocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks;
-        if (!blocks.some((b) => b.id === ping.id || b.id === done.id)) break;
-      }
-      const ids = blocks.map((b) => b.id);
-      assert(!ids.includes(ping.id) && !ids.includes(done.id), `Both outputs should be gone: ${JSON.stringify(blocks.map((b) => [b.id, b.kind]))}`);
-      assert(ids.includes(broken.id), "An unreadable input block must not be deleted");
-      const autos = blocks.filter((b) => b.kind === "automation").map((b) => ({ id: b.id, def: JSON.parse(parseFlatDcf(b.config_dcf).automation_json) }));
-      assert(autos.length === 2 && autos.some((a) => a.id === replaced.id), `Only the Ping output should get a new automation: ${JSON.stringify(autos)}`);
-      const fresh = autos.find((a) => a.id !== replaced.id)!.def;
-      assert(fresh.migratedFrom === ping.id, `The new automation should record its source: ${JSON.stringify(fresh)}`);
-      assert(fresh.steps[0].url === "{{secret.b47_ping_url}}", `The existing secret with the same value should be reused: ${JSON.stringify(fresh.steps[0])}`);
-      assert(fresh.trigger.directChildren === true, `Migrated outputs fire for direct children only: ${JSON.stringify(fresh.trigger)}`);
-      const secrets = ((await api("GET", `${wsPath}/secrets`)) as { secrets: { name: string }[] }).secrets.map((s) => s.name);
-      assert(!secrets.some((n) => n.startsWith("b47_ping_url_")), `No duplicate secret: ${JSON.stringify(secrets)}`);
-      await api("DELETE", `${wsPath}/containers/${hub.id}/blocks/${broken.id}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -2874,7 +2836,7 @@ async function run() {
     // Loads the app with one tab per page id (the first one active).
     const openTabs = async (nodeIds: number[]) => {
       await resetBrowserState();
-      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', JSON.stringify({
+      await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', JSON.stringify({
         url: ${JSON.stringify(baseUrl)},
         workspaceId: ${fixture.wsId},
         tabs: ${JSON.stringify(nodeIds)}.map((id, i) => ({ id: 'e2e-tab-' + i, containerId: ${fixture.spaceId}, containerTab: 'layout', expandedBlockId: null, openNodeId: id, browseBaseModel: '', graphFocusNodeId: null })),
@@ -2953,7 +2915,7 @@ async function run() {
         tabs: [tab("t_e61_left", a.id), tab("t_e61_right", b.id)],
         activeTabId: "t_e61_left", splitTabId: "t_e61_right", splitRatio: 50,
       };
-      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
+      await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(saved))})`);
       await cdp.navigate(baseUrl);
       const closed = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -4302,7 +4264,7 @@ async function run() {
       const SHOWN = `(() => {
         const pane = document.querySelector('.canvas-primary-pane');
         const headers = pane ? [...pane.querySelectorAll('.page-header')] : [];
-        const saved = JSON.parse(localStorage.getItem('trackr.tabs.v1') || 'null');
+        const saved = JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('trackr.tabs.v1@')) || '') || 'null');
         return {
           titles: headers.map((h) => h.dataset.view + ':' + (h.querySelector('.page-title-input')?.value ?? '')),
           tabs: [...document.querySelectorAll('.ws-tab-title')].map((t) => t.textContent),
@@ -4372,7 +4334,7 @@ async function run() {
       await resetBrowserState();
       const oldTab = { id: "t_u98_old", containerId: board.id, containerTab: "layout", expandedBlockId: null, openNodeId: note.id, browseBaseModel: "" };
       const oldState = { url: baseUrl, workspaceId: fixture.wsId, tabs: [oldTab], activeTabId: "t_u98_old", splitTabId: null, splitRatio: 50 };
-      await cdp.eval(`localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(oldState))})`);
+      await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(oldState))})`);
       await cdp.navigate(baseUrl);
       await waitTitle("U98 Note");
       await Bun.sleep(300);
@@ -4582,7 +4544,7 @@ async function run() {
         if (modal && ${JSON.stringify(confirm)} === 'ok') modal.querySelector('.btn.danger').click();
         if (modal && ${JSON.stringify(confirm)} === 'cancel') Array.from(modal.querySelectorAll('button')).find((b) => !b.classList.contains('danger') && b.textContent.trim() === 'Cancel')?.click();
         await sleep(800);
-        const saved = JSON.parse(localStorage.getItem('trackr.tabs.v1') || 'null');
+        const saved = JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('trackr.tabs.v1@')) || '') || 'null');
         return { asked, shown: document.title.split(' —')[0], saved: saved ? saved.tabs.map((t) => t.containerId) : null };
       })()`) as Promise<{ asked: string | null; shown: string; saved: number[] | null }>;
 
@@ -5714,7 +5676,7 @@ async function run() {
         let modal = null;
         for (let i = 0; i < 30 && !modal; i++) { await sleep(100); modal = document.querySelector('.new-page-modal'); }
         if (!modal) return { step: 'modal' };
-        const select = modal.querySelector('select.new-page-template');
+        const select = modal.querySelector('select.template-picker');
         if (!select) return { step: 'select' };
         const options = Array.from(select.options).map((o) => o.textContent.trim());
         select.value = 'node_${tpls[0].id}';
@@ -5787,7 +5749,7 @@ async function run() {
       let modal = null;
       for (let i = 0; i < 30 && !modal; i++) { await sleep(100); modal = document.querySelector('.new-page-modal'); }
       if (!modal) return { step: 'modal' };
-      const select = modal.querySelector('select.new-page-template');
+      const select = modal.querySelector('select.template-picker');
       if (!select) return { step: 'select' };
       const options = Array.from(select.options).map((o) => o.textContent.trim());
       select.value = ${JSON.stringify(templateId)};
@@ -5902,6 +5864,100 @@ async function run() {
       assert(table && table.id !== towns, `the child copy has its own table: ${JSON.stringify(childBlocks)}`);
       assert(child.body_md.includes(`:::trackr-embed ${table.id}:::`) && !child.body_md.includes(`:::trackr-embed ${towns}:::`), `the child's text places its own table: ${JSON.stringify(child.body_md)}`);
       assert((await blocksOf(region.id)).some((b) => b.id === towns), "the template's child keeps its table");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("133. [Templates] Typing / and a template's name puts the template's text and its own copies of its blocks at the cursor", async () => {
+      const kit = (await post(`${wsPath}/nodes`, { title: "T133 Kit", body_md: "", props: { _page_template: "true" } })) as { id: number };
+      const tasks = await collectionBlock(kit.id, "T133 Tasks", 0);
+      await api("PATCH", `${wsPath}/nodes/${kit.id}`, { body_md: `T133 kit text\n\n:::trackr-embed ${tasks}:::\n` });
+      const doc = (await post(`${wsPath}/nodes`, { title: "T133 Doc", body_md: "T133 first\n\nT133 last", view_mode: "text" })) as { id: number };
+      await openPage(doc.id);
+      assert((await waitForEditor(".node-page-shell .page-editor-wrap .cm-content")) === true, "the text page editor mounts");
+      assert((await focusLine(2)) === true, "the editor takes the cursor");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "i", code: "KeyI", windowsVirtualKeyCode: 73, text: "i" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "i", code: "KeyI", windowsVirtualKeyCode: 73 });
+      await Bun.sleep(150);
+      await cdp.send("Input.insertText", { text: "/" });
+      await Bun.sleep(150);
+      await cdp.send("Input.insertText", { text: "t133" });
+      await Bun.sleep(150);
+      const picked = await cdp.eval(`(async () => {
+        for (let i = 0; i < 30 && !document.querySelector('.slash-menu .slash-item'); i++) await new Promise(r => setTimeout(r, 100));
+        const items = [...document.querySelectorAll('.slash-menu .slash-item')];
+        const item = items.find((b) => b.querySelector('.slash-item-label')?.textContent === 'T133 Kit');
+        if (!item) return items.map((b) => b.textContent);
+        item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        return 'ok';
+      })()`);
+      assert(picked === "ok", `the slash menu lists the template: ${JSON.stringify(picked)}`);
+      const [copy] = await until("the template's block is copied onto the page", () => pageBlockIds(doc.id), (ids) => ids.length === 1);
+      assert(copy !== tasks, "the page gets its own copy of the block");
+      const body = await until("the text and its marker save", () => nodeBody(doc.id), (b) => b.includes(`:::trackr-embed ${copy}:::`));
+      const first = body.indexOf("T133 first");
+      const text = body.indexOf("T133 kit text");
+      const marker = body.indexOf(`:::trackr-embed ${copy}:::`);
+      assert(first < text && text < marker && marker < body.indexOf("T133 last"), `the template goes in at the cursor: ${JSON.stringify(body)}`);
+      assert(!body.includes(`:::trackr-embed ${tasks}:::`) && !body.includes("/t133"), `the text names the copy, not the template's block: ${JSON.stringify(body)}`);
+      assert((await pageBlockIds(kit.id)).includes(tasks), "the template keeps its block");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("134. [Blocks] Add block starts a collection from a built-in: its properties, views and row templates", async () => {
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const doc = (await post(`${wsPath}/nodes`, { title: "B134 Doc", body_md: "B134 text", view_mode: "text" })) as { id: number };
+      await openPage(doc.id);
+      assert((await waitForEditor(".node-page-shell .page-editor-wrap .cm-content")) === true, "the text page editor mounts");
+      assert((await focusLine(1)) === true, "the editor takes the cursor");
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await pressShift("C");
+      const chosen = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 30 && !document.querySelector('.modal-backdrop form.modal select.add-block-starter'); i++) await sleep(100);
+        const select = document.querySelector('.modal-backdrop form.modal select.add-block-starter');
+        if (!select) return { options: [] };
+        const options = [...select.options].map((o) => o.textContent.trim());
+        select.value = 'builtin_tasks';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(150);
+        const title = document.querySelector('.modal-backdrop form.modal input:not([type]), .modal-backdrop form.modal input[type="text"]')?.value ?? '';
+        return { options, title };
+      })()`) as { options: string[]; title?: string };
+      assert(chosen.options[0] === "Blank" && chosen.options.some((o) => o.includes("Tasks")) && chosen.options.some((o) => o.includes("Characters")), `Add block lists the built-in collections: ${JSON.stringify(chosen)}`);
+      assert(chosen.title === "Tasks", `a starter names the block: ${JSON.stringify(chosen)}`);
+      assert((await submitAddBlock("B134 Tasks")) === "ok", "the block is added");
+      const [made] = await until("the collection is made", () => pageBlockIds(doc.id), (ids) => ids.length === 1);
+      const block = (await blocksOf(doc.id)).find((b) => b.id === made)!;
+      const cfg = parseFlatDcf(block.config_dcf);
+      const fields = JSON.parse(cfg.fields_json || "[]") as { name: string }[];
+      const views = JSON.parse(cfg.views_json || "[]") as { type: string }[];
+      assert(cfg.title === "B134 Tasks" && ["Status", "Priority"].every((f) => fields.some((x) => x.name === f)), `the built-in's properties come with it: ${JSON.stringify(cfg)}`);
+      assert(views.some((v) => v.type === "table") && views.some((v) => v.type === "board"), `and its views: ${JSON.stringify(views)}`);
+      const rowTemplates = await until("its row templates are made", async () => (await listNodes()).filter((n) => n.props?._template_collection === String(made)), (l) => l.length >= 2);
+      assert(rowTemplates.some((n) => n.title === "Bug Report") && rowTemplates.every((n) => n.props?._page_template === "true" && n.parent_id === doc.id), `the row templates belong to the new collection: ${JSON.stringify(rowTemplates)}`);
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("135. [Recent] Recent pages are the vault's; the list every vault once shared moves into the first vault to open", async () => {
+      const [a, b] = await Promise.all(["T135 A", "T135 B"].map(async (title) => (await post(`${wsPath}/nodes`, { title, body_md: title })) as { id: number }));
+      await resetBrowserState();
+      await cdp.eval(`(() => {
+        localStorage.setItem('trackr.recent.v1', JSON.stringify([${b.id}]));
+        localStorage.setItem('trackr.recent.v1@http://elsewhere:1#1', JSON.stringify([424242]));
+      })()`);
+      await cdp.navigate(`${baseUrl}/#node/${a.id}`);
+      const state = await until("the vault's recent list is kept", () => cdp.eval(`(() => {
+        const keys = Object.keys(localStorage).filter((k) => k.startsWith('trackr.recent.v1'));
+        return { keys, values: Object.fromEntries(keys.map((k) => [k, JSON.parse(localStorage.getItem(k))])) };
+      })()`) as Promise<{ keys: string[]; values: Record<string, number[]> }>, (s) => s.keys.length === 2 && !s.keys.includes("trackr.recent.v1"));
+      const own = state.keys.find((k) => k !== "trackr.recent.v1@http://elsewhere:1#1")!;
+      assert(own.startsWith("trackr.recent.v1@") && own.includes(String(fixture.wsId)), `the list is kept under this vault: ${JSON.stringify(state)}`);
+      assert(state.values[own].includes(b.id) && state.values[own].includes(a.id), `it holds the old list and the page just opened: ${JSON.stringify(state)}`);
+      assert(JSON.stringify(state.values["trackr.recent.v1@http://elsewhere:1#1"]) === "[424242]", `another vault's list is left alone: ${JSON.stringify(state)}`);
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', altKey: true, bubbles: true, cancelable: true }))`);
+      const listed = await until("the blank tab lists recent pages", () => cdp.eval(`[...document.querySelectorAll('.empty-tab-link')].map((e) => e.textContent.trim())`) as Promise<string[]>, (l) => l.some((t) => t.includes("T135 B")));
+      assert(!listed.some((t) => t.includes("424242")), `only this vault's pages are listed: ${JSON.stringify(listed)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

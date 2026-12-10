@@ -336,31 +336,25 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
           liveBlock().kind === "collection"
             ? (title, initialProps, extra) => {
                 const def = defaultTpl();
-                const liveDefNode =
-                  def?.nodeId ? props.allNodes.find((n) => n.id === def.nodeId) : undefined;
-                const rawDefProps: Record<string, PropValue> = def
-                  ? { ...(liveDefNode ? liveDefNode.props : (def.props ?? {})) }
-                  : {};
-                delete rawDefProps._template_collection;
-                delete rawDefProps._page_template;
-                delete rawDefProps._collection;
-                const defModels =
-                  liveDefNode && liveDefNode.models.length > 0 ? liveDefNode.models : undefined;
-                const defBody = def ? (liveDefNode ? liveDefNode.body_md : def.body_md) : undefined;
+                // The collection's default template makes the row through the one
+                // template path; an imported note brings its own body and models.
+                if (def && extra?.body_md === undefined && props.onCreateItemFromTemplate) {
+                  return props
+                    .onCreateItemFromTemplate(liveBlock(), def, initialProps, {
+                      title: def.titlePrefix ? `${def.titlePrefix}${title}` : title,
+                      open: false,
+                    })
+                    .then(() => undefined);
+                }
+                const model = cfg().model || undefined;
                 return props.onQuickCreate({
-                  title: def?.titlePrefix ? `${def.titlePrefix}${title}` : title,
+                  title,
                   parentId: liveBlock().container_id,
-                  model: cfg().model || undefined,
-                  // An imported note brings its own body and models instead of the template's.
-                  models: extra?.models?.length
-                    ? [...new Set([...(defModels ?? (cfg().model ? [cfg().model] : [])), ...extra.models])]
-                    : defModels,
-                  body_md: extra?.body_md ?? defBody,
-                  templateNodeId: extra?.body_md !== undefined ? undefined : liveDefNode?.id,
+                  model,
+                  models: extra?.models?.length ? [...new Set([...(model ? [model] : []), ...extra.models])] : undefined,
+                  body_md: extra?.body_md,
                   props: {
                     ...resolveDefaultProps(mergedForm()),
-                    ...(def?.icon && !rawDefProps.icon ? { icon: def.icon } : {}),
-                    ...rawDefProps,
                     ...(colTag() ? { _collection: colTag() } : {}),
                     ...(initialProps ?? {}),
                   },
@@ -449,7 +443,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onCreateFromTemplate={
           liveBlock().kind === "collection" &&
           props.onCreateItemFromTemplate
-            ? (tpl) => props.onCreateItemFromTemplate?.(liveBlock(), tpl)
+            ? (tpl) => void props.onCreateItemFromTemplate?.(liveBlock(), tpl)
             : undefined
         }
         onNewTemplate={

@@ -32,7 +32,6 @@ export type EditStep = Omit<AutomationStep, "props" | "headers"> & { uid: string
 export interface EditorState {
   name: string;
   description: string;
-  migratedFrom?: number;
   enabled: boolean;
   trigger: AutomationTrigger;
   inputs: EditInput[];
@@ -91,7 +90,6 @@ export function toEditorState(d: AutomationDraft): EditorState {
   return {
     name: d.name,
     description: d.description,
-    migratedFrom: d.migratedFrom,
     enabled: d.enabled,
     trigger: { ...d.trigger },
     inputs: d.inputs.map((i) => ({
@@ -150,7 +148,6 @@ export function fromEditorState(s: EditorState): AutomationDraft {
           })
       : [],
     steps: s.steps.map(fromEditStep),
-    ...(s.migratedFrom !== undefined ? { migratedFrom: s.migratedFrom } : {}),
   };
 }
 

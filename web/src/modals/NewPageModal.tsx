@@ -2,6 +2,8 @@ import { createSignal, For, Show } from "solid-js";
 import type { Model, PageTemplate } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { focusInput } from "./dcfFields";
+import { templatesInContext } from "../api";
+import { TemplatePicker } from "./TemplatePicker";
 
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
@@ -24,13 +26,13 @@ export function NewPageModal(props: {
   fromTemplate?: boolean;
   models?: Model[];
   pageTemplates?: PageTemplate[];
-  /** The collection a row template makes rows in, for its label. */
+  /** A collection's title, for labelling its row templates. */
   collectionTitle?: (blockId: number) => string;
   error: string;
   onClose: () => void;
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
 }) {
-  const firstTemplate = (): string => (props.fromTemplate ? (props.pageTemplates ?? [])[0]?.id ?? "" : "");
+  const firstTemplate = (): string => (props.fromTemplate ? templatesInContext(props.pageTemplates ?? [], null)[0]?.id ?? "" : "");
   const [title, setTitle] = createSignal("");
   const [view, setView] = createSignal<PageView>("text");
   const [template, setTemplate] = createSignal(firstTemplate());
@@ -38,12 +40,7 @@ export function NewPageModal(props: {
   const viewOptions = (v: PageView) => !template() && view() === v;
   const [dbModel, setDbModel] = createSignal("");
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
-  const saved = () => (props.pageTemplates ?? []).filter((t) => !t.builtin);
-  const builtins = () => (props.pageTemplates ?? []).filter((t) => t.builtin);
-  const label = (tpl: PageTemplate) => {
-    const where = tpl.collectionBlockId ? props.collectionTitle?.(tpl.collectionBlockId) : "";
-    return `${tpl.icon || "¶"} ${tpl.name}${where ? ` — row of ${where}` : ""}`;
-  };
+  const templates = () => templatesInContext(props.pageTemplates ?? [], null);
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -111,32 +108,16 @@ export function NewPageModal(props: {
               <span>Template</span>
               <span>optional</span>
             </label>
-            <select
-              class="input new-page-template"
+            <TemplatePicker
+              templates={templates()}
               value={template()}
-              onChange={(e) => {
-                const id = e.currentTarget.value;
+              collectionTitle={props.collectionTitle}
+              onChange={(id) => {
                 setTemplate(id);
-                const tpl = (props.pageTemplates ?? []).find((t) => t.id === id);
+                const tpl = templates().find((t) => t.id === id);
                 if (tpl?.builtin && !tpl.titlePrefix && !title().trim()) setTitle(tpl.name);
               }}
-            >
-              <option value="">No template</option>
-              <Show when={saved().length > 0}>
-                <optgroup label="Saved">
-                  <For each={saved()}>{(tpl) => <option value={tpl.id}>{label(tpl)}</option>}</For>
-                </optgroup>
-              </Show>
-              <optgroup label="Built in">
-                <For each={builtins()}>
-                  {(tpl) => (
-                    <option value={tpl.id} title={tpl.builtin?.description}>
-                      {label(tpl)}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            </select>
+            />
           </div>
         </Show>
         <Show when={viewOptions("collection")}>

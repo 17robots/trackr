@@ -1,19 +1,15 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
+import { type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
 import { downloadFile } from "../exporting";
 import {
   encodeAutomationConfig,
-  hasLegacyBlocks,
   needsInputs,
   needsToken,
   parseAutomationBlock,
-  planLegacyMigration,
-  renameSecretRefs,
   RUN_TOKEN_KEY,
   type Automation,
   type AutomationDraft,
 } from "../automations/model";
-import { reportIdOfButton } from "../reports";
 
 // Automations as the app sees them: the list (from blocks), run history and
 // secrets (from the server, which runs everything), and the actions behind
@@ -266,115 +262,6 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
-  let migrating = false;
-
-  /**
-   * Stores a migrated secret without ever replacing one: tries `name`, then
-   * name_2, name_3… and returns the first name that is free or already holds
-   * this value (so a retried upgrade reuses what it stored before).
-   */
-  async function claimSecret(wsId: number, name: string, value: string): Promise<string> {
-    for (let i = 1; i < 50; i++) {
-      const candidate = i === 1 ? name : `${name}_${i}`;
-      try {
-        await client().setSecret(wsId, candidate, value, { onlyIfNew: true });
-        return candidate;
-      } catch (e) {
-        if (!/another value/.test(errorText(e))) throw e;
-      }
-    }
-    throw new Error(`no free secret name for ${name}`);
-  }
-
-  /** Runs fn while holding a lock shared by this browser's tabs, so two tabs never upgrade at once. */
-  async function withUpgradeLock(wsId: number, fn: () => Promise<void>) {
-    const locks = (navigator as Navigator & { locks?: { request: (name: string, cb: () => Promise<void>) => Promise<void> } }).locks;
-    if (locks) await locks.request(`trackr-automation-upgrade-${wsId}`, fn);
-    else await fn();
-  }
-
-  async function repointButtons(wsId: number, oldId: number, newId: number) {
-    for (const b of allBlocks()) {
-      if (b.kind !== "button") continue;
-      const cfg = parseFlatDcf(b.config_dcf);
-      const target = Number(cfg.action === "integration" ? cfg.integration_id : reportIdOfButton(cfg));
-      if (target !== oldId) continue;
-      const next: Record<string, string> = { ...cfg, action: "automation", automation_id: String(newId) };
-      delete next.integration_id;
-      upsertLocalBlock(await client().upsertBlock(wsId, b.container_id, { id: b.id, kind: b.kind, config_dcf: encodeFlatDcf(next), x: b.x, y: b.y, w: b.w, h: b.h }));
-    }
-  }
-
-  async function deleteSource(wsId: number, b: PageBlock) {
-    await client().deleteBlock(wsId, b.container_id, b.id);
-    setAllBlocks((prev) => prev.filter((x) => x.id !== b.id));
-  }
-
-  /**
-   * One-time upgrade: container Inputs, webhook Outputs and Integrations
-   * become automations; tokens and webhook URLs move
-   * into secrets. Safe to call on every load and from several tabs: it plans
-   * from the server's current blocks, each new automation records the block it
-   * replaces (migratedFrom) and that block is deleted right after, so an
-   * interrupted upgrade resumes instead of duplicating.
-   */
-  async function migrateLegacyBlocks() {
-    const ws = workspace();
-    if (!ws || migrating || !hasLegacyBlocks(allBlocks())) return;
-    migrating = true;
-    let upgraded = 0;
-    try {
-      await withUpgradeLock(ws.id, async () => {
-        // Another tab may have upgraded while this one waited: plan from fresh blocks.
-        const fresh = (await client().listAllBlocks(ws.id)).blocks;
-        const plan = planLegacyMigration(fresh);
-        const byId = new Map(fresh.map((b) => [b.id, b]));
-        const claimed = new Map<string, string>();
-        for (const a of plan.automations) {
-          let draft = a.draft;
-          for (const sec of a.secrets) {
-            let final = claimed.get(sec.name);
-            if (!final) {
-              final = await claimSecret(ws.id, sec.name, sec.value);
-              claimed.set(sec.name, final);
-            }
-            draft = renameSecretRefs(draft, sec.name, final);
-          }
-          const saved = await client().upsertBlock(ws.id, a.containerId, {
-            kind: "automation",
-            config_dcf: encodeAutomationConfig(draft),
-            x: 0,
-            y: 0,
-            w: 1,
-            h: 1,
-          });
-          upsertLocalBlock(saved);
-          upgraded += 1;
-          const source = byId.get(a.sourceBlockId);
-          if (!source) continue;
-          // Buttons that ran an Integration or a webhook Output now run its automation.
-          await repointButtons(ws.id, source.id, saved.id);
-          await deleteSource(ws.id, source);
-        }
-        // Sources an interrupted upgrade already replaced: finish them off.
-        const replaced = plan.deleteBlocks.filter((b) => !plan.automations.some((a) => a.sourceBlockId === b.id));
-        for (const b of replaced) {
-          const auto = fresh.map(parseAutomationBlock).find((x) => x?.migratedFrom === b.id);
-          if (auto) await repointButtons(ws.id, b.id, auto.id);
-          await deleteSource(ws.id, b);
-        }
-        setAllBlocks((prev) => prev.filter((b) => !plan.deleteBlocks.some((d) => d.id === b.id)));
-      });
-      if (upgraded > 0) {
-        showToast(`Upgraded ${upgraded} automation${upgraded === 1 ? "" : "s"} to the new format`);
-      }
-    } catch (e) {
-      setGlobalError(`Could not upgrade older automations: ${errorText(e)}`);
-    } finally {
-      migrating = false;
-    }
-  }
-
   return {
     automations,
     runs,
@@ -391,6 +278,5 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     toggle,
     run,
     runById,
-    migrateLegacyBlocks,
   };
 }

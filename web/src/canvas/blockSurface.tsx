@@ -37,7 +37,6 @@ export interface BlockSurfaceProps {
   paneActive?: boolean;
   vimMode?: boolean;
   blobBaseUrl?: string;
-  pageTemplates?: PageTemplate[];
   onExpandBlock: (blockId: number | null) => void;
   onOpenNode: (node: TrackrNode) => void;
   onOpenCollectionNode?: (
@@ -66,7 +65,6 @@ export interface BlockSurfaceProps {
     collectionFields?: CollectionFieldSpec[];
     extraFields?: string[];
     initialProps?: Record<string, PropValue>;
-    itemTemplates?: PageTemplate[];
     defaultTemplateId?: string;
     startBlank?: boolean;
     collectionBlockId?: number;
@@ -80,7 +78,6 @@ export interface BlockSurfaceProps {
     models?: string[];
     body_md?: string;
     props?: Record<string, PropValue>;
-    templateNodeId?: number;
   }) => Promise<void>;
   onQuickRename: (node: TrackrNode, title: string) => void;
   onDeleteNode?: (node: TrackrNode) => void;
@@ -96,11 +93,13 @@ export interface BlockSurfaceProps {
   ) => void;
   onRenameExtraField?: (block: PageBlock, oldName: string, newName: string) => void;
   onDeleteExtraField?: (block: PageBlock, fieldName: string) => void;
+  /** Makes a row from a template (the one template path); opens it unless told not to. */
   onCreateItemFromTemplate?: (
     block: PageBlock,
     tpl: PageTemplate,
     extraProps?: Record<string, PropValue>,
-  ) => void;
+    opts?: { title?: string; open?: boolean },
+  ) => Promise<unknown>;
   onNewCollectionTemplate?: (block: PageBlock) => void;
   onEditCollectionTemplate?: (tpl: PageTemplate) => void;
   onDeleteCollectionTemplate?: (block: PageBlock, tpl: PageTemplate) => void;

@@ -56,7 +56,7 @@ export interface PaneContentCtx {
   formsByModel: Accessor<Record<string, ModelForm>>;
   setModalError: Setter<string>;
   setCreateModal: Setter<CreateModalState | null>;
-  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
+  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleQuickRename: (node: TrackrNode, nextTitle: string) => Promise<void>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;

@@ -24,10 +24,9 @@ import {
   VAULTS_STORAGE_KEY,
   type WorkspaceTab,
 } from "../workspacePrefs";
-import type { createAutomationActions } from "./automationActions";
 import { type NodesUpdate } from "./workspaceHelpers";
 import type { WorkspaceSettingsPatch } from "./workspaceSettings";
-import { loadSavedVimMode, saveVimMode, takeLegacyIds } from "../workspacePrefs";
+import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -56,12 +55,12 @@ export interface VaultConnectionDeps {
   setServerVersion: Setter<string>;
   setBlocksLoaded: Setter<boolean>;
   setPinnedIdsRaw: Setter<number[]>;
+  loadRecent: () => void;
   setDefaultPageTemplateIdRaw: Setter<string>;
   setSidebarOrderRaw: Setter<number[]>;
   setVimMode: Setter<boolean>;
   persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
   drainEventCursor: (c: TrackrClient, wsId: number, startSeq: number) => Promise<number>;
-  autoActions: ReturnType<typeof createAutomationActions>;
   nodes: Accessor<TrackrNode[]>;
   recentIds: Accessor<number[]>;
   pinnedIds: Accessor<number[]>;
@@ -83,9 +82,9 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
     setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
-    setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
+    setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
-    drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
+    drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
   } = deps;
@@ -236,18 +235,9 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  async function loadAllWorkspaceBlocks(c: TrackrClient, wsId: number, allNodes: TrackrNode[]) {
-    try {
-      const res = await c.listAllBlocks(wsId);
-      setAllBlocks(res.blocks);
-    } catch {
-      // Fallback for older server binary without /blocks endpoint: fetch per page in parallel
-      const pageIds = allNodes.map((n) => n.id);
-      const lists = await Promise.all(
-        pageIds.map((cid) => c.listBlocks(wsId, cid).then((r) => r.blocks).catch(() => [])),
-      );
-      setAllBlocks(lists.flat());
-    }
+  async function loadAllWorkspaceBlocks(c: TrackrClient, wsId: number) {
+    const res = await c.listAllBlocks(wsId);
+    setAllBlocks(res.blocks);
   }
 
   async function connectTo(url: string, preferredWsId?: number, preferredPageId?: number) {
@@ -277,6 +267,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       if (ws) {
         setBlocksLoaded(false);
         saveLastSession({ url: normUrl, workspaceId: ws.id });
+        setStorageVault(normUrl, ws.id);
+        loadRecent();
         const [mRes, nRes] = await Promise.all([c.listModels(ws.id), c.listNodes(ws.id)]);
         setModels(mRes.models);
         setRawNodes(nRes.nodes);
@@ -334,7 +326,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
         const loadedById: Record<number, ModelForm> = {};
         const [, formEntries] = await Promise.all([
-          loadAllWorkspaceBlocks(c, ws.id, nRes.nodes),
+          loadAllWorkspaceBlocks(c, ws.id),
           Promise.all(
             mRes.models.map(async (m) => {
               try {
@@ -346,7 +338,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           ),
         ]);
         setBlocksLoaded(true);
-        void autoActions.migrateLegacyBlocks();
         const liveIds = new Set(nodes().map((n) => n.id));
         const staleIds = new Set(
           [...recentIds(), ...pinnedIds()].filter((id) => !liveIds.has(id)),

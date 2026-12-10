@@ -8,6 +8,7 @@ import {
   type BaseViewStyle,
   type CollectionFieldSpec,
   type PageTemplate,
+  type TemplateInsert,
   type PageBlock,
   type Model,
   type ModelForm,
@@ -67,6 +68,7 @@ export interface PagePropsDeps {
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   handleToggleDefaultTemplateNode: (node: TrackrNode) => Promise<void>;
   handleUseTemplateNode: (tplNode: TrackrNode) => Promise<void>;
+  insertTemplate: (tpl: PageTemplate, page: TrackrNode) => Promise<TemplateInsert | null>;
   togglePin: (id: number, label?: string) => void;
   handlePromoteChecklistLine: (node: TrackrNode, lineText: string, lineIdx: number) => Promise<void>;
   setMoveNodeTarget: Setter<TrackrNode | null>;
@@ -85,13 +87,13 @@ export interface PagePropsDeps {
   setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   handleDeleteBlock: (blockId: number) => Promise<void>;
-  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
+  handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
   upsertCollectionField: (b: PageBlock, spec: CollectionFieldSpec, prevName?: string, choiceRenames?: Record<string, string>) => Promise<void>;
   renameExtraFieldOnBlock: (b: PageBlock, oldName: string, newName: string) => Promise<void>;
   deleteExtraFieldOnBlock: (b: PageBlock, fieldName: string) => Promise<void>;
-  createFromTemplate: (tpl: PageTemplate, opts?: { collectionBlock?: PageBlock; extraProps?: Record<string, PropValue> }) => Promise<TrackrNode | null>;
+  createFromTemplate: (tpl: PageTemplate, opts?: { collectionBlock?: PageBlock; extraProps?: Record<string, PropValue>; title?: string; open?: boolean }) => Promise<TrackrNode | null>;
   handleNewCollectionTemplate: (b: PageBlock) => Promise<void>;
   handleEditCollectionTemplate: (tpl: PageTemplate) => void;
   handleDeleteCollectionTemplate: (b: PageBlock, tpl: PageTemplate) => Promise<void>;
@@ -151,7 +153,7 @@ export function createPageProps(deps: PagePropsDeps) {
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
-    handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
+    handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
@@ -242,6 +244,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocSection: handleAddDocSection,
       onAddDocButton: handleAddDocButton,
       onAddDocCanvas: handleAddDocCanvas,
+      onInsertTemplate: insertTemplate,
       onDropNodesToHostPage: ((ids, host) => handleDropNodesToHostPage(ids, host)) satisfies NodePageViewProps["onDropNodesToHostPage"],
       onMaterializeAutoBase: (nextViews: SavedBaseView[], nextActiveId: string) =>
         void handleMaterializeAutoBase(nextViews, nextActiveId, node()),
@@ -347,7 +350,6 @@ export function createPageProps(deps: PagePropsDeps) {
           collectionFields: opts.collectionFields,
           extraFields: opts.extraFields,
           initialProps: opts.initialProps,
-          itemTemplates: opts.itemTemplates,
           defaultTemplateId: opts.defaultTemplateId,
           startBlank: opts.startBlank,
           collectionBlockId: opts.collectionBlockId,
@@ -367,9 +369,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onRenameExtraField: (b: PageBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
       onDeleteExtraField: (b: PageBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
       onPromoteCollectionToModel: (b: PageBlock) => void handlePromoteCollectionToModel(b),
-      get pageTemplates() { return pageTemplates(); },
-      onCreateItemFromTemplate: ((b, tpl, extraProps) =>
-        void createFromTemplate(tpl, { collectionBlock: b, extraProps })) satisfies BlockHandlers["onCreateItemFromTemplate"],
+      onCreateItemFromTemplate: ((b, tpl, extraProps, opts) =>
+        createFromTemplate(tpl, { collectionBlock: b, extraProps, ...opts })) satisfies BlockHandlers["onCreateItemFromTemplate"],
       onNewCollectionTemplate: (b: PageBlock) => void handleNewCollectionTemplate(b),
       onEditCollectionTemplate: ((tpl) => handleEditCollectionTemplate(tpl)) satisfies BlockHandlers["onEditCollectionTemplate"],
       onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies BlockHandlers["onDeleteCollectionTemplate"],

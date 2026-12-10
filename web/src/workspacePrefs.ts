@@ -58,6 +58,57 @@ export function makeTabId(): string {
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/*
+ * Browser storage is shared by every vault this browser opens. Whatever is
+ * about one vault (its tabs, recent pages, page history and recent commands)
+ * is kept under a key naming the vault, its server address and workspace, so
+ * it never shows in another. Device settings (theme, scale, vim mode, the
+ * vault list) stay under plain keys.
+ */
+let openVault = "";
+
+function vaultId(url: string, workspaceId: number): string {
+  return `${normalizeVaultUrl(url)}#${workspaceId}`;
+}
+
+/** The vault whose keys vaultKey names from now on; set as a vault connects. */
+export function setStorageVault(url: string, workspaceId: number) {
+  openVault = vaultId(url, workspaceId);
+}
+
+/** base's key for one vault: the open one unless named. */
+export function vaultKey(base: string, vault = openVault): string {
+  return `${base}@${vault}`;
+}
+
+/**
+ * The open vault's value for base, or null. A value kept under base itself,
+ * from when every vault shared it, is taken once by the first vault to ask.
+ */
+export function loadVaultItem(base: string): string | null {
+  if (!openVault) return null;
+  try {
+    const own = localStorage.getItem(vaultKey(base));
+    if (own !== null) return own;
+    const shared = localStorage.getItem(base);
+    if (shared === null) return null;
+    localStorage.removeItem(base);
+    localStorage.setItem(vaultKey(base), shared);
+    return shared;
+  } catch {
+    return null;
+  }
+}
+
+export function saveVaultItem(base: string, value: string) {
+  if (!openVault) return;
+  try {
+    localStorage.setItem(vaultKey(base), value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function loadSavedSidebarCollapsed(): boolean {
   try {
     return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
@@ -277,9 +328,14 @@ const VALID_CONTAINER_TABS = new Set<ContainerTab>([
   "empty",
 ]);
 
+/**
+ * The vault's saved tabs. Tabs saved before each vault had its own key sit
+ * under the plain key, holding one vault's tabs; that vault takes them once.
+ */
 export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsState | null {
   try {
-    const raw = localStorage.getItem(TABS_STORAGE_KEY);
+    const own = localStorage.getItem(vaultKey(TABS_STORAGE_KEY, vaultId(url, workspaceId)));
+    const raw = own ?? localStorage.getItem(TABS_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedTabsState>;
     if (
@@ -312,6 +368,7 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
       });
     }
     if (cleanTabs.length === 0) return null;
+    if (own === null) localStorage.removeItem(TABS_STORAGE_KEY);
     const activeTabId =
       typeof parsed.activeTabId === "string" && seenIds.has(parsed.activeTabId)
         ? parsed.activeTabId
@@ -343,7 +400,7 @@ export function saveTabsState(state: SavedTabsState): void {
   try {
     if (!state.url || state.tabs.length === 0) return;
     localStorage.setItem(
-      TABS_STORAGE_KEY,
+      vaultKey(TABS_STORAGE_KEY, vaultId(state.url, state.workspaceId)),
       JSON.stringify({
         ...state,
         url: normalizeVaultUrl(state.url),

@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { createSignal, For, Show } from "solid-js";
-import { isTemplateNode, type TrackrNode } from "../api";
+import { isTemplateNode, isTextTemplate, type PageTemplate, type TrackrNode } from "../api";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import type { ObsidianEditorProps } from "./types";
@@ -19,6 +19,7 @@ export function createEditorAutocomplete(
     | "allNodes"
     | "mode"
     | "pageTemplates"
+    | "onInsertTemplate"
     | "onUploadFile"
     | "onEmbedCollection"
     | "onEmbedSubPage"
@@ -250,15 +251,18 @@ export function createEditorAutocomplete(
           ]
         : []),
     ];
-    const tplItems: SlashCommandItem[] = (props.pageTemplates ?? []).map((t) => ({
-      id: `tpl_${t.id}`,
-      category: "Templates",
-      label: t.name,
-      hint: "Template",
-      icon: t.icon || "⊞",
-      keywords: `template ${t.name.toLowerCase()}`,
-      insert: () => ({ text: t.body_md }),
-    }));
+    const tplItems: SlashCommandItem[] = props.onInsertTemplate
+      ? (props.pageTemplates ?? []).filter(isTextTemplate).map((t) => ({
+          id: `tpl_${t.id}`,
+          category: "Templates",
+          label: t.name,
+          hint: "Template",
+          icon: t.icon || "⊞",
+          keywords: `template ${t.name.toLowerCase()}`,
+          insert: () => ({ text: "" }),
+          action: () => insertTemplateHere(t),
+        }))
+      : [];
     const all = [...BASE_SLASH_COMMANDS, ...embedItems, ...mediaItems, ...tplItems];
     if (!q) return all;
     return all.filter(
@@ -268,6 +272,34 @@ export function createEditorAutocomplete(
         c.category.toLowerCase().includes(q),
     );
   };
+
+  /**
+   * Puts a template where `/` was typed: its blocks are copied onto the page,
+   * then its text (whose markers name the copies) goes in on lines of its own
+   * in the same step as the page takes the copies. Shown apart, the page would
+   * add a marker for each copy at the end and the text would name them twice.
+   */
+  function insertTemplateHere(t: PageTemplate) {
+    const cur = slashSuggest();
+    setSlashSuggest(null);
+    const view = getView();
+    if (!cur || !view || !props.onInsertTemplate) return;
+    view.dispatch({ changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" }, selection: { anchor: cur.startIdx } });
+    const at = cur.startIdx;
+    void props.onInsertTemplate(t).then((made) => {
+      const v = getView();
+      if (!made || !v) return;
+      const { text } = made;
+      const pos = Math.min(at, v.state.doc.length);
+      const line = v.state.doc.lineAt(pos);
+      const before = pos > line.from ? "\n" : "";
+      const after = pos < line.to ? "\n" : "";
+      const insert = `${before}${text}${after}`;
+      v.dispatch({ changes: { from: pos, to: pos, insert }, selection: { anchor: pos + before.length + text.length } });
+      made.place();
+      v.focus();
+    });
+  }
 
   function detectAutocompleteInView(view: EditorView) {
     const { main } = view.state.selection;

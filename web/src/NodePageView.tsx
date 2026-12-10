@@ -9,6 +9,7 @@ import {
   type Model,
   type ModelForm,
   type PageTemplate,
+  type TemplateInsert,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
@@ -119,6 +120,8 @@ export interface NodePageViewProps {
   onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<PageBlock | null>;
   onAddDocButton?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
   onAddDocCanvas?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
+  /** Copies a template's blocks onto the page; the text to insert at the cursor comes back. */
+  onInsertTemplate?: (tpl: PageTemplate, hostNode: TrackrNode) => Promise<TemplateInsert | null>;
   /** Switches the page to another view (the view picker). */
   onChangeView?: (node: TrackrNode, view: PageView) => void;
   onOpenNodeSettings?: (node: TrackrNode) => void;
@@ -190,6 +193,7 @@ export function NodePageView(props: NodePageViewProps) {
     get onCreateSubPage() { return props.onCreateSubPage; },
     get onAddDocSection() { return props.onAddDocSection; },
     get onAddDocButton() { return props.onAddDocButton; },
+    get onInsertTemplate() { return props.onInsertTemplate; },
     get onAddDocCanvas() { return props.onAddDocCanvas; },
     get blockHandlers() { return props.blockHandlers; },
     get expandedBlockId() { return props.expandedDocBlockId ?? null; },

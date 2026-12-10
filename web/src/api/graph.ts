@@ -8,12 +8,7 @@ import { isTrashedNode, type BaseViewStyle, type PageBlock, type ModelForm, type
 // Queries over the node graph: which pages a collection lists, relations, wikilinks and backlinks.
 
 export function isCanvasBlock(b: PageBlock): boolean {
-  return (
-    b.kind !== "automation" &&
-    b.kind !== "integration" &&
-    b.kind !== "input" &&
-    b.kind !== "report"
-  );
+  return b.kind !== "automation" && b.kind !== "report";
 }
 
 export function parseSavedViews(cfg: Record<string, string>, fallbackType: BaseViewStyle = "table"): SavedBaseView[] {

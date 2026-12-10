@@ -65,7 +65,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
       const target = nodesByIdMap().get(nodeId);
       if (target) return target.body_md;
     }
-    return cfg.body ?? "";
+    return "";
   }
 
   function docModeForBlock(b: PageBlock): ObsidianMode {
@@ -815,7 +815,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                 vimMode={props.vimMode}
                 allNodes={props.allNodes}
                 backlinks={docBacklinks()}
-                pageTemplates={props.pageTemplates}
                 blobBaseUrl={props.blobBaseUrl}
                 onUploadFile={
                   props.onUploadFile

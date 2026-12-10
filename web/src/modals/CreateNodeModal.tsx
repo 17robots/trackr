@@ -12,6 +12,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
+import { TemplatePicker } from "./TemplatePicker";
 import { todayIso } from "../dates";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
@@ -32,7 +33,11 @@ export function CreateNodeModal(props: {
   collectionFields?: CollectionFieldSpec[];
   extraFields?: string[];
   initialProps?: Record<string, PropValue>;
+  /** From templatesInContext for this collection (or none). */
   itemTemplates?: PageTemplate[];
+  /** The collection the new page is a row of. */
+  collectionBlockId?: number | null;
+  collectionTitle?: (blockId: number) => string;
   defaultTemplateId?: string;
   startBlank?: boolean;
   /** The view to start with; none means the template's or collection's own. */
@@ -173,9 +178,6 @@ export function CreateNodeModal(props: {
     return out;
   };
 
-  const templateHasBlocks = (tpl: PageTemplate): boolean =>
-    Boolean(tpl.nodeId && (props.templateBlockCounts?.[tpl.nodeId] ?? 0) > 0);
-
   function selectTemplate(tpl: PageTemplate | null, opts?: { keepFocus?: boolean }) {
     setActiveTplId(tpl ? tpl.id : null);
     setPropMap(buildPropsForTemplate(tpl, propMap()));
@@ -185,7 +187,7 @@ export function CreateNodeModal(props: {
     if (!opts?.keepFocus) queueMicrotask(() => titleEl?.focus());
   }
 
-  // Picker order: Blank first, then templates. Alt+0 Blank, Alt+1..9 templates, Alt+←/→ cycle.
+  // The picker's order: Blank first, then templates. Alt+0 Blank, Alt+1..9 templates, Alt+←/→ cycle.
   const pickerOptions = (): (PageTemplate | null)[] => [null, ...(props.itemTemplates ?? [])];
 
   function handleTemplateKey(e: KeyboardEvent): boolean {
@@ -352,49 +354,15 @@ export function CreateNodeModal(props: {
                 Switch with <span class="kbd">Alt+0–9</span> or <span class="kbd">Alt+arrows</span>
               </span>
             </div>
-            <div class="create-modal-tpl-bar" role="radiogroup" aria-label="Template">
-              <For each={pickerOptions()}>
-                {(tpl, idx) => {
-                  const id = tpl ? tpl.id : null;
-                  const selected = () => activeTplId() === id;
-                  const isDef = () => tpl !== null && localDefaultTplId() === tpl.id;
-                  const blockCnt = () =>
-                    tpl?.nodeId ? (props.templateBlockCounts?.[tpl.nodeId] ?? 0) : 0;
-                  const icon = () =>
-                    tpl === null ? "∅" : tpl.icon || (templateHasBlocks(tpl) ? "▣" : "⊞");
-                  return (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selected() ? "true" : "false"}
-                      class={selected() ? "tpl-choice active" : "tpl-choice"}
-                      title={
-                        tpl === null
-                          ? "Start blank (Alt+0)"
-                          : idx() <= 9
-                            ? `Use "${tpl.name}" (Alt+${idx()})`
-                            : `Use "${tpl.name}"`
-                      }
-                      onClick={() => selectTemplate(tpl)}
-                    >
-                      <Show when={idx() <= 9}>
-                        <span class="tpl-choice-key">{idx()}</span>
-                      </Show>
-                      <span class="tpl-choice-icon">{icon()}</span>
-                      <span class="tpl-choice-name">{tpl === null ? "Blank" : tpl.name}</span>
-                      <Show when={isDef()}>
-                        <span class="tpl-choice-badge">default</span>
-                      </Show>
-                      <Show when={blockCnt() > 0}>
-                        <span class="tpl-choice-meta">
-                          {blockCnt()} block{blockCnt() === 1 ? "" : "s"}
-                        </span>
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
+            <TemplatePicker
+              templates={props.itemTemplates ?? []}
+              collectionBlockId={props.collectionBlockId}
+              collectionTitle={props.collectionTitle}
+              value={activeTplId() ?? ""}
+              defaultId={localDefaultTplId() ?? undefined}
+              blankLabel="Blank"
+              onChange={(id) => selectTemplate(resolveTemplateById(id || null), { keepFocus: true })}
+            />
             <div class="create-modal-tpl-summary">
               <span class="create-modal-tpl-fills">{templateSummary()}</span>
               <Show when={props.onSetDefaultTemplate && activeTpl()}>

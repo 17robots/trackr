@@ -5,6 +5,7 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   BUILTIN_TASKS,
+  BUILTIN_TEMPLATES,
   encodeFlatDcf,
   parseFlatDcf,
   type PageBlock,
@@ -19,7 +20,7 @@ import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
 import { PAGE_BLOCK_ADDED } from "../PageBody";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, CreateModalState } from "./modalState";
-import { builtinCollectionConfig, fillFromTemplate, makeRowTemplates } from "./templateCloning";
+import { builtinCollectionConfig, makeRowTemplates } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
@@ -287,6 +288,7 @@ export function createCreationActions(deps: CreationDeps) {
     w: number;
     h: number;
     existingPageId?: number;
+    starter?: string;
   }) {
     const ws = workspace();
     const hostId = addBlockHostId();
@@ -325,6 +327,12 @@ export function createCreationActions(deps: CreationDeps) {
       h: input.h,
     });
     setAllBlocks((prev) => [...prev, created]);
+    // A collection started from a built-in template gets its row templates.
+    const from = BUILTIN_TEMPLATES.find((b) => b.id === input.starter)?.collection;
+    if (from) {
+      const rowTemplates = await makeRowTemplates(client(), ws.id, created, from);
+      setNodes((prev) => [...prev, ...rowTemplates]);
+    }
     setAddBlockKind(null);
     // A text page puts the new block in its text, at the cursor or at the end (PageBody).
     if (!isCanvasPageNode(cur)) {
@@ -340,7 +348,6 @@ export function createCreationActions(deps: CreationDeps) {
     models?: string[];
     body_md?: string;
     props?: Record<string, PropValue>;
-    templateNodeId?: number;
   }) {
     const ws = workspace();
     const cur = currentPage();
@@ -350,10 +357,7 @@ export function createCreationActions(deps: CreationDeps) {
     const finalModels =
       opts.models && opts.models.length > 0 ? opts.models : opts.model ? [opts.model] : [];
     const finalProps = opts.props ?? {};
-    // A template brings its own view and blocks.
-    const view = opts.templateNodeId
-      ? null
-      : (opts.view ?? newRowView({ parent_id: targetParent, models: finalModels, props: finalProps }, allBlocks()));
+    const view = opts.view ?? newRowView({ parent_id: targetParent, models: finalModels, props: finalProps }, allBlocks());
     const body = bodyForView(view, opts.body_md ?? "");
     const tempId = takeOptimisticId();
     const optimistic: TrackrNode = {
@@ -372,7 +376,7 @@ export function createCreationActions(deps: CreationDeps) {
     setNodes((prev) => [...prev, optimistic]);
     markLocalMutation();
     try {
-      let created = await client().createNode(ws.id, {
+      const created = await client().createNode(ws.id, {
         title: cleanTitle,
         parent_id: targetParent,
         models: finalModels,
@@ -384,24 +388,7 @@ export function createCreationActions(deps: CreationDeps) {
         const table = await addRowsTable(client(), ws.id, created);
         setAllBlocks((prev) => [...prev, table]);
       }
-      let extraNodes: TrackrNode[] = [];
-      if (opts.templateNodeId) {
-        const filled = await fillFromTemplate({
-          client: client(),
-          workspaceId: ws.id,
-          page: created,
-          template: { nodeId: opts.templateNodeId },
-          allBlocks: allBlocks(),
-          allNodes: nodes(),
-        });
-        created = filled.page;
-        extraNodes = filled.createdNodes;
-        if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
-      }
-      setNodes((prev) => [
-        ...prev.map((n) => (n.id === tempId ? created : n)),
-        ...extraNodes,
-      ]);
+      setNodes((prev) => prev.map((n) => (n.id === tempId ? created : n)));
       showToast(`Added "${created.title}"`);
     } catch (e) {
       setNodes((prev) => prev.filter((n) => n.id !== tempId));

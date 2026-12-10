@@ -132,8 +132,8 @@ pub fn set_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str,
 }
 
 // Sets a secret only when the name is free, or confirms it already holds this
-// value. False when it holds another value. Lets a retried migration reuse the
-// secret it made before instead of making name_2.
+// value. False when it holds another value. The legacy-block sweep moves
+// tokens into secrets this way, so it never replaces one.
 pub fn claim_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str, value: str) bool!io.IoErr {
   if !valid_secret_name(name) { fail .InvalidInput }
   row := orm.one_sql<SecretRow>(

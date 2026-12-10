@@ -165,15 +165,16 @@ export function App() {
     handleQuickCaptureSubmit,
     handleSaveTemplateFromQuickCapture,
   } = createQuickCaptureActions({
-    currentPageId, nodesById, nodes, allBlocks, formsByModel, workspace, client, setNodes,
+    currentPageId, nodesById, allBlocks, formsByModel, workspace, client, setNodes,
     showToast, setGlobalError, setAllBlocks,
     recordRecent: (id) => recordRecent(id),
     openNode: (n) => openNode(n),
     pageTemplates,
+    createFromTemplate: (tpl, opts) => createFromTemplate(tpl, opts),
   });
 
   const {
-    pinnedIds, setPinnedIdsRaw, recentIds, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
@@ -361,6 +362,7 @@ export function App() {
     handleEditCollectionTemplate,
     handleDeleteCollectionTemplate,
     handleUseTemplateNode,
+    insertTemplate,
   } = createTemplateActions({
     workspace,
     client,
@@ -443,9 +445,9 @@ export function App() {
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
     setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
-    setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
+    setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
-    drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
+    drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, getCachedClient, setCachedClient,
     setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
     openNode: (n) => openNode(n),
@@ -562,7 +564,7 @@ export function App() {
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
-    handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
+    handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,

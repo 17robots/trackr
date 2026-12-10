@@ -38,6 +38,7 @@ import { exportWorkspaceZip } from "./exporting";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import { PageContextMenu } from "./modals/PageContextMenu";
 import type { NewPageChoice } from "./modals/NewPageModal";
+import { BUILTIN_TEMPLATES, templatesInContext } from "./api";
 import type { OpenDisplayMode } from "./NodePageView";
 import { PagePeek, type PeekEditKey } from "./PagePeek";
 import { isCanvasPageNode } from "./canvasDiagram";
@@ -335,6 +336,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   } = props.ctx;
 
   // How the peeked page would show in full, which its preview follows.
+  // A collection's title, for labelling its row templates in a template picker.
+  const collectionTitle = (id: number): string => {
+    const blk = allBlocks().find((b) => b.id === id);
+    return blk ? parseFlatDcf(blk.config_dcf).title || "a collection" : "a collection";
+  };
   const peekView = (n: TrackrNode): PageView => {
     if (isCanvasPageNode(n)) return "canvas";
     if (isCollectionPage(n)) return "collection";
@@ -442,10 +448,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             fromTemplate={cm().fromTemplate}
             models={models()}
             pageTemplates={pageTemplates()}
-            collectionTitle={(id) => {
-              const blk = allBlocks().find((b) => b.id === id);
-              return blk ? parseFlatDcf(blk.config_dcf).title || "a collection" : "a collection";
-            }}
+            collectionTitle={collectionTitle}
             error={modalError()}
             onClose={() => setNewPageModal(null)}
             onSubmit={(title, choice) => submitNewPageModal(cm, title, choice)}
@@ -455,9 +458,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
       <Show when={createModal()}>
         {(cm) => {
+          const templates = () => templatesInContext(pageTemplates(), cm().collectionBlockId ?? null);
           const tplBlockCounts = () => {
             const out: Record<number, number> = {};
-            const tpls = cm().itemTemplates ?? [];
+            const tpls = templates();
             if (tpls.length === 0) return out;
             const nodeIds = new Set(tpls.map((t) => t.nodeId).filter((id): id is number => Boolean(id)));
             if (nodeIds.size === 0) return out;
@@ -474,7 +478,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             collectionFields={cm().collectionFields}
             extraFields={cm().extraFields}
             initialProps={cm().initialProps}
-            itemTemplates={cm().itemTemplates}
+            itemTemplates={templates()}
+            collectionBlockId={cm().collectionBlockId ?? null}
+            collectionTitle={collectionTitle}
             defaultTemplateId={cm().defaultTemplateId}
             startBlank={cm().startBlank}
             initialView={cm().initialView}
@@ -509,6 +515,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             allCollections={workspaceCollections()}
             automations={automations()}
             reports={hostReports()}
+            starters={BUILTIN_TEMPLATES.filter((b) => b.view === "collection" && b.collection)}
             onClose={() => {
               setAddBlockTargetSectionId(null);
               setAddBlockKind(null);

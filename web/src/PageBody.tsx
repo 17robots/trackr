@@ -90,6 +90,7 @@ type BodyBlockHandlers = Partial<Pick<
   | "onAddDocSection"
   | "onAddDocButton"
   | "onAddDocCanvas"
+  | "onInsertTemplate"
   | "onDropNodesToHostPage"
 >>;
 
@@ -972,6 +973,11 @@ export function createPageBody(props: PageBodyProps) {
               linkPanels={!proseOnly()}
               onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
               pageTemplates={props.pageTemplates}
+              onInsertTemplate={
+                props.onInsertTemplate && canEmbed() && !proseOnly()
+                  ? (tpl) => props.onInsertTemplate!(tpl, props.node)
+                  : undefined
+              }
               blobBaseUrl={props.blobBaseUrl}
               embedBlockIds={docBlockIds()}
               renderEmbed={surface && !proseOnly() ? renderRow : undefined}

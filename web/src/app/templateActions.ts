@@ -8,21 +8,28 @@ import {
   resolveDefaultProps,
   templateCollectionId,
   templateOfNode,
+  templatePageInput,
   type PageBlock,
   type ModelForm,
   type PageTemplate,
   type PropValue,
+  type TemplateInsert,
   type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
-import { copiedProps, fillFromTemplate, type FilledPage } from "./templateCloning";
+import { copiedProps, fillFromTemplate, insertTemplateContent, type FilledPage } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { explicitView } from "../pageView";
-import { bodyForView } from "./rowViews";
+import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import type { PageView } from "../pageView";
+
+// Props a page form doesn't show; a template still gives them to the pages
+// made from it through a form.
+const FORM_HIDDEN_PROPS = ["icon", "full_width", "source_format"];
 
 // Template actions: save a page as a template, make a page from one, and the
 // templates of a collection (new, edit, delete, default). A row template is a
@@ -106,18 +113,17 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const tplTitle = node.title.trim() || "Untitled Template";
       // A row saved as a template is a row template of its collection.
       const ownerCol = owningCollectionsForNode(node)[0] ?? null;
-      const created = await client().createNode(ws.id, {
-        title: tplTitle,
-        parent_id: ownerCol ? ownerCol.container_id : null,
-        view_mode: explicitView(node) ?? "",
-        models: node.models,
-        body_md: node.body_md,
-        props: {
-          ...copiedProps(node.props),
-          _page_template: "true",
-          ...(ownerCol ? { _template_collection: String(ownerCol.id) } : {}),
-        },
-      });
+      const created = await client().createNode(
+        ws.id,
+        templatePageInput({
+          title: tplTitle,
+          collection: ownerCol,
+          view_mode: explicitView(node) ?? "",
+          models: node.models,
+          body_md: node.body_md,
+          props: copiedProps(node.props),
+        }),
+      );
       const blockCount = allBlocks().filter((b) => b.container_id === node.id && isCanvasBlock(b)).length;
       addFilled(
         await fillFromTemplate({
@@ -145,7 +151,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
    * Makes a page from a template: its title, view, body, props and blocks. A
    * row template (or any template given a collection) makes a row of that
    * collection, with the collection's defaults; any other goes under parent
-   * (the current page when not given; top level when null).
+   * (the current page when not given; top level when null). A form that
+   * showed the template's text and fields passes them back edited: `body`
+   * and `props` then stand for the template's, which adds only the props the
+   * form doesn't show (its icon, width and format).
    */
   async function createFromTemplate(
     tpl: PageTemplate,
@@ -154,6 +163,11 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       title?: string;
       collectionBlock?: PageBlock;
       extraProps?: Record<string, PropValue>;
+      body?: string;
+      props?: Record<string, PropValue>;
+      /** Models and a view chosen in a form, over the template's. */
+      models?: string[];
+      view?: PageView | null;
       /** false leaves the new page closed. */
       open?: boolean;
     } = {},
@@ -164,9 +178,15 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const tplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
       const colId = opts.collectionBlock?.id ?? tpl.collectionBlockId;
       const col = colId ? (allBlocks().find((b) => b.id === colId) ?? opts.collectionBlock) : undefined;
-      let props: Record<string, PropValue> = tplNode ? copiedProps(tplNode.props) : {};
-      if (!tplNode && tpl.icon) props.icon = tpl.icon;
-      let models = tplNode?.models ?? [];
+      const tplProps: Record<string, PropValue> = tplNode ? copiedProps(tplNode.props) : tpl.icon ? { icon: tpl.icon } : {};
+      let props: Record<string, PropValue> = tplProps;
+      if (opts.props) {
+        props = { ...opts.props };
+        for (const key of FORM_HIDDEN_PROPS) {
+          if (tplProps[key] !== undefined && props[key] === undefined) props[key] = tplProps[key];
+        }
+      }
+      let models = opts.models?.length ? opts.models : (tplNode?.models ?? []);
       let parentId = opts.parent === undefined ? (currentPage()?.id ?? null) : (opts.parent?.id ?? null);
       let openIn: OpenDisplayMode = "center";
       if (col) {
@@ -185,7 +205,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       } else if (opts.extraProps) {
         props = { ...props, ...opts.extraProps };
       }
-      const view = tplNode ? explicitView(tplNode) : tpl.builtin?.view === "collection" ? "collection" : null;
+      const view =
+        opts.view ??
+        (tplNode ? explicitView(tplNode) : tpl.builtin?.view === "collection" ? "collection" : null) ??
+        (col ? newRowView({ parent_id: parentId, models, props }, allBlocks(), col.id) : null);
       const stamp = new Date().toLocaleDateString();
       const title =
         opts.title?.trim() ||
@@ -196,7 +219,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         view_mode: view ?? "",
         models,
         props: Object.keys(props).length > 0 ? props : undefined,
-        body_md: bodyForView(view, tplNode ? tplNode.body_md : tpl.body_md),
+        body_md: bodyForView(view, opts.body ?? (tplNode ? tplNode.body_md : tpl.body_md)),
       });
       const filled = await fillFromTemplate({
         client: client(),
@@ -206,6 +229,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         allBlocks: allBlocks(),
         allNodes: nodes(),
       });
+      // A collection page made from a template with no table gets its own.
+      if (view === "collection" && !filled.createdBlocks.some((b) => b.container_id === created.id && b.kind === "collection")) {
+        filled.createdBlocks.push(await addRowsTable(client(), ws.id, filled.page));
+      }
       addFilled(filled);
       if (opts.open === false) {
         // The caller shows it.
@@ -235,17 +262,16 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         localSpecs,
         cfg.title || "Collection",
       );
-      const created = await client().createNode(ws.id, {
-        title: "New Template",
-        parent_id: fresh.container_id,
-        models: primaryModel ? [primaryModel] : [],
-        props: {
-          ...resolveDefaultProps(merged),
-          _page_template: "true",
-          _template_collection: String(fresh.id),
-        },
-        body_md: "",
-      });
+      const created = await client().createNode(
+        ws.id,
+        templatePageInput({
+          title: "New Template",
+          collection: fresh,
+          models: primaryModel ? [primaryModel] : [],
+          props: resolveDefaultProps(merged),
+          body_md: "",
+        }),
+      );
       setNodes((prev) => [...prev, created]);
       openNode(created);
     } catch (e) {
@@ -280,6 +306,30 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
+  /** Copies a template's blocks onto page and returns its text to insert there, or null. */
+  async function insertTemplate(tpl: PageTemplate, page: TrackrNode): Promise<TemplateInsert | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const made = await insertTemplateContent({
+        client: client(),
+        workspaceId: ws.id,
+        page,
+        template: tpl,
+        allBlocks: allBlocks(),
+        allNodes: nodes(),
+      });
+      const place = () => {
+        if (made.createdNodes.length > 0) setNodes((prev) => [...prev, ...made.createdNodes]);
+        if (made.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...made.createdBlocks]);
+      };
+      return { text: made.text, place };
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
   async function handleUseTemplateNode(tplNode: TrackrNode) {
     await createFromTemplate(templateOfNode(tplNode));
   }
@@ -295,6 +345,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     handleEditCollectionTemplate,
     handleDeleteCollectionTemplate,
     handleUseTemplateNode,
+    insertTemplate,
   };
 }
 

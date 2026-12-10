@@ -47,7 +47,6 @@ import {
   describeTrigger,
   encodeAutomationConfig,
   parseAutomationBlock,
-  planLegacyMigration,
 } from "../src/automations/model";
 import {
   inferCsvPropValue,
@@ -1305,6 +1304,43 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     }
   });
 
+  test("each vault keeps its own tabs, recent pages and history; values once shared are taken once", async () => {
+    const { loadSavedTabsState, saveTabsState, loadVaultItem, saveVaultItem, setStorageVault } = await import("../src/workspacePrefs");
+    const store = new Map<string, string>();
+    const prev = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    try {
+      const tab = { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" };
+      saveTabsState({ url: "http://a:1/", workspaceId: 1, tabs: [tab], activeTabId: "t1", splitTabId: null, splitRatio: 50 });
+      expect(loadSavedTabsState("http://a:1", 1)?.tabs[0].containerId).toBe(10);
+      expect(loadSavedTabsState("http://a:1", 2)).toBeNull();
+      expect(loadSavedTabsState("http://b:1", 1)).toBeNull();
+
+      // Before: one shared key for every vault. Its vault takes it, once.
+      store.set("trackr.tabs.v1", JSON.stringify({ url: "http://c:1", workspaceId: 3, tabs: [{ ...tab, containerId: 30 }], activeTabId: "t1" }));
+      expect(loadSavedTabsState("http://b:1", 1)).toBeNull();
+      expect(store.has("trackr.tabs.v1")).toBe(true);
+      expect(loadSavedTabsState("http://c:1", 3)?.tabs[0].containerId).toBe(30);
+      expect(store.has("trackr.tabs.v1")).toBe(false);
+
+      store.set("trackr.recent.v1", "[5,6]");
+      setStorageVault("http://a:1", 1);
+      expect(loadVaultItem("trackr.recent.v1")).toBe("[5,6]");
+      expect(store.has("trackr.recent.v1")).toBe(false);
+      saveVaultItem("trackr.recent.v1", "[7]");
+      setStorageVault("http://a:1", 2);
+      expect(loadVaultItem("trackr.recent.v1")).toBeNull();
+      setStorageVault("http://a:1/", 1);
+      expect(loadVaultItem("trackr.recent.v1")).toBe("[7]");
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prev;
+    }
+  });
+
   test("createTabManager isolates split tab from primaryTabs and opens blank tab on last close", async () => {
     const { createTabManager } = await import("../src/app/useTabManager");
     createRoot((dispose) => {
@@ -1641,23 +1677,16 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     const localCfg = prepareClonedBlockConfig(
       "collection",
       encodeFlatDcf({ title: "Peoples", scope: "local", collection_tag: "tpl_peoples" }),
-      { targetNodeId: 200, makeTag: () => "col_fresh_1" },
+      () => "col_fresh_1",
     );
     expect(localCfg.collection_tag).toBe("col_fresh_1");
 
     const globalCfg = prepareClonedBlockConfig(
       "collection",
       encodeFlatDcf({ title: "All Worlds", scope: "global", collection_tag: "shared_worlds" }),
-      { targetNodeId: 200, makeTag: () => "col_should_not_use" },
+      () => "col_should_not_use",
     );
     expect(globalCfg.collection_tag).toBe("shared_worlds");
-
-    const docRefCfg = prepareClonedBlockConfig(
-      "collection",
-      encodeFlatDcf({ title: "Docs", doc_node_id: "100" }),
-      { sourceNodeId: 100, targetNodeId: 200 },
-    );
-    expect(docRefCfg.doc_node_id).toBe("200");
 
     const idMap = new Map<number, number>([
       [10, 510],
@@ -2011,6 +2040,21 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
     }
   });
 
+  test("templatesInContext: one list, scoped to the collection a page is made in", async () => {
+    const { templatesInContext } = await import("../src/api");
+    const list = templateList([
+      makeNode({ id: 21, title: "Weekly", props: { _page_template: "true" } }),
+      makeNode({ id: 22, title: "Bug", props: { _page_template: "true", _template_collection: "40" } }),
+      makeNode({ id: 23, title: "Hero", props: { _page_template: "true", _template_collection: "41" } }),
+    ]);
+    const ids = (tpls: { id: string }[]) => tpls.map((t) => t.id);
+    const builtinIds = BUILTIN_TEMPLATES.map((b) => b.id);
+    // Anywhere: every template, the vault's first.
+    expect(ids(templatesInContext(list, null))).toEqual(["node_21", "node_22", "node_23", ...builtinIds]);
+    // In collection 40: its own row templates first; another collection's are left out.
+    expect(ids(templatesInContext(list, 40))).toEqual(["node_22", "node_21", ...builtinIds]);
+  });
+
   test("collectionCreateOpts builds the Create form options for a collection's new page", () => {
     const col = makeBlock({ id: 40, kind: "collection", container_id: 3 });
     const cfg = {
@@ -2020,18 +2064,17 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
       extra_fields: "due, owner",
       default_template_id: "t1",
     };
-    const opts = collectionCreateOpts(col, cfg, [], { status: "Todo" }, { useDefaultTemplate: false });
+    const opts = collectionCreateOpts(col, cfg, { status: "Todo" }, { useDefaultTemplate: false });
     expect(opts.parentId).toBe(3);
     expect(opts.parentLabel).toBe("Tasks");
     expect(opts.model).toBe("Task");
     expect(opts.extraFields).toEqual(["due", "owner"]);
     expect(opts.initialProps).toEqual({ status: "Todo", _collection: "tasks" });
-    expect(opts.itemTemplates).toEqual([]);
     expect(opts.defaultTemplateId).toBe("t1");
     expect(opts.startBlank).toBe(true);
     expect(opts.collectionBlockId).toBe(40);
 
-    const asView = collectionCreateOpts(col, {}, [], undefined, { view: "canvas" });
+    const asView = collectionCreateOpts(col, {}, undefined, { view: "canvas" });
     expect(asView.initialView).toBe("canvas");
     expect(asView.initialProps).toBeUndefined();
     expect(asView.startBlank).toBe(false);
@@ -2216,39 +2259,6 @@ describe("Automations model (automations/model)", () => {
     expect(describeTrigger({ kind: "item_created", containerId: 7, collection: "bugs" }, title)).toBe("When a page is created in Inbox in collection “bugs”");
     expect(describeTrigger({ kind: "prop_changed" }, title)).toBe("When any property changes");
     expect(describeTrigger({ kind: "schedule", every: "week", days: "mon,fri", at: "08:30" }, title)).toBe("On a schedule: every mon, fri at 08:30");
-  });
-
-  test("legacy blocks become automations and their tokens become secrets; v1 automations are the server's", () => {
-    const blocks = [
-      block(10, "automation", {
-        automation_json: JSON.stringify({
-          name: "Old flow",
-          trigger: { kind: "prop.changed", field: "status", equals: "done" },
-          steps: [{ id: "s1", kind: "create_item", title: "Follow up {{trigger.title}}" }],
-        }),
-      }),
-      block(11, "input", { input_json: JSON.stringify({ name: "Bug form", kind: "intake_form", fields: [{ name: "title", label: "Title", type: "text" }, { name: "sev", label: "Severity", type: "select", choices: "low, high" }] }) }),
-      block(12, "report", { report_json: JSON.stringify({ name: "Ping", kind: "slack", event: "node.created", url: "https://hooks.slack.com/x" }) }),
-      block(13, "report", { report_json: JSON.stringify({ name: "Invoice", kind: "pdf" }) }),
-      block(14, "integration", { integration_json: JSON.stringify({ name: "GH", provider: "github", endpoint: "https://api.github.com/repos/a/b/issues", authToken: "ghp_x" }) }),
-    ];
-    const plan = planLegacyMigration(blocks, ["ping_url"]);
-    expect(plan.deleteBlocks.map((b) => b.id).sort()).toEqual([11, 12, 14]);
-    const byName = Object.fromEntries(plan.automations.map((a) => [a.draft.name, a]));
-    // The server upgrades version-1 automations as the vault opens.
-    expect(byName["Old flow"]).toBeUndefined();
-    expect(byName["Bug form"].sourceBlockId).toBe(11);
-    expect(byName["Bug form"].draft.trigger.kind).toBe("form");
-    expect(byName["Bug form"].draft.inputs.find((i) => i.id === "sev")?.choices).toEqual(["low", "high"]);
-    expect(byName["Ping"].draft.trigger.kind).toBe("item_created");
-    expect(byName["Ping"].draft.steps[0].url).toBe("{{secret.ping_url_2}}");
-    expect(byName["GH"].draft.steps[0].kind).toBe("import_url");
-    expect(byName["GH"].draft.steps[0].headers?.[0].value).toBe("Bearer {{secret.gh_token}}");
-    expect(plan.secrets).toEqual([
-      { name: "ping_url_2", value: "https://hooks.slack.com/x" },
-      { name: "gh_token", value: "ghp_x" },
-    ]);
-    expect(byName["Invoice"]).toBeUndefined();
   });
 });
 

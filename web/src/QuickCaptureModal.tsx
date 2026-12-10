@@ -1,12 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   isComputedField,
+  templatesInContext,
   type FormField,
   type PageTemplate,
   type PropValue,
   type TrackrNode,
 } from "./api";
 import { isCanvasPageNode } from "./canvasDiagram";
+import { TemplatePicker } from "./modals/TemplatePicker";
 import { pageIcon, pageViewOf, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
 import {
   parseQuickCaptureInput,
@@ -28,18 +30,6 @@ const CAPTURE_VIEWS: { kind: CaptureCreateKind; view: PageView }[] = [
   { kind: "canvas", view: "canvas" },
   { kind: "collection", view: "collection" },
 ];
-
-interface CaptureTemplateOption {
-  id: string;
-  name: string;
-  icon: string;
-  scope: "collection" | "page";
-  body_md: string;
-  props?: Record<string, PropValue>;
-  models?: string[];
-  builtin?: boolean;
-  nodeId?: number;
-}
 
 const CREATE_MORE_STORAGE_KEY = "trackr.quickAdd.createMore.v1";
 
@@ -132,9 +122,6 @@ export function QuickCaptureModal(props: {
   const [destQuery, setDestQuery] = createSignal("");
   const [destIdx, setDestIdx] = createSignal(0);
 
-  const [tplPickerOpen, setTplPickerOpen] = createSignal(false);
-  const [tplQuery, setTplQuery] = createSignal("");
-  const [tplIdx, setTplIdx] = createSignal(0);
   const [savingTpl, setSavingTpl] = createSignal(false);
 
   // Live @mention autocomplete inside title
@@ -148,7 +135,7 @@ export function QuickCaptureModal(props: {
   let titleInputEl: HTMLInputElement | undefined;
   let bodyInputEl: HTMLTextAreaElement | undefined;
   let destSearchEl: HTMLInputElement | undefined;
-  let tplSearchEl: HTMLInputElement | undefined;
+  let tplSelectEl: HTMLSelectElement | undefined;
 
   // Every page a capture can go under, by title.
   const allParentNodes = createMemo<TrackrNode[]>(() => {
@@ -186,41 +173,15 @@ export function QuickCaptureModal(props: {
     return nodesById().get(pid) ?? null;
   };
 
-  // All available templates for the current destination
-  const availableTemplates = createMemo<CaptureTemplateOption[]>(() => {
-    const col = activeCollection();
-    const out: CaptureTemplateOption[] = [];
-    if (col?.templates && col.templates.length > 0) {
-      for (const t of col.templates) {
-        out.push({
-          id: t.id,
-          name: t.name,
-          icon: t.icon || "⊞",
-          scope: "collection",
-          body_md: t.body_md || "",
-          props: t.props,
-          nodeId: t.nodeId,
-        });
-      }
-    }
-    // Row templates of other collections make rows there, not here.
-    for (const pt of props.pageTemplates ?? []) {
-      if (pt.collectionBlockId) continue;
-      out.push({
-        id: pt.id,
-        name: pt.name,
-        icon: pt.icon || "¶",
-        scope: "page",
-        body_md: pt.body_md || "",
-        builtin: Boolean(pt.builtin),
-        nodeId: pt.nodeId,
-      });
-    }
-    return out;
-  });
+  const collectionTitle = (id: number): string => props.collections.find((c) => c.block.id === id)?.title || "a collection";
+
+  // The one template list, in this capture's collection if it goes into one.
+  const availableTemplates = createMemo(() =>
+    templatesInContext(props.pageTemplates ?? [], activeCollection()?.block.id ?? null),
+  );
 
   // Resolve effective template (respects explicit selection, or inherits collection default)
-  const activeTemplate = createMemo<CaptureTemplateOption | null>(() => {
+  const activeTemplate = createMemo<PageTemplate | null>(() => {
     const sel = selectedTemplateId();
     if (sel === null) return null;
     const list = availableTemplates();
@@ -303,16 +264,6 @@ export function QuickCaptureModal(props: {
 
   const destPickerOptions = () => filterDestOptions(destQuery());
 
-  const filteredTemplates = createMemo(() => {
-    const q = tplQuery().trim().toLowerCase();
-    const list = availableTemplates();
-    if (!q) return list;
-    const terms = q.split(/\s+/).filter(Boolean);
-    return list.filter((t) =>
-      terms.every((term) => `${t.name} ${t.scope}`.toLowerCase().includes(term)),
-    );
-  });
-
   function selectDestination(opt: DestOption, stripAtToken = false) {
     if (opt.kind === "collection") {
       setChosenColId(opt.col.block.id);
@@ -324,12 +275,12 @@ export function QuickCaptureModal(props: {
       setChosenColId(null);
       setChosenParentId(null);
       setFieldOverrides({});
-      if (activeTemplate()?.scope === "collection") setSelectedTemplateId(null);
+      if (activeTemplate()?.collectionBlockId) setSelectedTemplateId(null);
     } else {
       setChosenColId(null);
       setChosenParentId(opt.node.id);
       setFieldOverrides({});
-      if (activeTemplate()?.scope === "collection") setSelectedTemplateId(null);
+      if (activeTemplate()?.collectionBlockId) setSelectedTemplateId(null);
     }
     if (stripAtToken) {
       const m = activeAtMatch();
@@ -344,29 +295,18 @@ export function QuickCaptureModal(props: {
   }
 
   function openDestPicker() {
-    setTplPickerOpen(false);
     setDestQuery("");
     setDestIdx(0);
     setDestPickerOpen(true);
     queueMicrotask(() => destSearchEl?.focus());
   }
 
-  function openTplPicker() {
-    setDestPickerOpen(false);
-    setTplQuery("");
-    setTplIdx(0);
-    setTplPickerOpen(true);
-    queueMicrotask(() => tplSearchEl?.focus());
-  }
-
-  function selectTemplate(tpl: CaptureTemplateOption | null) {
+  function selectTemplate(tpl: PageTemplate | null) {
     setSelectedTemplateId(tpl ? tpl.id : null);
     setTemplateBodyLoaded(false);
     if (tpl && createKind() === "canvas") {
       setCreateKind("page");
     }
-    setTplPickerOpen(false);
-    setTplQuery("");
     queueMicrotask(() => titleInputEl?.focus());
   }
 
@@ -462,7 +402,6 @@ export function QuickCaptureModal(props: {
         if (createdTplId) {
           setSelectedTemplateId(createdTplId);
         }
-        setTplPickerOpen(false);
         queueMicrotask(() => titleInputEl?.focus());
       }
     } finally {
@@ -504,7 +443,6 @@ export function QuickCaptureModal(props: {
         containerId: col ? col.containerId : p.targetPageId,
         collectionBlockId: col ? col.block.id : null,
         props: mergedProps,
-        models: tpl?.models,
         templateId: tpl ? tpl.id : null,
         openAfter,
       });
@@ -545,9 +483,6 @@ export function QuickCaptureModal(props: {
           if (destPickerOpen() && !(e.target as HTMLElement).closest(".qc-dest-wrap")) {
             setDestPickerOpen(false);
           }
-          if (tplPickerOpen() && !(e.target as HTMLElement).closest(".qc-tpl-wrap")) {
-            setTplPickerOpen(false);
-          }
         }}
         onKeyDown={(e) => {
           if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "l") {
@@ -562,12 +497,8 @@ export function QuickCaptureModal(props: {
           }
           if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "t") {
             e.preventDefault();
-            if (tplPickerOpen()) {
-              setTplPickerOpen(false);
-              titleInputEl?.focus();
-            } else {
-              openTplPicker();
-            }
+            if (document.activeElement === tplSelectEl) titleInputEl?.focus();
+            else tplSelectEl?.focus();
             return;
           }
           if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "k") {
@@ -579,9 +510,6 @@ export function QuickCaptureModal(props: {
             e.preventDefault();
             if (destPickerOpen()) {
               setDestPickerOpen(false);
-              titleInputEl?.focus();
-            } else if (tplPickerOpen()) {
-              setTplPickerOpen(false);
               titleInputEl?.focus();
             } else {
               props.onClose();
@@ -706,124 +634,42 @@ export function QuickCaptureModal(props: {
             </Show>
           </div>
 
-          {/* Template Picker & Creator (Alt+T) */}
+          {/* The one template picker (Alt+T), and saving the draft as a template */}
           <Show when={createKind() !== "canvas"}>
-            <div class="qc-tpl-wrap">
-              <button
-                type="button"
-                class={
-                  tplPickerOpen()
-                    ? "qc-dest-pill qc-tpl-pill open"
-                    : activeTemplate()
-                      ? "qc-dest-pill qc-tpl-pill active-tpl"
-                      : "qc-dest-pill qc-tpl-pill"
-                }
-                title="Choose or create a template (Alt+T)"
-                onClick={() => (tplPickerOpen() ? setTplPickerOpen(false) : openTplPicker())}
-              >
-                <span class="qc-dest-icon">{activeTemplate()?.icon ?? "◫"}</span>
-                <span class="qc-dest-name">{activeTemplate()?.name ?? "Blank"}</span>
-                <span class="qc-dest-chev">▾</span>
-              </button>
-
-              <Show when={tplPickerOpen()}>
-                <div class="qc-dest-popover qc-tpl-popover">
-                  <input
-                    ref={tplSearchEl}
-                    class="qc-dest-search"
-                    value={tplQuery()}
-                    onInput={(e) => {
-                      setTplQuery(e.currentTarget.value);
-                      setTplIdx(0);
-                    }}
-                    onKeyDown={(e) => {
-                      const list = filteredTemplates();
-                      const total = list.length + 1; // +1 for Blank at index 0
-                      if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        setTplIdx((tplIdx() + 1) % total);
-                      } else if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        setTplIdx((tplIdx() - 1 + total) % total);
-                      } else if (e.key === "Enter") {
-                        e.preventDefault();
-                        if (tplIdx() === 0) selectTemplate(null);
-                        else {
-                          const hit = list[tplIdx() - 1];
-                          if (hit) selectTemplate(hit);
-                        }
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setTplPickerOpen(false);
-                        titleInputEl?.focus();
-                      }
-                    }}
-                    placeholder="Filter templates…"
-                  />
-                  <div class="qc-dest-list">
-                    <button
-                      type="button"
-                      class={tplIdx() === 0 ? "qc-dest-item active" : "qc-dest-item"}
-                      onMouseEnter={() => setTplIdx(0)}
-                      onClick={() => selectTemplate(null)}
-                    >
-                      <span class="qc-dest-icon">○</span>
-                      <span class="qc-dest-item-label">Blank</span>
-                      <span class="qc-dest-item-hint">No template</span>
-                    </button>
-
-                    <For each={filteredTemplates()}>
-                      {(tpl, idx) => (
-                        <button
-                          type="button"
-                          class={tplIdx() === idx() + 1 ? "qc-dest-item active" : "qc-dest-item"}
-                          onMouseEnter={() => setTplIdx(idx() + 1)}
-                          onClick={() => selectTemplate(tpl)}
-                        >
-                          <span class="qc-dest-icon">{tpl.icon}</span>
-                          <span class="qc-dest-item-label">{tpl.name}</span>
-                          <span class="qc-dest-item-hint">
-                            {tpl.scope === "collection"
-                              ? "Collection"
-                              : tpl.builtin
-                                ? "Built-in"
-                                : "Custom"}
-                          </span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-
-                  <Show when={props.onSaveAsTemplate}>
-                    <div class="qc-tpl-actions">
-                      <button
-                        type="button"
-                        class="qc-tpl-action-btn"
-                        disabled={savingTpl()}
-                        onClick={() => void handleSaveTemplateClick(false)}
-                        title="Save your current title, notes, and properties as a reusable template"
-                      >
-                        <span>+</span>
-                        <span>
-                          {parsed().title || notes().trim()
-                            ? `Save "${parsed().title || "draft"}" as template`
-                            : "Save current draft as template"}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        class="qc-tpl-action-btn"
-                        disabled={savingTpl()}
-                        onClick={() => void handleSaveTemplateClick(true)}
-                        title="Create a new template and open it in the full editor"
-                      >
-                        <span>✎</span>
-                        <span>New template in editor…</span>
-                      </button>
-                    </div>
-                  </Show>
-                </div>
+            <div class="qc-tpl-wrap" title="Template (Alt+T)">
+              <TemplatePicker
+                templates={availableTemplates()}
+                collectionBlockId={activeCollection()?.block.id ?? null}
+                collectionTitle={collectionTitle}
+                value={activeTemplate()?.id ?? ""}
+                defaultId={activeCollection()?.defaultTemplateId}
+                blankLabel="Blank"
+                ref={(el) => (tplSelectEl = el)}
+                onChange={(id) => selectTemplate(availableTemplates().find((t) => t.id === id) ?? null)}
+              />
+              <Show when={props.onSaveAsTemplate}>
+                <button
+                  type="button"
+                  class="qc-tpl-action-btn"
+                  disabled={savingTpl()}
+                  onClick={() => void handleSaveTemplateClick(false)}
+                  title={
+                    parsed().title || notes().trim()
+                      ? `Save "${parsed().title || "draft"}" as a template`
+                      : "Save the current draft as a template"
+                  }
+                >
+                  ＋
+                </button>
+                <button
+                  type="button"
+                  class="qc-tpl-action-btn"
+                  disabled={savingTpl()}
+                  onClick={() => void handleSaveTemplateClick(true)}
+                  title="Make a new template and open it in the full editor"
+                >
+                  ✎
+                </button>
               </Show>
             </div>
           </Show>

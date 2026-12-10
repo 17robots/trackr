@@ -368,6 +368,49 @@ export interface PageTemplate {
   builtin?: BuiltinTemplate;
 }
 
+/**
+ * A template's text for a page, whose markers name blocks already copied onto
+ * it, and place, which shows the copies. The editor puts the text in and calls
+ * place in the same step, so the page never draws its copies without their
+ * markers.
+ */
+export interface TemplateInsert {
+  text: string;
+  place: () => void;
+}
+
+/** A template a text page can take in place: not a row template, and drawn as text. */
+export function isTextTemplate(t: PageTemplate): boolean {
+  return !t.collectionBlockId && (t.view ?? "") !== "canvas" && t.view !== "collection";
+}
+
+/**
+ * The new page for a template: a row template of collection (a page beside the
+ * collection's rows) when one is given, else a page template at the top.
+ */
+export function templatePageInput(opts: {
+  title: string;
+  collection: { id: number; container_id: number } | null;
+  body_md: string;
+  props: Record<string, PropValue>;
+  models?: string[];
+  view_mode?: string;
+}) {
+  const { collection } = opts;
+  return {
+    title: opts.title,
+    parent_id: collection ? collection.container_id : null,
+    body_md: opts.body_md,
+    view_mode: opts.view_mode ?? "",
+    models: opts.models ?? [],
+    props: {
+      ...opts.props,
+      _page_template: "true",
+      ...(collection ? { _template_collection: String(collection.id) } : {}),
+    },
+  };
+}
+
 export function isTemplateNode(node: TrackrNode): boolean {
   return String(node.props._page_template ?? "") === "true";
 }
@@ -419,4 +462,22 @@ export function templateList(nodes: readonly TrackrNode[]): PageTemplate[] {
 /** The row templates of one collection block. */
 export function rowTemplatesOf(blockId: number, nodes: readonly TrackrNode[]): PageTemplate[] {
   return nodes.filter((n) => templateCollectionId(n) === blockId && !n.props._trashed).map(templateOfNode);
+}
+
+/**
+ * The templates offered where a page is made, in the order the picker lists
+ * them. In a collection: its own row templates, then the vault's page
+ * templates, then the built-ins; another collection's row templates make rows
+ * there, so they are left out. Anywhere else: every template, row templates
+ * marked as rows of their collection.
+ */
+export function templatesInContext(all: readonly PageTemplate[], collectionBlockId: number | null): PageTemplate[] {
+  if (collectionBlockId === null) {
+    return [...all.filter((t) => !t.builtin), ...all.filter((t) => t.builtin)];
+  }
+  return [
+    ...all.filter((t) => t.collectionBlockId === collectionBlockId),
+    ...all.filter((t) => !t.builtin && !t.collectionBlockId),
+    ...all.filter((t) => t.builtin),
+  ];
 }

@@ -19,9 +19,8 @@ import type { NewPageChoice } from "../modals/NewPageModal";
 import type { CreateNodeModal } from "../modals/CreateNodeModal";
 import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
-import { fillFromTemplate } from "./templateCloning";
+import type { createTemplateActions } from "./templateActions";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { explicitView } from "../pageView";
 import { emptyCanvasJson } from "../canvasDiagram";
 import { addRowsTable, bodyForView, fullPageCollectionConfig, newRowView } from "./rowViews";
 
@@ -48,7 +47,7 @@ export interface ModalSubmitDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   workspace: Accessor<Workspace | null>;
   pageTemplates: () => PageTemplate[];
-  createFromTemplate: (tpl: PageTemplate, opts: { parent: TrackrNode | null; title: string }) => Promise<TrackrNode | null>;
+  createFromTemplate: ReturnType<typeof createTemplateActions>["createFromTemplate"];
 }
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
@@ -117,34 +116,33 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     setModalError("");
     try {
       const tpl = data.template ?? null;
-      const tplNode = tpl?.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
-      // The form shows the template's fields and text; its hidden props come along.
-      const tplMetaProps: Record<string, PropValue> = {};
-      for (const key of ["full_width", "icon", "source_format"]) {
-        if (tplNode?.props[key] !== undefined) tplMetaProps[key] = tplNode.props[key];
+      const collection = cm().collectionBlockId ? allBlocks().find((b) => b.id === cm().collectionBlockId) : undefined;
+      if (tpl) {
+        // The form showed the template's text and fields; the one template path makes the page.
+        const parent = cm().parentId !== null ? (nodes().find((n) => n.id === cm().parentId) ?? null) : null;
+        const made = await createFromTemplate(tpl, {
+          parent,
+          title: data.title,
+          collectionBlock: collection,
+          body: data.body_md,
+          props: data.props,
+          models: data.model ? [data.model] : undefined,
+          view: data.view ?? null,
+          open: false,
+        });
+        if (made && !opts?.keepOpen) setCreateModal(null);
+        return;
       }
-      const finalProps: Record<string, PropValue> = {
-        ...tplMetaProps,
-        ...data.props,
-      };
-      delete finalProps._template_collection;
-      delete finalProps._page_template;
-
-      const finalModels = data.model
-        ? [data.model]
-        : tplNode && tplNode.models.length > 0
-          ? tplNode.models
-          : [];
-
+      const finalProps: Record<string, PropValue> = { ...data.props };
+      const finalModels = data.model ? [data.model] : [];
       const view =
         data.view ??
-        (tplNode ? explicitView(tplNode) : null) ??
         newRowView(
           { parent_id: cm().parentId, models: finalModels, props: finalProps },
           allBlocks(),
           cm().collectionBlockId,
         );
-      const made = await client().createNode(ws.id, {
+      const created = await client().createNode(ws.id, {
         title: data.title,
         parent_id: cm().parentId,
         body_md: bodyForView(view, data.body_md),
@@ -152,25 +150,14 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         models: finalModels,
         props: finalProps,
       });
-      const filled = tpl
-        ? await fillFromTemplate({ client: client(), workspaceId: ws.id, page: made, template: tpl, allBlocks: allBlocks(), allNodes: nodes() })
-        : { page: made, createdBlocks: [], createdNodes: [] };
-      const created = filled.page;
-      const extraNodes = filled.createdNodes;
-      if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
+      setNodes((prev) => [...prev, created]);
       // A row made as a collection holds its own table of child pages.
-      if (view === "collection" && filled.createdBlocks.length === 0) {
+      if (view === "collection") {
         const colBlock = await addRowsTable(client(), ws.id, created);
         setAllBlocks((prev) => [...prev, colBlock]);
       }
-
-      setNodes((prev) => [...prev, created, ...extraNodes]);
       if (!opts?.keepOpen) setCreateModal(null);
-      showToast(
-        tpl
-          ? `Created "${created.title}" from "${tpl.name}"`
-          : `Created "${created.title}"`,
-      );
+      showToast(`Created "${created.title}"`);
     } catch (e) {
       setModalError(e instanceof Error ? e.message : String(e));
     }
@@ -189,12 +176,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         prevInitial &&
         (prevInitial.scope_node_id ?? null) !== (saved.scope_node_id ?? null);
 
-      let form: ModelForm | null = null;
-      try {
-        form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
-      } catch {
-        // Older server binary without %20 URL decoding or scope query -> ignore
-      }
+      const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
 
       // If renamed, migrate nodes & blocks referencing the old model name and delete old model
       if (oldName) {
@@ -266,7 +248,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       if (prevInitial && prevInitial.id !== saved.id) {
         delete nextFormsById[prevInitial.id];
       }
-      if (form) nextFormsById[saved.id] = form;
+      nextFormsById[saved.id] = form;
       setFormsByModelId(nextFormsById);
       setModelModal(null);
       showToast(

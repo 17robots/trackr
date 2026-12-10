@@ -27,7 +27,6 @@ export type CreateChildOpts = Parameters<BlockSurfaceProps["onCreateChild"]>[0];
 export function collectionCreateOpts(
   colBlk: PageBlock,
   c: Record<string, string>,
-  allNodes: TrackrNode[],
   extraInitialProps?: Record<string, PropValue>,
   opts?: { useDefaultTemplate?: boolean; view?: PageView },
 ): CreateChildOpts {
@@ -44,7 +43,6 @@ export function collectionCreateOpts(
     collectionFields: parseCollectionFields(c),
     extraFields: parseCsvStrings(c.extra_fields),
     initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
-    itemTemplates: rowTemplatesOf(colBlk.id, allNodes),
     defaultTemplateId: defId || undefined,
     startBlank: opts?.useDefaultTemplate === false,
     collectionBlockId: colBlk.id,
@@ -116,7 +114,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     opts?: { useDefaultTemplate?: boolean; view?: PageView },
   ) {
     props.onCreateChild(
-      collectionCreateOpts(colBlk, cfgOf(colBlk), props.allNodes, extraInitialProps, opts),
+      collectionCreateOpts(colBlk, cfgOf(colBlk), extraInitialProps, opts),
     );
   }
 
