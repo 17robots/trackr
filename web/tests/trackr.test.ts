@@ -28,6 +28,7 @@ import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../s
 import { pageKeyAction, siblingStep } from "../src/pageKeys";
 import { peekCanvasSummary, peekCollectionRows, peekLayoutItems } from "../src/pagePeekPreview";
 import { uniqueTitle } from "../src/app/workspaceHelpers";
+import { isPageTile, normalizePageTile, pageTileTarget, pageTileTargetId } from "../src/pageTile";
 import {
   docSpecFromLegacy,
   evalReportExpr,
@@ -2817,5 +2818,49 @@ describe("Peek previews (pagePeekPreview)", () => {
     expect(sum.cards).toBe(2);
     expect(sum.links).toBe(1);
     expect(sum.titles).toEqual(["Idea", "https://example.com", "Group"]);
+  });
+});
+
+describe("Page tiles (pageTile)", () => {
+  test("every spelling of a page tile reads as one kind with node_id", () => {
+    const doc = makeBlock({ id: 1, kind: "doc", config_dcf: "title = Notes\nnode_id = 7" });
+    const node = makeBlock({ id: 2, kind: "node", config_dcf: "node_id = 8\ninline = true" });
+    const link = makeBlock({ id: 3, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false" });
+    const page = makeBlock({ id: 4, kind: "page", config_dcf: "title = Plan\nnode_id = 10" });
+    const col = makeBlock({ id: 5, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9" });
+    expect([doc, node, link, page, col].map(isPageTile)).toEqual([true, true, true, true, false]);
+    expect([doc, node, link, page, col].map(pageTileTarget)).toEqual([7, 8, 9, 10, 0]);
+    expect(pageTileTargetId({ container_id: "9" })).toBe(9);
+    expect(pageTileTargetId({ node_id: "abc" })).toBe(0);
+
+    expect(normalizePageTile(link)).toEqual({ ...link, kind: "page", config_dcf: "title = Projects\nnode_id = 9\ninline = false" });
+    expect(normalizePageTile(doc)).toEqual({ ...doc, kind: "page" });
+    expect(normalizePageTile(col)).toBe(col);
+    expect(normalizePageTile(page)).toBe(page);
+    // A tile that already names its page keeps that line and ignores the older key.
+    const both = makeBlock({ id: 6, kind: "container", config_dcf: "node_id = 4\ncontainer_id = 9" });
+    expect(normalizePageTile(both).config_dcf).toBe("node_id = 4\ncontainer_id = 9");
+    expect(pageTileTarget(both)).toBe(4);
+  });
+
+  test("the peek lists every tile spelling the same way, and a tiled page leaves its host's collection", () => {
+    const nodes = [
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "layout" }),
+      makeNode({ id: 2, title: "Plan", parent_id: 1 }),
+      makeNode({ id: 3, title: "Board", parent_id: 1, view_mode: "layout" }),
+      makeNode({ id: 4, title: "Loose", parent_id: 1 }),
+    ];
+    const blocks = [
+      makeBlock({ id: 10, kind: "container", y: 0, config_dcf: encodeFlatDcf({ container_id: "3" }) }),
+      makeBlock({ id: 11, kind: "page", y: 1, config_dcf: encodeFlatDcf({ node_id: "2" }) }),
+      makeBlock({ id: 12, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "All" }) }),
+    ];
+    const items = peekLayoutItems(blocks, nodes, blocks);
+    expect(items.map((i) => [i.title, i.meta])).toEqual([
+      ["Board", "Layout"],
+      ["Plan", "Page"],
+      ["All", "1 row"],
+    ]);
+    expect(resolveCollectionNodes(blocks[2], nodes, blocks).map((n) => n.title)).toEqual(["Loose"]);
   });
 });

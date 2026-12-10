@@ -18,6 +18,7 @@ import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
 import { descendantIdSet } from "./workspaceHelpers";
 import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
+import { isPageTile, PAGE_TILE, pageTileTarget } from "../pageTile";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -68,16 +69,9 @@ export function createDeletionActions(deps: DeletionDeps) {
     return rawNodes().find((n) => n.id === id)?.parent_id;
   }
 
-  // Tiles elsewhere that point at the given nodes: doc tiles, and container
-  // tiles on canvases outside the removed set.
+  // Page tiles on pages outside the removed set that point at the given nodes.
   function tilesPointingAt(ids: Set<number>): ContainerBlock[] {
-    return allBlocks().filter((b) => {
-      if (ids.has(b.container_id)) return false;
-      const cfg = parseFlatDcf(b.config_dcf);
-      if (b.kind === "doc") return ids.has(Number(cfg.node_id || 0));
-      if (b.kind === "container") return ids.has(Number(cfg.container_id || 0));
-      return false;
-    });
+    return allBlocks().filter((b) => !ids.has(b.container_id) && ids.has(pageTileTarget(b)));
   }
 
   function markTrashed(ids: Set<number>, nowIso: string) {
@@ -226,15 +220,13 @@ export function createDeletionActions(deps: DeletionDeps) {
         const parentCont = nodes().find(
           (n) => n.id === updated.parent_id && isLayoutSurface(n),
         );
-        const alreadyHasTile = allBlocks().some(
-          (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === updated.id,
-        );
+        const alreadyHasTile = allBlocks().some((b) => pageTileTarget(b) === updated.id);
         if (parentCont && !alreadyHasTile && !isCollectionPage(parentCont)) {
           const nextY = allBlocks()
             .filter((b) => b.container_id === parentCont.id)
             .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
           const recreatedTile = await client().upsertBlock(ws.id, parentCont.id, {
-            kind: "doc",
+            kind: PAGE_TILE,
             x: 0,
             y: nextY,
             w: 12,
@@ -331,33 +323,14 @@ export function createDeletionActions(deps: DeletionDeps) {
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
     // Collect every underlying item / collection owned by any deleted block.
-    // A container tile only links to its container: removing it leaves the container alone.
+    // A page tile only shows its page: removing it leaves the page alone, and
+    // a child page left without a tile shows in the Unfiled tray.
     const trashIds = new Set<number>();
-    let linkedDocNode: TrackrNode | null = null;
 
     for (const blk of blocksToDelete) {
       const cfg = parseFlatDcf(blk.config_dcf);
 
-      // 1. Page / Doc tile -> trash its underlying node if not referenced by another surviving block
-      if (blk.kind === "doc") {
-        const nid = Number(cfg.node_id || 0);
-        const otherRef =
-          nid > 0 &&
-          prevBlocks.some(
-            (x) =>
-              !deleteBlockIds.has(x.id) &&
-              x.kind === "doc" &&
-              Number(parseFlatDcf(x.config_dcf).node_id || 0) === nid,
-          );
-        if (nid > 0 && !otherRef) {
-          trashIds.add(nid);
-          if (blk.id === blockId) {
-            linkedDocNode = nodes().find((n) => n.id === nid && !isStandaloneHub(n)) ?? null;
-          }
-        }
-      }
-
-      // 2. Collection block -> trash its templates, and the items it owns: only a
+      // Collection block -> trash its templates, and the items it owns: only a
       // local collection owns items, and only those that live in its host.
       // Global, subtree and custom-source collections just show other pages' items.
       if (blk.kind === "collection") {
@@ -382,8 +355,7 @@ export function createDeletionActions(deps: DeletionDeps) {
           prevBlocks.some(
             (x) =>
               !deleteBlockIds.has(x.id) &&
-              (x.kind === "node" || x.kind === "doc") &&
-              Number(parseFlatDcf(x.config_dcf).node_id || 0) === nid,
+              pageTileTarget(x) === nid,
           );
         for (const n of rawNodes()) {
           if (isTrashedNode(n)) continue;
@@ -461,16 +433,14 @@ export function createDeletionActions(deps: DeletionDeps) {
       showToast(
         `Deleted section & ${sectionChildBlocks.length} nested block${sectionChildBlocks.length === 1 ? "" : "s"}`,
       );
-    } else if (linkedDocNode) {
-      showToast(`Moved "${linkedDocNode.title}" to Trash`, undoableBlockDelete);
     } else if (nodesToTrash.length > 0) {
       showToast(
         `Removed ${deleted.kind} & moved ${nodesToTrash.length} item${nodesToTrash.length === 1 ? "" : "s"} to Trash`,
         undoableBlockDelete,
       );
-    } else if (deleted.kind === "container") {
+    } else if (isPageTile(deleted)) {
       const cfg = parseFlatDcf(deleted.config_dcf);
-      const linked = nodes().find((n) => n.id === Number(cfg.container_id || 0));
+      const linked = nodes().find((n) => n.id === pageTileTarget(deleted));
       showToast(`Removed the tile for "${linked?.title ?? cfg.title ?? "page"}"`, true);
     }
 
@@ -490,9 +460,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       if (undoableBlockDelete) {
         let restoredId = deleted.id;
         pushHistory({
-          label: linkedDocNode
-            ? `Move "${linkedDocNode.title}" to Trash`
-            : `Delete ${deleted.kind} block`,
+          label: isPageTile(deleted) ? "Remove page tile" : `Delete ${deleted.kind} block`,
           undo: async () => {
             if (nodesToTrash.length > 0) {
               const restoredNodes = await Promise.all(

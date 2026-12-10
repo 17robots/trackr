@@ -5,6 +5,7 @@ import { hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import type { LayoutActions } from "./layoutActions";
 import { isCollectionPage } from "../pageView";
+import { isPageTile } from "../pageTile";
 import { runPageKey, type PageKeyActions } from "../pageKeys";
 import { reportIdOfButton } from "../reports";
 
@@ -63,7 +64,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
   // A block that adds rows of its own: a collection, or a tile of a collection page.
   function isCollectionBlock(b: ContainerBlock): boolean {
     if (b.kind === "collection" || b.kind === "containers" || b.kind === "hoist") return true;
-    return b.kind === "container" && isCollectionPage(linkedContainerForBlock(cfgOf(b)));
+    return isPageTile(b) && isCollectionPage(linkedContainerForBlock(cfgOf(b)));
   }
 
   function activateFocusedBlock(b: ContainerBlock, shiftKey = false) {
@@ -76,14 +77,11 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
       toggleBlockCollapsed(b);
       return;
     }
-    if (b.kind === "doc") {
-      if (props.onOpenDocTile) props.onOpenDocTile(b, false);
-      else props.onExpandBlock(b.id);
-      return;
-    }
-    if (b.kind === "container") {
+    if (isPageTile(b)) {
       const target = linkedContainerForBlock(cfg);
-      if (target) props.onOpenNode(target);
+      if (props.onOpenDocTile) props.onOpenDocTile(b, false);
+      else if (target) props.onOpenNode(target);
+      else props.onExpandBlock(b.id);
       return;
     }
     if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
@@ -196,7 +194,7 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
           curBlk &&
           (curBlk.kind === "collection" ||
             curBlk.kind === "containers" ||
-            (curBlk.kind === "container" &&
+            (isPageTile(curBlk) &&
               isCollectionPage(linkedContainerForBlock(cfgOf(curBlk)))))
         ) {
           e.preventDefault();
@@ -211,12 +209,11 @@ export function createCanvasKeyboard(deps: CanvasKeyboardDeps) {
         const curBlk = curId !== null ? list.find((x) => x.id === curId) ?? null : null;
         if (curBlk) {
           e.preventDefault();
-          if (curBlk.kind === "container") {
+          if (isPageTile(curBlk)) {
             const target = linkedContainerForBlock(cfgOf(curBlk));
-            if (target && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
+            if (props.onOpenDocTile) props.onOpenDocTile(curBlk, true);
+            else if (target && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);
             else if (target) props.onOpenNode(target);
-          } else if (curBlk.kind === "doc" && props.onOpenDocTile) {
-            props.onOpenDocTile(curBlk, true);
           } else if (props.onOpenBlockNewTab) {
             props.onOpenBlockNewTab(curBlk);
           } else {

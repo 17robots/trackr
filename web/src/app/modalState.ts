@@ -12,7 +12,8 @@ import type {
 import type { Automation } from "../automations/model";
 import { type PageView } from "../pageView";
 
-export type AddBlockKind = "collection" | "doc" | "container" | "button" | "hoist";
+/** Blocks the add-block form makes; "page" is a page tile, new or linking an existing page. */
+export type AddBlockKind = "collection" | "page" | "button" | "hoist";
 
 /** The New page form: where the page goes (null is the top level) and how it starts. */
 export interface NewPageModalState {

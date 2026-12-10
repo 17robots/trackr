@@ -215,13 +215,13 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
 
     sub_cfg: str = "title = Projects"
     if projects_sub.id > 0 {
-      sub_cfg = strings.format(arena, "title = Projects\ncontainer_id = {}", projects_sub.id)
+      sub_cfg = strings.format(arena, "title = Projects\nnode_id = {}", projects_sub.id)
     }
 
     _ = core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
-      kind: "doc",
+      kind: "page",
       config_dcf: doc_cfg,
       x: 0,
       y: 0,
@@ -241,7 +241,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
     _ = core.upsert_block(arena, eng, core.UpsertBlock{
       workspace_id: ws_id,
       container_id: home.id,
-      kind: "container",
+      kind: "page",
       config_dcf: sub_cfg,
       x: 8,
       y: 2,

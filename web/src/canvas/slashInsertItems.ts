@@ -34,17 +34,17 @@ export function slashInsertItems(
       run: () => {
         ensureSectionExpanded(secId);
         if (props.onQuickNewDoc) props.onQuickNewDoc(secId);
-        else props.onAddBlockKind("doc", secId);
+        else props.onAddBlockKind("page", secId);
       },
     },
     {
-      id: "container",
+      id: "page-tile",
       icon: "▣",
       label: "Page Tile",
-      desc: "Tile showing a nested page inside this one",
+      desc: "Tile showing a new or existing page",
       run: () => {
         ensureSectionExpanded(secId);
-        props.onAddBlockKind("container", secId);
+        props.onAddBlockKind("page", secId);
       },
     },
     {

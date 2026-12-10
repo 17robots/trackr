@@ -6,6 +6,7 @@ import {
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { isPageTile } from "../pageTile";
 
 // App's setNodes: a new active-node list, or an updater over the latest one.
 export type NodesUpdate = TrackrNode[] | ((prev: TrackrNode[]) => TrackrNode[]);
@@ -114,7 +115,7 @@ export function computeTabDisplayInfo(
     if (blk) {
       const cfg = parseFlatDcf(blk.config_dcf);
       return {
-        icon: blk.kind === "doc" ? "¶" : "⊞",
+        icon: isPageTile(blk) ? "¶" : "⊞",
         title: cfg.title || cfg.label || blk.kind,
       };
     }

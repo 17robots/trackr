@@ -419,12 +419,48 @@ fn test_page_collections_become_pages() {
   testing.expect(((get_node(arena, eng, ws.id, row.id) catch { break Node{} }).parent_id.value) == page.id, "the block's rows move under the page")
   testing.expect(((get_node(arena, eng, ws.id, other.id) catch { break Node{} }).parent_id.value) == main.id, "other pages stay on the host")
   links := list_blocks(arena, eng, ws.id, main.id) catch []
-  testing.expect(links.len == 1 && bytes.equal(links[0].kind, "container") && links[0].x == 1 && links[0].y == 2, "a link keeps the block's spot on the host")
-  testing.expect(has_text(links[0].config_dcf, strings.format(arena, "container_id = {}", page.id)), "the link points at the page")
+  testing.expect(links.len == 1 && bytes.equal(links[0].kind, "page") && links[0].x == 1 && links[0].y == 2, "a page tile keeps the block's spot on the host")
+  testing.expect(has_text(links[0].config_dcf, strings.format(arena, "node_id = {}", page.id)), "the tile points at the page")
+  testing.expect(!has_text(links[0].config_dcf, "container_id"), "the tile names its page with node_id only")
   hubs_after := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, role: orm.some<PageRole>(.Hub), limit: NoLimit }) catch []
   testing.expect(hubs_after.len == hubs_before.len + 1, "the new page is a hub")
 
   // A second open finds nothing left to promote.
   promote_page_collections(arena, eng) catch { testing.expect(false, "second promotion failed") }
   testing.expect((list_blocks(arena, eng, ws.id, main.id) catch []).len == 1, "promotion runs once")
+}
+
+fn test_page_tiles_become_one_kind() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host", view_mode: "layout" }) catch { break Node{} }
+
+  // Tiles as older clients wrote them, before the migration runs again.
+  doc := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "title = Notes\nnode_id = 7\ndisplay = inline", x: 0, y: 0, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  node := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "node", config_dcf: "title = Diagram\nnode_id = 8\ninline = true", x: 0, y: 2, w: 12, h: 6 }, "test") catch { break ContainerBlock{} }
+  link := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false", x: 0, y: 8, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  last := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Last\ncontainer_id = 10", x: 0, y: 10, w: 12, h: 2 }, "test") catch { break ContainerBlock{} }
+  col := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9", x: 0, y: 12, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+
+  _ = orm.exec_compiled(arena, &eng.db, orm.Compiled{ sql: #load("migrations/005_page_tiles.sql") }) catch {
+    testing.expect(false, "the migration runs")
+    return
+  }
+
+  d := get_block(arena, eng, ws.id, doc.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(d.kind, "page") && bytes.equal(d.config_dcf, "title = Notes\nnode_id = 7\ndisplay = inline"), "a doc tile becomes a page tile and keeps its config")
+  n := get_block(arena, eng, ws.id, node.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(n.kind, "page") && bytes.equal(n.config_dcf, "title = Diagram\nnode_id = 8\ninline = true"), "a node tile becomes a page tile and keeps its config")
+  l := get_block(arena, eng, ws.id, link.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(l.kind, "page") && bytes.equal(l.config_dcf, "title = Projects\nnode_id = 9\ninline = false"), "a page link names its page with node_id")
+  e := get_block(arena, eng, ws.id, last.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(e.kind, "page") && bytes.equal(e.config_dcf, "title = Last\nnode_id = 10"), "a last-line container_id is renamed too")
+  c := get_block(arena, eng, ws.id, col.id) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(c.kind, "collection") && bytes.equal(c.config_dcf, "title = Tasks\nsource_containers = 9"), "other blocks are left alone")
 }

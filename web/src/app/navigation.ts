@@ -10,6 +10,7 @@ import { isCollectionPage } from "../pageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
+import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -135,7 +136,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     const ws = workspace();
     if (!ws) return;
     const cfg = parseFlatDcf(b.config_dcf);
-    let nodeId = Number(cfg.node_id || 0);
+    let nodeId = pageTileTargetId(cfg);
     let targetNode = nodeId > 0 ? nodes().find((n) => n.id === nodeId) : undefined;
     if (!targetNode) {
       const created = await client().createNode(ws.id, {
@@ -147,7 +148,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       setNodes((prev) => [...prev, created]);
       targetNode = created;
       cfg.node_id = String(created.id);
-      await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
+      await commitBlock({ ...b, kind: PAGE_TILE, config_dcf: encodeFlatDcf(cfg) }, false);
     }
     if (inNewTab) openNodeInNewTab(targetNode);
     else openNode(targetNode);
@@ -227,7 +228,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       if (cur && isLayoutSurface(cur) && !isCollectionPage(cur)) {
         const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({ title: clean, node_id: String(created.id) }),
           x: 0,
           y: nextRowY,

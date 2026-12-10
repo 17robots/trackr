@@ -23,6 +23,7 @@ import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateClonin
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { isCollectionPage, explicitView, templateView } from "../pageView";
+import { PAGE_TILE } from "../pageTile";
 
 // Page, layout and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
@@ -235,7 +236,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         const curBlocks = canvasBlocksForNode(cur.id);
         const nextRowY = curBlocks.reduce((acc, b) => Math.max(acc, b.y + 1), 0);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({ title: created.title, node_id: String(created.id) }),
           x: 0,
           y: nextRowY,

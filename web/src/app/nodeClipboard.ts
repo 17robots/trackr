@@ -1,7 +1,6 @@
 import { createSignal, type Accessor, type Setter } from "solid-js";
 import {
   isTrashedNode,
-  parseFlatDcf,
   type ContainerBlock,
   type PropValue,
   type TrackrClient,
@@ -20,6 +19,7 @@ type NodePatch = {
 };
 import type { NodesUpdate } from "./workspaceHelpers";
 import { isStandaloneHub } from "../pageView";
+import { pageTileTarget } from "../pageTile";
 
 // Copy / cut / paste, duplicate, move and bulk delete of pages and items.
 // Extracted from App.tsx; App passes its state in.
@@ -241,10 +241,11 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setRawNodes((prev) => prev.map((n) => (patchById.has(n.id) ? applyPatch(n, patchById.get(n.id)!) : n)));
     markLocalMutation();
 
-    // Doc tiles left on the old parent's canvas would point at a page that moved away.
+    // Page tiles left on the old parent's canvas would point at a page that moved away.
     const staleTiles = allBlocks().filter((b) => {
-      if (b.kind !== "doc") return false;
-      const m = moves.find((x) => x.before.id === Number(parseFlatDcf(b.config_dcf).node_id || 0));
+      const target = pageTileTarget(b);
+      if (target === 0) return false;
+      const m = moves.find((x) => x.before.id === target);
       return Boolean(m && m.parentChanged && b.container_id === m.before.parent_id);
     });
     const staleIds = new Set(staleTiles.map((b) => b.id));
@@ -315,9 +316,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     const prevRaw = rawNodes();
     const prevBlocks = allBlocks();
     const prevTabs = tabs();
-    const linkedDocBlocks = prevBlocks.filter(
-      (b) => b.kind === "doc" && ids.has(Number(parseFlatDcf(b.config_dcf).node_id || 0)),
-    );
+    const linkedDocBlocks = prevBlocks.filter((b) => ids.has(pageTileTarget(b)));
     const linkedIds = new Set(linkedDocBlocks.map((b) => b.id));
 
     setRawNodes((prev) =>

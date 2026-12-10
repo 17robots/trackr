@@ -20,7 +20,8 @@ import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, NewPageModalState, CreateModalState } from "./modalState";
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
-import { isCollectionPage, pageViewOf } from "../pageView";
+import { isCollectionPage } from "../pageView";
+import { isPageTile, PAGE_TILE } from "../pageTile";
 
 export interface CreationDeps {
   activeLayoutHostNode: Accessor<TrackrNode | null>;
@@ -67,16 +68,10 @@ export function createCreationActions(deps: CreationDeps) {
   async function tileOnLayoutParent(parent: TrackrNode, page: TrackrNode): Promise<boolean> {
     const ws = workspace();
     if (!ws || !isLayoutSurface(parent) || isCollectionPage(parent)) return false;
-    const view = pageViewOf(page);
-    const tileKind = view === "layout" || view === "collection" ? "container" : "doc";
     const nextRowY = canvasBlocksForNode(parent.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
     const tile = await client().upsertBlock(ws.id, parent.id, {
-      kind: tileKind,
-      config_dcf: encodeFlatDcf(
-        tileKind === "container"
-          ? { title: page.title, container_id: String(page.id) }
-          : { title: page.title, node_id: String(page.id) },
-      ),
+      kind: PAGE_TILE,
+      config_dcf: encodeFlatDcf({ title: page.title, node_id: String(page.id) }),
       x: 0,
       y: nextRowY,
       w: 12,
@@ -196,7 +191,7 @@ export function createCreationActions(deps: CreationDeps) {
           props: {},
         });
         const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           x: 0,
           y: maxY,
           w: 12,
@@ -292,7 +287,7 @@ export function createCreationActions(deps: CreationDeps) {
       };
       if (sectionId) docCfg.section_id = String(sectionId);
       const docBlock = await client().upsertBlock(ws.id, cur.id, {
-        kind: "doc",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf(docCfg),
         x: 0,
         y: nextRowY,
@@ -343,7 +338,7 @@ export function createCreationActions(deps: CreationDeps) {
         };
         if (sectionId) docCfg.section_id = String(sectionId);
         const docBlock = await client().upsertBlock(ws.id, cur.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(docCfg),
           x: 0,
           y: nextRowY,
@@ -386,7 +381,8 @@ export function createCreationActions(deps: CreationDeps) {
     config_dcf: string;
     w: number;
     h: number;
-    existingContainerId?: number;
+    existingPageId?: number;
+    view?: "text" | "layout";
   }) {
     const ws = workspace();
     const hostId = addBlockHostId();
@@ -395,26 +391,17 @@ export function createCreationActions(deps: CreationDeps) {
 
     let finalCfg = input.config_dcf;
 
-    if (input.kind === "doc") {
-      const docNode = await client().createNode(ws.id, {
-        title: input.title || "Notes",
-        kind: "doc",
+    if (isPageTile(input) && !input.existingPageId) {
+      const page = await client().createNode(ws.id, {
+        title: input.title || "New Page",
+        kind: "page",
         parent_id: cur.id,
         body_md: "",
+        ...(input.view === "layout" ? { view_mode: "layout" } : {}),
       });
-      setNodes((prev) => [...prev, docNode]);
+      setNodes((prev) => [...prev, page]);
       const parsed = parseFlatDcf(finalCfg);
-      parsed.node_id = String(docNode.id);
-      finalCfg = encodeFlatDcf(parsed);
-    } else if (input.kind === "container" && !input.existingContainerId) {
-      const subNode = await client().createNode(ws.id, {
-        title: input.title || "New Page",
-        kind: "container",
-        parent_id: cur.id,
-      });
-      setNodes((prev) => [...prev, subNode]);
-      const parsed = parseFlatDcf(finalCfg);
-      parsed.container_id = String(subNode.id);
+      parsed.node_id = String(page.id);
       finalCfg = encodeFlatDcf(parsed);
     }
 

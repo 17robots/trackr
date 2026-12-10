@@ -27,6 +27,7 @@ import { shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { WikilinkText } from "./WikilinkText";
 import { isCollectionPage, pageIcon, type PageView } from "./pageView";
+import { isPageTile, pageTileTargetId } from "./pageTile";
 
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
@@ -243,10 +244,11 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
 
             const cfg = createMemo(() => parseFlatDcf(block().config_dcf));
 
-            // --- Embedded Container Block (links to an existing or child Container!) ---
-            if (initialBlock.kind === "container") {
+            // --- Page tile of a collection page: its rows can show inline ---
+            const tileTargetId = isPageTile(initialBlock) ? pageTileTargetId(cfg()) : 0;
+            if (tileTargetId > 0 && isCollectionPage(nodesById().get(tileTargetId))) {
               const linkedContainer = createMemo(() => {
-                const cid = Number(cfg().container_id || 0);
+                const cid = pageTileTargetId(cfg());
                 return cid > 0 ? (nodesById().get(cid) ?? null) : null;
               });
               const containerTitle = () =>
@@ -1049,14 +1051,10 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
               );
             }
 
-            // --- Unified Embedded Node / Page / Diagram Block (`embed`, legacy `node` & `doc`) ---
-            if (
-              initialBlock.kind === "embed" ||
-              initialBlock.kind === "node" ||
-              initialBlock.kind === "doc"
-            ) {
+            // --- Every other page tile, and the older `embed` block ---
+            if (initialBlock.kind === "embed" || isPageTile(initialBlock)) {
               const linkedNode = createMemo(() => {
-                const nid = Number(cfg().node_id || cfg().container_id || 0);
+                const nid = pageTileTargetId(cfg());
                 return nid > 0 ? (nodesById().get(nid) ?? null) : null;
               });
               const nodeTitle = () => linkedNode()?.title || cfg().title || "Embedded item";
@@ -1138,7 +1136,7 @@ export function DocEmbeddedCollections(props: DocEmbeddedCollectionsProps) {
                 return props.allBlocks.filter(
                   (b) =>
                     b.container_id === n.id &&
-                    (b.kind === "collection" || b.kind === "hoist" || b.kind === "container" || b.kind === "node"),
+                    (b.kind === "collection" || b.kind === "hoist" || isPageTile(b)),
                 ).length;
               });
 

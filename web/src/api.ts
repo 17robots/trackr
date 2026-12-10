@@ -1,6 +1,7 @@
 import { todayIso } from "./dates";
 import { parseWikilinkRef } from "./markdownHelpers";
 import { isHub, isStandaloneHub } from "./pageView";
+import { isPageTile, normalizePageTile, pageTileTargetId } from "./pageTile";
 
 export interface Workspace {
   id: number;
@@ -1119,8 +1120,9 @@ function getBlocksIndex(allBlocks: readonly ContainerBlock[]) {
     const pinnedDocIds = new Set<number>();
     for (const blk of allBlocks) {
       byId.set(blk.id, blk);
-      if (blk.kind === "doc") {
-        const nid = Number(parseFlatDcf(blk.config_dcf).node_id || 0);
+      // A page with a tile on a layout shows there, not again in that host's collections.
+      if (isPageTile(blk)) {
+        const nid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
         if (nid > 0) pinnedDocIds.add(nid);
       }
     }
@@ -1436,8 +1438,10 @@ export interface TemplateBlockSpec {
   y: number;
   w: number;
   h: number;
+  /** A page tile whose page lives on the saved page: the copy each use makes. */
   doc_title?: string;
   doc_body?: string;
+  doc_view?: string;
 }
 
 export interface ContainerTemplate {
@@ -1989,14 +1993,18 @@ export class TrackrClient {
     );
   }
 
-  listAllBlocks(wsId: number) {
-    return this.request<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
+  // Blocks are read through normalizePageTile, so the app only ever sees a
+  // page tile as kind "page" even when an older client stored it.
+  async listAllBlocks(wsId: number) {
+    const res = await this.request<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
+    return { ...res, blocks: (res.blocks ?? []).map(normalizePageTile) };
   }
 
-  listBlocks(wsId: number, containerId: number) {
-    return this.request<{ blocks: ContainerBlock[] }>(
+  async listBlocks(wsId: number, containerId: number) {
+    const res = await this.request<{ blocks: ContainerBlock[] }>(
       `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
     );
+    return { ...res, blocks: (res.blocks ?? []).map(normalizePageTile) };
   }
 
   upsertBlock(
@@ -2018,7 +2026,7 @@ export class TrackrClient {
         method: "POST",
         body: JSON.stringify(block),
       },
-    );
+    ).then(normalizePageTile);
   }
 
   /** Moves a collection block and its rows onto a new collection page; returns the page. */

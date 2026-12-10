@@ -15,6 +15,8 @@ import {
 } from "../api";
 import { instantiateTemplateSpecsToContainer } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { explicitView } from "../pageView";
+import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 export interface ContainerTemplateDeps {
   currentPage: Accessor<TrackrNode | null>;
@@ -50,34 +52,24 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
     const cleanName = name.trim() || `${cur.title} Template`;
     const specs: TemplateBlockSpec[] = canvasBlocksForNode(cur.id).map((b) => {
       const cfg = parseFlatDcf(b.config_dcf);
-      if (b.kind === "doc") {
-        const nid = Number(cfg.node_id || 0);
-        const docNode = nid > 0 ? nodes().find((n) => n.id === nid) : undefined;
+      // A tile of a page that lives here is saved as a copy of that page; a
+      // tile of a page elsewhere stays a link to it.
+      const tilePage = isPageTile(b) ? nodes().find((n) => n.id === pageTileTargetId(cfg)) : undefined;
+      if (isPageTile(b) && (!tilePage || tilePage.parent_id === cur.id)) {
         const stripped = { ...cfg };
         delete stripped.node_id;
-        return {
-          source_id: b.id,
-          kind: b.kind,
-          config_dcf: encodeFlatDcf(stripped),
-          x: b.x,
-          y: b.y,
-          w: b.w,
-          h: b.h,
-          doc_title: docNode?.title || cfg.title || "Notes",
-          doc_body: docNode?.body_md ?? "",
-        };
-      }
-      if (b.kind === "container") {
-        const stripped = { ...cfg };
         delete stripped.container_id;
         return {
           source_id: b.id,
-          kind: b.kind,
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(stripped),
           x: b.x,
           y: b.y,
           w: b.w,
           h: b.h,
+          doc_title: tilePage?.title || cfg.title || "Page",
+          doc_body: tilePage?.body_md ?? cfg.body ?? "",
+          doc_view: tilePage ? (explicitView(tilePage) ?? "") : "",
         };
       }
       return {

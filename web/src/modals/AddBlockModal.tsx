@@ -6,12 +6,14 @@ import {
   type Model,
   type TrackrNode,
 } from "../api";
+import type { AddBlockKind } from "../app/modalState";
 import type { Automation } from "../automations/model";
+import { PAGE_TILE } from "../pageTile";
 import { REPORT_KIND_META, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function AddBlockModal(props: {
-  initialKind: "collection" | "doc" | "container" | "button" | "hoist";
+  initialKind: AddBlockKind;
   models: Model[];
   subContainers: TrackrNode[];
   /** Pages a collection can gather rows from. */
@@ -26,12 +28,13 @@ export function AddBlockModal(props: {
     config_dcf: string;
     w: number;
     h: number;
-    existingContainerId?: number;
+    existingPageId?: number;
+    view?: "text" | "layout";
   }) => Promise<void>;
 }) {
   const kind = () => props.initialKind;
   const BLOCK_KIND_META: Record<
-    "collection" | "doc" | "container" | "button" | "hoist",
+    AddBlockKind,
     { icon: string; heading: string; subtitle: string; submitLabel: string }
   > = {
     collection: {
@@ -40,16 +43,10 @@ export function AddBlockModal(props: {
       subtitle: "Table, Cards, Board, List, Calendar, Timeline, or Chart",
       submitLabel: "Add Collection",
     },
-    doc: {
-      icon: "¶",
-      heading: "Add Document",
-      subtitle: "Minimized Markdown tile — click anytime to open & write",
-      submitLabel: "Add Document",
-    },
-    container: {
+    page: {
       icon: "▣",
       heading: "Add Page Tile",
-      subtitle: "Tile that shows another page on this layout",
+      subtitle: "Tile that shows a new or existing page on this layout",
       submitLabel: "Add Page Tile",
     },
     button: {
@@ -85,7 +82,8 @@ export function AddBlockModal(props: {
   const [buttonReportId, setButtonReportId] = createSignal<string>(
     props.reports?.[0] ? String(props.reports[0].id) : "",
   );
-  const [existingContainerId, setExistingContainerId] = createSignal("");
+  const [existingPageId, setExistingPageId] = createSignal("");
+  const [pageView, setPageView] = createSignal<"text" | "layout">("text");
 
   function toggleModel(name: string) {
     const cur = selectedModels();
@@ -192,30 +190,24 @@ export function AddBlockModal(props: {
       };
       w = 6;
       h = 5;
-    } else if (k === "doc") {
-      blockTitle = blockTitle || "Notes";
-      cfg = { title: blockTitle };
-      w = 4;
-      h = 2;
-    } else if (k === "container") {
-      const picked = Number(existingContainerId() || 0);
+    } else if (k === "page") {
+      const picked = Number(existingPageId() || 0);
       if (picked > 0) {
         const found = props.subContainers.find((c) => c.id === picked);
         blockTitle = found?.title || blockTitle || "Page";
-        cfg = { title: blockTitle, container_id: String(picked) };
+        cfg = { title: blockTitle, node_id: String(picked) };
       } else {
         blockTitle = blockTitle || "New Page";
         cfg = { title: blockTitle };
       }
-      w = 4;
-      h = 3;
       await props.onAdd({
-        kind: k,
+        kind: PAGE_TILE,
         title: blockTitle,
         config_dcf: encodeFlatDcf(cfg),
-        w,
-        h,
-        existingContainerId: picked > 0 ? picked : undefined,
+        w: 12,
+        h: 2,
+        existingPageId: picked > 0 ? picked : undefined,
+        view: picked > 0 ? undefined : pageView(),
       });
       return;
     } else if (k === "button") {
@@ -268,13 +260,13 @@ export function AddBlockModal(props: {
           <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
         </div>
 
-        <Show when={kind() === "container" && props.subContainers.length > 0}>
+        <Show when={kind() === "page" && props.subContainers.length > 0}>
           <div class="field">
             <label><span>Page</span></label>
             <select
               class="input"
-              value={existingContainerId()}
-              onChange={(e) => setExistingContainerId(e.currentTarget.value)}
+              value={existingPageId()}
+              onChange={(e) => setExistingPageId(e.currentTarget.value)}
             >
               <option value="">Create a new page...</option>
               <For each={props.subContainers}>
@@ -284,17 +276,41 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() !== "button" && !(kind() === "container" && existingContainerId() !== "")}>
+        <Show when={kind() !== "button" && !(kind() === "page" && existingPageId() !== "")}>
           <div class="field">
-            <label><span>{kind() === "container" ? "New Page Name" : "Title"}</span></label>
+            <label><span>{kind() === "page" ? "New Page Name" : "Title"}</span></label>
             <input
               class="input"
               ref={(el) => focusInput(el)}
               autofocus
               value={title()}
               onInput={(e) => setTitle(e.currentTarget.value)}
-              placeholder={kind() === "doc" ? "e.g. Meeting Notes" : "Title..."}
+              placeholder={kind() === "page" ? "e.g. Meeting Notes" : "Title..."}
             />
+          </div>
+        </Show>
+
+        <Show when={kind() === "page" && existingPageId() === ""}>
+          <div class="field">
+            <label><span>View</span></label>
+            <div class="segmented" style="width: 100%">
+              <button
+                type="button"
+                style="flex: 1"
+                class={pageView() === "text" ? "active" : ""}
+                onClick={() => setPageView("text")}
+              >
+                ¶ Text
+              </button>
+              <button
+                type="button"
+                style="flex: 1"
+                class={pageView() === "layout" ? "active" : ""}
+                onClick={() => setPageView("layout")}
+              >
+                ▣ Layout
+              </button>
+            </div>
           </div>
         </Show>
 

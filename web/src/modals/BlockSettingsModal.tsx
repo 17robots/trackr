@@ -9,14 +9,15 @@ import {
   type TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
+import { isPageTile, pageTileTargetId } from "../pageTile";
 import { REPORT_KIND_META, reportIdOfButton, type ContainerReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
   block: ContainerBlock;
   models: Model[];
+  /** Pages a page tile can point at. */
   docs: TrackrNode[];
-  containers: TrackrNode[];
   /** Pages a collection can gather rows from. */
   sourcePages: TrackrNode[];
   otherCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
@@ -69,8 +70,8 @@ export function BlockSettingsModal(props: {
     initial.report_id || initial.output_id || (props.reports?.[0] ? String(props.reports[0].id) : ""),
   );
   const [buttonKind, setButtonKind] = createSignal(initial.kind || "item");
-  const [docNodeId, setDocNodeId] = createSignal(initial.node_id || "");
-  const [linkedContainerId, setLinkedContainerId] = createSignal(initial.container_id || "");
+  const initTarget = pageTileTargetId(initial);
+  const [docNodeId, setDocNodeId] = createSignal(initTarget > 0 ? String(initTarget) : "");
 
   function toggleModel(name: string) {
     const cur = selectedModels();
@@ -136,12 +137,9 @@ export function BlockSettingsModal(props: {
       cfg.extra_fields = extraFields().trim();
     }
 
-    if (props.block.kind === "doc" && docNodeId()) {
+    if (isPageTile(props.block) && docNodeId()) {
       cfg.node_id = docNodeId();
-    }
-
-    if (props.block.kind === "container" && linkedContainerId()) {
-      cfg.container_id = linkedContainerId();
+      delete cfg.container_id;
     }
 
     await props.onSave({
@@ -179,9 +177,9 @@ export function BlockSettingsModal(props: {
           />
         </div>
 
-        <Show when={props.block.kind === "doc" && props.docs.length > 0}>
+        <Show when={isPageTile(props.block) && props.docs.length > 0}>
           <div class="field">
-            <label><span>Linked Item / Page</span></label>
+            <label><span>Page</span></label>
             <select
               class="input"
               value={docNodeId()}
@@ -189,21 +187,6 @@ export function BlockSettingsModal(props: {
             >
               <For each={props.docs}>
                 {(d) => <option value={String(d.id)}>#{d.id} · {d.title}</option>}
-              </For>
-            </select>
-          </div>
-        </Show>
-
-        <Show when={props.block.kind === "container" && props.containers.length > 0}>
-          <div class="field">
-            <label><span>Target Page</span></label>
-            <select
-              class="input"
-              value={linkedContainerId()}
-              onChange={(e) => setLinkedContainerId(e.currentTarget.value)}
-            >
-              <For each={props.containers}>
-                {(c) => <option value={String(c.id)}>{c.title}</option>}
               </For>
             </select>
           </div>

@@ -7,10 +7,11 @@ import type { ObsidianMode } from "../ObsidianEditor";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { ObsidianEditor } from "./lazyObsidianEditor";
 import { isCollectionPage, pageIcon } from "../pageView";
+import { isPageTile, pageTileTargetId } from "../pageTile";
 import { reportIdOfButton } from "../reports";
 
-// Per-kind rendering of Layout canvas blocks (section, button, container,
-// collection, doc) and the expanded single-block view, with the per-block doc
+// Per-kind rendering of Layout canvas blocks (section, button, collection,
+// page tile) and the expanded single-block view, with the per-block doc
 // drafts, editor modes and section title drafts they keep. Extracted from
 // GridCanvas.
 export function createBlockRenderers(deps: BlockRendererDeps) {
@@ -46,7 +47,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
   function docTextForBlock(b: ContainerBlock, cfg: Record<string, string>): string {
     const draft = docDrafts()[b.id];
     if (draft !== undefined) return draft;
-    const nodeId = Number(cfg.node_id || 0);
+    const nodeId = pageTileTargetId(cfg);
     if (nodeId > 0) {
       const target = nodesByIdMap().get(nodeId);
       if (target) return target.body_md;
@@ -95,9 +96,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
     if (initialBlock.kind === "section") return renderSectionBlock(blockId, initialBlock, live, cfg);
     if (initialBlock.kind === "button") return renderButtonBlock(blockId, initialBlock, live, cfg);
-    if (initialBlock.kind === "container") {
-      return renderContainerBlock(blockId, initialBlock, live, cfg);
-    }
     if (
       initialBlock.kind === "collection" ||
       initialBlock.kind === "hoist" ||
@@ -105,7 +103,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     ) {
       return renderCollectionBlock(blockId, initialBlock, live, cfg);
     }
-    return renderDocBlock(blockId, initialBlock, live, cfg);
+    return renderPageTile(blockId, initialBlock, live, cfg);
   }
 
   function renderSectionBlock(
@@ -399,103 +397,6 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     );
   }
 
-  function renderContainerBlock(
-    blockId: number,
-    initialBlock: ContainerBlock,
-    live: () => ContainerBlock,
-    cfg: () => Record<string, string>,
-  ) {
-    const target = () => linkedContainerForBlock(cfg());
-    const isDb = () => isCollectionPage(target());
-    const linkedDbBlockId = createMemo(() => {
-      if (!isDb() || cfg().inline !== "true") return null;
-      const t = target();
-      if (!t) return null;
-      return dbBlockForContainer(t.id)?.id ?? null;
-    });
-
-    return (
-      <Show
-        when={!linkedDbBlockId()}
-        fallback={
-          <Show when={linkedDbBlockId()}>
-            {(dbId) => {
-              const initDb = props.allBlocks.find((x) => x.id === dbId());
-              return (
-                <Show when={initDb}>
-                  <section
-                    class="notion-db-block"
-                    onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-                  >
-                    {renderCollectionBase(initDb!, false, initialBlock)}
-                  </section>
-                </Show>
-              );
-            }}
-          </Show>
-        }
-      >
-        {(() => {
-          const childCount = () => {
-            const t = target();
-            return t ? props.allNodes.filter((n) => n.parent_id === t.id).length : 0;
-          };
-          const iconStr = () => pageIcon(target());
-          return (
-            <div
-              class="notion-page-row"
-              onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-            >
-              <button
-                type="button"
-                class="notion-page-link"
-                onClick={(e) => {
-                  const t = target();
-                  if (!t) return;
-                  if ((e.metaKey || e.ctrlKey) && props.onOpenNodeNewTab) {
-                    e.preventDefault();
-                    props.onOpenNodeNewTab(t);
-                  } else {
-                    props.onOpenNode(t);
-                  }
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1 && props.onOpenNodeNewTab) {
-                    const t = target();
-                    if (t) {
-                      e.preventDefault();
-                      props.onOpenNodeNewTab(t);
-                    }
-                  }
-                }}
-              >
-                <span class="notion-page-icon">{iconStr()}</span>
-                <span class="notion-page-title">
-                  {target()?.title || cfg().title || "Page"}
-                </span>
-                <Show when={childCount() > 0}>
-                  <span class="notion-page-meta">
-                    {childCount()} {childCount() === 1 ? "item" : "items"}
-                  </span>
-                </Show>
-              </button>
-              <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  class="icon-btn block-dots-btn"
-                  title={isDb() ? "Options (Turn into inline, open in new tab, delete)" : "Options"}
-                  onClick={(e) => openBlockMenuFromButton(live(), e)}
-                >
-                  ⋯
-                </button>
-              </div>
-            </div>
-          );
-        })()}
-      </Show>
-    );
-  }
-
   function renderCollectionBlock(
     blockId: number,
     initialBlock: ContainerBlock,
@@ -565,114 +466,56 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     );
   }
 
-  function renderDocBlock(
+  // One tile for every page a layout shows. How it draws follows the tile and
+  // its page: a collection page set inline shows its collection, a tile set to
+  // display inline shows the page's text in an editor, and otherwise it is a
+  // link row.
+  function renderPageTile(
     blockId: number,
-    _initialBlock: ContainerBlock,
+    initialBlock: ContainerBlock,
     live: () => ContainerBlock,
     cfg: () => Record<string, string>,
   ) {
-    // Document block — clean frameless Notion page link row
+    const target = () => linkedContainerForBlock(cfg());
+    const linkedDbBlockId = createMemo(() => {
+      const t = target();
+      if (!t || !isCollectionPage(t) || cfg().inline !== "true") return null;
+      return dbBlockForContainer(t.id)?.id ?? null;
+    });
     const docText = () => docTextForBlock(live(), cfg());
     const wordCount = () => {
       const trimmed = docText().trim();
       return trimmed ? trimmed.split(/\s+/).length : 0;
     };
-    const docNode = () => {
-      const nid = Number(cfg().node_id || 0);
-      return nid > 0 ? (props.allNodes.find((n) => n.id === nid) ?? null) : null;
-    };
-    const docIcon = () => {
-      return pageIcon(docNode());
+    const childCount = () => {
+      const t = target();
+      return t ? props.allNodes.filter((n) => n.parent_id === t.id).length : 0;
     };
     const isDocInline = () => cfg().display === "inline";
-
-    return (
-      <Show
-        when={!isDocInline()}
-        fallback={
-          <div
-            class="notion-inline-doc-card"
-            onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-          >
-            <div class="notion-inline-doc-head">
-              <button
-                type="button"
-                class="notion-page-link"
-                onClick={(e) => {
-                  const inNewTab = e.metaKey || e.ctrlKey;
-                  if (props.onOpenDocTile) {
-                    if (inNewTab) e.preventDefault();
-                    props.onOpenDocTile(live(), inNewTab);
-                  } else {
-                    props.onExpandBlock(blockId);
-                  }
-                }}
-              >
-                <span class="notion-page-icon doc">{docIcon()}</span>
-                <span class="notion-page-title">{docNode()?.title || cfg().title || "Notes"}</span>
-              </button>
-              <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  class="ghost-tool"
-                  title="Turn into separate clickable page link"
-                  onClick={() => {
-                    const nextCfg = parseFlatDcf(live().config_dcf);
-                    nextCfg.display = "";
-                    props.onCommitBlock({ ...live(), config_dcf: encodeFlatDcf(nextCfg) });
-                  }}
-                >
-                  ⊟ As page
-                </button>
-                <button
-                  type="button"
-                  class="ghost-tool"
-                  title="Open full page"
-                  onClick={() => {
-                    if (props.onOpenDocTile) props.onOpenDocTile(live(), false);
-                    else props.onExpandBlock(blockId);
-                  }}
-                >
-                  ⤢
-                </button>
-                <button
-                  type="button"
-                  class="icon-btn block-dots-btn"
-                  title="Options"
-                  onClick={(e) => openBlockMenuFromButton(live(), e)}
-                >
-                  ⋯
-                </button>
-              </div>
-            </div>
-            <div class="notion-inline-doc-body">
-              <Loading fallback={<div class="muted" style="padding: 8px 0">Loading note…</div>}>
-                <ObsidianEditor
-                  value={docText()}
-                  mode={docModes()[blockId] ?? "live"}
-                  compact={true}
-                  vimMode={props.vimMode}
-                  allNodes={props.allNodes}
-                  currentNode={docNode() ?? undefined}
-                  onOpenWikilink={props.onOpenWikilink}
-                  onOpenNode={props.onOpenNode}
-                  onOpenNodeNewTab={props.onOpenNodeNewTab}
-                  onModeChange={(m) => setDocModes((prev) => ({ ...prev, [blockId]: m }))}
-                  onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blockId]: next }))}
-                  onSave={(next) => {
-                    props.onSaveDocBlock(live(), next);
-                    const copy = { ...docDrafts() };
-                    delete copy[blockId];
-                    setDocDrafts(copy);
-                  }}
-                />
-              </Loading>
-            </div>
-          </div>
-        }
+    const openTile = (inNewTab: boolean) => {
+      if (props.onOpenDocTile) {
+        props.onOpenDocTile(live(), inNewTab);
+        return;
+      }
+      const t = target();
+      if (t && inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(t);
+      else if (t) props.onOpenNode(t);
+      else props.onExpandBlock(blockId);
+    };
+    const dotsButton = () => (
+      <button
+        type="button"
+        class="icon-btn block-dots-btn"
+        title="Options"
+        onClick={(e) => openBlockMenuFromButton(live(), e)}
       >
+        ⋯
+      </button>
+    );
+
+    const linkRow = () => (
       <div
-        class="notion-page-row"
+        class="notion-page-row page-tile"
         onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
       >
         <button
@@ -680,43 +523,125 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           class="notion-page-link"
           onClick={(e) => {
             const inNewTab = e.metaKey || e.ctrlKey;
-            if (props.onOpenDocTile) {
-              if (inNewTab) e.preventDefault();
-              props.onOpenDocTile(live(), inNewTab);
-            } else if (inNewTab && props.onOpenBlockNewTab) {
-              e.preventDefault();
-              props.onOpenBlockNewTab(live());
-            } else {
-              props.onExpandBlock(blockId);
-            }
+            if (inNewTab) e.preventDefault();
+            openTile(inNewTab);
           }}
           onAuxClick={(e) => {
             if (e.button === 1) {
               e.preventDefault();
-              if (props.onOpenDocTile) props.onOpenDocTile(live(), true);
-              else props.onOpenBlockNewTab?.(live());
+              openTile(true);
             }
           }}
         >
-          <span class="notion-page-icon doc">{docIcon()}</span>
-          <span class="notion-page-title">{docNode()?.title || cfg().title || "Notes"}</span>
-          <Show when={wordCount() > 0}>
+          <span class="notion-page-icon">{pageIcon(target())}</span>
+          <span class="notion-page-title">{target()?.title || cfg().title || "Page"}</span>
+          <Show
+            when={childCount() > 0}
+            fallback={
+              <Show when={wordCount() > 0}>
+                <span class="notion-page-meta">
+                  {wordCount()} {wordCount() === 1 ? "word" : "words"}
+                </span>
+              </Show>
+            }
+          >
             <span class="notion-page-meta">
-              {wordCount()} {wordCount() === 1 ? "word" : "words"}
+              {childCount()} {childCount() === 1 ? "page" : "pages"}
             </span>
           </Show>
         </button>
         <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            class="icon-btn block-dots-btn"
-            title="Options"
-            onClick={(e) => openBlockMenuFromButton(live(), e)}
-          >
-            ⋯
-          </button>
+          {dotsButton()}
         </div>
       </div>
+    );
+
+    const inlineDoc = () => (
+      <div
+        class="notion-inline-doc-card page-tile"
+        onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
+      >
+        <div class="notion-inline-doc-head">
+          <button
+            type="button"
+            class="notion-page-link"
+            onClick={(e) => {
+              const inNewTab = e.metaKey || e.ctrlKey;
+              if (inNewTab) e.preventDefault();
+              openTile(inNewTab);
+            }}
+          >
+            <span class="notion-page-icon">{pageIcon(target())}</span>
+            <span class="notion-page-title">{target()?.title || cfg().title || "Page"}</span>
+          </button>
+          <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              class="ghost-tool"
+              title="Show as a link row"
+              onClick={() => {
+                const nextCfg = parseFlatDcf(live().config_dcf);
+                nextCfg.display = "";
+                props.onCommitBlock({ ...live(), config_dcf: encodeFlatDcf(nextCfg) });
+              }}
+            >
+              ⊟ As link
+            </button>
+            <button
+              type="button"
+              class="ghost-tool"
+              title="Open full page"
+              onClick={() => openTile(false)}
+            >
+              ⤢
+            </button>
+            {dotsButton()}
+          </div>
+        </div>
+        <div class="notion-inline-doc-body">
+          <Loading fallback={<div class="muted" style="padding: 8px 0">Loading note…</div>}>
+            <ObsidianEditor
+              value={docText()}
+              mode={docModes()[blockId] ?? "live"}
+              compact={true}
+              vimMode={props.vimMode}
+              allNodes={props.allNodes}
+              currentNode={target() ?? undefined}
+              onOpenWikilink={props.onOpenWikilink}
+              onOpenNode={props.onOpenNode}
+              onOpenNodeNewTab={props.onOpenNodeNewTab}
+              onModeChange={(m) => setDocModes((prev) => ({ ...prev, [blockId]: m }))}
+              onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blockId]: next }))}
+              onSave={(next) => {
+                props.onSaveDocBlock(live(), next);
+                const copy = { ...docDrafts() };
+                delete copy[blockId];
+                setDocDrafts(copy);
+              }}
+            />
+          </Loading>
+        </div>
+      </div>
+    );
+
+    return (
+      <Show
+        when={linkedDbBlockId()}
+        fallback={<Show when={isDocInline()} fallback={linkRow()}>{inlineDoc()}</Show>}
+      >
+        {(dbId) => {
+          const initDb = props.allBlocks.find((x) => x.id === dbId());
+          return (
+            <Show when={initDb}>
+              <section
+                class="notion-db-block"
+                onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
+              >
+                {renderCollectionBase(initDb!, false, initialBlock)}
+              </section>
+            </Show>
+          );
+        }}
       </Show>
     );
   }
@@ -725,7 +650,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const initialExp = blocksByIdMap().get(expId()) ?? expandedBlock()!;
     const blk = () => blocksByIdMap().get(expId()) ?? initialExp;
     const cfg = () => cfgOf(blk());
-    const isDoc = () => blk().kind === "doc";
+    const isDoc = () => isPageTile(blk());
     const docText = () => docTextForBlock(blk(), cfg());
     const docMode = () => docModeForBlock(blk());
 
@@ -743,7 +668,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     };
 
     const docNode = () => {
-      const id = Number(cfg().node_id || 0);
+      const id = pageTileTargetId(cfg());
       return id > 0 ? (nodesByIdMap().get(id) ?? null) : null;
     };
     const docBacklinks = () => {

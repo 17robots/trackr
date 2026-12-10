@@ -5,6 +5,7 @@ import type { Accessor, Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 export interface BlockCommitDeps {
   client: () => TrackrClient;
@@ -155,7 +156,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     const hostId = b.container_id || activeLayoutHostNode()?.id || currentPage()?.id || 0;
     if (!ws || !hostId) return;
     const cfg = parseFlatDcf(b.config_dcf);
-    const nodeId = Number(cfg.node_id || 0);
+    const nodeId = pageTileTargetId(cfg);
     try {
       if (nodeId > 0) {
         const existing = nodes().find((n) => n.id === nodeId);
@@ -187,7 +188,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
         });
         setNodes((prev) => [...prev, created]);
         cfg.node_id = String(created.id);
-        await commitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) }, false);
+        await commitBlock({ ...b, kind: PAGE_TILE, config_dcf: encodeFlatDcf(cfg) }, false);
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));

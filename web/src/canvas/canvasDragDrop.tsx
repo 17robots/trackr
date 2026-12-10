@@ -4,6 +4,7 @@ import { parseFlatDcf, type ContainerBlock } from "../api";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
 import type { GridCanvasProps } from "../GridCanvas";
 import type { DropZone, LayoutColumn, LayoutRow } from "../gridLayout";
+import { isPageTile, pageTileTargetId } from "../pageTile";
 import { createKeySelector } from "../reactive";
 import type { LayoutActions } from "./layoutActions";
 
@@ -275,7 +276,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                             return;
                                           }
                                           if (
-                                            liveBlk.kind === "container" &&
+                                            isPageTile(liveBlk) &&
                                             props.onDropNodesToContainer
                                           ) {
                                             e.preventDefault();
@@ -346,10 +347,10 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                             return;
                                           }
                                           if (
-                                            liveBlk.kind === "container" &&
+                                            isPageTile(liveBlk) &&
                                             props.onDropNodesToContainer
                                           ) {
-                                            const cid = Number(parseFlatDcf(liveBlk.config_dcf).container_id || 0);
+                                            const cid = pageTileTargetId(parseFlatDcf(liveBlk.config_dcf));
                                             if (cid > 0) {
                                               e.preventDefault();
                                               e.stopPropagation();

@@ -23,6 +23,7 @@ import type { NewPageModalState, CreateModalState, ModelModalState } from "./mod
 import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView, templateView } from "../pageView";
+import { PAGE_TILE } from "../pageTile";
 import { emptyCanvasJson } from "../canvasDiagram";
 
 /** A new collection page's own table: local rows (its child pages), one Table view. */
@@ -174,7 +175,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           });
           newDocs.push(doc);
           const blk = await client().upsertBlock(ws.id, created.id, {
-            kind: "doc",
+            kind: PAGE_TILE,
             x: 0,
             y,
             w: 12,

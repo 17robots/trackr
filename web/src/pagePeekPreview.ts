@@ -18,6 +18,7 @@ import {
 import { parseCanvasDocument, canvasFileDisplayTitle } from "./canvasDiagram";
 import { collectColumns, fieldValueOf, matchesFilters } from "./collectionEngine";
 import { sortByManualOrder, sortByRules } from "./collection/collectionHelpers";
+import { pageTileTargetId } from "./pageTile";
 import { parseCsvList } from "./gridLayout";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 
@@ -46,10 +47,7 @@ export function peekBlockItem(
   depth: 0 | 1 = 0,
 ): PeekBlockItem {
   const cfg = parseFlatDcf(block.config_dcf);
-  const nodeById = (raw: string | undefined) => {
-    const id = Number(raw || 0);
-    return id > 0 ? (allNodes.find((n) => n.id === id) ?? null) : null;
-  };
+  const nodeById = (id: number) => (id > 0 ? (allNodes.find((n) => n.id === id) ?? null) : null);
   const base = { blockId: block.id, depth };
   if (block.kind === "section") {
     return { ...base, icon: "▾", title: cfg.title || "Section", meta: "" };
@@ -59,23 +57,15 @@ export function peekBlockItem(
     const fallback = block.kind === "containers" ? "Pages" : "Collection";
     return { ...base, icon: "⊞", title: cfg.title || fallback, meta: countLabel(rows, "row", "rows") };
   }
-  if (block.kind === "container") {
-    const target = nodeById(cfg.container_id);
-    return {
-      ...base,
-      icon: pageIcon(target),
-      title: target?.title || cfg.title || "Page",
-      meta: target ? VIEW_LABELS[pageViewOf(target)] : "",
-    };
-  }
   if (block.kind === "button") {
     return { ...base, icon: "▷", title: cfg.label || "Action", meta: "Button" };
   }
-  const target = nodeById(cfg.node_id);
+  // A page tile, in any spelling, and whatever else names a page.
+  const target = nodeById(pageTileTargetId(cfg));
   return {
     ...base,
     icon: target ? pageIcon(target) : "¶",
-    title: target?.title || cfg.title || "Notes",
+    title: target?.title || cfg.title || "Page",
     meta: target ? VIEW_LABELS[pageViewOf(target)] : "",
   };
 }

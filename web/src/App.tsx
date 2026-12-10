@@ -64,6 +64,7 @@ import type {
 } from "./app/modalState";
 import { writeClipboardText } from "./clipboardText";
 import { isRow } from "./pageView";
+import { isPageTile, PAGE_TILE } from "./pageTile";
 import type { PeekEditKey } from "./PagePeek";
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
@@ -552,7 +553,7 @@ export function App() {
         .filter((b) => b.container_id === dailyContainer!.id)
         .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
       const dailyBlk = await client().upsertBlock(ws.id, dailyContainer.id, {
-        kind: "doc",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({ title: today, node_id: String(created.id) }),
         x: 0,
         y: nextY,
@@ -933,10 +934,8 @@ export function App() {
       if (
         b.kind !== "collection" &&
         b.kind !== "hoist" &&
-        b.kind !== "container" &&
-        b.kind !== "node" &&
+        !isPageTile(b) &&
         b.kind !== "embed" &&
-        b.kind !== "doc" &&
         b.kind !== "section" &&
         b.kind !== "columns" &&
         b.kind !== "button"

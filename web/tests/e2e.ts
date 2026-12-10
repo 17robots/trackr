@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { encodeFlatDcf, parseFlatDcf } from "../src/api";
+import { pageTileTarget } from "../src/pageTile";
 import { encodeReportConfig } from "../src/reports";
 import { CdpClient, findChromeBinary, waitForHttp } from "./cdp";
 
@@ -2748,7 +2749,7 @@ async function run() {
       const subsub = (await post(`${wsPath}/nodes`, { title: "D44 Subsub", kind: "doc", parent_id: sub.id })) as any;
       const ids = [page.id, sub.id, subsub.id];
       const hasTile = async () =>
-        (await blocksOf(fixture.spaceId)).some((b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === page.id);
+        (await blocksOf(fixture.spaceId)).some((b) => pageTileTarget(b) === page.id);
       const expectTrashed = async (want: boolean, step: string) => {
         for (const id of ids) {
           const n = await getNode(id);
@@ -5052,6 +5053,152 @@ async function run() {
         side[0] === "K105 Hub row:K105 Rows 2" && side[1] === "K105 Hub row:K105 Rows 3",
         `Escape closes the side peek and j moves on from the row: ${JSON.stringify(side)}`,
       );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // The tiles a layout page draws, read from the page on screen.
+    const readTiles = () =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-tile'); i++) await sleep(100);
+        await sleep(150);
+        return [...document.querySelectorAll('.canvas-primary-pane [data-block-id]')]
+          .filter((el) => el.querySelector('.page-tile'))
+          .map((el) => ({
+            id: Number(el.dataset.blockId),
+            title: el.querySelector('.page-tile .notion-page-title')?.textContent.trim() ?? '',
+            meta: el.querySelector('.page-tile .notion-page-meta')?.textContent.trim() ?? '',
+            inline: Boolean(el.querySelector('.notion-inline-doc-card')),
+          }));
+      })()`) as Promise<{ id: number; title: string; meta: string; inline: boolean }[]>;
+    // The labels of a block's context menu, closed again after reading.
+    const blockMenuLabels = (blockId: number) =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const el = document.querySelector('[data-block-id="${blockId}"] .page-tile');
+        if (!el) return [];
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 }));
+        await sleep(200);
+        const labels = [...document.querySelectorAll('.block-context-menu .popover-item')].map((b) => b.textContent.trim());
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        document.body.click();
+        await sleep(150);
+        return labels;
+      })()`) as Promise<string[]>;
+
+    await test("106. [Tiles] N on a layout page makes one page tile that names its page", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "T106 Host", kind: "page", view_mode: "layout" })) as { id: number };
+      await openPage(host.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.canvas-primary-pane .page-header[data-view="layout"] .page-title-input'); i++) await new Promise(r => setTimeout(r, 100));
+        document.activeElement?.blur?.();
+      })()`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "n", code: "KeyN", windowsVirtualKeyCode: 78, text: "n" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "n", code: "KeyN", windowsVirtualKeyCode: 78 });
+      await Bun.sleep(600);
+      const child = (await listNodes()).find((n: any) => n.parent_id === host.id);
+      assert(child, "N makes a child page");
+      const blocks = await blocksOf(host.id);
+      assert(blocks.length === 1, `one block on the host: ${JSON.stringify(blocks)}`);
+      const cfg = parseFlatDcf(blocks[0].config_dcf);
+      assert(blocks[0].kind === "page" && Number(cfg.node_id) === child.id && !cfg.container_id, `the block is a "page" tile naming the child: ${JSON.stringify(blocks[0])}`);
+      await openPage(host.id);
+      const tiles = await readTiles();
+      assert(tiles.length === 1 && tiles[0].title === child.title, `the host draws the tile: ${JSON.stringify(tiles)}`);
+      const unfiled = await cdp.eval(`[...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim())`) as string[];
+      assert(!unfiled.includes(child.title), `a tiled page is not unfiled: ${JSON.stringify(unfiled)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("107. [Tiles] Every page tile has the same menu: show inline, open, move, settings and remove", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "T107 Host", kind: "page", view_mode: "layout" })) as { id: number };
+      const note = (await post(`${wsPath}/nodes`, { title: "T107 Note", kind: "page", parent_id: host.id, body_md: "one two three" })) as { id: number };
+      const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", kind: "page", parent_id: host.id, view_mode: "layout" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "T107 Inside", kind: "page", parent_id: board.id });
+      const noteTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Note", node_id: String(note.id) }), x: 0, y: 0, w: 12, h: 2,
+      })) as { id: number };
+      const boardTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Board", node_id: String(board.id) }), x: 0, y: 1, w: 12, h: 2,
+      })) as { id: number };
+      await openPage(host.id);
+      const tiles = await readTiles();
+      assert(
+        JSON.stringify(tiles.map((t) => [t.title, t.meta])) === JSON.stringify([["T107 Note", "3 words"], ["T107 Board", "1 page"]]),
+        `a text page shows its words and a page with children its count: ${JSON.stringify(tiles)}`,
+      );
+      const noteMenu = await blockMenuLabels(noteTile.id);
+      const boardMenu = await blockMenuLabels(boardTile.id);
+      const shared = ["Open in new tab", "Move to another parent", "Settings", "Remove from page"];
+      for (const label of shared) {
+        assert(noteMenu.some((l) => l.includes(label)) && boardMenu.some((l) => l.includes(label)), `both tiles offer "${label}": ${JSON.stringify({ noteMenu, boardMenu })}`);
+      }
+      assert(noteMenu.some((l) => l.includes("Show page text inline")) && boardMenu.some((l) => l.includes("Show page text inline")), `both tiles can show their text inline: ${JSON.stringify({ noteMenu, boardMenu })}`);
+
+      assert((await blockMenuPick(noteTile.id, "Show page text inline")) === "ok", "Show page text inline");
+      const inlineCfg = parseFlatDcf((await blocksOf(host.id)).find((b) => b.id === noteTile.id).config_dcf);
+      const inlineTiles = await readTiles();
+      assert(inlineCfg.display === "inline" && inlineTiles.find((t) => t.id === noteTile.id)?.inline, `the note's text shows inline: ${JSON.stringify({ inlineCfg, inlineTiles })}`);
+      assert((await blockMenuPick(noteTile.id, "Show as a link")) === "ok", "Show as a link");
+      const linkCfg = parseFlatDcf((await blocksOf(host.id)).find((b) => b.id === noteTile.id).config_dcf);
+      assert(!linkCfg.display, `the tile is a link row again: ${JSON.stringify(linkCfg)}`);
+
+      assert((await blockMenuPick(boardTile.id, "Remove from page")) === "ok", "Remove from page");
+      assert(!(await blocksOf(host.id)).some((b) => b.id === boardTile.id), "the tile is removed");
+      assert(!isTrashed(await getNode(board.id)), "removing a tile keeps its page");
+      const unfiled = await cdp.eval(`(async () => {
+        for (let i = 0; i < 30 && !document.querySelector('.unfiled-row-title'); i++) await new Promise(r => setTimeout(r, 100));
+        return [...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim());
+      })()`) as string[];
+      assert(unfiled.includes("T107 Board"), `the page shows in the Unfiled tray: ${JSON.stringify(unfiled)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("108. [Tiles] Tiles stored as doc, node or container still draw as page tiles and open their pages", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "T108 Host", kind: "page", view_mode: "layout" })) as { id: number };
+      const a = (await post(`${wsPath}/nodes`, { title: "T108 Doc", kind: "page", parent_id: host.id })) as { id: number };
+      const b = (await post(`${wsPath}/nodes`, { title: "T108 Node", kind: "page", parent_id: host.id })) as { id: number };
+      const c = (await post(`${wsPath}/nodes`, { title: "T108 Container", kind: "page", parent_id: host.id, view_mode: "layout" })) as { id: number };
+      const seeded = [
+        { kind: "doc", config_dcf: encodeFlatDcf({ title: "T108 Doc", node_id: String(a.id) }) },
+        { kind: "node", config_dcf: encodeFlatDcf({ title: "T108 Node", node_id: String(b.id), inline: "false", display: "compact" }) },
+        { kind: "container", config_dcf: encodeFlatDcf({ title: "T108 Container", container_id: String(c.id) }) },
+      ];
+      for (const [i, blk] of seeded.entries()) {
+        await post(`${wsPath}/containers/${host.id}/blocks`, { ...blk, x: 0, y: i, w: 12, h: 2 });
+      }
+      const stored = (await blocksOf(host.id)).map((x) => x.kind).sort();
+      assert(JSON.stringify(stored) === JSON.stringify(["container", "doc", "node"]), `the server keeps the old kinds as written: ${JSON.stringify(stored)}`);
+      await openPage(host.id);
+      const tiles = await readTiles();
+      assert(
+        JSON.stringify(tiles.map((t) => t.title)) === JSON.stringify(["T108 Doc", "T108 Node", "T108 Container"]),
+        `all three draw as page tiles: ${JSON.stringify(tiles)}`,
+      );
+      const unfiled = await cdp.eval(`[...document.querySelectorAll('.unfiled-row-title')].map((el) => el.textContent.trim())`) as string[];
+      assert(!unfiled.some((t) => t.startsWith("T108")), `none of their pages is unfiled: ${JSON.stringify(unfiled)}`);
+      const opened = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const link = [...document.querySelectorAll('.page-tile .notion-page-link')].find((el) => el.textContent.includes('T108 Container'));
+        link?.click();
+        for (let i = 0; i < 40 && location.hash !== '#node/${c.id}'; i++) await sleep(100);
+        return location.hash;
+      })()`);
+      assert(opened === `#node/${c.id}`, `a container tile opens its page: ${opened}`);
+
+      // A text page draws an older container embed as a page card too.
+      const text = (await post(`${wsPath}/nodes`, { title: "T108 Text", kind: "page", body_md: "" })) as { id: number };
+      const embed = (await post(`${wsPath}/containers/${text.id}/blocks`, {
+        kind: "container", config_dcf: encodeFlatDcf({ title: "T108 Container", container_id: String(c.id) }), x: 0, y: 0, w: 12, h: 2,
+      })) as { id: number };
+      await api("PATCH", `${wsPath}/nodes/${text.id}`, { body_md: `Intro\n\n:::trackr-embed ${embed.id}:::\n` });
+      await openPage(text.id);
+      const card = await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.doc-embedded-node-card .doc-embedded-container-title'); i++) await new Promise(r => setTimeout(r, 100));
+        return document.querySelector('.doc-embedded-node-card .doc-embedded-container-title')?.textContent.trim() ?? '';
+      })()`);
+      assert(card === "T108 Container", `the embed draws as a page card: ${card}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

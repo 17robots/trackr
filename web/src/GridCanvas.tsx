@@ -35,6 +35,8 @@ import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
 import { isCollectionPage, isRow, viewSwitchBlocked, type PageView } from "./pageView";
+import type { AddBlockKind } from "./app/modalState";
+import { isPageTile, pageTileTargetId } from "./pageTile";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { siblingStep, type PageKeyActions } from "./pageKeys";
@@ -85,10 +87,7 @@ export interface GridCanvasProps {
   onCommitBlocks?: (blocks: ContainerBlock[], label?: string) => void;
   onEditBlock: (block: ContainerBlock) => void;
   onDeleteBlock: (blockId: number) => void;
-  onAddBlockKind: (
-    kind: "collection" | "doc" | "container" | "button" | "hoist",
-    sectionId?: number,
-  ) => void;
+  onAddBlockKind: (kind: AddBlockKind, sectionId?: number) => void;
   onCreateFullPageDb?: () => void;
   onCreateChild: (opts: {
     kind: "container" | "doc" | "item";
@@ -566,12 +565,9 @@ export function GridCanvas(props: GridCanvasProps) {
       const shownInLocalCollections = new Set<number>();
       const resolvedMap = resolvedCollectionNodesMap();
       for (const blk of props.blocks) {
-        if (blk.kind === "doc" || blk.kind === "node") {
-          const nid = Number(cfgOf(blk).node_id || 0);
+        if (isPageTile(blk)) {
+          const nid = pageTileTargetId(cfgOf(blk));
           if (nid > 0) placedDocIds.add(nid);
-        } else if (blk.kind === "container") {
-          const cid = Number(cfgOf(blk).container_id || 0);
-          if (cid > 0) placedDocIds.add(cid);
         } else if (blk.kind === "collection" || blk.kind === "hoist") {
           for (const n of resolvedMap.get(blk.id) ?? []) {
             shownInLocalCollections.add(n.id);

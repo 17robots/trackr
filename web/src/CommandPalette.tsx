@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
+import type { AddBlockKind } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { pageViewOf } from "./pageView";
@@ -150,7 +151,7 @@ export function CommandPaletteModal(props: {
   onSaveAsTemplate: () => void;
   onNewModel: (initialName?: string) => void;
   onNewAutomation: () => void;
-  onAddBlockKind: (kind: "collection" | "doc" | "container" | "button" | "hoist") => void;
+  onAddBlockKind: (kind: AddBlockKind) => void;
   onToggleEditLayout: () => void;
   onToggleSidebar: () => void;
   onOpenShortcuts: () => void;

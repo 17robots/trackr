@@ -4,7 +4,7 @@
 // modifier shortcuts and Escape (close the topmost overlay) apply everywhere.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
-import { parseFlatDcf, type ContainerBlock, type TrackrNode } from "../api";
+import type { ContainerBlock, TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { ContainerReportDef } from "../reports";
@@ -22,6 +22,7 @@ import type {
   PeekState,
 } from "./modalState";
 import { isCollectionPage } from "../pageView";
+import { pageTileTarget } from "../pageTile";
 
 export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
@@ -244,12 +245,11 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         setMoveNodeTarget(target);
         return;
       }
-      // Also support Alt+M on a keyboard-focused doc block on the canvas
+      // Also support Alt+M on a keyboard-focused page tile on the canvas
       const focusedEl = kbdFocusedBlockEl();
       if (focusedEl instanceof HTMLElement) {
         const bid = Number(focusedEl.dataset.blockId || 0);
-        const blk = bid > 0 ? allBlocks().find((b) => b.id === bid && b.kind === "doc") : undefined;
-        const nid = blk ? Number(parseFlatDcf(blk.config_dcf).node_id || 0) : 0;
+        const nid = bid > 0 ? pageTileTarget(allBlocks().find((b) => b.id === bid)) : 0;
         const docNode = nid > 0 ? nodes().find((n) => n.id === nid) : undefined;
         if (docNode) {
           e.preventDefault();
@@ -473,16 +473,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         const bid = Number(focusedBlockEl.dataset.blockId || 0);
         const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
         if (blk) {
-          if (blk.kind === "container") {
-            const linkedId = Number(parseFlatDcf(blk.config_dcf).container_id || 0);
-            const linked = linkedId > 0 ? nodes().find((n) => n.id === linkedId) : undefined;
-            if (linked) {
-              openNode(linked);
-              setSettingsSection("general");
-              setNodeSettingsId(linked.id);
-              return;
-            }
-          }
           setEditBlockModal(blk);
           return;
         }
@@ -801,7 +791,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
     // Shift + key: quick-add a block to the layout on screen.
-    const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "doc", b: "button", o: "container", h: "hoist" };
+    const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "hoist" };
     if (e.shiftKey && ADD_KIND[low]) {
       e.preventDefault();
       openAddBlock(ADD_KIND[low], { hostId: activeSurfaceNode.id });

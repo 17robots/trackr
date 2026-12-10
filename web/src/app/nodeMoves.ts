@@ -19,6 +19,7 @@ import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage, isRow, isStandaloneHub } from "../pageView";
+import { PAGE_TILE, pageTileTarget } from "../pageTile";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -87,8 +88,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         col.itemKind !== "doc"
           ? allBlocks().filter(
               (b) =>
-                b.kind === "doc" &&
-                Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
+                pageTileTarget(b) === node.id,
             )
           : [];
       for (const dt of oldDocTiles) {
@@ -130,8 +130,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
 
       const oldDocTiles = allBlocks().filter(
         (b) =>
-          b.kind === "doc" &&
-          Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
+          pageTileTarget(b) === node.id,
       );
       for (const dt of oldDocTiles) {
         await client().deleteBlock(ws.id, dt.container_id, dt.id);
@@ -160,7 +159,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         );
         const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
         const docBlk = await client().upsertBlock(ws.id, targetContainer.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({ title: finalNode.title, node_id: String(finalNode.id) }),
           x: 0,
           y: nextY,
@@ -197,12 +196,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
-      // Move or clean up any linked container tile on the old parent's canvas
-      const oldTiles = allBlocks().filter(
-        (b) =>
-          b.kind === "container" &&
-          Number(parseFlatDcf(b.config_dcf).container_id || 0) === container.id,
-      );
+      // Move or clean up any tile of the page on the old parent's canvas
+      const oldTiles = allBlocks().filter((b) => pageTileTarget(b) === container.id);
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
       const shouldPlaceTileOnTarget = isLayoutPage(targetNode);
@@ -220,9 +215,11 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
           const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
           const tileCfg = parseFlatDcf(firstTile.config_dcf);
           delete tileCfg.section_id;
+          delete tileCfg.container_id;
+          tileCfg.node_id = String(container.id);
           const movedTile = await client().upsertBlock(ws.id, targetParentId, {
             id: firstTile.id,
-            kind: "container",
+            kind: PAGE_TILE,
             config_dcf: encodeFlatDcf(tileCfg),
             x: 0,
             y: nextY,
@@ -245,10 +242,10 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         );
         const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
         const createdTile = await client().upsertBlock(ws.id, targetParentId, {
-          kind: "container",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({
             title: container.title,
-            container_id: String(container.id),
+            node_id: String(container.id),
           }),
           x: 0,
           y: nextY,

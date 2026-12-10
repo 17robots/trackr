@@ -17,6 +17,7 @@ import {
 import { parseCsvList } from "../gridLayout";
 import type { GridCanvasProps } from "../GridCanvas";
 import { isCollectionPage, type PageView } from "../pageView";
+import { isPageTile, pageTileTargetId } from "../pageTile";
 
 // Collection-block helpers for the Layout canvas: item templates, the Create
 // form options, paste targets, collapse and display toggles. Extracted from
@@ -78,13 +79,10 @@ export function collectionCreateOpts(
 export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   const { props, cfgOf, nodesByIdMap } = deps;
 
+  /** The page a page tile's config points at. */
   function linkedContainerForBlock(cfg: Record<string, string>): TrackrNode | null {
-    const cid = Number(cfg.container_id || 0);
-    if (cid > 0) {
-      const n = nodesByIdMap().get(cid);
-      return n ?? null;
-    }
-    return null;
+    const id = pageTileTargetId(cfg);
+    return id > 0 ? (nodesByIdMap().get(id) ?? null) : null;
   }
 
   function dbBlockForContainer(containerId: number): ContainerBlock | null {
@@ -105,7 +103,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     let colBlk: ContainerBlock | null = null;
     if (b.kind === "collection" || b.kind === "containers") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    } else if (b.kind === "container") {
+    } else if (isPageTile(b)) {
       const target = linkedContainerForBlock(cfgOf(b));
       if (target && isCollectionPage(target)) {
         colBlk = dbBlockForContainer(target.id) ?? null;
@@ -154,7 +152,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     let colBlk: ContainerBlock | null = null;
     if (b.kind === "collection" || b.kind === "containers") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    } else if (b.kind === "container") {
+    } else if (isPageTile(b)) {
       const target = linkedContainerForBlock(cfgOf(b));
       if (target && isCollectionPage(target)) {
         colBlk = dbBlockForContainer(target.id) ?? null;
@@ -169,7 +167,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     if (b.kind === "collection" || b.kind === "hoist" || b.kind === "containers") {
       return cfgOf(b).display !== "page";
     }
-    if (b.kind === "container") {
+    if (isPageTile(b)) {
       const c = cfgOf(b);
       const linked = linkedContainerForBlock(c);
       return Boolean(linked && isCollectionPage(linked) && c.inline === "true");

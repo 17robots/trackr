@@ -9,6 +9,7 @@ import {
 import type { LayoutRow } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
 import { isCollectionPage } from "../pageView";
+import { isPageTile } from "../pageTile";
 
 export interface BlockContextMenuProps {
   block: ContainerBlock;
@@ -50,8 +51,8 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
   const isCol = () =>
     b().kind === "collection" || b().kind === "hoist" || b().kind === "containers";
   const isColPage = () => isCol() && cfg().display === "page";
-  const linkedCont = () =>
-    b().kind === "container" ? props.linkedContainerForBlock(cfg()) : null;
+  const isTile = () => isPageTile(b());
+  const linkedCont = () => (isTile() ? props.linkedContainerForBlock(cfg()) : null);
   const isLinkedDb = () => isCollectionPage(linkedCont());
   const isLinkedDbInline = () => isLinkedDb() && cfg().inline === "true";
 
@@ -274,7 +275,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         </button>
       </Show>
 
-      <Show when={b().kind === "doc" && !props.isFullPageDb}>
+      <Show when={isTile() && !isLinkedDb() && !props.isFullPageDb}>
         <button
           type="button"
           class="popover-item"
@@ -287,23 +288,22 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(nextCfg) });
           }}
         >
-          <span>{cfg().display === "inline" ? "⊞" : "¶"}</span>
-          <span>{cfg().display === "inline" ? "Turn into full page" : "Turn into inline"}</span>
+          <span>{cfg().display === "inline" ? "⊟" : "¶"}</span>
+          <span>{cfg().display === "inline" ? "Show as a link" : "Show page text inline"}</span>
         </button>
       </Show>
 
-      <Show when={(isCol() && !props.isFullPageDb) || b().kind === "doc" || linkedCont()}>
+      <Show when={(isCol() && !props.isFullPageDb) || isTile()}>
         <button
           type="button"
           class="popover-item"
           onClick={() => {
             const target = b();
-            const cont = linkedCont();
             props.onClose();
-            if (cont) {
-              props.onOpenNodeNewTab?.(cont);
-            } else if (target.kind === "doc") {
-              props.onOpenDocTile?.(target, true);
+            if (isPageTile(target) && props.onOpenDocTile) {
+              props.onOpenDocTile(target, true);
+            } else if (linkedCont()) {
+              props.onOpenNodeNewTab?.(linkedCont()!);
             } else {
               props.onOpenBlockNewTab?.(target);
             }

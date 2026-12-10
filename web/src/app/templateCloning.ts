@@ -7,6 +7,7 @@ import {
   type TrackrClient,
   type TrackrNode,
 } from "../api";
+import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 function makeUniqueCollectionTag(prefix = "col"): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -136,7 +137,7 @@ interface CloneBlocksResult {
 
 /**
  * Clone all canvas/layout blocks owned by `sourceNodeId` onto `targetNodeId`:
- * - Creates fresh child docs/sub-containers for `doc` and `container` blocks
+ * - Creates a fresh copy of each page tile's page that lives on the source
  * - Assigns fresh isolated `collection_tag`s to local sub-collections
  * - Remaps `section_id`, `source_collections`, and `source_containers`
  * - Also clones node-backed collection item templates (`_collection_template`) attached to cloned sub-collections
@@ -168,41 +169,33 @@ export async function cloneNodeLayoutBlocks(opts: {
       targetNodeId: opts.targetNodeId,
     });
 
-    if (src.kind === "doc") {
-      const oldDocId = Number(cfg.node_id || 0);
-      const oldDoc = oldDocId > 0 ? byId.get(oldDocId) : undefined;
-      const newDoc = await opts.client.createNode(opts.workspaceId, {
-        title: oldDoc?.title || cfg.title || "Notes",
-        kind: "doc",
-        parent_id: opts.targetNodeId,
-        body_md: oldDoc?.body_md ?? "",
-        view_mode: oldDoc?.view_mode ?? "",
-        props:
-          oldDoc && typeof oldDoc.props.icon === "string" && oldDoc.props.icon.trim()
-            ? { icon: oldDoc.props.icon.trim() }
-            : undefined,
-      });
-      createdNodes.push(newDoc);
-      cfg.node_id = String(newDoc.id);
-    } else if (src.kind === "container") {
-      const oldContId = Number(cfg.container_id || 0);
-      const oldCont = oldContId > 0 ? byId.get(oldContId) : undefined;
-      const newSub = await opts.client.createNode(opts.workspaceId, {
-        title: oldCont?.title || cfg.title || "Page",
-        kind: "container",
-        parent_id: opts.targetNodeId,
-        view_mode: oldCont?.view_mode,
-        props:
-          oldCont && typeof oldCont.props.icon === "string" && oldCont.props.icon.trim()
-            ? { icon: oldCont.props.icon.trim() }
-            : undefined,
-      });
-      createdNodes.push(newSub);
-      cfg.container_id = String(newSub.id);
+    // A tile of a page that lives on the source gets a copy of that page; a
+    // tile of a page elsewhere keeps linking to it.
+    const tile = isPageTile(src);
+    if (tile) {
+      const oldPage = byId.get(pageTileTargetId(cfg));
+      delete cfg.container_id;
+      if (!oldPage || oldPage.parent_id === opts.sourceNodeId) {
+        const newPage = await opts.client.createNode(opts.workspaceId, {
+          title: oldPage?.title || cfg.title || "Page",
+          kind: "page",
+          parent_id: opts.targetNodeId,
+          body_md: oldPage?.body_md ?? cfg.body ?? "",
+          view_mode: oldPage?.view_mode ?? "",
+          props:
+            oldPage && typeof oldPage.props.icon === "string" && oldPage.props.icon.trim()
+              ? { icon: oldPage.props.icon.trim() }
+              : undefined,
+        });
+        createdNodes.push(newPage);
+        cfg.node_id = String(newPage.id);
+      } else {
+        cfg.node_id = String(oldPage.id);
+      }
     }
 
     const created = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
-      kind: src.kind,
+      kind: tile ? PAGE_TILE : src.kind,
       config_dcf: encodeFlatDcf(cfg),
       x: src.x,
       y: src.y,
@@ -280,27 +273,27 @@ export async function instantiateTemplateSpecsToContainer(opts: {
       targetNodeId: opts.targetNodeId,
     });
 
-    if (spec.kind === "doc") {
-      const docNode = await opts.client.createNode(opts.workspaceId, {
-        title: spec.doc_title || cfg.title || "Notes",
-        kind: "doc",
+    // A tile saved as a copy (no page id) makes a new page each use; one saved
+    // with a page id keeps linking to it. Older templates saved "container"
+    // tiles of layout pages.
+    const tile = isPageTile(spec);
+    if (tile && pageTileTargetId(cfg) === 0) {
+      const page = await opts.client.createNode(opts.workspaceId, {
+        title: spec.doc_title || cfg.title || "Page",
+        kind: "page",
         parent_id: opts.targetNodeId,
         body_md: spec.doc_body ?? "",
+        view_mode: spec.doc_view ?? (spec.kind === "container" ? "layout" : ""),
       });
-      createdNodes.push(docNode);
-      cfg.node_id = String(docNode.id);
-    } else if (spec.kind === "container") {
-      const sub = await opts.client.createNode(opts.workspaceId, {
-        title: cfg.title || "Page",
-        kind: "container",
-        parent_id: opts.targetNodeId,
-      });
-      createdNodes.push(sub);
-      cfg.container_id = String(sub.id);
+      createdNodes.push(page);
+      cfg.node_id = String(page.id);
+    } else if (tile) {
+      cfg.node_id = String(pageTileTargetId(cfg));
     }
+    if (tile) delete cfg.container_id;
 
     const created = await opts.client.upsertBlock(opts.workspaceId, opts.targetNodeId, {
-      kind: spec.kind,
+      kind: tile ? PAGE_TILE : spec.kind,
       config_dcf: encodeFlatDcf(cfg),
       x: spec.x,
       y: spec.y,

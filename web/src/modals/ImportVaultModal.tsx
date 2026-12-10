@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { encodeFlatDcf, type TrackrClient, type TrackrNode } from "../api";
+import { PAGE_TILE } from "../pageTile";
 import {
   planNotionImport,
   planObsidianImport,
@@ -219,7 +220,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
 
         // Add a clean doc tile in the target container so hub docs are immediately visible!
         await props.client.upsertBlock(props.workspaceId, targetContainerId, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf({
             title: d.title,
             node_id: String(createdDoc.id),

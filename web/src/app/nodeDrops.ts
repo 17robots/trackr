@@ -14,6 +14,7 @@ import {
 } from "../api";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage } from "../pageView";
+import { PAGE_TILE, pageTileTarget } from "../pageTile";
 
 // Drag-and-drop moves of pages and items between collections, containers,
 // host pages and Unfiled. Extracted from App.tsx; App passes its state in.
@@ -72,8 +73,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         // Remove any old standalone canvas doc tile pointing to this node
         const oldDocTiles = allBlocks().filter(
           (b) =>
-            b.kind === "doc" &&
-            Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
+            pageTileTarget(b) === node.id,
         );
         for (const dt of oldDocTiles) {
           await client().deleteBlock(ws.id, dt.container_id, dt.id);
@@ -151,8 +151,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         // Remove any old doc tiles on other containers
         const oldDocTiles = allBlocks().filter(
           (b) =>
-            b.kind === "doc" &&
-            Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
+            pageTileTarget(b) === node.id,
         );
         for (const dt of oldDocTiles) {
           await client().deleteBlock(ws.id, dt.container_id, dt.id);
@@ -184,7 +183,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         };
         if (opts?.sectionId) tileCfg.section_id = String(opts.sectionId);
         const docBlk = await client().upsertBlock(ws.id, targetContainer.id, {
-          kind: "doc",
+          kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(tileCfg),
           x: 0,
           y: nextY,
@@ -278,8 +277,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
 
         const oldDocTiles = allBlocks().filter(
           (b) =>
-            b.kind === "doc" &&
-            Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
+            pageTileTarget(b) === node.id,
         );
         for (const dt of oldDocTiles) {
           await client().deleteBlock(ws.id, dt.container_id, dt.id);

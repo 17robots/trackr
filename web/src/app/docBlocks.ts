@@ -15,6 +15,7 @@ import {
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { NewPageModalState, CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
+import { PAGE_TILE } from "../pageTile";
 import { reportIdOfButton } from "../reports";
 
 export interface DocBlockDeps {
@@ -72,10 +73,10 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
       const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "container",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({
           title: targetContainer.title,
-          container_id: String(targetContainer.id),
+          node_id: String(targetContainer.id),
           inline: isCollectionPage(targetContainer) ? "true" : "false",
         }),
         x: 0,
@@ -103,7 +104,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
       const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({
           title: targetNode.title,
           node_id: String(targetNode.id),
@@ -143,7 +144,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
       const createdBlk = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({
           title: createdNode.title,
           node_id: String(createdNode.id),
@@ -274,7 +275,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       const existing = docBlocksForNode(hostNode.id);
       const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
       const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "node",
+        kind: PAGE_TILE,
         config_dcf: encodeFlatDcf({
           title: diagramNode.title,
           node_id: String(diagramNode.id),

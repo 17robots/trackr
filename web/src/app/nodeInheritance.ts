@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
 import { explicitView, surfaceToView, isStandaloneHub, matchesItemKind } from "../pageView";
+import { pageTileTarget } from "../pageTile";
 
 /**
  * Resolve all collection blocks that own `node` (explicit collection template,
@@ -32,9 +33,7 @@ export function owningCollectionsForNode(
   // Standalone container documents (with a canvas doc tile or without a matching doc-collection)
   // should never inherit properties from unrelated item tables in the same container.
   if (!isStandaloneHub(node)) {
-    const hasDocTile = allBlocks.some(
-      (b) => b.kind === "doc" && Number(parseFlatDcf(b.config_dcf).node_id || 0) === node.id,
-    );
+    const hasDocTile = allBlocks.some((b) => pageTileTarget(b) === node.id);
     if (hasDocTile) return [];
   }
   return allBlocks.filter((b) => {

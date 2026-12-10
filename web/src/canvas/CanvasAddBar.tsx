@@ -2,7 +2,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import type { PageTemplate } from "../api";
 import { SlashInsertPopover, type SlashInsertItem } from "./SlashInsertPopover";
 
-type AddableBlockKind = "doc" | "container" | "hoist" | "button" | "collection";
+type AddableBlockKind = "page" | "hoist" | "button" | "collection";
 
 export interface CanvasAddBarProps {
   slashInsertOpen: boolean;
@@ -100,7 +100,7 @@ export function CanvasAddBar(props: CanvasAddBarProps) {
         type="button"
         class="add-block-chip"
         title="Create a new Page (Alt+N)"
-        onClick={() => (props.onQuickNewDoc ? props.onQuickNewDoc() : props.onAddBlockKind("doc"))}
+        onClick={() => (props.onQuickNewDoc ? props.onQuickNewDoc() : props.onAddBlockKind("page"))}
       >
         <span class="add-chip-glyph">¶</span>
         <span>New page</span>

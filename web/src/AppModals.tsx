@@ -531,8 +531,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <BlockSettingsModal
             block={blk()}
             models={models()}
-            docs={nonTemplateNodes()}
-            containers={treePages().filter((n) => n.id !== currentPageId())}
+            docs={nonTemplateNodes().filter((n) => n.id !== blk().container_id)}
             sourcePages={treePages()}
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
