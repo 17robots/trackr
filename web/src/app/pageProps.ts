@@ -279,7 +279,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onMovePage: () => setMoveNodeTarget(page()),
       onSaveBlocksTemplate: async (name: string) => {
         const target = page();
-        // A collection page keeps its blocks as a layout template; any other page its text as a page template.
+        // A collection page keeps its blocks as a block template; any other page its text as a page template.
         if (pageViewOf(target) === "collection") {
           await saveCurrentPageAsTemplate(name, "", target);
         } else {

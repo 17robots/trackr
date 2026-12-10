@@ -100,7 +100,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     }
   }
 
-  async function commitBlocks(updates: PageBlock[], label = "Rearrange layout") {
+  async function commitBlocks(updates: PageBlock[], label = "Move blocks") {
     const ws = workspace();
     const fallbackHostId =
       updates[0]?.container_id || currentPage()?.id || 0;

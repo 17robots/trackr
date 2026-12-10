@@ -507,7 +507,7 @@ function migrateV1Steps(steps: Record<string, unknown>[], notes: string[]): Auto
       case "create_item":
       case "create_container": {
         const isContainer = s.kind === "create_container";
-        if (isContainer && num("templateId")) notes.push("its layout template is no longer applied");
+        if (isContainer && num("templateId")) notes.push("its block template is no longer applied");
         const step: AutomationStep = {
           kind: "create_item",
           title: tpl("title") || "New Page",

@@ -46,7 +46,7 @@ export function createPageTemplateActions(deps: PageTemplateDeps) {
   ) {
     const ws = workspace();
     const cur = source;
-    // Saved layout templates are kept on the first top-level page.
+    // Saved block templates are kept on the first top-level page.
     const hostPage = rootPages()[0] ?? cur;
     if (!ws || !cur || !hostPage) return;
     const cleanName = name.trim() || `${cur.title} Template`;

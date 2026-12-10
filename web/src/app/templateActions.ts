@@ -24,7 +24,7 @@ import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { asView, explicitView } from "../pageView";
 
-// Page, layout and collection-item template actions: save as template, create
+// Page and collection-item template actions: save as template, create
 // from template, edit, delete, and per-collection default templates.
 // Extracted from App.tsx; App passes its state in.
 export function createTemplateActions(deps: TemplateActionDeps) {
@@ -165,12 +165,12 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         : "";
       const blkNote =
         cloned.createdBlocks.length > 0
-          ? ` (${cloned.createdBlocks.length} layout ${cloned.createdBlocks.length === 1 ? "block" : "blocks"})`
+          ? ` (${cloned.createdBlocks.length} ${cloned.createdBlocks.length === 1 ? "block" : "blocks"})`
           : "";
       showToast(
         ownerCol
           ? `Saved "${tplTitle}" as a template in "${colLabel}"${blkNote}`
-          : `Saved "${tplTitle}" as a Page / Layout Template${blkNote}`,
+          : `Saved "${tplTitle}" as a page template${blkNote}`,
       );
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));

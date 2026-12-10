@@ -235,7 +235,7 @@ export function CreateNodeModal(props: {
     if (keys.length > 0) parts.push(keys.join(", "));
     if ((tpl.body_md ?? "").trim()) parts.push("notes");
     const blocks = tpl.nodeId ? (props.templateBlockCounts?.[tpl.nodeId] ?? 0) : 0;
-    if (blocks > 0) parts.push(`${blocks} layout block${blocks === 1 ? "" : "s"}`);
+    if (blocks > 0) parts.push(`${blocks} block${blocks === 1 ? "" : "s"}`);
     if (parts.length === 0) return `"${tpl.name}" sets no fields.`;
     return `Fills ${parts.join(" · ")}`;
   };

@@ -230,7 +230,7 @@ export function PageMenu(props: PageMenuProps) {
                       <button
                         type="button"
                         class={props.fullWidth ? "ghost-pill active" : "ghost-pill"}
-                        title="Full width layout (Shift+W)"
+                        title="Full width (Shift+W)"
                         onClick={() => {
                           if (!props.fullWidth) props.onSetFullWidth?.(true);
                         }}

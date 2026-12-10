@@ -235,7 +235,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <Show when={!props.allColumns.includes("container")}>
                       <option value="container">container (source)</option>
                     </Show>
-                    <option value="view">view (page / layout / canvas / collection)</option>
+                    <option value="view">view (text / canvas / collection)</option>
                   </select>
                 </div>
               </Show>

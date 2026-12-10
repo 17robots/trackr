@@ -1,6 +1,7 @@
 /* Canvas diagram: board, nodes, edges, ports and controls. */
 
-/* Canvas pages keep the header above the board instead of scrolling with it. */
+/* A canvas page scrolls as one: header, text, then the board at most of the pane's
+   height, then backlinks. The board keeps the wheel for its own pan and zoom. */
 .cd-page-top {
   display: flex;
   flex-direction: column;
@@ -9,14 +10,6 @@
   border-bottom: 1px solid var(--border-subtle, var(--border));
   background: var(--bg);
   flex-shrink: 0;
-}
-
-/* A canvas page's text sits above the board; long text scrolls in its own box so the
-   board keeps most of the pane. */
-.cd-page-text {
-  max-height: 34vh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .cd-page-text .page-body-prose {
@@ -30,8 +23,6 @@
 /* Backlinks and unlinked mentions after a canvas page's board. */
 .cd-page-foot {
   flex-shrink: 0;
-  max-height: 30vh;
-  overflow-y: auto;
   padding: 0 20px;
   border-top: 1px solid var(--border-subtle, var(--border));
   background: var(--bg);
@@ -62,7 +53,8 @@
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   --cd-dot: color-mix(in srgb, var(--text) 14%, transparent);
   --cd-edge-stroke: color-mix(in srgb, var(--text) 42%, transparent);
 }
@@ -76,8 +68,7 @@
 
 .cd-page-body {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 240px;
+  flex: 0 0 max(420px, 72%);
   overflow: hidden;
   display: flex;
 }

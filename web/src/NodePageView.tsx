@@ -292,6 +292,8 @@ export function NodePageView(props: NodePageViewProps) {
     if (!vp) return false;
     setFocusedSlot(diagramSlotIdx());
     vp.focus({ preventScroll: true });
+    // The page scrolls past long text, so bring the whole board into view.
+    vp.closest(".cd-page-body")?.scrollIntoView({ block: "nearest" });
     return true;
   }
 
@@ -489,7 +491,7 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      // A canvas page's text in reading view sits in a short box: j goes on to the diagram.
+      // A canvas page's reading text is one step: j goes on to the diagram.
       if (readingTextFocused() && !isCanvasPageNode(props.node)) {
         pageScroller()?.scrollBy({ top: READING_STEP_PX });
         return;
@@ -1132,7 +1134,7 @@ export function NodePageView(props: NodePageViewProps) {
         </div>
       </Show>
 
-      {/* A canvas page draws its text above the diagram, which fills the rest of the pane. */}
+      {/* A canvas page draws its text above the diagram, and the page scrolls past both. */}
       <Show
         when={!isCanvasPageNode(props.node)}
         fallback={

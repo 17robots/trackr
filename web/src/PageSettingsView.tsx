@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { ReportsPanel } from "./ReportsPanel";
+import { pageViewOf } from "./pageView";
 import {
   parseBulkImportText,
   type ReportDef,
@@ -78,6 +79,10 @@ export interface PageSettingsViewProps {
 export function PageSettingsView(props: PageSettingsViewProps) {
   const [titleDraft, setTitleDraft] = createSignal(props.page.title);
   const [tplNameDraft, setTplNameDraft] = createSignal("");
+  // A collection page saves a named block template; any other page a page template
+  // that takes the page's own title (app/pageProps.ts).
+  const savesBlockTemplate = () => pageViewOf(props.page) === "collection";
+  const blockCount = () => `${props.canvasBlocks.length} ${props.canvasBlocks.length === 1 ? "block" : "blocks"}`;
 
   // Local collection blocks inside this container (for targeting Inputs & Integrations!)
   const localCollections = () =>
@@ -251,7 +256,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                   checked={isFullWidth()}
                   onChange={(e) => props.onToggleFullWidth(e.currentTarget.checked)}
                 />
-                <span>Full-width page layout</span>
+                <span>Full-width page</span>
               </label>
 
               <div
@@ -276,21 +281,23 @@ export function PageSettingsView(props: PageSettingsViewProps) {
 
             <div class="model-card">
               <div class="row" style="justify-content: space-between">
-                <strong>Layout templates</strong>
-                <span class="pill">{props.templates.length} saved</span>
+                <strong>Templates</strong>
               </div>
               <div class="muted" style="font-size: 12.5px">
-                Save this page's entire layout ({props.canvasBlocks.length}{" "}
-                {props.canvasBlocks.length === 1 ? "block" : "blocks"}) as a reusable blueprint.
+                {savesBlockTemplate()
+                  ? `Save this page's ${blockCount()} as a block template for new pages.`
+                  : `Save this page, its text and its ${blockCount()}, as a page template.`}
               </div>
               <div class="row">
-                <input
-                  class="input"
-                  style="flex: 1"
-                  value={tplNameDraft()}
-                  onInput={(e) => setTplNameDraft(e.currentTarget.value)}
-                  placeholder={`Template name (e.g. ${props.page.title} Blueprint)...`}
-                />
+                <Show when={savesBlockTemplate()}>
+                  <input
+                    class="input"
+                    style="flex: 1"
+                    value={tplNameDraft()}
+                    onInput={(e) => setTplNameDraft(e.currentTarget.value)}
+                    placeholder={`Template name (e.g. ${props.page.title} Template)...`}
+                  />
+                </Show>
                 <button
                   type="button"
                   class="btn primary"
@@ -300,11 +307,14 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                     void props.onSaveBlocksTemplate(n);
                   }}
                 >
-                  ⊞ Save Layout as Template
+                  ⊞ Save as template
                 </button>
               </div>
               <Show when={props.templates.length > 0}>
-                <div class="run-log-list" style="margin-top: 6px">
+                <div class="muted" style="font-size: 12px; margin-top: 6px">
+                  Block templates ({props.templates.length})
+                </div>
+                <div class="run-log-list">
                   <For each={props.templates}>
                     {(tpl) => (
                       <div class="run-log-row">

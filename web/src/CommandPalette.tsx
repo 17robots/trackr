@@ -1025,7 +1025,7 @@ export function CommandPaletteModal(props: {
         group: "Templates",
         icon: "▣",
         label: `New page from template: ${tpl.name}`,
-        keywords: `template layout ${tpl.name}`,
+        keywords: `template blocks ${tpl.name}`,
         run: () => props.onNewPageFromBlocksTemplate(tpl),
       });
     }

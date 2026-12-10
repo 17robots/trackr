@@ -5594,6 +5594,74 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("127. [Canvas] With text and backlinks open, the diagram keeps most of the pane; the page scrolls and the wheel stays in the diagram", async () => {
+      const prose = Array.from({ length: 14 }, (_, i) => `H127 paragraph ${i + 1} about the chart.`).join("\n\n");
+      const chart = (await post(`${wsPath}/nodes`, {
+        title: "H127 Chart",
+        view_mode: "canvas",
+        body_md: `${prose}\n\n\`\`\`trackr-canvas\n${canvasJson(2)}\n\`\`\`\n`,
+      })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "H127 Source", body_md: "See [[H127 Chart]].\n\nH127 Chart again." });
+      await openPage(chart.id);
+      assert((await waitForEditor(".cd-page-text .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
+      const measure = () => cdp.eval(`(() => {
+        const shell = document.querySelector('.cd-page-shell');
+        const board = document.querySelector('.cd-page-body');
+        const s = shell.getBoundingClientRect();
+        const b = board.getBoundingClientRect();
+        return {
+          pane: Math.round(shell.clientHeight),
+          board: Math.round(b.height),
+          scrollTop: Math.round(shell.scrollTop),
+          scrolls: shell.scrollHeight > shell.clientHeight + 4,
+          boardInView: b.top >= s.top - 1 && b.bottom <= s.bottom + 1,
+        };
+      })()`) as Promise<{ pane: number; board: number; scrollTop: number; scrolls: boolean; boardInView: boolean }>;
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 50 && !(document.querySelector('.cd-viewport') && document.querySelector('.cd-page-foot .backlinks-panel')); i++) await sleep(100);
+        document.querySelector('.cd-page-foot .unlinked-panel .backlinks-toggle')?.click();
+        await sleep(400);
+      })()`);
+      const open = (await cdp.eval(`({
+        backlinks: document.querySelector('.cd-page-foot .backlinks-panel:not(.unlinked-panel) .backlinks-toggle')?.textContent?.trim() ?? '',
+        mentions: Array.from(document.querySelectorAll('.cd-page-foot .unlinked-panel .unlinked-title-btn')).map(b => b.textContent.trim()),
+      })`)) as { backlinks: string; mentions: string[] };
+      assert(open.backlinks.includes("Backlinks (1)") && open.mentions.includes("H127 Source"), `backlinks and mentions are open: ${JSON.stringify(open)}`);
+      const first = await measure();
+      assert(first.board >= first.pane * 0.6, `the diagram keeps at least 60% of the pane: ${JSON.stringify(first)}`);
+      assert(first.scrolls, `the long text and backlinks scroll with the page: ${JSON.stringify(first)}`);
+
+      // j from the end of the text goes into the diagram and brings all of it into view.
+      await tapKey("i");
+      assert((await where()) === "text", "i puts the cursor in the canvas page's text");
+      await cdp.eval(`(() => {
+        const c = document.querySelector('.cd-page-text .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        if (v) v.dispatch({ selection: { anchor: v.state.doc.length } });
+      })()`);
+      await tapKey("Escape");
+      await tapKey("j");
+      assert((await where()) === "diagram", `j at the end of the text moves into the diagram, got ${await where()}`);
+      const entered = await measure();
+      assert(entered.boardInView, `the whole diagram scrolls into view: ${JSON.stringify(entered)}`);
+
+      // The wheel over the diagram pans it and leaves the page where it is.
+      const box = (await cdp.eval(`(() => { const r = document.querySelector('.cd-viewport').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`)) as { x: number; y: number };
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: 240 });
+      await Bun.sleep(300);
+      const wheeled = await measure();
+      assert(wheeled.scrollTop === entered.scrollTop, `the wheel stays in the diagram: ${JSON.stringify({ entered, wheeled })}`);
+
+      // Escape hands the keys back, and k returns to the text.
+      await tapKey("Escape");
+      await tapKey("k");
+      assert((await where()) === "text", "k from the diagram goes back to the text");
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await Bun.sleep(300);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
       const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
       removeVault(db);
