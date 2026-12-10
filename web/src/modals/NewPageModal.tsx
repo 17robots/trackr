@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import {
   COLLECTION_PRESETS,
-  type ContainerTemplate,
+  type PageBlocksTemplate,
   type Model,
   type PageTemplate,
 } from "../api";
@@ -31,7 +31,7 @@ export function NewPageModal(props: {
   /** Open with the first template picked (New page from template). */
   fromTemplate?: boolean;
   models?: Model[];
-  templates?: ContainerTemplate[];
+  templates?: PageBlocksTemplate[];
   pageTemplates?: PageTemplate[];
   error: string;
   onClose: () => void;

@@ -1,8 +1,8 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { isTemplateNode, isTrashedNode, type ContainerBlock, type TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, type PageBlock, type TrackrNode } from "./api";
 import { exportCollection, exportPage, isExportedProp, type CollectionExportFormat, type PageExportFormat } from "./exporting";
-import { parseReportBlock, REPORT_KIND_META, type ContainerReportDef } from "./reports";
+import { parseReportBlock, REPORT_KIND_META, type ReportDef } from "./reports";
 
 /** The pages a page's Export menu writes as rows: its direct child pages. */
 export function pageRows(page: TrackrNode, allNodes: TrackrNode[]): TrackrNode[] {
@@ -10,11 +10,11 @@ export function pageRows(page: TrackrNode, allNodes: TrackrNode[]): TrackrNode[]
 }
 
 /** The reports kept on a page. */
-export function pageReports(page: TrackrNode, allBlocks: ContainerBlock[]): ContainerReportDef[] {
+export function pageReports(page: TrackrNode, allBlocks: PageBlock[]): ReportDef[] {
   return allBlocks
     .filter((b) => b.container_id === page.id)
     .map(parseReportBlock)
-    .filter((r): r is ContainerReportDef => r !== null);
+    .filter((r): r is ReportDef => r !== null);
 }
 
 /** Every stored prop some row has, in first-seen order. */
@@ -30,7 +30,7 @@ export interface PageExportMenuProps {
   /** The page as it reads now, drafts included. */
   page: () => TrackrNode;
   rows: TrackrNode[];
-  reports: ContainerReportDef[];
+  reports: ReportDef[];
   onRunReport?: (reportId: number) => void;
   onClose: () => void;
   /** Extra formats only some pages have (a canvas file). */

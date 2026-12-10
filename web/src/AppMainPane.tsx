@@ -1,7 +1,7 @@
 // The primary pane: the active tab's page (or other tab state) through PaneContent.
 
 import { Show } from "solid-js";
-import type { ContainerBlock, TrackrNode } from "./api";
+import type { PageBlock, TrackrNode } from "./api";
 import type { OpenDisplayMode } from "./NodePageView";
 import { PaneContent, type PaneContentCtx } from "./PaneContent";
 import type { WorkspaceTab } from "./workspacePrefs";
@@ -13,7 +13,7 @@ export interface AppMainPaneCtx {
   openNode: (n: TrackrNode) => void;
   openNodeFromCollection: (
     node: TrackrNode,
-    block: ContainerBlock,
+    block: PageBlock,
     mode: OpenDisplayMode,
     rowOrder?: number[],
   ) => void;

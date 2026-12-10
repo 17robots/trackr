@@ -1,0 +1,429 @@
+import { parseWikilinkRef } from "../markdownHelpers";
+import { isPageTile, pageTileTargetId } from "../pageTile";
+import { collectionRowView, listsInUntaggedCollection } from "../pageView";
+import { parseFlatDcf, relationTargetOf } from "./fields";
+import { isTemplateNode } from "./templates";
+import { isTrashedNode, type BaseViewStyle, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
+
+// Queries over the node graph: which pages a collection lists, relations, wikilinks and backlinks.
+
+export function isCanvasBlock(b: PageBlock): boolean {
+  return (
+    b.kind !== "automation" &&
+    b.kind !== "template" &&
+    b.kind !== "integration" &&
+    b.kind !== "input" &&
+    b.kind !== "report"
+  );
+}
+
+export function parseSavedViews(cfg: Record<string, string>, fallbackType: BaseViewStyle = "table"): SavedBaseView[] {
+  if (cfg.views_json) {
+    try {
+      const parsed = JSON.parse(cfg.views_json) as SavedBaseView[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // fall through to default
+    }
+  }
+  const validTypes: BaseViewStyle[] = [
+    "table",
+    "cards",
+    "board",
+    "list",
+    "calendar",
+    "timeline",
+    "chart",
+    "tracker",
+  ];
+  const initialType = validTypes.includes((cfg.view || "") as BaseViewStyle)
+    ? (cfg.view as BaseViewStyle)
+    : fallbackType;
+  return [
+    {
+      id: "default",
+      name: initialType[0].toUpperCase() + initialType.slice(1),
+      type: initialType,
+      filters: [],
+      sortField: "title",
+      sortDir: "asc",
+    },
+  ];
+}
+
+// --- Multi-source collection resolver (source pages, models and linked collections) ---
+
+export function parseCsvIds(raw: string | undefined): number[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+export function parseCsvStrings(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** rootId plus the ids of every page under it. */
+export function descendantIdSet(rootId: number, all: readonly TrackrNode[]): Set<number> {
+  const out = new Set<number>([rootId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of all) {
+      if (n.parent_id !== null && out.has(n.parent_id) && !out.has(n.id)) {
+        out.add(n.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+function descendantsOfPage(allNodes: TrackrNode[], rootId: number): TrackrNode[] {
+  const allowed = descendantIdSet(rootId, allNodes);
+  return allNodes.filter((n) => n.id !== rootId && n.parent_id !== null && allowed.has(n.parent_id));
+}
+
+const nodesByParentCache = new WeakMap<readonly TrackrNode[], Map<number | null, TrackrNode[]>>();
+const blocksIndexCache = new WeakMap<
+  readonly PageBlock[],
+  { byId: Map<number, PageBlock>; pinnedDocIds: Set<number> }
+>();
+const resolvedCollectionCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<readonly PageBlock[], Map<string, TrackrNode[]>>
+>();
+
+function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null, TrackrNode[]> {
+  let cached = nodesByParentCache.get(allNodes);
+  if (!cached) {
+    cached = new Map();
+    for (const n of allNodes) {
+      let list = cached.get(n.parent_id);
+      if (!list) {
+        list = [];
+        cached.set(n.parent_id, list);
+      }
+      list.push(n);
+    }
+    nodesByParentCache.set(allNodes, cached);
+  }
+  return cached;
+}
+
+function getBlocksIndex(allBlocks: readonly PageBlock[]) {
+  let cached = blocksIndexCache.get(allBlocks);
+  if (!cached) {
+    const byId = new Map<number, PageBlock>();
+    const pinnedDocIds = new Set<number>();
+    for (const blk of allBlocks) {
+      byId.set(blk.id, blk);
+      // A page shown as a tile shows there, not again in its host's collections.
+      if (isPageTile(blk)) {
+        const nid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
+        if (nid > 0) pinnedDocIds.add(nid);
+      }
+    }
+    cached = { byId, pinnedDocIds };
+    blocksIndexCache.set(allBlocks, cached);
+  }
+  return cached;
+}
+
+export function resolveCollectionNodes(
+  block: PageBlock,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  visited = new Set<number>(),
+): TrackrNode[] {
+  if (visited.has(block.id)) return [];
+
+  // Shared O(1) cache per (allNodes, allBlocks, block.id + config_dcf) — huge speedup
+  // on pages with multiple collections and rollup unions (source_collections).
+  const isRootCall = visited.size === 0;
+  let blockCache: Map<string, TrackrNode[]> | undefined;
+  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
+  if (isRootCall) {
+    let byBlocks = resolvedCollectionCache.get(allNodes);
+    if (!byBlocks) {
+      byBlocks = new WeakMap();
+      resolvedCollectionCache.set(allNodes, byBlocks);
+    }
+    blockCache = byBlocks.get(allBlocks);
+    if (!blockCache) {
+      blockCache = new Map();
+      byBlocks.set(allBlocks, blockCache);
+    }
+    const hit = blockCache.get(cacheKey);
+    if (hit) return hit;
+  }
+
+  visited.add(block.id);
+  const byParent = getNodesByParentMap(allNodes);
+
+  const cfg = parseFlatDcf(block.config_dcf);
+  const byId = new Map<number, TrackrNode>();
+  const { byId: blocksById, pinnedDocIds } = getBlocksIndex(allBlocks);
+
+  // 1. Pull in items from any tied-in Collection blocks (cycle-safe union!)
+  const linkedBlockIds = parseCsvIds(cfg.source_collections);
+  for (const bid of linkedBlockIds) {
+    const srcBlock = blocksById.get(bid);
+    if (!srcBlock) continue;
+    // Reuse root cache for non-cyclic children when possible
+    const subKey = `${srcBlock.id}:${srcBlock.container_id}:${srcBlock.kind}:${srcBlock.config_dcf}`;
+    const cachedSub = !visited.has(srcBlock.id) ? blockCache?.get(subKey) : undefined;
+    const subNodes =
+      cachedSub ?? resolveCollectionNodes(srcBlock, allNodes, allBlocks, new Set(visited));
+    for (const n of subNodes) byId.set(n.id, n);
+  }
+
+  // 2. Own source query (if no linked collections OR own scope/source pages explicitly set)
+  const explicitPages = parseCsvIds(cfg.source_containers);
+  const scope = cfg.scope || (block.kind === "hoist" ? "subtree" : "local");
+  const hasOwnQuery = linkedBlockIds.length === 0 || explicitPages.length > 0 || scope !== "none";
+
+  if (hasOwnQuery && (linkedBlockIds.length === 0 || cfg.include_own !== "false")) {
+    let list: TrackrNode[];
+    if (explicitPages.length > 0) {
+      const includeSubs = cfg.include_subtrees === "true";
+      const gathered = new Map<number, TrackrNode>();
+      for (const cid of explicitPages) {
+        const subset = includeSubs
+          ? descendantsOfPage(allNodes, cid)
+          : (byParent.get(cid) ?? []);
+        for (const n of subset) gathered.set(n.id, n);
+      }
+      list = Array.from(gathered.values());
+    } else if (scope === "global") {
+      list = allNodes;
+    } else if (scope === "subtree") {
+      list = descendantsOfPage(allNodes, block.container_id);
+    } else {
+      list = byParent.get(block.container_id) ?? [];
+    }
+
+    const models = parseCsvStrings(cfg.models || cfg.model);
+    const collectionTag = (cfg.collection_tag || "").trim();
+
+    // Never include saved Page or Collection Template nodes in regular collections
+    list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
+
+    const rowView = collectionRowView(cfg);
+    if (models.length === 0) {
+      list = list.filter((n) => listsInUntaggedCollection(n, rowView) && !pinnedDocIds.has(n.id));
+    } else {
+      list = list.filter((n) => !pinnedDocIds.has(n.id));
+    }
+
+    if (models.length > 0) {
+      list = list.filter((n) => models.some((m) => n.models.includes(m)));
+    }
+
+    if (collectionTag && scope === "local" && explicitPages.length === 0) {
+      list = list.filter((n) => String(n.props._collection ?? "") === collectionTag);
+    }
+
+    for (const n of list) byId.set(n.id, n);
+  }
+
+  const out = Array.from(byId.values());
+  blockCache?.set(cacheKey, out);
+  return out;
+}
+
+// --- Relations, wikilinks and backlinks ---
+
+export function relationCandidates(
+  allNodes: TrackrNode[],
+  target: string,
+  excludeId?: number,
+): TrackrNode[] {
+  return allNodes.filter((n) => {
+    if (excludeId !== undefined && n.id === excludeId) return false;
+    if (target === "any" || target === "page") return true;
+    return n.models.includes(target);
+  });
+}
+
+export function resolveRelationNode(
+  allNodes: TrackrNode[] | ReadonlyMap<number, TrackrNode>,
+  rawVal: PropValue | undefined,
+): TrackrNode | null {
+  if (rawVal === undefined || rawVal === "" || rawVal === false) return null;
+  const id = Number(rawVal);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  if (allNodes instanceof Map) return allNodes.get(id) ?? null;
+  return (allNodes as TrackrNode[]).find((n) => n.id === id) ?? null;
+}
+
+/**
+ * Page titles linked from `md`: `[[Page]]`, `[[Page|Alias]]`, `[[Page#Heading]]` and
+ * `[[Page#^block]]` all count as links to "Page"; same-page `[[#Heading]]` refs are skipped.
+ */
+export function extractWikilinks(md: string): string[] {
+  const out: string[] = [];
+  const regex = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(md)) !== null) {
+    const page = parseWikilinkRef(m[1]).page;
+    if (page) out.push(page);
+  }
+  return out;
+}
+
+export interface BacklinkEntry {
+  node: TrackrNode;
+  via: "wikilink" | "relation";
+  detail: string;
+}
+
+const nodeTitleSetCache = new WeakMap<readonly TrackrNode[], Set<string>>();
+const nodeTitleMapCache = new WeakMap<readonly TrackrNode[], Map<string, TrackrNode>>();
+const nodeByIdMapCache = new WeakMap<readonly TrackrNode[], Map<number, TrackrNode>>();
+
+/** O(1) cached map from node.id -> TrackrNode, shared across all collections on a page. */
+export function getNodeByIdMap(
+  allNodes: readonly TrackrNode[] | undefined,
+): Map<number, TrackrNode> {
+  if (!allNodes || allNodes.length === 0) return new Map();
+  let cached = nodeByIdMapCache.get(allNodes);
+  if (!cached) {
+    cached = new Map<number, TrackrNode>();
+    for (const n of allNodes) cached.set(n.id, n);
+    nodeByIdMapCache.set(allNodes, cached);
+  }
+  return cached;
+}
+
+/** O(1) cached set of lowercased non-template node titles, shared across all cells & editors. */
+export function getNodeTitleSet(allNodes: readonly TrackrNode[] | undefined): Set<string> {
+  if (!allNodes || allNodes.length === 0) return new Set();
+  let cached = nodeTitleSetCache.get(allNodes);
+  if (!cached) {
+    cached = new Set<string>();
+    for (const n of allNodes) {
+      if (isTemplateNode(n)) continue;
+      cached.add(n.title.trim().toLowerCase());
+    }
+    nodeTitleSetCache.set(allNodes, cached);
+  }
+  return cached;
+}
+
+/** O(1) cached map from lowercased non-template node title -> TrackrNode. */
+export function getNodeTitleMap(
+  allNodes: readonly TrackrNode[] | undefined,
+): Map<string, TrackrNode> {
+  if (!allNodes || allNodes.length === 0) return new Map();
+  let cached = nodeTitleMapCache.get(allNodes);
+  if (!cached) {
+    cached = new Map<string, TrackrNode>();
+    for (const n of allNodes) {
+      if (isTemplateNode(n)) continue;
+      const key = n.title.trim().toLowerCase();
+      if (key && !cached.has(key)) cached.set(key, n);
+    }
+    nodeTitleMapCache.set(allNodes, cached);
+  }
+  return cached;
+}
+
+type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
+const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
+
+function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
+  let index = wikilinkBacklinkIndexCache.get(allNodes);
+  if (index) return index;
+  index = new Map();
+  const push = (targetLow: string, node: TrackrNode, propKey: string | null) => {
+    let list = index!.get(targetLow);
+    if (!list) {
+      list = [];
+      index!.set(targetLow, list);
+    }
+    list.push({ node, propKey });
+  };
+  for (const n of allNodes) {
+    if (n.body_md && n.body_md.includes("[[")) {
+      const seenBody = new Set<string>();
+      for (const l of extractWikilinks(n.body_md)) {
+        const low = l.toLowerCase();
+        if (!seenBody.has(low)) {
+          seenBody.add(low);
+          push(low, n, null);
+        }
+      }
+    }
+    const propsObj = n.props;
+    if (propsObj) {
+      for (const [k, v] of Object.entries(propsObj)) {
+        if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+        const seenProp = new Set<string>();
+        for (const l of extractWikilinks(v)) {
+          const low = l.toLowerCase();
+          if (!seenProp.has(low)) {
+            seenProp.add(low);
+            push(low, n, k);
+          }
+        }
+      }
+    }
+  }
+  wikilinkBacklinkIndexCache.set(allNodes, index);
+  return index;
+}
+
+export function computeBacklinks(
+  target: TrackrNode,
+  allNodes: TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+): BacklinkEntry[] {
+  const out: BacklinkEntry[] = [];
+  const targetTitleLower = target.title.trim().toLowerCase();
+
+  // 1. O(1) lookup of body & property wikilink mentions from cached reverse index
+  if (targetTitleLower) {
+    const hits = getWikilinkBacklinkIndex(allNodes).get(targetTitleLower);
+    if (hits) {
+      for (const h of hits) {
+        if (h.node.id === target.id) continue;
+        out.push({
+          node: h.node,
+          via: "wikilink",
+          detail: h.propKey ? `${h.propKey}: [[${target.title}]]` : `[[${target.title}]]`,
+        });
+      }
+    }
+  }
+
+  // 2. Typed Model relation fields pointing to target.id (fast skip when no models have relation fields)
+  const relFieldsByModel = new Map<string, string[]>();
+  for (const [mName, form] of Object.entries(formsByModel)) {
+    const rels = form.fields.filter((f) => Boolean(relationTargetOf(f))).map((f) => f.name);
+    if (rels.length > 0) relFieldsByModel.set(mName, rels);
+  }
+  if (relFieldsByModel.size > 0) {
+    for (const n of allNodes) {
+      if (n.id === target.id || n.models.length === 0) continue;
+      for (const mName of n.models) {
+        const rels = relFieldsByModel.get(mName);
+        if (!rels) continue;
+        for (const fName of rels) {
+          const val = n.props[fName];
+          if (val !== undefined && Number(val) === target.id) {
+            out.push({ node: n, via: "relation", detail: `${mName}.${fName}` });
+          }
+        }
+      }
+    }
+  }
+
+  return out;
+}

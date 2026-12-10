@@ -11,7 +11,7 @@ import {
   parseFlatDcf,
   resolveDefaultProps,
   type CollectionItemTemplate,
-  type ContainerBlock,
+  type PageBlock,
   type ModelForm,
   type PropValue,
   type TrackrClient,
@@ -20,7 +20,7 @@ import {
 } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
-import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { asView, explicitView, type PageView } from "../pageView";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
@@ -29,7 +29,7 @@ export interface QuickCaptureDeps {
   currentPageId: () => number | null;
   nodesById: Accessor<Map<number, TrackrNode>>;
   nodes: Accessor<TrackrNode[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   workspace: Accessor<Workspace | null>;
   client: () => TrackrClient;
@@ -37,7 +37,7 @@ export interface QuickCaptureDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   openNode: (n: TrackrNode) => void;
   setGlobalError: Setter<string>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   recordRecent: (id: number) => void;
 }
 
@@ -242,7 +242,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
     });
     let extraNodes: TrackrNode[] = [];
     if (defTplNodeId) {
-      const cloned = await cloneNodeLayoutBlocks({
+      const cloned = await clonePageBlocks({
         client: client(),
         workspaceId: ws.id,
         sourceNodeId: defTplNodeId,

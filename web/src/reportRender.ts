@@ -8,7 +8,7 @@ import {
   collectionTemplateBlockId,
   isTrashedNode,
   resolveModelsForScope,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type TrackrNode,
@@ -23,7 +23,7 @@ export interface ReportRenderInput {
   /** Wanted filename; empty = the report's own. */
   filename?: string;
   nodes: TrackrNode[];
-  blocks: ContainerBlock[];
+  blocks: PageBlock[];
   models: Model[];
   forms: { modelId: number; form: ModelForm }[];
 }
@@ -56,7 +56,7 @@ export function reportFilename(wanted: string | undefined, rendered: Pick<Render
 }
 
 /** The nodes the app works with: no trashed nodes and no templates of deleted collections. */
-function liveNodes(nodes: TrackrNode[], blocks: ContainerBlock[]): TrackrNode[] {
+function liveNodes(nodes: TrackrNode[], blocks: PageBlock[]): TrackrNode[] {
   const blockIds = new Set(blocks.map((b) => b.id));
   return nodes.filter((n) => {
     if (isTrashedNode(n)) return false;

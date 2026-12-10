@@ -18,14 +18,18 @@ import { renderMathHtml } from "./mathRender";
 /* ---------------- Files ---------------- */
 
 /** "Q3 Plan!" + "md" → "q3-plan.md" */
-export function safeFilename(title: string, ext: string, fallback = "export"): string {
-  const clean =
-    title
-      .trim()
+/** Lowercase words joined by dashes, or fallback when nothing is left. */
+export function slugify(text: string, fallback: string): string {
+  return (
+    text
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || fallback;
-  return `${clean}.${ext}`;
+      .replace(/^-+|-+$/g, "") || fallback
+  );
+}
+
+export function safeFilename(title: string, ext: string, fallback = "export"): string {
+  return `${slugify(title, fallback)}.${ext}`;
 }
 
 export function downloadFile(filename: string, content: string | Uint8Array, mime = "text/plain;charset=utf-8"): void {

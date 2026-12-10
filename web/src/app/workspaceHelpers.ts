@@ -1,7 +1,7 @@
 import {
   isTemplateNode,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
@@ -26,7 +26,7 @@ export type PickerCandidate =
       icon: string;
       label: string;
       meta: string;
-      block: ContainerBlock;
+      block: PageBlock;
     }
   | {
       kind: "node";
@@ -36,6 +36,17 @@ export type PickerCandidate =
       meta: string;
       node: TrackrNode;
     };
+
+export function loadJsonIds(key: string): number[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === "number") : [];
+  } catch {
+    return [];
+  }
+}
 
 export function saveJsonIds(key: string, ids: number[]): void {
   try {
@@ -74,25 +85,10 @@ export function sortNodesBySidebarOrder(list: TrackrNode[], ord: number[]): Trac
   });
 }
 
-export function descendantIdSet(rootId: number, all: TrackrNode[]): Set<number> {
-  const out = new Set<number>([rootId]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const n of all) {
-      if (n.parent_id !== null && out.has(n.parent_id) && !out.has(n.id)) {
-        out.add(n.id);
-        grew = true;
-      }
-    }
-  }
-  return out;
-}
-
 export function computeTabDisplayInfo(
   t: WorkspaceTab,
   nodes: TrackrNode[],
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
 ): { icon: string; title: string } {
   if (t.containerTab === "empty") {
     return { icon: "◇", title: "New tab" };
@@ -145,8 +141,8 @@ export function buildTabPickerCandidates(opts: {
   activeTabId: string;
   splitTabId: string | null;
   nodes: TrackrNode[];
-  allBlocks: ContainerBlock[];
-  collections: { block: ContainerBlock; title: string; containerTitle: string }[];
+  allBlocks: PageBlock[];
+  collections: { block: PageBlock; title: string; containerTitle: string }[];
 }): PickerCandidate[] {
   const q = opts.rawQuery.trim().toLowerCase();
   const out: PickerCandidate[] = [];

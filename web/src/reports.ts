@@ -1,7 +1,7 @@
 import {
   encodeFlatDcf,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type PropValue,
 } from "./api";
 import type { ReportDocSpec } from "./reportStudio";
@@ -13,16 +13,16 @@ import type { ReportDocSpec } from "./reportStudio";
  * ============================================================================ */
 
 /** The format a report is produced in; "pdf" prints the HTML page. */
-export type ContainerReportKind = "pdf" | "html" | "markdown" | "csv" | "json";
+export type ReportKind = "pdf" | "html" | "markdown" | "csv" | "json";
 
 export type ReportLayout = "table" | "cards" | "document";
 export type ReportPageSize = "letter" | "a4";
 
-export interface ContainerReportDef {
-  id: number; // ContainerBlock.id (kind = "report")
+export interface ReportDef {
+  id: number; // PageBlock.id (kind = "report")
   containerId: number;
   name: string;
-  kind: ContainerReportKind;
+  kind: ReportKind;
   /** The Studio document. Reports saved before the Studio have none; see docSpecFromLegacy. */
   docSpec?: ReportDocSpec;
   // Settings of older (v1) reports, read only to convert them.
@@ -37,7 +37,7 @@ export interface ContainerReportDef {
   filterEquals?: string;
 }
 
-export const REPORT_KIND_META: Record<ContainerReportKind, { label: string; shortLabel: string; icon: string }> = {
+export const REPORT_KIND_META: Record<ReportKind, { label: string; shortLabel: string; icon: string }> = {
   pdf: { label: "PDF (print)", shortLabel: "PDF", icon: "¶" },
   html: { label: "HTML page", shortLabel: "HTML", icon: "▤" },
   markdown: { label: "Markdown", shortLabel: "Markdown", icon: "≡" },
@@ -47,9 +47,9 @@ export const REPORT_KIND_META: Record<ContainerReportKind, { label: string; shor
 
 /* --- Parsers & Encoders --- */
 
-const REPORT_KINDS: ContainerReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
+const REPORT_KINDS: ReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
 
-export function isReportBlock(block: ContainerBlock): boolean {
+export function isReportBlock(block: PageBlock): boolean {
   return block.kind === "report";
 }
 
@@ -65,13 +65,13 @@ export function reportIdOfButton(cfg: Record<string, string>): number {
 }
 
 /** A report block, or null for anything else (including old webhook outputs, which became automations). */
-export function parseReportBlock(block: ContainerBlock): ContainerReportDef | null {
+export function parseReportBlock(block: PageBlock): ReportDef | null {
   if (!isReportBlock(block)) return null;
   const cfg = parseFlatDcf(block.config_dcf);
   const raw = reportJsonOf(cfg);
   if (!raw) return null;
   try {
-    const p = JSON.parse(raw) as Partial<ContainerReportDef>;
+    const p = JSON.parse(raw) as Partial<ReportDef>;
     if (!p.kind || !REPORT_KINDS.includes(p.kind)) return null;
     return {
       id: block.id,
@@ -95,7 +95,7 @@ export function parseReportBlock(block: ContainerBlock): ContainerReportDef | nu
 }
 
 /** Saves the Studio document; the older v1 settings are dropped once a spec exists. */
-export function encodeReportConfig(def: Omit<ContainerReportDef, "id" | "containerId">): string {
+export function encodeReportConfig(def: Omit<ReportDef, "id" | "containerId">): string {
   const stored = def.docSpec ? { name: def.name, kind: def.kind, docSpec: def.docSpec } : def;
   return encodeFlatDcf({
     title: def.name,

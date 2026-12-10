@@ -2,14 +2,14 @@ import { createSignal, For, Show } from "solid-js";
 import {
   COLLECTION_PRESETS,
   encodeFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type TrackrNode,
 } from "../api";
 import type { AddBlockKind } from "../app/modalState";
 import type { Automation } from "../automations/model";
 import { PAGE_TILE } from "../pageTile";
-import { REPORT_KIND_META, type ContainerReportDef } from "../reports";
+import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function AddBlockModal(props: {
@@ -18,9 +18,9 @@ export function AddBlockModal(props: {
   subPages: TrackrNode[];
   /** Pages a collection can gather rows from. */
   sourcePages: TrackrNode[];
-  allCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
+  allCollections: { block: PageBlock; containerTitle: string; title: string }[];
   automations: Automation[];
-  reports?: ContainerReportDef[];
+  reports?: ReportDef[];
   onClose: () => void;
   onAdd: (block: {
     kind: string;

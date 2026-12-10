@@ -5,7 +5,7 @@ import {
   parseCsvStrings,
   parseFlatDcf,
   resolveDefaultProps,
-  type ContainerBlock,
+  type PageBlock,
   type ModelForm,
   type PropValue,
   type TrackrClient,
@@ -36,7 +36,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
 
   async function handleDropNodesToCollectionBlock(
     nodeIds: number[],
-    targetBlock: ContainerBlock,
+    targetBlock: PageBlock,
   ) {
     const ws = workspace();
     if (!ws || nodeIds.length === 0) return;
@@ -272,8 +272,8 @@ interface NodeDropDeps {
   client: () => TrackrClient;
   nodesById: Accessor<Map<number, TrackrNode>>;
   setNodes: (next: NodesUpdate) => void;
-  allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   markLocalMutation: () => void;
   updateNodeClearProps: (
@@ -288,7 +288,7 @@ interface NodeDropDeps {
     },
     clearedKeys: string[],
   ) => Promise<TrackrNode>;
-  handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<ContainerBlock | null>;
+  handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<PageBlock | null>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
 }

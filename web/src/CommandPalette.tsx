@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { ContainerBlock, ContainerTemplate, Model, PageTemplate, TrackrNode } from "./api";
+import type { PageBlock, PageBlocksTemplate, Model, PageTemplate, TrackrNode } from "./api";
 import type { AddBlockKind } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
@@ -17,7 +17,7 @@ export type PaletteMode = "open" | "commands";
 type QuickOpenFilter = "all" | "pages" | "collections" | "canvas";
 
 interface PaletteCollectionItem {
-  block: ContainerBlock;
+  block: PageBlock;
   containerTitle: string;
   title: string;
 }
@@ -104,7 +104,7 @@ export function CommandPaletteModal(props: {
   openNodeIds?: number[];
   models: Model[];
   automations: Automation[];
-  templates: ContainerTemplate[];
+  templates: PageBlocksTemplate[];
   pageTemplates?: PageTemplate[];
   hasActivePage: boolean;
   sidebarCollapsed: boolean;
@@ -115,9 +115,9 @@ export function CommandPaletteModal(props: {
   onOpenNode: (n: TrackrNode) => void;
   onOpenNodeNewTab?: (n: TrackrNode) => void;
   onOpenNodeInSplit?: (n: TrackrNode) => void;
-  onOpenCollection?: (blk: ContainerBlock) => void;
-  onOpenCollectionNewTab?: (blk: ContainerBlock) => void;
-  onOpenCollectionInSplit?: (blk: ContainerBlock) => void;
+  onOpenCollection?: (blk: PageBlock) => void;
+  onOpenCollectionNewTab?: (blk: PageBlock) => void;
+  onOpenCollectionInSplit?: (blk: PageBlock) => void;
   onEditModel: (m: Model) => void;
   onOpenModelBase: (name: string) => void;
   onGoToModels: () => void;
@@ -136,7 +136,7 @@ export function CommandPaletteModal(props: {
   onNewPageFromTemplate: () => void;
   onOpenPageSettings?: () => void;
   onStepTopLevelPage?: (delta: -1 | 1) => void;
-  onNewContainerFromTemplate: (tpl: ContainerTemplate) => void;
+  onNewPageFromBlocksTemplate: (tpl: PageBlocksTemplate) => void;
   onCreateDocFromTemplate?: (tpl: PageTemplate) => void;
   onSaveAsTemplate: () => void;
   onNewModel: (initialName?: string) => void;
@@ -1026,7 +1026,7 @@ export function CommandPaletteModal(props: {
         icon: "▣",
         label: `New page from template: ${tpl.name}`,
         keywords: `template layout ${tpl.name}`,
-        run: () => props.onNewContainerFromTemplate(tpl),
+        run: () => props.onNewPageFromBlocksTemplate(tpl),
       });
     }
 

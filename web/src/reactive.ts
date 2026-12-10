@@ -1,5 +1,5 @@
 import { createRenderEffect, createSignal, getOwner, onCleanup, untrack } from "solid-js";
-import type { ContainerBlock, TrackrNode } from "./api";
+import type { PageBlock, TrackrNode } from "./api";
 
 /** Shallow element-by-element equality for memoizing stable arrays of primitives or references. */
 export function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
@@ -59,13 +59,13 @@ export function reconcileNodesById(prev: TrackrNode[], next: TrackrNode[]): Trac
   return anyChanged ? out : prev;
 }
 
-/** Structural sharing for ContainerBlock refreshes. */
+/** Structural sharing for PageBlock refreshes. */
 export function reconcileBlocksById(
-  prev: ContainerBlock[],
-  next: ContainerBlock[],
-): ContainerBlock[] {
+  prev: PageBlock[],
+  next: PageBlock[],
+): PageBlock[] {
   if (prev.length === 0) return next;
-  const prevById = new Map<number, ContainerBlock>();
+  const prevById = new Map<number, PageBlock>();
   for (const b of prev) prevById.set(b.id, b);
   let anyChanged = prev.length !== next.length;
   const out = next.map((b, idx) => {

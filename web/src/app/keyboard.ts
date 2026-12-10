@@ -4,10 +4,10 @@
 // modifier shortcuts and Escape (close the topmost overlay) apply everywhere.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
-import type { ContainerBlock, TrackrNode } from "../api";
+import type { PageBlock, TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
-import type { ContainerReportDef } from "../reports";
+import type { ReportDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
 import { runVimWrite } from "../editor/vimWrite";
 import type { PageSettingsTab } from "../PageSettingsView";
@@ -36,7 +36,7 @@ export interface AppKeyDeps {
   setAppSettingsOpen: Setter<boolean>;
   appSettingsOpen: Accessor<boolean>;
   setAppSettingsSection: Setter<"general" | "vaults">;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   trashOpen: Accessor<boolean>;
@@ -76,8 +76,8 @@ export interface AppKeyDeps {
   setAutoModal: Setter<AutoModalState | null>;
   runAutoPrompt: Accessor<Automation | null>;
   setRunAutoPrompt: Setter<Automation | null>;
-  runReportModal: Accessor<{ output: ContainerReportDef; container: TrackrNode; } | null>;
-  setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
+  runReportModal: Accessor<{ output: ReportDef; container: TrackrNode; } | null>;
+  setRunReportModal: Setter<{ output: ReportDef; container: TrackrNode; } | null>;
   setPaletteMode: Setter<PaletteMode | null>;
   paletteMode: Accessor<PaletteMode | null>;
   paletteOpen: () => boolean;
@@ -89,8 +89,8 @@ export interface AppKeyDeps {
   vimMode: Accessor<boolean>;
   setShortcutsOpen: Setter<boolean>;
   shortcutsOpen: Accessor<boolean>;
-  editBlockModal: Accessor<ContainerBlock | null>;
-  setEditBlockModal: Setter<ContainerBlock | null>;
+  editBlockModal: Accessor<PageBlock | null>;
+  setEditBlockModal: Setter<PageBlock | null>;
   addBlockKind: Accessor<AddBlockKind | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;

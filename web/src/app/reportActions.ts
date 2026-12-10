@@ -1,22 +1,22 @@
-// Container reports: the report lists for settings and the automation editor,
+// Page reports: the report lists for settings and the automation editor,
 // saving and deleting reports, running one by id, and promoting a collection
 // block to its own page.
 
 import { createMemo, type Accessor, type Setter } from "solid-js";
-import type { ContainerBlock, ModelForm, TrackrClient, TrackrNode, Workspace } from "../api";
+import type { PageBlock, ModelForm, TrackrClient, TrackrNode, Workspace } from "../api";
 import type { ReportOption } from "../AutomationsView";
 import {
   encodeReportConfig,
   isReportBlock,
   parseReportBlock,
   REPORT_KIND_META,
-  type ContainerReportDef,
+  type ReportDef,
 } from "../reports";
 import type { AutoModalState } from "./modalState";
 
 export interface ReportDeps {
   settingsHostNode: Accessor<TrackrNode | null>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   autoModal: Accessor<AutoModalState | null>;
   currentPageId: () => number | null;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -25,10 +25,10 @@ export interface ReportDeps {
   reloadWorkspaceData: () => Promise<void>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   currentPage: Accessor<TrackrNode | null>;
   nodes: Accessor<TrackrNode[]>;
-  setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
+  setRunReportModal: Setter<{ output: ReportDef; container: TrackrNode; } | null>;
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
 }
 
@@ -39,13 +39,13 @@ export function createReportActions(deps: ReportDeps) {
     setRunReportModal, formsForScope,
   } = deps;
 
-  const containerReports = createMemo((): ContainerReportDef[] => {
+  const hostReports = createMemo((): ReportDef[] => {
     const cid = settingsHostNode()?.id ?? null;
     if (cid === null) return [];
     return allBlocks()
       .filter((b) => b.container_id === cid)
       .map(parseReportBlock)
-      .filter((x): x is ContainerReportDef => x !== null);
+      .filter((x): x is ReportDef => x !== null);
   });
 
   /** Reports a generate_report step can render: the editing container's first, then the rest by name. */
@@ -53,7 +53,7 @@ export function createReportActions(deps: ReportDeps) {
     const here = autoModal()?.initial?.containerId ?? autoModal()?.containerId ?? currentPageId();
     return allBlocks()
       .map(parseReportBlock)
-      .filter((r): r is ContainerReportDef => r !== null)
+      .filter((r): r is ReportDef => r !== null)
       .map((r) => ({
         id: r.id,
         name: r.name,
@@ -66,7 +66,7 @@ export function createReportActions(deps: ReportDeps) {
       .sort((a, b) => Number(b.containerId === here) - Number(a.containerId === here) || a.name.localeCompare(b.name));
   });
 
-  async function handlePromoteCollectionBlock(b: ContainerBlock) {
+  async function handlePromoteCollectionBlock(b: PageBlock) {
     const ws = workspace();
     if (!ws) return;
     try {
@@ -78,8 +78,8 @@ export function createReportActions(deps: ReportDeps) {
     }
   }
 
-  async function saveContainerReport(
-    def: Omit<ContainerReportDef, "id" | "containerId">,
+  async function savePageReport(
+    def: Omit<ReportDef, "id" | "containerId">,
     existingId?: number,
   ) {
     const ws = workspace();
@@ -102,7 +102,7 @@ export function createReportActions(deps: ReportDeps) {
     showToast(`Saved report "${def.name}"`);
   }
 
-  async function deleteContainerReport(out: ContainerReportDef) {
+  async function deletePageReport(out: ReportDef) {
     const ws = workspace();
     if (!ws) return;
     await client().deleteBlock(ws.id, out.containerId, out.id);
@@ -128,7 +128,7 @@ export function createReportActions(deps: ReportDeps) {
   }
 
   return {
-    containerReports, automationReports, handlePromoteCollectionBlock, saveContainerReport,
-    deleteContainerReport, handleRunReportById,
+    hostReports, automationReports, handlePromoteCollectionBlock, savePageReport,
+    deletePageReport, handleRunReportById,
   };
 }

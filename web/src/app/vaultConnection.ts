@@ -6,7 +6,7 @@ import {
   isTemplateNode,
   parseFlatDcf,
   TrackrClient,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type TrackrNode,
@@ -39,7 +39,7 @@ export interface VaultConnectionDeps {
   setWorkspace: Setter<Workspace | null>;
   setServerWorkspaces: Setter<Workspace[]>;
   setNodes: (next: NodesUpdate) => void;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   setModels: Setter<Model[]>;
   setFormsByModelId: Setter<Record<number, ModelForm>>;
   setTabs: Setter<WorkspaceTab[]>;
@@ -65,12 +65,11 @@ export interface VaultConnectionDeps {
   recentIds: Accessor<number[]>;
   pinnedIds: Accessor<number[]>;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   setSplitTabId: Setter<string | null>;
   setSplitRatio: Setter<number>;
   setActivePane: Setter<"primary" | "split">;
   openNode: (n: TrackrNode) => void;
-  ensureBlocksForPage: (_wsId: number, _container: TrackrNode, _nodeList: TrackrNode[], _blockList: ContainerBlock[]) => Promise<void>;
   getCachedClient: () => TrackrClient;
   setCachedClient: (c: TrackrClient) => void;
   setEventCursorReady: (ready: boolean) => void;
@@ -86,7 +85,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
-    setSplitTabId, setSplitRatio, setActivePane, openNode, ensureBlocksForPage, getCachedClient,
+    setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
   } = deps;
 
@@ -413,7 +412,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               }
             }
           }
-          void ensureBlocksForPage(ws.id, rootPage, nRes.nodes, allBlocks());
         } else {
           setTabs([]);
           setActiveTabId("");

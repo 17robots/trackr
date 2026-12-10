@@ -1,0 +1,405 @@
+import type {
+  Attachment,
+  AutomationRun,
+  BackupInfo,
+  PageBlock,
+  Model,
+  ModelForm,
+  PropValue,
+  SecretInfo,
+  TrackrNode,
+  Workspace,
+} from "./types";
+
+interface EventRecord {
+  seq: number;
+  workspace_id: number;
+  event_type: string;
+  node_id: number | null;
+  actor: string;
+  payload_json: string;
+  created_at: string;
+}
+
+interface ServerMeta {
+  name: string;
+  version: string;
+  protocol: string;
+  auth: string;
+  workspaces: Workspace[];
+}
+
+export function isImageMime(mime: string, filename = ""): boolean {
+  const m = (mime || "").toLowerCase();
+  if (m.startsWith("image/")) return true;
+  const f = (filename || "").toLowerCase();
+  return /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(f);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function resolveBlobUrl(baseUrl: string | undefined, url: string): string {
+  const trimmed = (url || "").trim();
+  if (!trimmed) return "";
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/api/v1/blobs/")) {
+    const cleanBase = (baseUrl || "").replace(/\/+$/, "");
+    return cleanBase ? `${cleanBase}${trimmed}` : trimmed;
+  }
+  return trimmed;
+}
+
+// The server's JSON `error`, else the raw body, else the status.
+function throwHttpError(text: string, status: number): never {
+  try {
+    const parsed = JSON.parse(text) as { error?: string };
+    throw new Error(parsed.error || text || `HTTP ${status}`);
+  } catch (e) {
+    if (e instanceof Error && e.message !== text) throw e;
+    throw new Error(text || `HTTP ${status}`);
+  }
+}
+
+function scopeQuery(scope_node_id?: number | null): string {
+  return scope_node_id !== undefined && scope_node_id !== null && scope_node_id > 0
+    ? `?scope_node_id=${scope_node_id}`
+    : "";
+}
+
+export class TrackrClient {
+  static onMutation: ((state: "start" | "ok" | "error") => void) | null = null;
+
+  constructor(public baseUrl: string) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const isMutation = method !== "GET" && method !== "HEAD";
+    if (isMutation) TrackrClient.onMutation?.("start");
+    const headers: Record<string, string> = {};
+    if (init?.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: {
+          ...headers,
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        if (isMutation) TrackrClient.onMutation?.("error");
+        throwHttpError(text, res.status);
+      }
+      if (isMutation) TrackrClient.onMutation?.("ok");
+      return JSON.parse(text) as T;
+    } catch (err) {
+      if (isMutation) TrackrClient.onMutation?.("error");
+      throw err;
+    }
+  }
+
+  meta() {
+    return this.request<ServerMeta>("/api/v1/meta");
+  }
+
+  listBackups() {
+    return this.request<{ directory: string; backups: BackupInfo[] }>("/api/v1/backups");
+  }
+
+  createBackup() {
+    return this.request<{ backup: BackupInfo }>("/api/v1/backups", {
+      method: "POST",
+    });
+  }
+
+  createWorkspace(name: string, slug?: string) {
+    return this.request<Workspace>("/api/v1/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name, slug: slug ?? "" }),
+    });
+  }
+
+  renameWorkspace(wsId: number, name: string) {
+    return this.request<Workspace>(`/api/v1/workspaces/${wsId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  updateWorkspaceSettings(wsId: number, settings_dcf: string) {
+    return this.request<Workspace>(`/api/v1/workspaces/${wsId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ settings_dcf }),
+    });
+  }
+
+  deleteWorkspace(wsId: number) {
+    return this.request<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}`, {
+      method: "DELETE",
+    });
+  }
+
+  listModels(wsId: number) {
+    return this.request<{ models: Model[] }>(`/api/v1/workspaces/${wsId}/models`);
+  }
+
+  upsertModel(
+    wsId: number,
+    name: string,
+    schema_dcf: string,
+    scope_node_id?: number | null,
+  ) {
+    const payload: Record<string, unknown> = { name, schema_dcf };
+    if (scope_node_id !== undefined && scope_node_id !== null && scope_node_id > 0) {
+      payload.scope_node_id = scope_node_id;
+    }
+    return this.request<Model>(`/api/v1/workspaces/${wsId}/models`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getModelForm(wsId: number, name: string, scope_node_id?: number | null) {
+    const qs = scopeQuery(scope_node_id);
+    return this.request<ModelForm>(
+      `/api/v1/workspaces/${wsId}/models/${encodeURIComponent(name)}/form${qs}`,
+    );
+  }
+
+  deleteModel(wsId: number, name: string, scope_node_id?: number | null) {
+    const qs = scopeQuery(scope_node_id);
+    return this.request<{ deleted: boolean }>(
+      `/api/v1/workspaces/${wsId}/models/${encodeURIComponent(name)}${qs}`,
+      { method: "DELETE" },
+    );
+  }
+
+  deleteModelById(wsId: number, modelId: number) {
+    return this.request<{ deleted: boolean }>(
+      `/api/v1/workspaces/${wsId}/models/by-id/${modelId}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getBlueprint(wsId: number): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${wsId}/blueprint.dcf`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  }
+
+  listNodes(wsId: number) {
+    return this.request<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`);
+  }
+
+  createNode(
+    wsId: number,
+    input: {
+      title: string;
+      parent_id?: number | null;
+      body_md?: string;
+      view_mode?: string;
+      models?: string[];
+      props?: Record<string, PropValue | null>;
+    },
+  ) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  getNode(wsId: number, id: number) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`);
+  }
+
+  updateNode(
+    wsId: number,
+    id: number,
+    patch: {
+      title?: string;
+      body_md?: string;
+      view_mode?: string;
+      parent_id?: number | null;
+      models?: string[];
+      props?: Record<string, PropValue | null>;
+    },
+  ) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteNode(wsId: number, id: number) {
+    return this.request<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
+      method: "DELETE",
+    });
+  }
+
+  async batchDeleteNodes(wsId: number, ids: number[]): Promise<{ deleted: number }> {
+    if (ids.length === 0) return { deleted: 0 };
+    try {
+      return await this.request<{ deleted: number }>(
+        `/api/v1/workspaces/${wsId}/nodes/batch-delete`,
+        {
+          method: "POST",
+          body: JSON.stringify({ ids }),
+        },
+      );
+    } catch {
+      // Fallback for older server binaries without /batch-delete
+      for (const id of ids) {
+        await this.deleteNode(wsId, id).catch(() => {});
+      }
+      return { deleted: ids.length };
+    }
+  }
+
+  searchNodes(wsId: number, q: string, limit = 50) {
+    return this.request<{ nodes: TrackrNode[] }>(
+      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    );
+  }
+
+  listEvents(wsId: number, sinceSeq = 0, limit = 100) {
+    return this.request<{ events: EventRecord[] }>(
+      `/api/v1/workspaces/${wsId}/events?since=${sinceSeq}&limit=${limit}`,
+    );
+  }
+
+  listAllBlocks(wsId: number) {
+    return this.request<{ blocks: PageBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
+  }
+
+  listBlocks(wsId: number, pageId: number) {
+    return this.request<{ blocks: PageBlock[] }>(`/api/v1/workspaces/${wsId}/containers/${pageId}/blocks`);
+  }
+
+  upsertBlock(
+    wsId: number,
+    pageId: number,
+    block: {
+      id?: number;
+      kind: string;
+      config_dcf: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    },
+  ) {
+    return this.request<PageBlock>(
+      `/api/v1/workspaces/${wsId}/containers/${pageId}/blocks`,
+      {
+        method: "POST",
+        body: JSON.stringify(block),
+      },
+    );
+  }
+
+  /** Moves a collection block and its rows onto a new collection page; returns the page. */
+  promoteBlock(wsId: number, blockId: number) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/promote`, {
+      method: "POST",
+    });
+  }
+
+  deleteBlock(wsId: number, pageId: number, blockId: number) {
+    return this.request<{ deleted: boolean }>(
+      `/api/v1/workspaces/${wsId}/containers/${pageId}/blocks/${blockId}`,
+      { method: "DELETE" },
+    );
+  }
+
+  /** Runs an enabled automation now (Run button, palette, canvas button, form). `token`: for form / webhook automations that require one. */
+  runAutomation(wsId: number, automationId: number, body: { inputs?: Record<string, string>; item_id?: number; token?: string } = {}) {
+    return this.request<AutomationRun>(`/api/v1/workspaces/${wsId}/automations/${automationId}/run`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Newest first. With `sinceId`: only runs after that run id, oldest first (page until a short page). */
+  listAutomationRuns(wsId: number, opts: { automationId?: number; sinceId?: number; limit?: number } = {}) {
+    const q = new URLSearchParams();
+    if (opts.automationId) q.set("automation", String(opts.automationId));
+    if (opts.sinceId !== undefined) q.set("since", String(opts.sinceId));
+    if (opts.limit) q.set("limit", String(opts.limit));
+    return this.request<{ runs: AutomationRun[] }>(`/api/v1/workspaces/${wsId}/automation-runs?${q}`);
+  }
+
+  /** Secret names only: values never come back from the server. */
+  listSecrets(wsId: number) {
+    return this.request<{ secrets: SecretInfo[] }>(`/api/v1/workspaces/${wsId}/secrets`);
+  }
+
+  /** `onlyIfNew`: never replace; fails ("…another value") when the name already holds a different value. */
+  setSecret(wsId: number, name: string, value: string, opts: { onlyIfNew?: boolean } = {}) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(opts.onlyIfNew ? { value, only_if_new: true } : { value }),
+    });
+  }
+
+  deleteSecret(wsId: number, name: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async uploadBlob(
+    wsId: number,
+    file: File | Blob,
+    filename?: string,
+    nodeId?: number | null,
+  ): Promise<{ attachment: Attachment }> {
+    const name =
+      filename ||
+      (file instanceof File && file.name ? file.name : "pasted-image.png");
+    const params = new URLSearchParams();
+    params.set("filename", name);
+    if (nodeId !== undefined && nodeId !== null && nodeId > 0) {
+      params.set("node_id", String(nodeId));
+    }
+    const contentType = file.type || "application/octet-stream";
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": contentType,
+        },
+        body: file,
+      },
+    );
+    const text = await res.text();
+    if (!res.ok) throwHttpError(text, res.status);
+    return JSON.parse(text) as { attachment: Attachment };
+  }
+
+  listAttachments(wsId: number, nodeId?: number | null) {
+    const q =
+      nodeId !== undefined && nodeId !== null && nodeId > 0
+        ? `?node_id=${nodeId}`
+        : "";
+    return this.request<{ attachments: Attachment[] }>(
+      `/api/v1/workspaces/${wsId}/blobs${q}`,
+    );
+  }
+
+  deleteAttachment(wsId: number, attachmentId: number) {
+    return this.request<{ deleted: boolean }>(
+      `/api/v1/workspaces/${wsId}/blobs/${attachmentId}`,
+      { method: "DELETE" },
+    );
+  }
+}

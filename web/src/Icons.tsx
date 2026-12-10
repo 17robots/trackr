@@ -33,23 +33,6 @@ export function IconSearch(p: IconProps) {
   );
 }
 
-export function IconFolder(p: IconProps) {
-  return (
-    <svg {...base(p.size ?? 14)} class={p.class}>
-      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-    </svg>
-  );
-}
-
-export function IconFile(p: IconProps) {
-  return (
-    <svg {...base(p.size ?? 14)} class={p.class}>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-    </svg>
-  );
-}
-
 export function IconPlus(p: IconProps) {
   return (
     <svg {...base(p.size ?? 14)} class={p.class}>
@@ -70,14 +53,6 @@ export function IconChevron(p: IconProps & { open?: boolean }) {
       }}
     >
       <polyline points="9 18 15 12 9 6" />
-    </svg>
-  );
-}
-
-export function IconCheck(p: IconProps) {
-  return (
-    <svg {...base(p.size ?? 14)} class={p.class}>
-      <polyline points="20 6 9 17 4 12" />
     </svg>
   );
 }

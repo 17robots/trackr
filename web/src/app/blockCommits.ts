@@ -2,15 +2,15 @@
 // replies, single and batch commits with undo, and doc tile body saves.
 
 import type { Accessor, Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 export interface BlockCommitDeps {
   client: () => TrackrClient;
-  setAllBlocks: Setter<ContainerBlock[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   workspace: Accessor<Workspace | null>;
   currentPage: Accessor<TrackrNode | null>;
   pushHistory: (entry: HistoryEntry) => void;
@@ -32,7 +32,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
   // reads the live block) builds on the reverted one and loses the change.
   const blockSaveSeq = new Map<number, number>();
   const blockSaveChain = new Map<number, Promise<unknown>>();
-  function saveBlockInOrder(wsId: number, containerId: number, b: ContainerBlock) {
+  function saveBlockInOrder(wsId: number, containerId: number, b: PageBlock) {
     const seq = (blockSaveSeq.get(b.id) ?? 0) + 1;
     blockSaveSeq.set(b.id, seq);
     const before = blockSaveChain.get(b.id) ?? Promise.resolve();
@@ -56,7 +56,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     return { seq, done };
   }
 
-  function blockDiffers(cur: ContainerBlock | undefined, saved: ContainerBlock): boolean {
+  function blockDiffers(cur: PageBlock | undefined, saved: PageBlock): boolean {
     return (
       !cur ||
       cur.container_id !== saved.container_id ||
@@ -69,7 +69,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     );
   }
 
-  async function applyBlockState(wsId: number, containerId: number, b: ContainerBlock) {
+  async function applyBlockState(wsId: number, containerId: number, b: PageBlock) {
     setAllBlocks((prev) => prev.map((x) => (x.id === b.id ? b : x)));
     const { seq, done } = saveBlockInOrder(wsId, containerId, b);
     const saved = await done;
@@ -82,14 +82,14 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
   async function applyBlocksState(
     wsId: number,
     fallbackPageId: number,
-    updates: ContainerBlock[],
+    updates: PageBlock[],
   ) {
     const byId = new Map(updates.map((b) => [b.id, b]));
     setAllBlocks((prev) => prev.map((x) => byId.get(x.id) ?? x));
     const pending = updates.map((b) => saveBlockInOrder(wsId, fallbackPageId, b));
     const saved = await Promise.all(pending.map((p) => p.done));
     const curMap = new Map(allBlocks().map((x) => [x.id, x]));
-    const savedMap = new Map<number, ContainerBlock>();
+    const savedMap = new Map<number, PageBlock>();
     saved.forEach((s, i) => {
       if (blockSaveSeq.get(s.id) === pending[i].seq && blockDiffers(curMap.get(s.id), s)) {
         savedMap.set(s.id, s);
@@ -100,14 +100,14 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     }
   }
 
-  async function commitBlocks(updates: ContainerBlock[], label = "Rearrange layout") {
+  async function commitBlocks(updates: PageBlock[], label = "Rearrange layout") {
     const ws = workspace();
     const fallbackHostId =
       updates[0]?.container_id || currentPage()?.id || 0;
     if (!ws || !fallbackHostId || updates.length === 0) return;
     const prevSnaps = updates
       .map((u) => allBlocks().find((x) => x.id === u.id))
-      .filter((x): x is ContainerBlock => Boolean(x))
+      .filter((x): x is PageBlock => Boolean(x))
       .map((x) => ({ ...x }));
     const nextSnaps = updates.map((x) => ({ ...x }));
     try {
@@ -125,7 +125,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     }
   }
 
-  async function commitBlock(b: ContainerBlock, recordHistory = true) {
+  async function commitBlock(b: PageBlock, recordHistory = true) {
     const ws = workspace();
     const hostId = b.container_id || currentPage()?.id || 0;
     if (!ws || !hostId) return;
@@ -150,7 +150,7 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     }
   }
 
-  async function handleSaveDocBlock(b: ContainerBlock, body: string) {
+  async function handleSaveDocBlock(b: PageBlock, body: string) {
     const ws = workspace();
     const hostId = b.container_id || currentPage()?.id || 0;
     if (!ws || !hostId) return;

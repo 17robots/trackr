@@ -1,28 +1,41 @@
 // Workspace preferences kept locally and in the workspace's settings: pinned
-// pages, recent visits and the default page template.
+// pages, recent visits, the default page template and vim mode.
 
-import type { Accessor, Setter } from "solid-js";
+import { createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type PageTemplate, type TrackrClient, type Workspace } from "../api";
-import { saveJsonIds } from "./workspaceHelpers";
+import { loadJsonIds, saveJsonIds } from "./workspaceHelpers";
 
 export interface WorkspaceSettingsDeps {
   workspace: Accessor<Workspace | null>;
   setWorkspace: Setter<Workspace | null>;
   client: () => TrackrClient;
-  setDefaultPageTemplateIdRaw: Setter<string>;
   pageTemplates: () => PageTemplate[];
   showToast: (msg: string, canUndo?: boolean) => void;
-  pinnedIds: Accessor<number[]>;
-  setPinnedIdsRaw: Setter<number[]>;
-  recentIds: Accessor<number[]>;
-  setRecentIdsRaw: Setter<number[]>;
 }
 
 export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
-  const {
-    workspace, setWorkspace, client, setDefaultPageTemplateIdRaw, pageTemplates, showToast,
-    pinnedIds, setPinnedIdsRaw, recentIds, setRecentIdsRaw,
-  } = deps;
+  const { workspace, setWorkspace, client, pageTemplates, showToast } = deps;
+
+  const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.pinned.v1"));
+  const [recentIds, setRecentIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.recent.v1"));
+  const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>(
+    (() => {
+      try {
+        return localStorage.getItem("trackr.defaultPageTemplate.v1") || "";
+      } catch {
+        return "";
+      }
+    })(),
+  );
+  const [vimMode, setVimMode] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem("trackr_vim_mode") === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
 
   function persistWorkspaceSettings(patch: {
     pinned?: number[];
@@ -111,8 +124,25 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
   }
 
+  const setVimModeEnabled = (next: boolean) => {
+    const changed = next !== vimMode();
+    setVimMode(next);
+    try {
+      localStorage.setItem("trackr_vim_mode", next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    persistWorkspaceSettings({ vimMode: next });
+    if (changed) {
+      showToast(next ? "Vim mode enabled globally (:w to save)" : "Vim mode disabled");
+    }
+  };
+  const toggleVimMode = () => setVimModeEnabled(!vimMode());
+
   return {
-    persistWorkspaceSettings, setDefaultPageTemplate, isPinned, togglePin, recordRecent,
-    dismissRecent, pruneNodeIdsFromHistory,
+    pinnedIds, setPinnedIdsRaw, recentIds, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
+    setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
+    pruneNodeIdsFromHistory,
   };
 }

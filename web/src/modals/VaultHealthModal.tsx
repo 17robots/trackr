@@ -1,10 +1,10 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { parseFlatDcf, type ContainerBlock, type PropValue, type TrackrNode } from "../api";
+import { parseFlatDcf, type PageBlock, type PropValue, type TrackrNode } from "../api";
 import { analyzeVaultHealth } from "../vaultGraph";
 
 export interface VaultHealthModalProps {
   allNodes: TrackrNode[];
-  allBlocks: ContainerBlock[];
+  allBlocks: PageBlock[];
   backLabel?: string;
   paneActive?: boolean;
   onClose: () => void;

@@ -4,6 +4,7 @@
 // block from peekBlockItem.
 
 import {
+  parseCsvStrings,
   mergeCollectionForm,
   parseCollectionFields,
   parseFlatDcf,
@@ -11,7 +12,7 @@ import {
   resolveCollectionNodes,
   isTemplateNode,
   isTrashedNode,
-  type ContainerBlock,
+  type PageBlock,
   type ModelForm,
   type TrackrNode,
 } from "./api";
@@ -19,7 +20,6 @@ import { parseCanvasDocument, canvasFileDisplayTitle } from "./canvasDiagram";
 import { collectColumns, fieldValueOf, matchesFilters } from "./collectionEngine";
 import { sortByManualOrder, sortByRules } from "./collection/collectionHelpers";
 import { pageTileTargetId } from "./pageTile";
-import { parseCsvList } from "./gridLayout";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 
 /** How one block reads in a peek. */
@@ -41,9 +41,9 @@ function countLabel(n: number, one: string, many: string): string {
 
 /** How a block reads in a list: icon, title and a short note. */
 export function peekBlockItem(
-  block: ContainerBlock,
+  block: PageBlock,
   allNodes: TrackrNode[],
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   depth: 0 | 1 = 0,
 ): PeekBlockItem {
   const cfg = parseFlatDcf(block.config_dcf);
@@ -70,7 +70,7 @@ export function peekBlockItem(
 }
 
 /** The collection block a collection page shows in full: its first one. */
-export function peekPrimaryCollection(blocks: ContainerBlock[]): ContainerBlock | null {
+export function peekPrimaryCollection(blocks: PageBlock[]): PageBlock | null {
   return blocks.find((b) => COLLECTION_KINDS.has(b.kind)) ?? null;
 }
 
@@ -88,9 +88,9 @@ export interface PeekCollectionRows {
  */
 export function peekCollectionRows(
   page: TrackrNode,
-  blocks: ContainerBlock[],
+  blocks: PageBlock[],
   allNodes: TrackrNode[],
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   formsByModel: Record<string, ModelForm>,
   limit = 8,
   maxFields = 3,
@@ -102,13 +102,13 @@ export function peekCollectionRows(
   let hidden = new Set<string>();
   if (block) {
     const cfg = parseFlatDcf(block.config_dcf);
-    const models = parseCsvList(cfg.models || cfg.model);
+    const models = parseCsvStrings(cfg.models || cfg.model);
     form = mergeCollectionForm(
       models[0] ? formsByModel[models[0]] : undefined,
       parseCollectionFields(cfg),
       cfg.title || "Collection",
     );
-    extra = parseCsvList(cfg.extra_fields);
+    extra = parseCsvStrings(cfg.extra_fields);
     const views = parseSavedViews(cfg, "table");
     const view = views.find((v) => v.id === cfg.active_view) ?? views[0];
     hidden = new Set(view.hiddenCols ?? []);

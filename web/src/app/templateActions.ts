@@ -9,7 +9,7 @@ import {
   parseFlatDcf,
   resolveDefaultProps,
   type CollectionItemTemplate,
-  type ContainerBlock,
+  type PageBlock,
   type ModelForm,
   type PageTemplate,
   type PropValue,
@@ -19,7 +19,7 @@ import {
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
-import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { asView, explicitView } from "../pageView";
@@ -140,7 +140,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         props: tplProps,
       });
 
-      const cloned = await cloneNodeLayoutBlocks({
+      const cloned = await clonePageBlocks({
         client: client(),
         workspaceId: ws.id,
         sourceNodeId: node.id,
@@ -206,9 +206,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         props: Object.keys(initProps).length > 0 ? initProps : undefined,
       });
       const extraNodes: TrackrNode[] = [];
-      const extraBlocks: ContainerBlock[] = [];
+      const extraBlocks: PageBlock[] = [];
       if (liveTplNode) {
-        const cloned = await cloneNodeLayoutBlocks({
+        const cloned = await clonePageBlocks({
           client: client(),
           workspaceId: ws.id,
           sourceNodeId: liveTplNode.id,
@@ -237,7 +237,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
   }
 
   async function handleCreateItemFromTemplate(
-    b: ContainerBlock,
+    b: PageBlock,
     tpl: CollectionItemTemplate,
     extraProps?: Record<string, PropValue>,
   ) {
@@ -285,7 +285,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         body_md: tplBody,
       });
       const cloned = liveTplNode
-        ? await cloneNodeLayoutBlocks({
+        ? await clonePageBlocks({
             client: client(),
             workspaceId: ws.id,
             sourceNodeId: liveTplNode.id,
@@ -315,7 +315,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleNewCollectionTemplate(b: ContainerBlock) {
+  async function handleNewCollectionTemplate(b: PageBlock) {
     const ws = workspace();
     if (!ws) return;
     try {
@@ -345,7 +345,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleEditCollectionTemplate(b: ContainerBlock, tpl: CollectionItemTemplate) {
+  async function handleEditCollectionTemplate(b: PageBlock, tpl: CollectionItemTemplate) {
     if (tpl.nodeId) {
       const existing = nodes().find((n) => n.id === tpl.nodeId);
       if (existing) {
@@ -382,7 +382,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     }
   }
 
-  async function handleDeleteCollectionTemplate(b: ContainerBlock, tpl: CollectionItemTemplate) {
+  async function handleDeleteCollectionTemplate(b: PageBlock, tpl: CollectionItemTemplate) {
     const ws = workspace();
     if (!ws) return;
     try {
@@ -441,7 +441,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
   }
 
   async function handleSaveCollectionTemplates(
-    b: ContainerBlock,
+    b: PageBlock,
     nextTemplates: CollectionItemTemplate[],
   ) {
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
@@ -474,15 +474,15 @@ interface TemplateActionDeps {
   client: () => TrackrClient;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
-  allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   setTabs: Setter<WorkspaceTab[]>;
   openNode: (n: TrackrNode) => void;
-  openNodeFromCollection: (node: TrackrNode, block: ContainerBlock, mode: OpenDisplayMode) => void;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  openNodeFromCollection: (node: TrackrNode, block: PageBlock, mode: OpenDisplayMode) => void;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   currentPage: Accessor<TrackrNode | null>;
-  owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
+  owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   defaultPageTemplateId: Accessor<string>;
   setDefaultPageTemplate: (tplId: string | null) => void;
   showToast: (msg: string, canUndo?: boolean) => void;

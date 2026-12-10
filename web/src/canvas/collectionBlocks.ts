@@ -9,12 +9,11 @@ import {
   parseFlatDcf,
   resolveDefaultProps,
   type CollectionItemTemplate,
-  type ContainerBlock,
+  type PageBlock,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
 } from "../api";
-import { parseCsvList } from "../gridLayout";
 import type { BlockSurfaceProps } from "./blockSurface";
 import { isCollectionPage, type PageView } from "../pageView";
 import { isPageTile, pageTileTargetId } from "../pageTile";
@@ -27,7 +26,7 @@ export type CreateChildOpts = Parameters<BlockSurfaceProps["onCreateChild"]>[0];
 
 /** A collection's item templates: template nodes bound to the block, then templates in its config. */
 export function collectionItemTemplates(
-  colBlk: ContainerBlock,
+  colBlk: PageBlock,
   cfg: Record<string, string>,
   allNodes: TrackrNode[],
 ): CollectionItemTemplate[] {
@@ -47,7 +46,7 @@ export function collectionItemTemplates(
 
 /** The options for the Create form that adds a page to a collection block. */
 export function collectionCreateOpts(
-  colBlk: ContainerBlock,
+  colBlk: PageBlock,
   c: Record<string, string>,
   allNodes: TrackrNode[],
   extraInitialProps?: Record<string, PropValue>,
@@ -64,7 +63,7 @@ export function collectionCreateOpts(
     parentLabel: c.title || undefined,
     model: c.model || undefined,
     collectionFields: parseCollectionFields(c),
-    extraFields: parseCsvList(c.extra_fields),
+    extraFields: parseCsvStrings(c.extra_fields),
     initialProps: Object.keys(mergedInit).length > 0 ? mergedInit : undefined,
     itemTemplates: collectionItemTemplates(colBlk, c, allNodes),
     defaultTemplateId: defId || undefined,
@@ -83,7 +82,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     return id > 0 ? (nodesByIdMap().get(id) ?? null) : null;
   }
 
-  function collectionBlockForPage(containerId: number): ContainerBlock | null {
+  function collectionBlockForPage(containerId: number): PageBlock | null {
     return (
       props.allBlocks.find(
         (x) =>
@@ -94,11 +93,11 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   }
 
   async function pasteIntoCollectionBlock(
-    b: ContainerBlock,
+    b: PageBlock,
     overrideProps?: Record<string, PropValue>,
   ): Promise<TrackrNode[]> {
     if (!props.onPasteNodes) return [];
-    let colBlk: ContainerBlock | null = null;
+    let colBlk: PageBlock | null = null;
     if (b.kind === "collection") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
@@ -126,14 +125,14 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     });
   }
 
-  function collectionTemplatesFor(colBlk: ContainerBlock): CollectionItemTemplate[] {
+  function collectionTemplatesFor(colBlk: PageBlock): CollectionItemTemplate[] {
     return collectionItemTemplates(colBlk, cfgOf(colBlk), props.allNodes);
   }
 
   // One Create form for every "add to this collection" entry point (New button,
   // Shift+N inside the collection, Shift+N on a focused or collapsed block).
   function openCreateFormForCollection(
-    colBlk: ContainerBlock,
+    colBlk: PageBlock,
     extraInitialProps?: Record<string, PropValue>,
     opts?: { useDefaultTemplate?: boolean; view?: PageView },
   ) {
@@ -142,8 +141,8 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     );
   }
 
-  function triggerAddNewForCollectionBlock(b: ContainerBlock): boolean {
-    let colBlk: ContainerBlock | null = null;
+  function triggerAddNewForCollectionBlock(b: PageBlock): boolean {
+    let colBlk: PageBlock | null = null;
     if (b.kind === "collection") {
       colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
     } else if (isPageTile(b)) {
@@ -157,7 +156,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     return true;
   }
 
-  function isCollapsibleCollectionBlock(b: ContainerBlock): boolean {
+  function isCollapsibleCollectionBlock(b: PageBlock): boolean {
     if (b.kind === "collection" || b.kind === "hoist") {
       return cfgOf(b).display !== "page";
     }
@@ -170,18 +169,18 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   }
 
   /** The current copy of a block: callers may hold an object from before a later commit. */
-  function freshBlock(b: ContainerBlock): ContainerBlock {
+  function freshBlock(b: PageBlock): PageBlock {
     return props.allBlocks.find((x) => x.id === b.id) ?? b;
   }
 
-  function toggleBlockCollapsed(stale: ContainerBlock) {
+  function toggleBlockCollapsed(stale: PageBlock) {
     const b = freshBlock(stale);
     const nextCfg = parseFlatDcf(b.config_dcf);
     nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
   }
 
-  function toggleCollectionPageMode(stale: ContainerBlock, toPage: boolean) {
+  function toggleCollectionPageMode(stale: PageBlock, toPage: boolean) {
     const b = freshBlock(stale);
     // A collection block becomes a real collection page; the server moves the
     // block and its rows there and leaves a link in this spot.
@@ -194,14 +193,14 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
-  function togglePageInlineMode(stale: ContainerBlock, toInline: boolean) {
+  function togglePageInlineMode(stale: PageBlock, toInline: boolean) {
     const b = freshBlock(stale);
     const cfg = parseFlatDcf(b.config_dcf);
     cfg.inline = toInline ? "true" : "";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
-  function updateBlockViews(b: ContainerBlock, nextViews: SavedBaseView[], nextActiveId: string) {
+  function updateBlockViews(b: PageBlock, nextViews: SavedBaseView[], nextActiveId: string) {
     const fresh = freshBlock(b);
     const cfg = parseFlatDcf(fresh.config_dcf);
     const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
@@ -230,6 +229,6 @@ export type CollectionBlockActions = ReturnType<typeof createCollectionBlockActi
 
 interface CollectionBlockDeps {
   props: BlockSurfaceProps;
-  cfgOf: (b: ContainerBlock) => Record<string, string>;
+  cfgOf: (b: PageBlock) => Record<string, string>;
   nodesByIdMap: Accessor<Map<number, TrackrNode>>;
 }

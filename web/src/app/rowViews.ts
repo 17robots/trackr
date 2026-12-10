@@ -3,7 +3,7 @@
 // canvas needs its diagram and a collection its table of rows, so a new row of a
 // collection with those defaults is made with its view, its data and its table.
 
-import { encodeFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode } from "../api";
+import { encodeFlatDcf, type PageBlock, type TrackrClient, type TrackrNode } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { PageView } from "../pageView";
 import { collectionRowViewForNode } from "./nodeInheritance";
@@ -27,7 +27,7 @@ export function fullPageCollectionConfig(title: string): Record<string, string> 
  */
 export function newRowView(
   row: Pick<TrackrNode, "parent_id" | "models" | "props">,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   collectionBlockId?: number | null,
 ): PageView | null {
   // An id no block can name, so the row is not taken for a tiled page.
@@ -42,7 +42,7 @@ export function bodyForView(view: PageView | null | undefined, body: string): st
 }
 
 /** Gives a new collection page its table of rows. */
-export function addRowsTable(client: TrackrClient, workspaceId: number, page: TrackrNode): Promise<ContainerBlock> {
+export function addRowsTable(client: TrackrClient, workspaceId: number, page: TrackrNode): Promise<PageBlock> {
   return client.upsertBlock(workspaceId, page.id, {
     kind: "collection",
     config_dcf: encodeFlatDcf(fullPageCollectionConfig(page.title)),

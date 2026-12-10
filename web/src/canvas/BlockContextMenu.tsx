@@ -3,7 +3,7 @@ import {
   encodeFlatDcf,
   parseCollectionFields,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
@@ -12,27 +12,27 @@ import { isPageTile, pageTileDisplay, withTileDisplay, type TileDisplaySetting }
 import type { BlockArrangement } from "./blockSurface";
 
 export interface BlockContextMenuProps {
-  block: ContainerBlock;
+  block: PageBlock;
   left: number;
   top: number;
-  blocks: ContainerBlock[];
-  allBlocks: ContainerBlock[];
+  blocks: PageBlock[];
+  allBlocks: PageBlock[];
   isFullPageDb: boolean;
   arrangement: BlockArrangement;
-  cfgOf: (b: ContainerBlock) => Record<string, string>;
+  cfgOf: (b: PageBlock) => Record<string, string>;
   linkedPageForBlock: (cfg: Record<string, string>) => TrackrNode | null;
-  collectionBlockForPage: (containerId: number) => ContainerBlock | null;
+  collectionBlockForPage: (containerId: number) => PageBlock | null;
   onClose: () => void;
-  onCommitBlock: (block: ContainerBlock) => void;
-  onPromoteCollectionToModel?: (block: ContainerBlock) => void;
-  onToggleCollectionPageMode: (block: ContainerBlock, toPage: boolean) => void;
-  onTogglePageInlineMode: (block: ContainerBlock, toInline: boolean) => void;
+  onCommitBlock: (block: PageBlock) => void;
+  onPromoteCollectionToModel?: (block: PageBlock) => void;
+  onToggleCollectionPageMode: (block: PageBlock, toPage: boolean) => void;
+  onTogglePageInlineMode: (block: PageBlock, toInline: boolean) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
-  onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
-  onOpenBlockNewTab?: (block: ContainerBlock) => void;
-  onMoveCollectionBlock?: (block: ContainerBlock) => void;
+  onOpenDocTile?: (block: PageBlock, inNewTab: boolean) => void;
+  onOpenBlockNewTab?: (block: PageBlock) => void;
+  onMoveCollectionBlock?: (block: PageBlock) => void;
   onMovePageNode?: (container: TrackrNode) => void;
-  onEditBlock: (block: ContainerBlock) => void;
+  onEditBlock: (block: PageBlock) => void;
 }
 
 export function BlockContextMenu(props: BlockContextMenuProps) {
@@ -46,7 +46,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
   const isLinkedDb = () => isCollectionPage(linkedCont());
   const isLinkedDbInline = () => isLinkedDb() && cfg().inline === "true";
 
-  const colTargetBlock = (): ContainerBlock | null => {
+  const colTargetBlock = (): PageBlock | null => {
     if (isCol()) return b();
     if (isLinkedDb() && linkedCont()) return props.collectionBlockForPage(linkedCont()!.id);
     return null;

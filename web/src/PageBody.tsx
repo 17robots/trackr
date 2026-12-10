@@ -18,7 +18,7 @@ import {
   resolveBlobUrl,
   type Attachment,
   type BaseViewStyle,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -84,7 +84,7 @@ export function checklistStatsOf(md: string): { done: number; total: number } {
 type BodyBlockHandlers = Partial<Pick<
   NodePageViewProps,
   | "onAddDocCollection"
-  | "onAddDocContainer"
+  | "onAddDocPageLink"
   | "onAddDocNode"
   | "onCreateSubPage"
   | "onAddDocSection"
@@ -96,12 +96,12 @@ type BodyBlockHandlers = Partial<Pick<
 export interface PageBodyProps extends BodyBlockHandlers {
   node: TrackrNode;
   allNodes: TrackrNode[];
-  allBlocks?: ContainerBlock[];
+  allBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
   pageTemplates?: PageTemplate[];
   /** The blocks a text page draws in rows at their markers. */
-  docBlocks?: ContainerBlock[];
+  docBlocks?: PageBlock[];
   /** The handlers a text page's blocks use; without them its blocks aren't drawn. */
   blockHandlers?: BlockHandlers;
   /** The block shown on its own over the page, if any. */
@@ -426,7 +426,7 @@ export function createPageBody(props: PageBodyProps) {
     appendBlock(formatEmbedMarker(blockId));
   }
 
-  function insertNewEmbed(created: ContainerBlock | null, intoEditor: boolean): number | null {
+  function insertNewEmbed(created: PageBlock | null, intoEditor: boolean): number | null {
     if (!created) return null;
     // A page with prose only has no rows to put the block in.
     if (proseOnly()) return null;
@@ -452,8 +452,8 @@ export function createPageBody(props: PageBodyProps) {
   async function embedPage(opts?: { containerId?: number; title?: string }, intoEditor = true) {
     setEmbedMenuOpen(false);
     setEmbedPageFilter("");
-    if (!props.onAddDocContainer) return null;
-    return insertNewEmbed(await props.onAddDocContainer(props.node, opts), intoEditor);
+    if (!props.onAddDocPageLink) return null;
+    return insertNewEmbed(await props.onAddDocPageLink(props.node, opts), intoEditor);
   }
 
   async function embedNode(targetNode: TrackrNode, intoEditor = true) {
@@ -995,7 +995,7 @@ export function createPageBody(props: PageBodyProps) {
               onEmbedButton={props.onAddDocButton && canEmbed() ? () => embedButton(false) : undefined}
               onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? () => embedCanvas(false) : undefined}
               onOpenEmbedMenu={
-                (props.onAddDocNode || props.onAddDocContainer || props.onAddDocCollection) && canEmbed() && !proseOnly()
+                (props.onAddDocNode || props.onAddDocPageLink || props.onAddDocCollection) && canEmbed() && !proseOnly()
                   ? () => setEmbedMenuOpen(true)
                   : undefined
               }
@@ -1149,7 +1149,7 @@ export function createPageBody(props: PageBodyProps) {
     return (
       <Show
         when={
-          (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) && canEmbed() && !proseOnly()
+          (props.onAddDocCollection || props.onAddDocPageLink || props.onAddDocNode) && canEmbed() && !proseOnly()
         }
       >
         <div class="popover-anchor embed-menu-anchor">
@@ -1188,7 +1188,7 @@ export function createPageBody(props: PageBodyProps) {
                   </button>
                 </div>
               </Show>
-              <Show when={props.onAddDocContainer}>
+              <Show when={props.onAddDocPageLink}>
                 <div class="popover-divider" />
                 <div class="popover-label">Page</div>
                 <div class="popover-list">

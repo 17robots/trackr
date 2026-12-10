@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { isTemplateNode, type ContainerBlock, type TrackrNode } from "./api";
+import { isTemplateNode, type PageBlock, type TrackrNode } from "./api";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
@@ -48,7 +48,7 @@ export interface PageMenuProps {
   page: () => TrackrNode;
   view: PageView;
   allNodes: TrackrNode[];
-  allBlocks: ContainerBlock[];
+  allBlocks: PageBlock[];
   onRunReport?: (reportId: number) => void;
   /** Saves unsaved title and text before an item acts on the page. */
   onBeforeAction?: () => void;

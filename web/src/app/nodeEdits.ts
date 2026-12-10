@@ -9,8 +9,9 @@ import {
   parseCollectionFields,
   parseFlatDcf,
   parseMultiValue,
+  quoteDcfString,
   resolveDefaultProps,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type PropValue,
@@ -32,10 +33,10 @@ export interface NodeEditDeps {
   models: Accessor<Model[]>;
   setModels: Setter<Model[]>;
   setFormsByModelId: Setter<Record<number, ModelForm>>;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   setNodes: (next: NodesUpdate) => void;
   handleQuickBodyChange: (node: TrackrNode, nextBody: string) => Promise<void>;
@@ -85,7 +86,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     return updated;
   }
 
-  async function handlePromoteCollectionToModel(block: ContainerBlock) {
+  async function handlePromoteCollectionToModel(block: PageBlock) {
     const ws = workspace();
     if (!ws) return;
     const cfg = parseFlatDcf(block.config_dcf);
@@ -101,7 +102,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       modelName = `${baseSlug}_${suffix}`;
       suffix += 1;
     }
-    const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
     const lines: string[] = [];
     for (const f of localFields) {
       const cleanName = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
@@ -123,15 +123,15 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       if (f.type === "select") {
         baseType =
           choices.length > 0
-            ? choices.map((c) => (/^[A-Za-z0-9_.-]+$/.test(c) ? c : q(c))).join(" | ")
+            ? choices.map((c) => (/^[A-Za-z0-9_.-]+$/.test(c) ? c : quoteDcfString(c))).join(" | ")
             : "string";
         if (defRaw && (choices.length === 0 || choices.includes(defRaw))) {
-          defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : q(defRaw);
+          defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : quoteDcfString(defRaw);
         }
       } else if (f.type === "multiselect") {
         baseType = "[string]";
         const items = parseMultiValue(defRaw);
-        if (items.length > 0) defExpr = `[${items.map(q).join(", ")}]`;
+        if (items.length > 0) defExpr = `[${items.map(quoteDcfString).join(", ")}]`;
       } else if (f.type === "number") {
         baseType = "f64";
         if (/^-?\d+(\.\d+)?$/.test(defRaw)) defExpr = defRaw;
@@ -140,18 +140,18 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         if (defRaw === "true") defExpr = "true";
       } else if (f.type === "date") {
         formatSuffix = " format date";
-        if (/^\d{4}-\d{2}-\d{2}$/.test(defRaw)) defExpr = q(defRaw);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(defRaw)) defExpr = quoteDcfString(defRaw);
       } else if (f.type === "url") {
         formatSuffix = " format url";
-        if (defRaw) defExpr = q(defRaw);
+        if (defRaw) defExpr = quoteDcfString(defRaw);
       } else if (f.type === "email") {
         formatSuffix = " format email";
-        if (defRaw) defExpr = q(defRaw);
+        if (defRaw) defExpr = quoteDcfString(defRaw);
       } else if (f.type === "relation") {
         baseType = "i64";
         if (/^\d+$/.test(defRaw)) defExpr = defRaw;
       } else if (defRaw) {
-        defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : q(defRaw);
+        defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : quoteDcfString(defRaw);
       }
       const optMark = defExpr ? "" : "?";
       lines.push(`${cleanName}${optMark}: ${baseType}${defExpr ? ` = ${defExpr}` : ""}${formatSuffix}`);

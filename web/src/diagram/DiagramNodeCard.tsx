@@ -1,0 +1,482 @@
+// One diagram node: a group frame, a Markdown text card, a linked note card or
+// a web link card, with its connection ports and resize handles. Cards draw
+// their Markdown read-only, with wikilinks that open pages.
+
+import { createMemo, For, Show } from "solid-js";
+import type { TrackrNode } from "../api";
+import {
+  canvasFileDisplayTitle,
+  resolveCanvasColor,
+  type CanvasNode,
+  type CanvasSide,
+} from "../canvasDiagram";
+import { tokenizeInline, type InlineToken } from "../markdownHelpers";
+import type { DiagramPointerHandlers } from "./diagramInput";
+import type { DiagramState, ResizeHandle } from "./diagramState";
+
+function InlineTokensView(props: {
+  text: string;
+  titleSet: Set<string>;
+  onOpenWikilink: (target: string, inNewTab?: boolean) => void;
+}) {
+  const tokens = createMemo(() => tokenizeInline(props.text));
+  const renderTok = (t: InlineToken) => {
+    switch (t.kind) {
+      case "text":
+        return <>{t.text}</>;
+      case "comment":
+        return null;
+      case "bolditalic":
+        return (
+          <strong>
+            <em>
+              <InlineTokensView
+                text={t.text}
+                titleSet={props.titleSet}
+                onOpenWikilink={props.onOpenWikilink}
+              />
+            </em>
+          </strong>
+        );
+      case "bold":
+        return (
+          <strong>
+            <InlineTokensView
+              text={t.text}
+              titleSet={props.titleSet}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </strong>
+        );
+      case "italic":
+        return (
+          <em>
+            <InlineTokensView
+              text={t.text}
+              titleSet={props.titleSet}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </em>
+        );
+      case "strike":
+        return (
+          <del class="cd-md-strike">
+            <InlineTokensView
+              text={t.text}
+              titleSet={props.titleSet}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </del>
+        );
+      case "highlight":
+        return (
+          <mark class="cd-md-mark">
+            <InlineTokensView
+              text={t.text}
+              titleSet={props.titleSet}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </mark>
+        );
+      case "code":
+        return <code class="cd-md-code">{t.text}</code>;
+      case "wikilink":
+      case "transclusion": {
+        const label = t.kind === "transclusion" ? t.alias : t.label;
+        const resolved = props.titleSet.has(t.target.toLowerCase());
+        return (
+          <button
+            type="button"
+            class={resolved ? "cd-wikilink" : "cd-wikilink unresolved"}
+            title={
+              resolved
+                ? `Open "${t.target}" (⌘-click for new tab)`
+                : `Create & open "${t.target}" (⌘-click for new tab)`
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              props.onOpenWikilink(t.target, e.metaKey || e.ctrlKey);
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) {
+                e.stopPropagation();
+                e.preventDefault();
+                props.onOpenWikilink(t.target, true);
+              }
+            }}
+          >
+            {label}
+          </button>
+        );
+      }
+      case "link":
+        return (
+          <a
+            class="cd-ext-link"
+            href={t.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {t.label}
+          </a>
+        );
+      case "autolink":
+        return (
+          <a
+            class="cd-ext-link"
+            href={t.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {t.href}
+          </a>
+        );
+      case "tag":
+        return <span class="cd-md-tag">#{t.tag}</span>;
+      case "math":
+        return <code class="cd-md-code">{t.expr}</code>;
+      default:
+        return null;
+    }
+  };
+
+  return <For each={tokens()}>{(t) => renderTok(t)}</For>;
+}
+
+function CardMarkdownBody(props: {
+  text: string;
+  titleSet: Set<string>;
+  onOpenWikilink: (target: string, inNewTab?: boolean) => void;
+}) {
+  const lines = createMemo(() => (props.text || "").split(/\r?\n/));
+
+  return (
+    <div class="cd-card-md">
+      <For each={lines()}>
+        {(line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return <div class="cd-md-spacer" />;
+          const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
+          if (hMatch) {
+            const level = hMatch[1].length;
+            return (
+              <div class={`cd-md-h cd-md-h${level}`}>
+                <InlineTokensView
+                  text={hMatch[2]}
+                  titleSet={props.titleSet}
+                  onOpenWikilink={props.onOpenWikilink}
+                />
+              </div>
+            );
+          }
+          const taskMatch = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.*)$/);
+          if (taskMatch) {
+            const done = taskMatch[1].toLowerCase() === "x";
+            return (
+              <div class={done ? "cd-md-li done" : "cd-md-li"}>
+                <span class="cd-md-check">{done ? "☑" : "☐"}</span>
+                <span>
+                  <InlineTokensView
+                    text={taskMatch[2]}
+                    titleSet={props.titleSet}
+                    onOpenWikilink={props.onOpenWikilink}
+                  />
+                </span>
+              </div>
+            );
+          }
+          const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
+          if (bulletMatch) {
+            return (
+              <div class="cd-md-li">
+                <span class="cd-md-bullet">•</span>
+                <span>
+                  <InlineTokensView
+                    text={bulletMatch[1]}
+                    titleSet={props.titleSet}
+                    onOpenWikilink={props.onOpenWikilink}
+                  />
+                </span>
+              </div>
+            );
+          }
+          const quoteMatch = line.match(/^>\s?(.*)$/);
+          if (quoteMatch) {
+            return (
+              <div class="cd-md-quote">
+                <InlineTokensView
+                  text={quoteMatch[1]}
+                  titleSet={props.titleSet}
+                  onOpenWikilink={props.onOpenWikilink}
+                />
+              </div>
+            );
+          }
+          return (
+            <div class="cd-md-p">
+              <InlineTokensView
+                text={line}
+                titleSet={props.titleSet}
+                onOpenWikilink={props.onOpenWikilink}
+              />
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
+export interface DiagramNodeCardProps {
+  node: CanvasNode;
+  state: DiagramState;
+  pointer: DiagramPointerHandlers;
+  onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
+  onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+}
+
+export function DiagramNodeCard(props: DiagramNodeCardProps) {
+  const s = props.state;
+  const node = props.node;
+  const isSelected = () => s.selectedNodeIds().has(node.id);
+  const isEditing = () => s.editingNodeId() === node.id;
+  const isConnectHover = () => s.connectDrag()?.hoverNodeId === node.id;
+  const col = () => resolveCanvasColor(node.color);
+  const linkedFileNode = createMemo(() => {
+    if (node.type !== "file" || !node.file) return null;
+    const name = canvasFileDisplayTitle(node.file).toLowerCase();
+    return s.titleMap().get(name) ?? null;
+  });
+  const stopEditing = () => s.setEditingNodeId(null);
+
+  return (
+    <div
+      class={[
+        "cd-node",
+        `cd-node-${node.type}`,
+        isSelected() ? "selected" : "",
+        isEditing() ? "editing" : "",
+        isConnectHover() ? "connect-hover" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={{
+        left: `${node.x}px`,
+        top: `${node.y}px`,
+        width: `${node.width}px`,
+        height: `${node.height}px`,
+        ...(col()
+          ? {
+              "--cd-card-bg": col()!.bg,
+              "--cd-card-border": col()!.border,
+              "--cd-card-accent": col()!.stroke,
+            }
+          : {}),
+      }}
+      onPointerDown={(e) => props.pointer.handleNodePointerDown(node, e)}
+      onDblClick={(e) => {
+        e.stopPropagation();
+        if (node.type === "file" && node.file) {
+          props.onOpenWikilink(canvasFileDisplayTitle(node.file), e.metaKey || e.ctrlKey);
+        } else {
+          s.setEditingNodeId(node.id);
+        }
+      }}
+    >
+      {/* GROUP NODE */}
+      <Show when={node.type === "group"}>
+        <div
+          class="cd-group-label"
+          onDblClick={(e) => {
+            e.stopPropagation();
+            s.setEditingNodeId(node.id);
+          }}
+        >
+          <Show
+            when={isEditing()}
+            fallback={<span>{node.label || "Group"}</span>}
+          >
+            <input
+              class="cd-group-label-input"
+              value={node.label ?? ""}
+              ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+              onPointerDown={(e) => e.stopPropagation()}
+              onInput={(e) => s.patchNodeLive(node.id, { label: e.currentTarget.value })}
+              onBlur={stopEditing}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === "Escape") {
+                  e.preventDefault();
+                  stopEditing();
+                }
+              }}
+            />
+          </Show>
+        </div>
+      </Show>
+
+      {/* TEXT CARD */}
+      <Show when={node.type === "text"}>
+        <div class="cd-card-inner">
+          <Show
+            when={isEditing()}
+            fallback={
+              <Show
+                when={(node.text ?? "").trim().length > 0}
+                fallback={<span class="cd-card-placeholder">Double-click to write…</span>}
+              >
+                <CardMarkdownBody
+                  text={node.text ?? ""}
+                  titleSet={s.titleSet()}
+                  onOpenWikilink={props.onOpenWikilink}
+                />
+              </Show>
+            }
+          >
+            <textarea
+              class="cd-card-textarea"
+              value={node.text ?? ""}
+              placeholder="Write markdown or [[wikilinks]]…"
+              ref={(el) => queueMicrotask(() => { el.focus(); })}
+              onPointerDown={(e) => e.stopPropagation()}
+              onInput={(e) => s.patchNodeLive(node.id, { text: e.currentTarget.value })}
+              onBlur={stopEditing}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  stopEditing();
+                  s.focusViewport();
+                }
+              }}
+            />
+          </Show>
+        </div>
+      </Show>
+
+      {/* FILE / LINKED NOTE CARD */}
+      <Show when={node.type === "file"}>
+        <div class="cd-file-card">
+          <div class="cd-file-card-head">
+            <span class="cd-file-icon">
+              {String(linkedFileNode()?.props?.icon ?? "¶")}
+            </span>
+            <span class="cd-file-title">
+              {canvasFileDisplayTitle(node.file ?? "")}
+            </span>
+            <button
+              type="button"
+              class="cd-file-open-btn"
+              title="Open note (⌘-click for new tab)"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const target = linkedFileNode();
+                if (target && props.onOpenNode) {
+                  props.onOpenNode(target, e.metaKey || e.ctrlKey);
+                } else {
+                  props.onOpenWikilink(
+                    canvasFileDisplayTitle(node.file ?? ""),
+                    e.metaKey || e.ctrlKey,
+                  );
+                }
+              }}
+            >
+              ↗
+            </button>
+          </div>
+          <div class="cd-file-card-body">
+            <Show
+              when={linkedFileNode()?.body_md?.trim()}
+              fallback={
+                <span class="cd-card-placeholder">
+                  {linkedFileNode() ? "Empty note" : "Click ↗ to create this note"}
+                </span>
+              }
+            >
+              <CardMarkdownBody
+                text={(linkedFileNode()?.body_md ?? "").slice(0, 600)}
+                titleSet={s.titleSet()}
+                onOpenWikilink={props.onOpenWikilink}
+              />
+            </Show>
+          </div>
+        </div>
+      </Show>
+
+      {/* LINK CARD */}
+      <Show when={node.type === "link"}>
+        <div class="cd-link-card">
+          <div class="cd-file-card-head">
+            <span class="cd-file-icon">↗</span>
+            <span class="cd-file-title">{node.url || "Link"}</span>
+          </div>
+          <Show
+            when={isEditing()}
+            fallback={
+              <a
+                class="cd-ext-link"
+                href={node.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {node.url}
+              </a>
+            }
+          >
+            <input
+              class="cd-link-input"
+              value={node.url ?? ""}
+              ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+              onPointerDown={(e) => e.stopPropagation()}
+              onInput={(e) => s.patchNodeLive(node.id, { url: e.currentTarget.value })}
+              onBlur={stopEditing}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === "Escape") {
+                  e.preventDefault();
+                  stopEditing();
+                }
+              }}
+            />
+          </Show>
+        </div>
+      </Show>
+
+      {/* 4 Connection Port Handles (top, right, bottom, left) */}
+      <Show when={!isEditing()}>
+        <For each={["top", "right", "bottom", "left"] as CanvasSide[]}>
+          {(side) => (
+            <button
+              type="button"
+              class={
+                isConnectHover() && s.connectDrag()?.hoverSide === side
+                  ? `cd-port cd-port-${side} hot`
+                  : `cd-port cd-port-${side}`
+              }
+              title="Drag to connect"
+              onPointerDown={(e) => props.pointer.handleConnectPointerDown(node, side, e)}
+            />
+          )}
+        </For>
+      </Show>
+
+      {/* Resize Handles when selected */}
+      <Show when={isSelected() && !isEditing()}>
+        <For each={["nw", "n", "ne", "e", "se", "s", "sw", "w"] as ResizeHandle[]}>
+          {(dir) => (
+            <div
+              class={`cd-resize cd-resize-${dir}`}
+              onPointerDown={(e) => props.pointer.handleResizePointerDown(node, dir, e)}
+            />
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+}

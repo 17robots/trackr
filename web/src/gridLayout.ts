@@ -1,19 +1,11 @@
-import type { ContainerBlock } from "./api";
+import type { PageBlock } from "./api";
 
 export type DropZone = "above" | "below" | "left" | "right";
-export type LayoutColumn = ContainerBlock[];
+export type LayoutColumn = PageBlock[];
 export type LayoutRow = LayoutColumn[];
 
-export function parseCsvList(raw: string | undefined): string[] {
-  if (!raw) return [];
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-export function groupIntoLayout(blocks: ContainerBlock[]): LayoutRow[] {
-  const byY = new Map<number, ContainerBlock[]>();
+export function groupIntoLayout(blocks: PageBlock[]): LayoutRow[] {
+  const byY = new Map<number, PageBlock[]>();
   for (const b of blocks) {
     const list = byY.get(b.y) ?? [];
     list.push(b);
@@ -22,7 +14,7 @@ export function groupIntoLayout(blocks: ContainerBlock[]): LayoutRow[] {
   return Array.from(byY.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, rowList]) => {
-      const byX = new Map<number, ContainerBlock[]>();
+      const byX = new Map<number, PageBlock[]>();
       for (const b of rowList) {
         const col = byX.get(b.x) ?? [];
         col.push(b);

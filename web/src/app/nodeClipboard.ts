@@ -1,7 +1,8 @@
 import { createSignal, type Accessor, type Setter } from "solid-js";
 import {
+  descendantIdSet,
   isTrashedNode,
-  type ContainerBlock,
+  type PageBlock,
   type PropValue,
   type TrackrClient,
   type TrackrNode,
@@ -10,7 +11,6 @@ import {
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { writeClipboardText } from "../clipboardText";
 import type { HistoryEntry } from "./modalState";
-import { descendantIdSet } from "./workspaceHelpers";
 
 type NodePatch = {
   parent_id?: number | null;
@@ -401,8 +401,8 @@ interface NodeClipboardDeps {
   setRawNodes: Setter<TrackrNode[]>;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
-  allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   tabs: Accessor<WorkspaceTab[]>;
   setTabs: Setter<WorkspaceTab[]>;
   currentPage: Accessor<TrackrNode | null>;

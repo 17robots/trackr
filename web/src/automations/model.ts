@@ -3,8 +3,9 @@
 // and the one-time upgrade of older blocks (v1 automations, container Inputs,
 // webhook Outputs and Integrations) into version-2 automations.
 
-import { encodeFlatDcf, parseFlatDcf, type ContainerBlock } from "../api";
+import { encodeFlatDcf, parseFlatDcf, type PageBlock } from "../api";
 import type { PageView } from "../pageView";
+import type { ReportKind } from "../reports";
 import type { ReportParamDef } from "../reportStudio";
 
 export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule";
@@ -165,7 +166,7 @@ export function misplacedSecretSteps(steps: AutomationStep[]): number[] {
 
 /* --- Block encoding --- */
 
-export function parseAutomationBlock(block: ContainerBlock): Automation | null {
+export function parseAutomationBlock(block: PageBlock): Automation | null {
   if (block.kind !== "automation") return null;
   const cfg = parseFlatDcf(block.config_dcf);
   if (!cfg.automation_json) return null;
@@ -268,6 +269,15 @@ export interface ReportChoice {
   id: number;
   name: string;
   params: ReportParamDef[];
+}
+
+/** A saved report a generate_report step can render. */
+export interface ReportOption extends ReportChoice {
+  kind: ReportKind;
+  /** The format, e.g. "Markdown" (REPORT_KIND_META). */
+  kindLabel: string;
+  containerId: number;
+  containerTitle: string;
 }
 
 /** One row of the report step's param table: the report's params, then values for params it no longer has. */
@@ -393,7 +403,7 @@ export interface LegacyMigration {
    */
   automations: { blockId?: number; sourceBlockId?: number; containerId: number; draft: AutomationDraft; secrets: MigratedSecret[] }[];
   /** Legacy blocks to delete: every sourceBlockId, plus sources an earlier (interrupted) upgrade already replaced. */
-  deleteBlocks: ContainerBlock[];
+  deleteBlocks: PageBlock[];
   /** Every planned secret; one per distinct value. */
   secrets: MigratedSecret[];
 }
@@ -448,7 +458,7 @@ export function renameSecretRefs(draft: AutomationDraft, from: string, to: strin
   return JSON.parse(JSON.stringify(draft).replace(re, `{{secret.${to}}}`)) as AutomationDraft;
 }
 
-function parseJsonKey<T>(block: ContainerBlock, key: string): T | null {
+function parseJsonKey<T>(block: PageBlock, key: string): T | null {
   const raw = parseFlatDcf(block.config_dcf)[key];
   if (!raw) return null;
   try {
@@ -566,7 +576,7 @@ interface LegacyInput {
   bodyField?: string;
 }
 
-function migrateInputBlock(block: ContainerBlock, p: LegacyInput): AutomationDraft {
+function migrateInputBlock(block: PageBlock, p: LegacyInput): AutomationDraft {
   const inputs = migrateV1Inputs(p.fields?.map((f) => ({ ...f, defaultVal: undefined })));
   const titleField = p.titleField || "title";
   const bodyField = p.bodyField || "body";
@@ -630,7 +640,7 @@ function integrationAuthHeader(raw: string, secret: (value: string) => string): 
   return { name: "Authorization", value: `Bearer {{secret.${secret(tok)}}}` };
 }
 
-function migrateWebhookOutput(block: ContainerBlock, p: LegacyOutput, secret: (base: string, value: string) => string): AutomationDraft {
+function migrateWebhookOutput(block: PageBlock, p: LegacyOutput, secret: (base: string, value: string) => string): AutomationDraft {
   const name = p.name || "Webhook";
   // Old outputs fired only for items placed directly in their container.
   let trigger: AutomationTrigger = { kind: "manual" };
@@ -672,7 +682,7 @@ interface LegacyIntegration {
   targetCollectionTag?: string;
 }
 
-function migrateIntegration(block: ContainerBlock, p: LegacyIntegration, secret: (base: string, value: string) => string): AutomationDraft | null {
+function migrateIntegration(block: PageBlock, p: LegacyIntegration, secret: (base: string, value: string) => string): AutomationDraft | null {
   const name = p.name || "Integration";
   if (!p.endpoint) return null;
   const headers: StepHeader[] = [];
@@ -724,7 +734,7 @@ function isWebhookOutput(p: LegacyOutput | null): p is LegacyOutput {
  * so a retried or concurrent upgrade never duplicates it. `existingSecrets`
  * keeps planned secret names off names already in use.
  */
-export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: string[] = []): LegacyMigration {
+export function planLegacyMigration(blocks: PageBlock[], existingSecrets: string[] = []): LegacyMigration {
   const plan: LegacyMigration = { automations: [], deleteBlocks: [], secrets: [] };
   const namer = new SecretNamer(existingSecrets, plan.secrets);
   const done = new Set<number>();
@@ -732,7 +742,7 @@ export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: s
     const from = b.kind === "automation" ? parseAutomationBlock(b)?.migratedFrom : undefined;
     if (from !== undefined) done.add(from);
   }
-  const replace = (b: ContainerBlock, build: (secret: (base: string, value: string) => string) => AutomationDraft | null) => {
+  const replace = (b: PageBlock, build: (secret: (base: string, value: string) => string) => AutomationDraft | null) => {
     if (done.has(b.id)) {
       plan.deleteBlocks.push(b);
       return;
@@ -761,7 +771,7 @@ export function planLegacyMigration(blocks: ContainerBlock[], existingSecrets: s
 }
 
 /** Whether planLegacyMigration has anything to do. */
-export function hasLegacyBlocks(blocks: ContainerBlock[]): boolean {
+export function hasLegacyBlocks(blocks: PageBlock[]): boolean {
   const plan = planLegacyMigration(blocks);
   return plan.automations.length > 0 || plan.deleteBlocks.length > 0;
 }

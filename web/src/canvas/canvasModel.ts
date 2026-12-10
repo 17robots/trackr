@@ -2,15 +2,15 @@ import { createMemo } from "solid-js";
 import {
   parseFlatDcf,
   resolveCollectionNodes,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 
 /** The blocks not inside one of the given sections; a section draws its own blocks. */
 export function topLevelOf(
-  blocks: ContainerBlock[],
-  cfgOf: (b: ContainerBlock) => Record<string, string> = (b) => parseFlatDcf(b.config_dcf),
-): ContainerBlock[] {
+  blocks: PageBlock[],
+  cfgOf: (b: PageBlock) => Record<string, string> = (b) => parseFlatDcf(b.config_dcf),
+): PageBlock[] {
   const sections = new Set(blocks.filter((b) => b.kind === "section").map((b) => b.id));
   return blocks.filter((b) => b.kind === "section" || !sections.has(Number(cfgOf(b).section_id || 0)));
 }
@@ -19,8 +19,8 @@ export function topLevelOf(
 // configs and section membership. The memos are created in their original
 // order.
 export function createCanvasModel(props: {
-  blocks: ContainerBlock[];
-  allBlocks: ContainerBlock[];
+  blocks: PageBlock[];
+  allBlocks: PageBlock[];
   allNodes: TrackrNode[];
 }) {
   const nodesByIdMap = createMemo(() => {
@@ -30,7 +30,7 @@ export function createCanvasModel(props: {
   });
 
   const blocksByIdMap = createMemo(() => {
-    const m = new Map<number, ContainerBlock>();
+    const m = new Map<number, PageBlock>();
     for (const b of props.blocks) m.set(b.id, b);
     return m;
   });
@@ -54,7 +54,7 @@ export function createCanvasModel(props: {
     return m;
   });
 
-  function cfgOf(b: ContainerBlock): Record<string, string> {
+  function cfgOf(b: PageBlock): Record<string, string> {
     return parsedConfigMap().get(b.id) ?? parseFlatDcf(b.config_dcf);
   }
 
@@ -63,7 +63,7 @@ export function createCanvasModel(props: {
   );
 
   const blocksBySectionMap = createMemo(() => {
-    const map = new Map<number, ContainerBlock[]>();
+    const map = new Map<number, PageBlock[]>();
     const cfgMap = parsedConfigMap();
     for (const b of props.blocks) {
       if (b.kind === "section") continue;
@@ -82,7 +82,7 @@ export function createCanvasModel(props: {
 
   const topLevelBlocks = createMemo(() => topLevelOf(props.blocks, cfgOf));
 
-  function blocksInSection(sectionId: number): ContainerBlock[] {
+  function blocksInSection(sectionId: number): PageBlock[] {
     return blocksBySectionMap().get(sectionId) ?? [];
   }
 

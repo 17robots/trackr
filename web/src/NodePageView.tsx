@@ -5,7 +5,7 @@ import {
   type Attachment,
   type BaseViewStyle,
   type CollectionFieldSpec,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -86,12 +86,12 @@ export interface NodePageViewProps {
   onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
   onListAttachments?: (nodeId: number) => Promise<Attachment[]>;
   onDeleteAttachment?: (attachmentId: number) => Promise<boolean>;
-  docBlocks?: ContainerBlock[];
-  allBlocks?: ContainerBlock[];
+  docBlocks?: PageBlock[];
+  allBlocks?: PageBlock[];
   /** Runs a report kept on this page (Export menu). */
   onRunReportById?: (reportId: number) => void;
   expandedDocBlockId?: number | null;
-  onExpandDocBlock?: (block: ContainerBlock | null) => void;
+  onExpandDocBlock?: (block: PageBlock | null) => void;
   onAddDocCollection?: (
     hostNode: TrackrNode,
     opts?: {
@@ -100,25 +100,25 @@ export interface NodePageViewProps {
       viewType?: BaseViewStyle;
       scope?: "local" | "global";
     },
-  ) => Promise<ContainerBlock | null>;
-  onAddDocContainer?: (
+  ) => Promise<PageBlock | null>;
+  onAddDocPageLink?: (
     hostNode: TrackrNode,
     opts?: {
       containerId?: number;
       title?: string;
     },
-  ) => Promise<ContainerBlock | null>;
+  ) => Promise<PageBlock | null>;
   onAddDocNode?: (
     hostNode: TrackrNode,
     targetNode: TrackrNode,
-  ) => Promise<ContainerBlock | null>;
+  ) => Promise<PageBlock | null>;
   onCreateSubPage?: (
     hostNode: TrackrNode,
     title?: string,
-  ) => Promise<ContainerBlock | null>;
-  onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
-  onAddDocButton?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
-  onAddDocCanvas?: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
+  ) => Promise<PageBlock | null>;
+  onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<PageBlock | null>;
+  onAddDocButton?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
+  onAddDocCanvas?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
   /** Switches the page to another view (the view picker). */
   onChangeView?: (node: TrackrNode, view: PageView) => void;
   onOpenNodeSettings?: (node: TrackrNode) => void;
@@ -185,7 +185,7 @@ export function NodePageView(props: NodePageViewProps) {
     get onDeleteAttachment() { return props.onDeleteAttachment; },
     get onPromoteChecklistLine() { return props.onPromoteChecklistLine; },
     get onAddDocCollection() { return props.onAddDocCollection; },
-    get onAddDocContainer() { return props.onAddDocContainer; },
+    get onAddDocPageLink() { return props.onAddDocPageLink; },
     get onAddDocNode() { return props.onAddDocNode; },
     get onCreateSubPage() { return props.onCreateSubPage; },
     get onAddDocSection() { return props.onAddDocSection; },

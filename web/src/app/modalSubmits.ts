@@ -7,7 +7,7 @@ import {
   COLLECTION_PRESETS,
   encodeFlatDcf,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type PageTemplate,
   type ModelForm,
@@ -20,7 +20,7 @@ import type { NewPageChoice } from "../modals/NewPageModal";
 import type { CreateNodeModal } from "../modals/CreateNodeModal";
 import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
-import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { asView, explicitView } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
@@ -31,15 +31,15 @@ type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
 type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
 
 export interface ModalSubmitDeps {
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   client: () => TrackrClient;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   formsByModelId: Accessor<Record<number, ModelForm>>;
   instantiateTemplateIntoPage: (containerId: number, templateId: number) => Promise<void>;
   models: Accessor<Model[]>;
   nodes: Accessor<TrackrNode[]>;
   openNode: (n: TrackrNode) => void;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   setNewPageModal: Setter<NewPageModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
   setExpanded: Setter<Record<number, boolean>>;
@@ -90,7 +90,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       });
       setNodes((prev) => [...prev, created]);
 
-      const addedBlocks: ContainerBlock[] = [];
+      const addedBlocks: PageBlock[] = [];
       if (isDb) {
         const chosenPreset = opts?.presetId
           ? COLLECTION_PRESETS.find((p) => p.id === opts.presetId)
@@ -331,7 +331,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
 
       let extraNodes: TrackrNode[] = [];
       if (liveTplNode) {
-        const cloned = await cloneNodeLayoutBlocks({
+        const cloned = await clonePageBlocks({
           client: client(),
           workspaceId: ws.id,
           sourceNodeId: liveTplNode.id,

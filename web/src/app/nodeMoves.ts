@@ -3,10 +3,11 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
+  descendantIdSet,
   encodeFlatDcf,
   parseFlatDcf,
   resolveDefaultProps,
-  type ContainerBlock,
+  type PageBlock,
   type ModelForm,
   type PropValue,
   type TrackrClient,
@@ -16,16 +17,16 @@ import {
 import { removeBlockFromBody } from "../docEmbeds";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
-import { descendantIdSet, saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
+import { saveJsonIds, type NodesUpdate } from "./workspaceHelpers";
 import { isRow } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
   formsByModel: Accessor<Record<string, ModelForm>>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   client: () => TrackrClient;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   setNodes: (next: NodesUpdate) => void;
   nodes: Accessor<TrackrNode[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
@@ -35,7 +36,7 @@ export interface NodeMoveDeps {
   setRawNodes: Setter<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   setExpanded: Setter<Record<number, boolean>>;
-  ownedLocalItemsForBlock: (block: ContainerBlock) => TrackrNode[];
+  ownedLocalItemsForBlock: (block: PageBlock) => TrackrNode[];
   setTabs: Setter<WorkspaceTab[]>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   setSidebarOrderRaw: Setter<number[]>;
@@ -203,7 +204,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     await reparentPage(node, target?.id ?? null);
   }
 
-  async function handleMoveCollectionBlock(block: ContainerBlock, targetParentId: number) {
+  async function handleMoveCollectionBlock(block: PageBlock, targetParentId: number) {
     const ws = workspace();
     if (!ws || block.container_id === targetParentId) return;
     const targetNode = nodesById().get(targetParentId);

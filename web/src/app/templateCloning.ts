@@ -2,7 +2,7 @@ import {
   encodeFlatDcf,
   isCanvasBlock,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type TemplateBlockSpec,
   type TrackrClient,
   type TrackrNode,
@@ -22,7 +22,7 @@ function makeUniqueCollectionTag(prefix = "col"): string {
  * - `doc_node_id` pointing at `sourceNodeId` remaps to `targetNodeId`.
  */
 export function prepareClonedBlockConfig(
-  kind: ContainerBlock["kind"],
+  kind: PageBlock["kind"],
   configDcf: string,
   opts: {
     sourceNodeId?: number;
@@ -135,7 +135,7 @@ export function remapEmbedMarkersInBody(
 }
 
 interface CloneBlocksResult {
-  createdBlocks: ContainerBlock[];
+  createdBlocks: PageBlock[];
   createdNodes: TrackrNode[];
   blockIdMap: Map<number, number>;
 }
@@ -147,12 +147,12 @@ interface CloneBlocksResult {
  * - Remaps `section_id`, `source_collections`, and `source_containers`
  * - Also clones node-backed collection item templates (`_collection_template`) attached to cloned sub-collections
  */
-export async function cloneNodeLayoutBlocks(opts: {
+export async function clonePageBlocks(opts: {
   client: TrackrClient;
   workspaceId: number;
   sourceNodeId: number;
   targetNodeId: number;
-  allBlocks: ContainerBlock[];
+  allBlocks: PageBlock[];
   allNodes: TrackrNode[];
 }): Promise<CloneBlocksResult> {
   const sourceBlocks = opts.allBlocks
@@ -166,7 +166,7 @@ export async function cloneNodeLayoutBlocks(opts: {
   const byId = new Map(opts.allNodes.map((n) => [n.id, n]));
   const blockIdMap = new Map<number, number>();
   const createdNodes: TrackrNode[] = [];
-  const createdBlocks: ContainerBlock[] = [];
+  const createdBlocks: PageBlock[] = [];
 
   for (const src of sourceBlocks) {
     const cfg = prepareClonedBlockConfig(src.kind, src.config_dcf, {
@@ -257,7 +257,7 @@ export async function cloneNodeLayoutBlocks(opts: {
 }
 
 /**
- * Instantiate saved ContainerTemplate specs onto `targetNodeId` with fresh isolated
+ * Instantiate saved PageBlocksTemplate specs onto `targetNodeId` with fresh isolated
  * collection tags and remapped `section_id` / `source_collections` references.
  */
 export async function instantiateTemplateSpecsToPage(opts: {
@@ -268,7 +268,7 @@ export async function instantiateTemplateSpecsToPage(opts: {
 }): Promise<CloneBlocksResult> {
   const blockIdMap = new Map<number, number>();
   const createdNodes: TrackrNode[] = [];
-  const createdBlocks: ContainerBlock[] = [];
+  const createdBlocks: PageBlock[] = [];
 
   for (const spec of opts.specs) {
     const cfg = prepareClonedBlockConfig(spec.kind, spec.config_dcf, {

@@ -3,7 +3,7 @@
 // one page, so opening a page puts that page in the tab, whatever its view.
 
 import type { Accessor, Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
@@ -24,7 +24,7 @@ export interface NavigationDeps {
   nodes: Accessor<TrackrNode[]>;
   client: () => TrackrClient;
   setNodes: (next: NodesUpdate) => void;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   peekState: Accessor<PeekState | null>;
   peekNode: () => TrackrNode | null;
   setPaletteOpen: (open: boolean) => void;
@@ -46,7 +46,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     setGlobalError, setPeekReturnFocusEl,
   } = deps;
 
-  function openCollectionInCurrentTab(blk: ContainerBlock) {
+  function openCollectionInCurrentTab(blk: PageBlock) {
     patchFocusedPaneTab({
       containerId: blk.container_id,
       containerTab: "page",
@@ -55,7 +55,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     });
   }
 
-  function openCollectionInNewTab(blk: ContainerBlock) {
+  function openCollectionInNewTab(blk: PageBlock) {
     openInNewTab({
       containerId: blk.container_id,
       containerTab: "page",
@@ -63,7 +63,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     });
   }
 
-  function openCollectionInSplit(blk: ContainerBlock, replaceCurrentSplit = false) {
+  function openCollectionInSplit(blk: PageBlock, replaceCurrentSplit = false) {
     openTargetInSplit(
       {
         containerId: blk.container_id,
@@ -128,7 +128,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     });
   }
 
-  async function openDocTileAsPage(b: ContainerBlock, inNewTab = false) {
+  async function openDocTileAsPage(b: PageBlock, inNewTab = false) {
     const ws = workspace();
     if (!ws) return;
     const cfg = parseFlatDcf(b.config_dcf);
@@ -151,7 +151,7 @@ export function createNavigationActions(deps: NavigationDeps) {
 
   function openNodeFromCollection(
     node: TrackrNode,
-    block: ContainerBlock,
+    block: PageBlock,
     mode: OpenDisplayMode,
     rowOrder?: number[],
   ) {

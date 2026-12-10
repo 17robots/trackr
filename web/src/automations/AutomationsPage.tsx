@@ -1,0 +1,374 @@
+import { createSignal, For, onSettled, Show } from "solid-js";
+import type { AutomationRun, SecretInfo } from "../api";
+import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, type StepKind } from "./model";
+import { writeClipboardText } from "../clipboardText";
+import { formatWhen } from "./fields";
+
+export interface AutomationsPageProps {
+  automations: Automation[];
+  runs: AutomationRun[];
+  secrets: SecretInfo[];
+  containerId: number | null;
+  containerTitle: (id: number) => string | undefined;
+  hookUrl: (a: Automation) => string;
+  formUrl: (a: Automation) => string;
+  /** The full URL of a file a run stored (run log `file.url`). */
+  fileUrl: (url: string) => string;
+  onMount: () => void;
+  onNew: () => void;
+  onEdit: (a: Automation) => void;
+  onRun: (a: Automation) => void;
+  onToggle: (a: Automation) => void;
+  onDelete: (a: Automation) => void;
+  onOpenForm: (a: Automation) => void;
+  onOpenItem: (id: number) => void;
+  onSaveSecret: (name: string, value: string) => Promise<boolean>;
+  onDeleteSecret: (name: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type PageTab = "list" | "history" | "secrets";
+
+export function AutomationsPage(props: AutomationsPageProps) {
+  const [tab, setTab] = createSignal<PageTab>("list");
+  onSettled(() => props.onMount());
+
+  const here = () => props.automations.filter((a) => a.containerId === props.containerId);
+  const elsewhere = () => props.automations.filter((a) => a.containerId !== props.containerId);
+
+  return (
+    <div class="auto-page">
+      <div class="auto-page-head">
+        <div>
+          <h2>Automations</h2>
+          <div class="muted">When something happens, Trackr runs the steps on the server, even with this window closed.</div>
+        </div>
+        <button type="button" class="btn primary" onClick={props.onNew}>
+          + New automation
+        </button>
+      </div>
+
+      <div class="auto-tabs">
+        <button type="button" class={tab() === "list" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("list")}>
+          All <span class="muted">{props.automations.length}</span>
+        </button>
+        <button type="button" class={tab() === "history" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("history")}>
+          History
+        </button>
+        <button type="button" class={tab() === "secrets" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("secrets")}>
+          Secrets <span class="muted">{props.secrets.length}</span>
+        </button>
+      </div>
+
+      <Show when={tab() === "list"}>
+        <Show
+          when={props.automations.length > 0}
+          fallback={
+            <div class="empty-state">
+              <div>No automations yet.</div>
+              <div class="muted">For example: stamp a date when status becomes done, post new bugs to Slack, or pull GitHub issues every hour.</div>
+              <button type="button" class="btn primary" onClick={props.onNew}>
+                + New automation
+              </button>
+            </div>
+          }
+        >
+          <Show when={here().length > 0}>
+            <div class="auto-group-label">In {props.containerId !== null ? (props.containerTitle(props.containerId) ?? "this page") : "this page"}</div>
+            <div class="auto-list">
+              <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
+            </div>
+          </Show>
+          <Show when={elsewhere().length > 0}>
+            <div class="auto-group-label">Elsewhere in the workspace</div>
+            <div class="auto-list">
+              <For each={elsewhere()}>{(a) => <AutomationRow a={a} {...props} showHome />}</For>
+            </div>
+          </Show>
+        </Show>
+      </Show>
+
+      <Show when={tab() === "history"}>
+        <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} />
+      </Show>
+
+      <Show when={tab() === "secrets"}>
+        <SecretsPanel secrets={props.secrets} onSave={props.onSaveSecret} onDelete={props.onDeleteSecret} />
+      </Show>
+    </div>
+  );
+}
+
+/** Page settings → Automations: this page's automations, with a way to the full page. */
+export function PageAutomations(props: AutomationsPageProps & { onOpenAll: () => void }) {
+  onSettled(() => props.onMount());
+  const here = () => props.automations.filter((a) => a.containerId === props.containerId);
+  return (
+    <div class="csettings-stack auto-settings">
+      <div class="row" style="justify-content: space-between">
+        <div class="muted" style="font-size: 13px">
+          When something happens, Trackr runs these steps on the server, even with this window closed.
+        </div>
+        <button type="button" class="btn primary" onClick={props.onNew}>
+          + New automation
+        </button>
+      </div>
+      <Show when={here().length > 0} fallback={<div class="empty-state muted">No automations live in this page yet.</div>}>
+        <div class="auto-list">
+          <For each={here()}>{(a) => <AutomationRow a={a} {...props} />}</For>
+        </div>
+      </Show>
+      <button type="button" class="ghost-tool auto-open-all" style="align-self: flex-start" onClick={props.onOpenAll}>
+        All automations, history and secrets →
+      </button>
+    </div>
+  );
+}
+
+function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?: boolean }) {
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [showUrl, setShowUrl] = createSignal(false);
+  const a = () => props.a;
+  const lastRun = () => props.runs.find((r) => r.automation_id === a().id);
+
+  function copy(text: string, what: string) {
+    void writeClipboardText(text).then((ok) => props.onNotify(ok ? `Copied ${what}` : "The browser blocked clipboard access"));
+  }
+
+  const tokenPlaceholder = () => `<${a().trigger.secret}>`;
+  /** The form link; a form that requires a token carries it as ?token= (filled in by whoever shares it). */
+  function formLink(): string {
+    const url = props.formUrl(a());
+    if (!a().trigger.secret) return url;
+    const hash = url.indexOf("#");
+    const base = hash < 0 ? url : url.slice(0, hash);
+    return `${base}${base.includes("?") ? "&" : "?"}token=${tokenPlaceholder()}${hash < 0 ? "" : url.slice(hash)}`;
+  }
+
+  function curl(): string {
+    const sample: Record<string, string> = {};
+    for (const inp of a().inputs) sample[inp.id] = inp.default || inp.label || inp.id;
+    if (Object.keys(sample).length === 0) sample.title = "Hello";
+    const token = a().trigger.secret ? ` -H "X-Trackr-Token: <${a().trigger.secret}>"` : "";
+    return `curl -X POST ${props.hookUrl(a())} -H "Content-Type: application/json"${token} -d '${JSON.stringify(sample)}'`;
+  }
+
+  return (
+    <div class={a().enabled ? "auto-row" : "auto-row paused"}>
+      <div class="auto-row-main">
+        <span class="auto-row-icon" title={TRIGGER_META[a().trigger.kind].label}>
+          {TRIGGER_META[a().trigger.kind].icon}
+        </span>
+        <div class="auto-row-text">
+          <div class="auto-row-title">
+            <strong>{a().name}</strong>
+            <Show when={!a().enabled}>
+              <span class="npill npill-gray">Paused</span>
+            </Show>
+            <Show when={props.showHome}>
+              <span class="subtle-tag">{props.containerTitle(a().containerId) ?? "?"}</span>
+            </Show>
+          </div>
+          <div class="muted auto-row-desc">
+            {describeTrigger(a().trigger, props.containerTitle)} → {a().steps.map((s) => STEP_META[s.kind].label.toLowerCase()).join(", then ")}
+          </div>
+          <Show when={lastRun()}>
+            {(r) => (
+              <div class={r().status === "ok" ? "auto-row-last" : "auto-row-last error"}>
+                {r().status === "ok" ? "✓" : "✕"} {formatWhen(r().started_at)} · {r().summary}
+              </div>
+            )}
+          </Show>
+        </div>
+        <div class="auto-row-actions">
+          <Show when={a().trigger.kind === "form"}>
+            <button type="button" class="btn compact" onClick={() => props.onOpenForm(a())}>
+              Open form
+            </button>
+          </Show>
+          <Show when={a().trigger.kind === "webhook" || a().trigger.kind === "form"}>
+            <button type="button" class="btn compact" onClick={() => setShowUrl(!showUrl())}>
+              {a().trigger.kind === "webhook" ? "URL" : "Links"}
+            </button>
+          </Show>
+          <Show when={runsByHand(a())}>
+            <button type="button" class="btn compact" onClick={() => props.onRun(a())} disabled={!a().enabled} title="Run now">
+              ▶ Run
+            </button>
+          </Show>
+          <button type="button" class="btn compact" onClick={() => props.onToggle(a())}>
+            {a().enabled ? "Pause" : "Turn on"}
+          </button>
+          <button type="button" class="btn compact" onClick={() => props.onEdit(a())}>
+            Edit
+          </button>
+          <Show
+            when={confirmDelete()}
+            fallback={
+              <button type="button" class="btn compact" onClick={() => setConfirmDelete(true)} onBlur={() => setConfirmDelete(false)}>
+                Delete
+              </button>
+            }
+          >
+            <button type="button" class="btn compact danger" onClick={() => props.onDelete(a())} onBlur={() => setConfirmDelete(false)}>
+              Confirm delete
+            </button>
+          </Show>
+        </div>
+      </div>
+      <Show when={showUrl()}>
+        <div class="webhook-box">
+          <Show when={a().trigger.kind === "form"}>
+            <div class="webhook-url-row">
+              <span class="subtle-tag">FORM</span>
+              <code class="webhook-url">{formLink()}</code>
+              <button type="button" class="ghost-tool" onClick={() => copy(formLink(), "the form link")}>
+                Copy
+              </button>
+            </div>
+            <Show when={a().trigger.secret}>
+              <div class="muted auto-hint">Replace {tokenPlaceholder()} in the link with the secret's value; without it the form can't be sent.</div>
+            </Show>
+          </Show>
+          <div class="webhook-url-row">
+            <span class="subtle-tag">POST</span>
+            <code class="webhook-url">{props.hookUrl(a())}</code>
+            <button type="button" class="ghost-tool" onClick={() => copy(props.hookUrl(a()), "the webhook URL")}>
+              Copy
+            </button>
+            <button type="button" class="ghost-tool" onClick={() => copy(curl(), "a curl command")}>
+              Copy curl
+            </button>
+          </div>
+          <div class="muted auto-hint">
+            Send JSON; its fields become {"{{input.…}}"} values.
+            {a().trigger.secret ? ` Include the “${a().trigger.secret}” secret as an X-Trackr-Token header.` : ""} The server listens on this computer only.
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; fileUrl: (url: string) => string; onOpenItem: (id: number) => void }) {
+  const [filter, setFilter] = createSignal("");
+  const [open, setOpen] = createSignal<number | null>(null);
+  const shown = () => (filter() ? props.runs.filter((r) => String(r.automation_id) === filter()) : props.runs);
+  const triggerLabel: Record<string, string> = {
+    manual: "run by hand",
+    form: "form",
+    webhook: "webhook",
+    item_created: "page created",
+    prop_changed: "property changed",
+    schedule: "schedule",
+  };
+
+  return (
+    <div class="auto-history">
+      <div class="row" style="justify-content: space-between">
+        <span class="muted">The last 500 runs are kept.</span>
+        <select class="input compact" style="max-width: 240px" value={filter()} onChange={(e) => setFilter(e.currentTarget.value)}>
+          <option value="">All automations</option>
+          <For each={props.automations}>{(a) => <option value={String(a.id)}>{a.name}</option>}</For>
+        </select>
+      </div>
+      <Show when={shown().length > 0} fallback={<div class="empty-state muted">No runs yet.</div>}>
+        <div class="run-log-list">
+          <For each={shown()}>
+            {(r) => (
+              <div class="run-log-entry">
+                <button type="button" class="run-log-row" onClick={() => setOpen(open() === r.id ? null : r.id)}>
+                  <span class={r.status === "ok" ? "npill npill-green" : "npill npill-red"}>{r.status === "ok" ? "✓ OK" : "✕ Failed"}</span>
+                  <strong>{r.automation_name}</strong>
+                  <span class="muted">{triggerLabel[r.trigger] ?? r.trigger}</span>
+                  <span class="run-log-summary">{r.summary}</span>
+                  <span class="muted run-log-time">{formatWhen(r.started_at)}</span>
+                </button>
+                <Show when={open() === r.id}>
+                  <div class="run-log-steps">
+                    <For each={r.steps}>
+                      {(st, i) => (
+                        <div class={st.ok ? "run-log-step" : "run-log-step error"}>
+                          <span>{st.ok ? "✓" : "✕"}</span>
+                          <span class="muted">
+                            {i() + 1}. {STEP_META[st.kind as StepKind]?.label ?? st.kind}
+                          </span>
+                          <span>{st.message}</span>
+                          <Show when={st.file}>
+                            {(f) => (
+                              <a class="ghost-tool run-log-file" href={props.fileUrl(f().url)} download={f().filename}>
+                                ↓ Download
+                              </a>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                    <Show when={r.item_id}>
+                      {(id) => (
+                        <button type="button" class="ghost-tool" style="align-self: flex-start" onClick={() => props.onOpenItem(id())}>
+                          Open the page that started it
+                        </button>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function SecretsPanel(props: { secrets: SecretInfo[]; onSave: (name: string, value: string) => Promise<boolean>; onDelete: (name: string) => void }) {
+  const [name, setName] = createSignal("");
+  const [value, setValue] = createSignal("");
+  const validName = () => /^[A-Za-z0-9_.-]{1,64}$/.test(name());
+
+  async function submit(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (!validName() || !value()) return;
+    if (await props.onSave(name(), value())) {
+      setName("");
+      setValue("");
+    }
+  }
+
+  return (
+    <div class="auto-secrets">
+      <div class="muted">
+        Tokens and webhook URLs live here, on the server, and never appear in pages or exports. Use them in a step as <code>{"{{secret.name}}"}</code>.
+      </div>
+      <Show when={props.secrets.length > 0}>
+        <div class="run-log-list">
+          <For each={props.secrets}>
+            {(sec) => (
+              <div class="run-log-row static">
+                <code>secret.{sec.name}</code>
+                <span class="muted run-log-summary">updated {formatWhen(sec.updated_at)}</span>
+                <button type="button" class="btn compact" onClick={() => setName(sec.name)}>
+                  Replace
+                </button>
+                <button type="button" class="btn compact" onClick={() => props.onDelete(sec.name)}>
+                  Delete
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+      <form class="auto-secret-form" onSubmit={(e) => void submit(e)}>
+        <input class="input compact mono-input" value={name()} placeholder="github_token" onInput={(e) => setName(e.currentTarget.value)} />
+        <input class="input compact" type="password" autocomplete="off" value={value()} placeholder="Value" onInput={(e) => setValue(e.currentTarget.value)} />
+        <button type="submit" class="btn compact primary" disabled={!validName() || !value()}>
+          Save secret
+        </button>
+      </form>
+      <Show when={name() && !validName()}>
+        <div class="muted">Use letters, digits, _ . or - (up to 64).</div>
+      </Show>
+    </div>
+  );
+}

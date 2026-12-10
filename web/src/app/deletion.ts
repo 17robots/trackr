@@ -3,29 +3,29 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
+  descendantIdSet,
   collectionTemplateBlockId,
   isCanvasBlock,
   isTrashedNode,
   parseFlatDcf,
   resolveCollectionNodes,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import type { HistoryEntry } from "./modalState";
-import { descendantIdSet } from "./workspaceHelpers";
 import { listsInUntaggedCollection } from "../pageView";
 import { isPageTile, pageTileTarget } from "../pageTile";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
   rawNodes: Accessor<TrackrNode[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   tabs: Accessor<WorkspaceTab[]>;
   setRawNodes: Setter<TrackrNode[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   setTabs: Setter<WorkspaceTab[]>;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   client: () => TrackrClient;
@@ -68,7 +68,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   }
 
   // Page tiles on pages outside the removed set that point at the given nodes.
-  function tilesPointingAt(ids: Set<number>): ContainerBlock[] {
+  function tilesPointingAt(ids: Set<number>): PageBlock[] {
     return allBlocks().filter((b) => !ids.has(b.container_id) && ids.has(pageTileTarget(b)));
   }
 
@@ -83,7 +83,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   }
 
   // Moves the nodes to Trash and removes the tiles pointing at them.
-  async function trashNodes(wsId: number, ids: Set<number>, tiles: ContainerBlock[], nowIso: string) {
+  async function trashNodes(wsId: number, ids: Set<number>, tiles: PageBlock[], nowIso: string) {
     const tileIds = new Set(tiles.map((b) => b.id));
     markTrashed(ids, nowIso);
     if (tileIds.size > 0) setAllBlocks((prev) => prev.filter((b) => !tileIds.has(b.id)));
@@ -99,7 +99,7 @@ export function createDeletionActions(deps: DeletionDeps) {
 
   // Brings the nodes back from Trash and recreates the given tiles. Returns the
   // recreated tiles (they get new ids).
-  async function untrashNodes(wsId: number, ids: Set<number>, tiles: ContainerBlock[]): Promise<ContainerBlock[]> {
+  async function untrashNodes(wsId: number, ids: Set<number>, tiles: PageBlock[]): Promise<PageBlock[]> {
     setRawNodes((prev) =>
       prev.map((n) => (ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "", _trashed_at: "" } } : n)),
     );
@@ -110,7 +110,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     );
     const byId = new Map(restored.map((n) => [n.id, n]));
     setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
-    const recreated: ContainerBlock[] = [];
+    const recreated: PageBlock[] = [];
     for (const t of tiles) {
       const r = await client().upsertBlock(wsId, t.container_id, {
         kind: t.kind,
@@ -294,7 +294,7 @@ export function createDeletionActions(deps: DeletionDeps) {
               Number(parseFlatDcf(b.config_dcf).section_id || 0) === blockId,
           )
         : [];
-    const blocksToDelete: ContainerBlock[] = [deleted, ...sectionChildBlocks];
+    const blocksToDelete: PageBlock[] = [deleted, ...sectionChildBlocks];
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
     // Collect every underlying item / collection owned by any deleted block.

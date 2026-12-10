@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { ContainerBlock, FormField, Model, TrackrNode } from "../src/api";
+import type { PageBlock, FormField, Model, TrackrNode } from "../src/api";
 import { reportStepIssues, reportParamRows, type AutomationStep } from "../src/automations/model";
 import type { ReportDocSpec } from "../src/reportStudio";
-import { encodeReportConfig, type ContainerReportKind } from "../src/reports";
+import { encodeReportConfig, type ReportKind } from "../src/reports";
 import { findChrome } from "../scripts/render-report";
 import { renderReportInput, reportFilename, type ReportRenderInput } from "../src/reportRender";
 
@@ -58,8 +58,8 @@ export const hoursSpec: ReportDocSpec = {
   ],
 };
 
-function input(kind: ContainerReportKind, over: Partial<ReportRenderInput> = {}): ReportRenderInput {
-  const report: ContainerBlock = {
+function input(kind: ReportKind, over: Partial<ReportRenderInput> = {}): ReportRenderInput {
+  const report: PageBlock = {
     id: 50,
     workspace_id: 1,
     container_id: 1,

@@ -1,0 +1,275 @@
+// Wire and domain types shared by the client and every helper module.
+
+export interface Workspace {
+  id: number;
+  slug: string;
+  name: string;
+  settings_dcf?: string;
+  created_at: string;
+}
+
+
+export interface BackupInfo {
+  filename: string;
+  path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface Model {
+  id: number;
+  workspace_id: number;
+  scope_node_id?: number | null;
+  name: string;
+  schema_dcf: string;
+  version: number;
+  updated_at: string;
+}
+
+/**
+ * Lexically resolve models visible to `scopeNodeId` by walking up its `parent_id` chain
+ * to workspace-global models (`scope_node_id == null`). Innermost scope wins on same name.
+ */
+export function resolveModelsForScope(
+  allModels: readonly Model[],
+  scopeNodeId: number | null,
+  nodesById: Map<number, TrackrNode>,
+): Model[] {
+  const chain: (number | null)[] = [];
+  const visited = new Set<number>();
+  let cur = scopeNodeId;
+  let hops = 0;
+  while (cur !== null && !visited.has(cur) && hops < 64) {
+    visited.add(cur);
+    chain.push(cur);
+    cur = nodesById.get(cur)?.parent_id ?? null;
+    hops += 1;
+  }
+  chain.push(null);
+
+  const chosen = new Map<string, Model>();
+  for (const sid of chain) {
+    for (const m of allModels) {
+      const mScope = m.scope_node_id ?? null;
+      if (mScope === sid && !chosen.has(m.name)) {
+        chosen.set(m.name, m);
+      }
+    }
+  }
+  return Array.from(chosen.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
+}
+
+export interface FormField {
+  name: string;
+  widget:
+    | "select"
+    | "relation"
+    | "date"
+    | "datetime"
+    | "url"
+    | "email"
+    | "checkbox"
+    | "number"
+    | "duration"
+    | "size"
+    | "tags"
+    | "dcf"
+    | "text";
+  relation_model?: string;
+  dcf_type: string;
+  format: string;
+  doc: string;
+  required: boolean;
+  default: string;
+  min: string;
+  max: string;
+  choices: string[];
+}
+
+export interface ModelForm {
+  model: string;
+  version: number;
+  fields: FormField[];
+}
+
+export type PropValue = string | number | boolean;
+
+export interface TrackrNode {
+  id: number;
+  workspace_id: number;
+  parent_id: number | null;
+  /** Every node is a page. */
+  kind: "page";
+  title: string;
+  body_md: string;
+  view_mode: string;
+  updated_at: string;
+  models: string[];
+  props: Record<string, PropValue>;
+}
+
+export interface PageBlock {
+  id: number;
+  workspace_id: number;
+  container_id: number;
+  kind: string;
+  config_dcf: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface VaultConnection {
+  label: string;
+  url: string;
+}
+
+export type BaseViewStyle =
+  | "table"
+  | "cards"
+  | "board"
+  | "list"
+  | "calendar"
+  | "timeline"
+  | "chart"
+  | "tracker";
+
+export type ChartKind = "bar" | "hbar" | "line" | "donut";
+export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
+export type TimelineZoom = "week" | "month" | "quarter";
+
+type BaseFilterOp =
+  | "is"
+  | "is_not"
+  | "contains"
+  | "gt"
+  | "lt"
+  | "is_today"
+  | "is_overdue"
+  | "this_week"
+  | "is_empty"
+  | "is_not_empty";
+
+export interface BaseFilter {
+  id: string;
+  field: string;
+  op: BaseFilterOp;
+  value: string;
+  pinned?: boolean;
+  disabled?: boolean;
+}
+
+export type ColumnSummaryAgg =
+  | "none"
+  | "count"
+  | "filled"
+  | "empty"
+  | "pct_filled"
+  | "unique"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "checked"
+  | "pct_checked";
+
+export interface BaseSortRule {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+export interface SavedBaseView {
+  id: string;
+  name: string;
+  type: BaseViewStyle;
+  filters: BaseFilter[];
+  filterScript?: string;
+  sortField: string;
+  sortDir: "asc" | "desc";
+  sorts?: BaseSortRule[];
+  hiddenCols?: string[];
+  colOrder?: string[];
+  colWidths?: Record<string, number>;
+  colSummaries?: Record<string, ColumnSummaryAgg>;
+  manualOrder?: number[];
+  groupBy?: string;
+  cardSize?: "md" | "lg";
+  showExcerpt?: boolean;
+  /** Max items to render before showing a "Show more" button (0 or omitted = show all). */
+  pageLimit?: number;
+  dateField?: string;
+  startDateField?: string;
+  endDateField?: string;
+  timelineZoom?: TimelineZoom;
+  chartKind?: ChartKind;
+  chartGroupBy?: string;
+  chartMetric?: ChartMetric;
+  chartValueField?: string;
+}
+
+export function effectiveSortsOf(v: SavedBaseView): BaseSortRule[] {
+  if (Array.isArray(v.sorts) && v.sorts.length > 0) {
+    return v.sorts.map((s) => ({
+      field: s.field || "title",
+      dir: s.dir === "desc" ? "desc" : "asc",
+    }));
+  }
+  if (v.sortField === "manual") return [];
+  return [{ field: v.sortField || "title", dir: v.sortDir === "desc" ? "desc" : "asc" }];
+}
+
+
+export function isTrashedNode(node: TrackrNode): boolean {
+  const t = node.props?._trashed;
+  return t === true || t === "true" || t === "1";
+}
+
+export interface Attachment {
+  id: number;
+  workspace_id: number;
+  node_id: number | null;
+  hash: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  url: string;
+  created_at: string;
+}
+
+/** A file a step stored (generate_report): an attachment, served at `url`. */
+export interface AutomationRunFile {
+  id: number;
+  url: string;
+  filename: string;
+  mime: string;
+  size: number;
+}
+
+export interface AutomationRunStep {
+  kind: string;
+  ok: boolean;
+  message: string;
+  file?: AutomationRunFile;
+}
+
+/** One recorded automation run (server-side history). */
+export interface AutomationRun {
+  id: number;
+  automation_id: number;
+  automation_name: string;
+  trigger: string;
+  status: "ok" | "error";
+  item_id: number | null;
+  started_at: string;
+  finished_at: string;
+  summary: string;
+  steps: AutomationRunStep[];
+}
+
+export interface SecretInfo {
+  name: string;
+  updated_at: string;
+}

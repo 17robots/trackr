@@ -1,10 +1,10 @@
-import type { CollectionItemTemplate, ContainerBlock, FormField, TrackrNode } from "./api";
+import type { CollectionItemTemplate, PageBlock, FormField, TrackrNode } from "./api";
 import { addDays, isoDate } from "./dates";
 
 export type CaptureCreateKind = "page" | "canvas" | "collection" | "item";
 
 export interface CaptureCollectionTarget {
-  block: ContainerBlock;
+  block: PageBlock;
   title: string;
   containerId: number;
   containerTitle: string;

@@ -1,16 +1,16 @@
-import type { ContainerBlock, ModelForm, TrackrNode } from "./api";
+import type { PageBlock, ModelForm, TrackrNode } from "./api";
 import { downloadFile, printHtml } from "./exporting";
 import { renderStudioDocument, specForReport, type ReportRuntimeParams } from "./reportStudio";
-import type { ContainerReportDef, RenderedReportDoc } from "./reports";
+import type { ReportDef, RenderedReportDoc } from "./reports";
 
 /* --- Running a report: render it, then print (PDF) or download the file --- */
 
 /** Renders a report with the Studio; older v1 reports render through their converted spec. */
 export function renderReportDocument(
-  out: ContainerReportDef,
+  out: ReportDef,
   container: TrackrNode,
   allNodes: TrackrNode[],
-  allBlocks?: ContainerBlock[],
+  allBlocks?: PageBlock[],
   runtimeParams?: ReportRuntimeParams,
   formsByModel?: Record<string, ModelForm>,
 ): RenderedReportDoc {
@@ -26,10 +26,10 @@ export function renderReportDocument(
 }
 
 export function executeDocumentReport(
-  out: ContainerReportDef,
+  out: ReportDef,
   container: TrackrNode,
   allNodes: TrackrNode[],
-  allBlocks?: ContainerBlock[],
+  allBlocks?: PageBlock[],
   runtimeParams?: ReportRuntimeParams,
   /** Model forms, so formula and rollup fields have values. */
   formsByModel?: Record<string, ModelForm>,

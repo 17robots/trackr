@@ -4,28 +4,28 @@ import {
   parseCsvIds,
   parseCsvStrings,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type TrackrNode,
 } from "../api";
 import type { Automation } from "../automations/model";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
-import { REPORT_KIND_META, type ContainerReportDef } from "../reports";
+import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
-  block: ContainerBlock;
+  block: PageBlock;
   models: Model[];
   /** Pages a page tile can point at. */
   docs: TrackrNode[];
   /** Pages a collection can gather rows from. */
   sourcePages: TrackrNode[];
-  otherCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
+  otherCollections: { block: PageBlock; containerTitle: string; title: string }[];
   automations: Automation[];
-  reports?: ContainerReportDef[];
+  reports?: ReportDef[];
   onClose: () => void;
-  onSave: (updated: ContainerBlock) => Promise<void>;
+  onSave: (updated: PageBlock) => Promise<void>;
 }) {
   const initial = parseFlatDcf(props.block.config_dcf);
   const initSrcCols = parseCsvIds(initial.source_collections);

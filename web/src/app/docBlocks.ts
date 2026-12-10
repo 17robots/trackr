@@ -6,7 +6,7 @@ import {
   encodeFlatDcf,
   parseFlatDcf,
   type BaseViewStyle,
-  type ContainerBlock,
+  type PageBlock,
   type SavedBaseView,
   type TrackrClient,
   type TrackrNode,
@@ -24,11 +24,11 @@ export interface DocBlockDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   client: () => TrackrClient;
   setRawNodes: Setter<TrackrNode[]>;
-  docBlocksForNode: (nodeId: number) => ContainerBlock[];
-  setAllBlocks: Setter<ContainerBlock[]>;
+  docBlocksForNode: (nodeId: number) => PageBlock[];
+  setAllBlocks: Setter<PageBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
-  setEditBlockModal: Setter<ContainerBlock | null>;
+  setEditBlockModal: Setter<PageBlock | null>;
   triggerAutomationById: (autoId: number) => void;
   handleRunReportById: (reportId: number) => Promise<void>;
   openDailyNote: () => Promise<void>;
@@ -46,10 +46,10 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     setModalError, setCreateModal,
   } = deps;
 
-  async function handleAddDocContainer(
+  async function handleAddDocPageLink(
     hostNode: TrackrNode,
     opts?: { containerId?: number; title?: string },
-  ): Promise<ContainerBlock | null> {
+  ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
@@ -93,7 +93,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   async function handleAddDocNode(
     hostNode: TrackrNode,
     targetNode: TrackrNode,
-  ): Promise<ContainerBlock | null> {
+  ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws || hostNode.id === targetNode.id) return null;
     try {
@@ -124,7 +124,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   async function handleCreateSubPageInNode(
     hostNode: TrackrNode,
     title?: string,
-  ): Promise<ContainerBlock | null> {
+  ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
@@ -164,7 +164,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   async function handleAddDocSection(
     hostNode: TrackrNode,
     title?: string,
-  ): Promise<ContainerBlock | null> {
+  ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
@@ -193,7 +193,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocButton(hostNode: TrackrNode): Promise<ContainerBlock | null> {
+  async function handleAddDocButton(hostNode: TrackrNode): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
@@ -221,7 +221,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocCanvas(hostNode: TrackrNode): Promise<ContainerBlock | null> {
+  async function handleAddDocCanvas(hostNode: TrackrNode): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
@@ -261,7 +261,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  function handleRunButtonBlock(blk: ContainerBlock) {
+  function handleRunButtonBlock(blk: PageBlock) {
     const cfg = parseFlatDcf(blk.config_dcf);
     const action = cfg.action || "create";
     if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
@@ -299,7 +299,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       viewType?: BaseViewStyle;
       scope?: "local" | "global";
     },
-  ): Promise<ContainerBlock | null> {
+  ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     const existing = docBlocksForNode(hostNode.id);
@@ -352,5 +352,5 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  return { handleAddDocCollection, handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode, handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
+  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
 }

@@ -1,4 +1,4 @@
-import type { ContainerBlock } from "./api";
+import type { PageBlock } from "./api";
 import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
 
 // The blocks in a page's body. A line `:::trackr-row W:ID,ID W:ID:::` is a row of
@@ -101,7 +101,7 @@ export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen:
 }
 
 /** Rows for blocks the body doesn't name: their old grid rows, so nothing moves. */
-export function rowsFromGrid(blocks: ContainerBlock[]): BlockRow[] {
+export function rowsFromGrid(blocks: PageBlock[]): BlockRow[] {
   const seen = new Set<number>();
   const out: BlockRow[] = [];
   for (const row of groupIntoLayout(blocks)) {
@@ -153,7 +153,7 @@ export function stripAllEmbedMarkers(bodyMd: string): string {
  * appended as rows. A trailing marker gets a blank line below it, so there is
  * always somewhere to type after the last block.
  */
-export function normalizeBlockMarkers(bodyMd: string, blocks: ContainerBlock[]): string {
+export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): string {
   const validIds = new Set(blocks.map((b) => b.id));
   const valid = (id: number) => validIds.has(id);
   const seen = new Set<number>();
@@ -318,16 +318,6 @@ export function dropBlockAtLine(bodyMd: string, srcId: number, line: number): st
   return edit(bodyMd, (entries, fresh) => {
     if (!takeBlock(entries, srcId)) return false;
     insertFreshRow(entries, fresh, line, srcId);
-    return true;
-  });
-}
-
-/** Moves block `srcId` onto its own full-width row just above or below the row led by `lead`. */
-export function dropBlockBesideRow(bodyMd: string, srcId: number, lead: number, side: "above" | "below"): string {
-  return edit(bodyMd, (entries, fresh) => {
-    const at = findLead(entries, lead);
-    if (at < 0 || !takeBlock(entries, srcId)) return false;
-    insertFreshRow(entries, fresh, side === "above" ? at : at + 1, srcId);
     return true;
   });
 }

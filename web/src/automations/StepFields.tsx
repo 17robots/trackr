@@ -1,0 +1,266 @@
+import { For, Show } from "solid-js";
+import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type ReportOption, type ReportSaveTo } from "./model";
+import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
+import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
+import type { EditStep } from "./editorState";
+
+export function StepFields(props: {
+  step: EditStep;
+  itemScoped: boolean;
+  /** create_item: earlier steps that create a page. */
+  stepPages: PickOption[];
+  containers: PickOption[];
+  collections: PickOption[];
+  models: string[];
+  reports: ReportOption[];
+  pages: PickOption[];
+  set: (fn: (s: EditStep) => void) => void;
+  applyPreset: (p: Partial<AutomationStep>) => void;
+}) {
+  const st = () => props.step;
+  const report = () => props.reports.find((r) => r.id === st().reportId);
+  const reportOptions = (): PickOption[] => [
+    { value: "", label: "Choose a report…" },
+    ...props.reports.map((r) => ({ value: String(r.id), label: `${r.name} (${r.kindLabel}) · ${r.containerTitle}` })),
+  ];
+  const paramRows = () => reportParamRows(report()?.params ?? [], st().params);
+  const where = (fromSteps: boolean) => (
+    <div class="field-grid">
+      <Select
+        label="In"
+        value={fromSteps && st().containerStep ? `step:${st().containerStep}` : String(st().containerId ?? "")}
+        options={[{ value: "", label: "This automation's page" }, ...(fromSteps ? props.stepPages : []), ...props.containers]}
+        onChange={(v) =>
+          props.set((s) => {
+            const step = v.startsWith("step:") ? Number(v.slice(5)) : undefined;
+            s.containerStep = step;
+            s.containerId = step || !v ? undefined : Number(v);
+          })
+        }
+      />
+      <Select
+        label="Collection"
+        value={st().collection ?? ""}
+        options={[{ value: "", label: "None" }, ...props.collections]}
+        onChange={(v) => props.set((s) => void (s.collection = v || undefined))}
+      />
+      <Select
+        label="Model"
+        value={st().model ?? ""}
+        options={[{ value: "", label: "None" }, ...props.models.map((m) => ({ value: m, label: m }))]}
+        onChange={(v) => props.set((s) => void (s.model = v || undefined))}
+      />
+    </div>
+  );
+  const propsEditor = (hint: string) => (
+    <PairsEditor
+      pairs={st().props}
+      keyLabel="Property"
+      valueLabel={hint}
+      keyPlaceholder="status"
+      valuePlaceholder="todo"
+      addLabel="Property"
+      onChange={(fn) => props.set((s) => fn(s.props))}
+    />
+  );
+  const headersEditor = () => (
+    <PairsEditor
+      pairs={st().headers}
+      keyLabel="Header"
+      valueLabel="Value"
+      keyPlaceholder="Authorization"
+      valuePlaceholder="Bearer {{secret.token}}"
+      addLabel="Header"
+      onChange={(fn) => props.set((s) => fn(s.headers))}
+    />
+  );
+
+  return (
+    <div class="auto-step-body">
+      <Show when={st().kind === "create_item"}>
+        {where(true)}
+        <div class="field-grid">
+          <TextField label="Title" value={st().title ?? ""} placeholder="{{input.title}}" onInput={(v) => props.set((s) => void (s.title = v))} />
+          <Select
+            label="View"
+            value={st().view ?? "text"}
+            options={PAGE_VIEWS.map((v) => ({ value: v, label: VIEW_NAMES[v] }))}
+            onChange={(v) => props.set((s) => void (s.view = v as PageView))}
+          />
+        </div>
+        <TextField label="Body" hint="Markdown, optional" multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+        {propsEditor("Value")}
+      </Show>
+
+      <Show when={st().kind === "update_item"}>
+        <Select
+          label="Which page"
+          value={st().target ?? "item"}
+          options={[
+            ...(props.itemScoped ? [{ value: "item", label: "The page that started the run" }] : []),
+            { value: "created", label: "The page an earlier step created" },
+          ]}
+          onChange={(v) => props.set((s) => void (s.target = v as "item" | "created"))}
+        />
+        <TextField label="New title" hint="optional" value={st().title ?? ""} onInput={(v) => props.set((s) => void (s.title = v))} />
+        {propsEditor("New value (empty removes it)")}
+      </Show>
+
+      <Show when={st().kind === "send_webhook"}>
+        <Select
+          label="Send to"
+          value={st().preset ?? "generic"}
+          options={[
+            { value: "slack", label: "Slack (incoming webhook)" },
+            { value: "discord", label: "Discord (webhook)" },
+            { value: "generic", label: "Any URL (JSON POST)" },
+          ]}
+          onChange={(v) => props.applyPreset(webhookPreset(v as "slack" | "discord" | "generic"))}
+        />
+        <TextField label="URL" mono value={st().url ?? ""} hint="keep it in a secret" onInput={(v) => props.set((s) => void (s.url = v))} />
+        <Show
+          when={st().preset === "generic"}
+          fallback={<TextField label="Message" multiline value={st().message ?? ""} placeholder="New item: {{item.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />}
+        >
+          <TextField label="JSON body" mono multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+          {headersEditor()}
+        </Show>
+      </Show>
+
+      <Show when={st().kind === "import_url"}>
+        <Select
+          label="Source"
+          value={st().preset === "github" ? "github" : "generic"}
+          options={[
+            { value: "github", label: "GitHub issues" },
+            { value: "generic", label: "Any JSON URL" },
+          ]}
+          onChange={(v) => props.applyPreset(importPreset(v as "github" | "generic"))}
+        />
+        <div class="muted auto-hint">Pages already imported (same unique id) are updated, not duplicated. “List at” is the path to the array when the response wraps it.</div>
+        <TextField label="URL" mono value={st().url ?? ""} onInput={(v) => props.set((s) => void (s.url = v))} />
+        {headersEditor()}
+        <div class="field-grid">
+          <TextField label="List at" hint="optional" mono value={st().itemsPath ?? ""} placeholder="data.items" onInput={(v) => props.set((s) => void (s.itemsPath = v))} />
+          <TextField label="Title from" mono value={st().titleField ?? ""} placeholder="title" onInput={(v) => props.set((s) => void (s.titleField = v))} />
+          <TextField label="Unique id from" mono value={st().keyField ?? ""} placeholder="id" onInput={(v) => props.set((s) => void (s.keyField = v))} />
+          <TextField label="At most" type="number" value={String(st().limit ?? 100)} onInput={(v) => props.set((s) => void (s.limit = Number(v) || undefined))} />
+        </div>
+        {where(false)}
+        <PairsEditor
+          pairs={st().props}
+          keyLabel="Property"
+          valueLabel="From JSON field"
+          keyPlaceholder="url"
+          valuePlaceholder="html_url"
+          addLabel="Property"
+          onChange={(fn) => props.set((s) => fn(s.props))}
+        />
+      </Show>
+
+      <Show when={st().kind === "notify"}>
+        <TextField label="Message" value={st().message ?? ""} placeholder="Created {{created.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />
+      </Show>
+
+      <Show when={st().kind === "generate_report"}>
+        <Select
+          label="Report"
+          value={String(st().reportId ?? "")}
+          options={reportOptions()}
+          onChange={(v) =>
+            props.set((s) => {
+              s.reportId = v ? Number(v) : undefined;
+              s.params = {};
+            })
+          }
+        />
+        <Show when={report()}>
+          {(r) => (
+            <div class="muted auto-hint">
+              {r().kind === "pdf"
+                ? "PDF reports are printed with headless Chrome or Chromium on the server (set TRACKR_CHROME to pick one). Without a browser this saves the print-ready HTML page instead and says so in the run log."
+                : `Makes a ${r().kindLabel} file.`}
+            </div>
+          )}
+        </Show>
+        <Show when={report() && paramRows().length === 0}>
+          <div class="muted auto-hint">
+            This report has no parameters, so it always renders the same way. To pass values in, add parameters to it in
+            the Studio (Page settings → Reports).
+          </div>
+        </Show>
+        <Show when={paramRows().length > 0}>
+          <div class="auto-pairs auto-report-params">
+            <div class="auto-pair-row auto-pair-head">
+              <span>Param</span>
+              <span>Value (empty = the default)</span>
+              <span />
+            </div>
+            <For each={paramRows()} keyed={(row) => row.key}>
+              {(row) => (
+                <div class={row().removed ? "auto-pair-row removed" : "auto-pair-row"}>
+                  <span class="auto-param-name" title={row().key}>
+                    {row().label} <span class="muted">{row().removed ? "no longer in the report" : `${row().type}${row().defaultValue ? ` · default ${row().defaultValue}` : ""}`}</span>
+                  </span>
+                  <input
+                    class="input compact"
+                    value={row().template}
+                    placeholder={row().defaultValue || "{{input.…}}"}
+                    onInput={(e) => {
+                      const v = e.currentTarget.value;
+                      props.set((s) => void (s.params = { ...(s.params ?? {}), [row().key]: v }));
+                    }}
+                  />
+                  <Show when={row().removed} fallback={<span />}>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Remove"
+                      onClick={() =>
+                        props.set((s) => {
+                          const { [row().key]: _gone, ...rest } = s.params ?? {};
+                          s.params = rest;
+                        })
+                      }
+                    >
+                      ×
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <div class="field-grid">
+          <Select
+            label="Save the file"
+            value={st().saveTo ?? "download"}
+            options={[
+              ...(props.itemScoped ? [{ value: "item", label: "Attach to the item that started the run" }] : []),
+              { value: "page", label: "Attach to a page…" },
+              { value: "download", label: "Download only" },
+            ]}
+            onChange={(v) => props.set((s) => void (s.saveTo = v as ReportSaveTo))}
+          />
+          <Show when={st().saveTo === "page"}>
+            <SearchSelect
+              label="Page"
+              value={String(st().pageId ?? "")}
+              options={props.pages}
+              placeholder="Search pages…"
+              empty="No page matches"
+              onChange={(v) => props.set((s) => void (s.pageId = v ? Number(v) : undefined))}
+            />
+          </Show>
+          <TextField label="Filename" hint="optional" value={st().filename ?? ""} placeholder="the report's name" onInput={(v) => props.set((s) => void (s.filename = v))} />
+        </div>
+        <div class="muted auto-hint">
+          {st().saveTo === "download"
+            ? "The file is kept with the run: download it from the history. Runs you start here download it right away."
+            : "The file is also linked from the run history. Runs you start here download it right away."}{" "}
+          Values can't use secrets: the file may be shared.
+        </div>
+      </Show>
+    </div>
+  );
+}

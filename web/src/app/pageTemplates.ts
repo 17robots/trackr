@@ -1,13 +1,13 @@
-// Container layout templates: saving a container's blocks as a template,
-// deleting one, and copying a template's blocks into a container.
+// Page block templates: saving a page's blocks as a template, deleting one,
+// and copying a template's blocks into a page.
 
 import type { Accessor, Setter } from "solid-js";
 import {
   encodeFlatDcf,
   encodeTemplateConfig,
   parseFlatDcf,
-  type ContainerBlock,
-  type ContainerTemplate,
+  type PageBlock,
+  type PageBlocksTemplate,
   type TemplateBlockSpec,
   type TrackrClient,
   type TrackrNode,
@@ -23,13 +23,13 @@ export interface PageTemplateDeps {
   workspace: Accessor<Workspace | null>;
   rootPages: Accessor<TrackrNode[]>;
   nodes: Accessor<TrackrNode[]>;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
+  canvasBlocksForNode: (nodeId: number) => PageBlock[];
   client: () => TrackrClient;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
-  templates: Accessor<ContainerTemplate[]>;
+  templates: Accessor<PageBlocksTemplate[]>;
   setNodes: (next: NodesUpdate) => void;
 }
 
@@ -97,7 +97,7 @@ export function createPageTemplateActions(deps: PageTemplateDeps) {
     showToast(`Saved template "${cleanName}" (${specs.length} blocks)`);
   }
 
-  async function deleteTemplate(tpl: ContainerTemplate) {
+  async function deleteTemplate(tpl: PageBlocksTemplate) {
     const ws = workspace();
     const blk = allBlocks().find((b) => b.id === tpl.id);
     if (!ws || !blk) return;

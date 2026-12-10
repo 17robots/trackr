@@ -8,8 +8,8 @@ import {
   type BaseViewStyle,
   type CollectionFieldSpec,
   type CollectionItemTemplate,
-  type ContainerBlock,
-  type ContainerTemplate,
+  type PageBlock,
+  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -25,7 +25,7 @@ import type { BlockHandlers } from "../canvas/blockSurface";
 import type { NodePageViewProps } from "../NodePageView";
 import type { PeekEditKey } from "../PagePeek";
 import { pageViewOf, type PageView } from "../pageView";
-import type { ContainerReportDef, ImportedEntry } from "../reports";
+import type { ReportDef, ImportedEntry } from "../reports";
 import type {
   NewPageModalState,
   CreateModalState,
@@ -53,11 +53,11 @@ export interface PagePropsDeps {
   isPinned: (id: number) => boolean;
   workflowCountForNode: (nodeId: number) => number;
   collectionBadgeLabelForNode: (node: TrackrNode) => string;
-  owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
+  owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   handleAddCollectionPropertyFromPage: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   activeUrl: Accessor<string>;
-  docBlocksForNode: (nodeId: number) => ContainerBlock[];
-  allBlocks: Accessor<ContainerBlock[]>;
+  docBlocksForNode: (nodeId: number) => PageBlock[];
+  allBlocks: Accessor<PageBlock[]>;
   openNodeInNewTab: (n: TrackrNode) => void;
   openTagSearch: (tag: string) => void;
   openModelEditorByName: (modelName: string, autoAddField?: boolean, scopeNodeId?: number | null) => void;
@@ -75,30 +75,30 @@ export interface PagePropsDeps {
   handleUploadFile: (file: File, nodeId?: number) => Promise<Attachment | null>;
   handleListAttachments: (nodeId: number) => Promise<Attachment[]>;
   handleDeleteAttachment: (attachmentId: number) => Promise<boolean>;
-  handleAddDocCollection: (hostNode: TrackrNode, opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global"; }) => Promise<ContainerBlock | null>;
-  handleAddDocContainer: (hostNode: TrackrNode, opts?: { containerId?: number; title?: string; }) => Promise<ContainerBlock | null>;
-  handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<ContainerBlock | null>;
-  handleCreateSubPageInNode: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
-  handleAddDocSection: (hostNode: TrackrNode, title?: string) => Promise<ContainerBlock | null>;
-  handleAddDocButton: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
-  handleAddDocCanvas: (hostNode: TrackrNode) => Promise<ContainerBlock | null>;
-  handleRunButtonBlock: (blk: ContainerBlock) => void;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
-  setEditBlockModal: Setter<ContainerBlock | null>;
+  handleAddDocCollection: (hostNode: TrackrNode, opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global"; }) => Promise<PageBlock | null>;
+  handleAddDocPageLink: (hostNode: TrackrNode, opts?: { containerId?: number; title?: string; }) => Promise<PageBlock | null>;
+  handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<PageBlock | null>;
+  handleCreateSubPageInNode: (hostNode: TrackrNode, title?: string) => Promise<PageBlock | null>;
+  handleAddDocSection: (hostNode: TrackrNode, title?: string) => Promise<PageBlock | null>;
+  handleAddDocButton: (hostNode: TrackrNode) => Promise<PageBlock | null>;
+  handleAddDocCanvas: (hostNode: TrackrNode) => Promise<PageBlock | null>;
+  handleRunButtonBlock: (blk: PageBlock) => void;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
+  setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   handleDeleteBlock: (blockId: number) => Promise<void>;
   handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue>; templateNodeId?: number; }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
-  upsertCollectionField: (b: ContainerBlock, spec: CollectionFieldSpec, prevName?: string, choiceRenames?: Record<string, string>) => Promise<void>;
-  renameExtraFieldOnBlock: (b: ContainerBlock, oldName: string, newName: string) => Promise<void>;
-  deleteExtraFieldOnBlock: (b: ContainerBlock, fieldName: string) => Promise<void>;
-  handleCreateItemFromTemplate: (b: ContainerBlock, tpl: CollectionItemTemplate, extraProps?: Record<string, PropValue>) => Promise<void>;
-  handleNewCollectionTemplate: (b: ContainerBlock) => Promise<void>;
-  handleEditCollectionTemplate: (b: ContainerBlock, tpl: CollectionItemTemplate) => Promise<void>;
-  handleDeleteCollectionTemplate: (b: ContainerBlock, tpl: CollectionItemTemplate) => Promise<void>;
-  handleSaveCollectionTemplates: (b: ContainerBlock, nextTemplates: CollectionItemTemplate[]) => Promise<void>;
-  handleDropNodesToCollectionBlock: (nodeIds: number[], targetBlock: ContainerBlock) => Promise<void>;
+  upsertCollectionField: (b: PageBlock, spec: CollectionFieldSpec, prevName?: string, choiceRenames?: Record<string, string>) => Promise<void>;
+  renameExtraFieldOnBlock: (b: PageBlock, oldName: string, newName: string) => Promise<void>;
+  deleteExtraFieldOnBlock: (b: PageBlock, fieldName: string) => Promise<void>;
+  handleCreateItemFromTemplate: (b: PageBlock, tpl: CollectionItemTemplate, extraProps?: Record<string, PropValue>) => Promise<void>;
+  handleNewCollectionTemplate: (b: PageBlock) => Promise<void>;
+  handleEditCollectionTemplate: (b: PageBlock, tpl: CollectionItemTemplate) => Promise<void>;
+  handleDeleteCollectionTemplate: (b: PageBlock, tpl: CollectionItemTemplate) => Promise<void>;
+  handleSaveCollectionTemplates: (b: PageBlock, nextTemplates: CollectionItemTemplate[]) => Promise<void>;
+  handleDropNodesToCollectionBlock: (nodeIds: number[], targetBlock: PageBlock) => Promise<void>;
   handleDropNodesOnPage: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number; }) => Promise<void>;
   handleDropNodesToHostPage: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
   setModalError: Setter<string>;
@@ -107,18 +107,18 @@ export interface PagePropsDeps {
   settingsSection: Accessor<PageSettingsTab>;
   setSettingsSection: Setter<PageSettingsTab>;
   showToast: (msg: string, canUndo?: boolean) => void;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
-  templates: Accessor<ContainerTemplate[]>;
+  canvasBlocksForNode: (nodeId: number) => PageBlock[];
+  templates: Accessor<PageBlocksTemplate[]>;
   saveCurrentPageAsTemplate: (name: string, description?: string, source?: TrackrNode | null) => Promise<void>;
-  deleteTemplate: (tpl: ContainerTemplate) => Promise<void>;
+  deleteTemplate: (tpl: PageBlocksTemplate) => Promise<void>;
   openBlueprint: () => Promise<void>;
   setModelModal: Setter<ModelModalState | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   handleDeleteModel: (m: Model) => Promise<void>;
   handleBulkImport: (entries: ImportedEntry[], opts: { targetModel?: string; targetCollectionTag?: string; }) => Promise<void>;
-  containerReports: Accessor<ContainerReportDef[]>;
-  saveContainerReport: (def: Omit<ContainerReportDef, "id" | "containerId">, existingId?: number) => Promise<void>;
-  deleteContainerReport: (out: ContainerReportDef) => Promise<void>;
+  hostReports: Accessor<ReportDef[]>;
+  savePageReport: (def: Omit<ReportDef, "id" | "containerId">, existingId?: number) => Promise<void>;
+  deletePageReport: (out: ReportDef) => Promise<void>;
   studioRequest: Accessor<number | "new" | null>;
   setStudioRequest: Setter<number | "new" | null>;
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
@@ -130,22 +130,22 @@ export interface PagePropsDeps {
   instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
-  openCollectionInNewTab: (blk: ContainerBlock) => void;
-  openDocTileAsPage: (b: ContainerBlock, inNewTab?: boolean) => Promise<void>;
+  openCollectionInNewTab: (blk: PageBlock) => void;
+  openDocTileAsPage: (b: PageBlock, inNewTab?: boolean) => Promise<void>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
   handleQuickInsertBlock: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section", sectionId?: number, host?: TrackrNode | null) => Promise<void>;
   handleMaterializeAutoBase: (nextViews: SavedBaseView[], nextActiveId: string, host?: TrackrNode | null) => Promise<void>;
-  handleSaveDocBlock: (b: ContainerBlock, body: string) => Promise<void>;
-  commitBlocks: (updates: ContainerBlock[], label?: string) => Promise<void>;
-  addExtraFieldToBlock: (b: ContainerBlock, fieldName: string) => void;
-  handlePromoteCollectionToModel: (block: ContainerBlock) => Promise<void>;
+  handleSaveDocBlock: (b: PageBlock, body: string) => Promise<void>;
+  commitBlocks: (updates: PageBlock[], label?: string) => Promise<void>;
+  addExtraFieldToBlock: (b: PageBlock, fieldName: string) => void;
+  handlePromoteCollectionToModel: (block: PageBlock) => Promise<void>;
   createChildPage: (parent: TrackrNode | null) => Promise<TrackrNode | null>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   handleMoveNode: (node: TrackrNode, targetPageId: number) => Promise<void>;
   handleBulkDeleteNodes: (targets: TrackrNode[]) => Promise<void>;
-  handlePromoteCollectionBlock: (b: ContainerBlock) => Promise<void>;
+  handlePromoteCollectionBlock: (b: PageBlock) => Promise<void>;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -159,7 +159,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
-    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode,
+    handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
@@ -168,8 +168,8 @@ export function createPageProps(deps: PagePropsDeps) {
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
-    setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
-    saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
+    setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
+    savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
     instantCreateDoc, setNewPageModal, openDailyNote,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
@@ -242,7 +242,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onListAttachments: handleListAttachments,
       onDeleteAttachment: handleDeleteAttachment,
       onAddDocCollection: handleAddDocCollection,
-      onAddDocContainer: handleAddDocContainer,
+      onAddDocPageLink: handleAddDocPageLink,
       onAddDocNode: handleAddDocNode,
       onCreateSubPage: handleCreateSubPageInNode,
       onAddDocSection: handleAddDocSection,
@@ -277,7 +277,7 @@ export function createPageProps(deps: PagePropsDeps) {
       },
       onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(page(), "full_width", fw),
       onMovePage: () => setMoveNodeTarget(page()),
-      onSaveLayoutTemplate: async (name: string) => {
+      onSaveBlocksTemplate: async (name: string) => {
         const target = page();
         // A collection page keeps its blocks as a layout template; any other page its text as a page template.
         if (pageViewOf(target) === "collection") {
@@ -286,7 +286,7 @@ export function createPageProps(deps: PagePropsDeps) {
           await handleSavePageAsTemplate(target);
         }
       },
-      onDeleteLayoutTemplate: async (tpl: ContainerTemplate) => {
+      onDeleteBlocksTemplate: async (tpl: PageBlocksTemplate) => {
         await deleteTemplate(tpl);
       },
       onExportBlueprint: () => openBlueprint(),
@@ -302,9 +302,9 @@ export function createPageProps(deps: PagePropsDeps) {
       },
       onDeleteModel: handleDeleteModel,
       onBulkImport: handleBulkImport,
-      get reports() { return containerReports(); },
-      onSaveReport: saveContainerReport,
-      onDeleteReport: deleteContainerReport,
+      get reports() { return hostReports(); },
+      onSaveReport: savePageReport,
+      onDeleteReport: deletePageReport,
       get openStudioFor() { return studioRequest(); },
       onStudioOpened: () => setStudioRequest(null),
       automationProps: automationPageProps(() => page().id),
@@ -325,7 +325,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onOpenQuickOpen: () => setPaletteMode("open"),
       onOpenQuickCapture: () => setQuickCaptureOpen(true),
       onNewPage: () => void instantCreateDoc(),
-      onNewContainer: () => {
+      onOpenNewPageModal: () => {
         setModalError("");
         setNewPageModal({ parentId: null, parentLabel: "" });
       },
@@ -344,13 +344,13 @@ export function createPageProps(deps: PagePropsDeps) {
       get vimMode() { return vimMode(); },
       onOpenNodeNewTab: openNodeInNewTab,
       onOpenBlockNewTab: openCollectionInNewTab,
-      onOpenDocTile: (blk: ContainerBlock, inNewTab: boolean) => void openDocTileAsPage(blk, inNewTab),
+      onOpenDocTile: (blk: PageBlock, inNewTab: boolean) => void openDocTileAsPage(blk, inNewTab),
       onOpenWikilink: (t: string, inNewTab?: boolean) => void openWikilink(t, inNewTab),
       onQuickInsertBlock: ((preset, sid) => void handleQuickInsertBlock(preset, sid, host())) satisfies BlockHandlers["onQuickInsertBlock"],
-      onSaveDocBlock: (b: ContainerBlock, body: string) => void handleSaveDocBlock(b, body),
-      onCommitBlock: (b: ContainerBlock) => void commitBlock(b),
+      onSaveDocBlock: (b: PageBlock, body: string) => void handleSaveDocBlock(b, body),
+      onCommitBlock: (b: PageBlock) => void commitBlock(b),
       onCommitBlocks: ((bs, lbl) => void commitBlocks(bs, lbl)) satisfies BlockHandlers["onCommitBlocks"],
-      onEditBlock: (b: ContainerBlock) => setEditBlockModal(b),
+      onEditBlock: (b: PageBlock) => setEditBlockModal(b),
       onDeleteBlock: (id: number) => void handleDeleteBlock(id),
       onCreateChild: ((opts) => {
         setModalError("");
@@ -380,13 +380,13 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddExtraField: addExtraFieldToBlock,
       onUpsertCollectionField: ((b, spec, prevName, choiceRenames) =>
         void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies BlockHandlers["onUpsertCollectionField"],
-      onRenameExtraField: (b: ContainerBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
-      onDeleteExtraField: (b: ContainerBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
-      onPromoteCollectionToModel: (b: ContainerBlock) => void handlePromoteCollectionToModel(b),
+      onRenameExtraField: (b: PageBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
+      onDeleteExtraField: (b: PageBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
+      onPromoteCollectionToModel: (b: PageBlock) => void handlePromoteCollectionToModel(b),
       get pageTemplates() { return pageTemplates(); },
       onCreateItemFromTemplate: ((b, tpl, extraProps) =>
         void handleCreateItemFromTemplate(b, tpl, extraProps)) satisfies BlockHandlers["onCreateItemFromTemplate"],
-      onNewCollectionTemplate: (b: ContainerBlock) => void handleNewCollectionTemplate(b),
+      onNewCollectionTemplate: (b: PageBlock) => void handleNewCollectionTemplate(b),
       onEditCollectionTemplate: ((b, tpl) => void handleEditCollectionTemplate(b, tpl)) satisfies BlockHandlers["onEditCollectionTemplate"],
       onDeleteCollectionTemplate: ((b, tpl) => void handleDeleteCollectionTemplate(b, tpl)) satisfies BlockHandlers["onDeleteCollectionTemplate"],
       onSaveCollectionTemplates: ((b, list) => void handleSaveCollectionTemplates(b, list)) satisfies BlockHandlers["onSaveCollectionTemplates"],
@@ -396,11 +396,11 @@ export function createPageProps(deps: PagePropsDeps) {
       get copiedItemCount() { return itemClipboard()?.items.length ?? 0; },
       onMoveNode: (n: TrackrNode, targetCid: number) => void handleMoveNode(n, targetCid),
       onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
-      onMoveCollectionBlock: (b: ContainerBlock) => setMoveParentTarget({ kind: "block", block: b }),
-      onPromoteCollectionBlock: (b: ContainerBlock) => void handlePromoteCollectionBlock(b),
+      onMoveCollectionBlock: (b: PageBlock) => setMoveParentTarget({ kind: "block", block: b }),
+      onPromoteCollectionBlock: (b: PageBlock) => void handlePromoteCollectionBlock(b),
       onMovePageNode: (c: TrackrNode) => setMoveNodeTarget(c),
       onDropNodesOnPage: ((ids, cid, opts) => void handleDropNodesOnPage(ids, cid, opts)) satisfies BlockHandlers["onDropNodesOnPage"],
-      onDropNodesToCollectionBlock: (ids: number[], blk: ContainerBlock) => void handleDropNodesToCollectionBlock(ids, blk),
+      onDropNodesToCollectionBlock: (ids: number[], blk: PageBlock) => void handleDropNodesToCollectionBlock(ids, blk),
       onRunButtonBlock: handleRunButtonBlock,
     } satisfies BlockHandlers;
   }

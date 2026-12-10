@@ -4,7 +4,7 @@ import {
   parseCollectionFields,
   parseFlatDcf,
   type CollectionFieldSpec,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 import { collectionRowView, listsInUntaggedCollection, type PageView } from "../pageView";
@@ -16,8 +16,8 @@ import { pageTileTarget } from "../pageTile";
  */
 export function owningCollectionsForNode(
   node: TrackrNode,
-  allBlocks: ContainerBlock[],
-): ContainerBlock[] {
+  allBlocks: PageBlock[],
+): PageBlock[] {
   const tplBlkId = collectionTemplateBlockId(node);
   if (tplBlkId !== null) {
     const tplBlk = allBlocks.find((b) => b.id === tplBlkId);
@@ -53,7 +53,7 @@ export function owningCollectionsForNode(
 
 export function collectionFieldsForNode(
   node: TrackrNode,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
 ): CollectionFieldSpec[] {
   const out: CollectionFieldSpec[] = [];
   const seen = new Set<string>();
@@ -72,7 +72,7 @@ export function collectionFieldsForNode(
 /** The view the collection a page is a row of gives its rows, or null. */
 export function collectionRowViewForNode(
   node: TrackrNode | null | undefined,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   sourceBlockId?: number,
 ): PageView | null {
   if (!node) return null;
@@ -92,7 +92,7 @@ export function collectionRowViewForNode(
 
 export function collectionDefaultFullWidthForNode(
   node: TrackrNode | null | undefined,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   sourceBlockId?: number,
 ): boolean {
   if (!node) return false;
@@ -114,7 +114,7 @@ export function collectionDefaultFullWidthForNode(
 
 export function effectiveFullWidthForNode(
   node: TrackrNode | null | undefined,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   sourceBlockId?: number,
 ): boolean {
   if (!node) return false;
@@ -126,7 +126,7 @@ export function effectiveFullWidthForNode(
 
 export function templateContextLabelForNode(
   node: TrackrNode,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
 ): string | undefined {
   const tplBlkId = collectionTemplateBlockId(node);
   if (tplBlkId !== null) {
@@ -138,7 +138,7 @@ export function templateContextLabelForNode(
 
 export function collectionBadgeLabelForNode(
   node: TrackrNode,
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
 ): string {
   const cols = owningCollectionsForNode(node, allBlocks);
   if (cols.length === 0) return "";
@@ -149,7 +149,7 @@ export function collectionBadgeLabelForNode(
 export function siblingsForNode(
   node: TrackrNode,
   nodes: TrackrNode[],
-  allBlocks: ContainerBlock[],
+  allBlocks: PageBlock[],
   sourceBlockId?: number,
 ): TrackrNode[] {
   const srcBlk = sourceBlockId

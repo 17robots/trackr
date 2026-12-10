@@ -10,7 +10,7 @@ import {
   parseFlatDcf,
   resolveCollectionNodes,
   type CollectionFieldSpec,
-  type ContainerBlock,
+  type PageBlock,
   type PropValue,
   type SavedBaseView,
   type TrackrClient,
@@ -21,8 +21,8 @@ import { removeFieldFromViews, renameFieldInViews } from "../collection/collecti
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface CollectionFieldDeps {
-  allBlocks: Accessor<ContainerBlock[]>;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  allBlocks: Accessor<PageBlock[]>;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   workspace: Accessor<Workspace | null>;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
@@ -52,7 +52,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
 
   // A rename must not take the name of another field: it would merge the two
   // and overwrite the other field's values.
-  function fieldNameTaken(block: ContainerBlock, cfg: Record<string, string>, name: string): boolean {
+  function fieldNameTaken(block: PageBlock, cfg: Record<string, string>, name: string): boolean {
     if (name === "title" || name === "kind" || name === "view" || name === "updated_at" || name === "container") return true;
     if (parseCollectionFields(cfg).some((f) => f.name === name)) return true;
     const extra = (cfg.extra_fields || "").split(",").map((s) => s.trim());
@@ -62,7 +62,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     );
   }
 
-  function addExtraFieldToBlock(b: ContainerBlock, fieldName: string) {
+  function addExtraFieldToBlock(b: PageBlock, fieldName: string) {
     const clean = fieldName.trim().replace(/,/g, "");
     if (!clean) return;
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
@@ -77,7 +77,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   }
 
   async function upsertCollectionField(
-    b: ContainerBlock,
+    b: PageBlock,
     spec: CollectionFieldSpec,
     prevName?: string,
     choiceRenames?: Record<string, string>,
@@ -177,7 +177,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     }
   }
 
-  async function renameExtraFieldOnBlock(b: ContainerBlock, oldName: string, newName: string) {
+  async function renameExtraFieldOnBlock(b: PageBlock, oldName: string, newName: string) {
     const ws = workspace();
     const cleanNew = newName.trim().replace(/,/g, "");
     if (!ws || !cleanNew || cleanNew === oldName) return;
@@ -228,7 +228,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     showToast(`Renamed "${oldName}" → "${cleanNew}"`);
   }
 
-  async function deleteExtraFieldOnBlock(b: ContainerBlock, fieldName: string) {
+  async function deleteExtraFieldOnBlock(b: PageBlock, fieldName: string) {
     const ws = workspace();
     if (!ws || !fieldName) return;
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;

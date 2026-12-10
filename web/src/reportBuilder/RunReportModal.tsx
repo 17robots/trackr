@@ -1,0 +1,208 @@
+// Running a saved report: its params bar and the preview / download modal.
+import {
+  createMemo,
+  createSignal,
+  For,
+  Show,
+} from "solid-js";
+import type { PageBlock, ModelForm, TrackrNode } from "../api";
+import { REPORT_KIND_META, type ReportDef } from "../reports";
+import { executeDocumentReport, renderReportDocument } from "../reportRunner";
+import {
+  distinctValuesForSourceField,
+  resolveDefaultRuntimeParams,
+  type ReportDocSpec,
+  type ReportRuntimeParams,
+} from "../reportStudio";
+import { attachPreviewIframeKeyBridge, backdropCloser, createCopyFlash } from "./studioHelpers";
+
+export function ParameterControlsBar(props: {
+  spec: ReportDocSpec;
+  values: ReportRuntimeParams;
+  container: TrackrNode;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  onChange: (key: string, value: string) => void;
+}) {
+  return (
+    <Show when={props.spec.params.length > 0}>
+      <div class="studio-params-bar">
+        <For each={props.spec.params}>
+          {(p) => {
+            const dynamicChoices = () => {
+              if (p.type !== "select") return [];
+              const out: string[] = [];
+              const seen = new Set<string>();
+              if (p.sourceField) {
+                const src =
+                  props.spec.sources.find((s) => s.id === p.sourceId) ?? props.spec.sources[0];
+                for (const v of distinctValuesForSourceField(
+                  src,
+                  p.sourceField,
+                  props.container,
+                  props.allNodes,
+                  props.allBlocks,
+                )) {
+                  if (!seen.has(v)) {
+                    seen.add(v);
+                    out.push(v);
+                  }
+                }
+              }
+              if (p.choices) {
+                for (const c of p.choices.split(",").map((s) => s.trim()).filter(Boolean)) {
+                  if (!seen.has(c)) {
+                    seen.add(c);
+                    out.push(c);
+                  }
+                }
+              }
+              return out;
+            };
+            return (
+              <label class="studio-param-field">
+                <span>{p.label || p.key}</span>
+                <Show
+                  when={p.type === "select"}
+                  fallback={
+                    <input
+                      class="input compact"
+                      type={p.type === "date" ? "date" : p.type === "number" ? "number" : "text"}
+                      step={p.type === "number" ? "any" : undefined}
+                      value={props.values[p.key] ?? ""}
+                      onInput={(e) => props.onChange(p.key, e.currentTarget.value)}
+                    />
+                  }
+                >
+                  <select
+                    class="input compact"
+                    value={props.values[p.key] ?? ""}
+                    onChange={(e) => props.onChange(p.key, e.currentTarget.value)}
+                  >
+                    <option value="">All</option>
+                    <For each={dynamicChoices()}>{(opt) => <option value={opt}>{opt}</option>}</For>
+                  </select>
+                </Show>
+              </label>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+export function RunReportModal(props: {
+  output: ReportDef;
+  container: TrackrNode;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  /** Model forms, so formula and rollup fields have values. */
+  formsByModel?: Record<string, ModelForm>;
+  onClose: () => void;
+  onEditInStudio?: () => void;
+  onNotify?: (msg: string) => void;
+}) {
+  const [params, setParams] = createSignal<ReportRuntimeParams>(
+    props.output.docSpec ? resolveDefaultRuntimeParams(props.output.docSpec) : {},
+  );
+  const { copied, copy } = createCopyFlash();
+
+  const rendered = createMemo(() =>
+    renderReportDocument(
+      props.output,
+      props.container,
+      props.allNodes,
+      props.allBlocks,
+      params(),
+      props.formsByModel,
+    ),
+  );
+
+  const isHtml = () => props.output.kind === "pdf" || props.output.kind === "html";
+
+  return (
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+      <div class="modal" style="max-width: 920px; width: 94vw" onClick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <div class="row" style="gap: 8px">
+            <span class="pill accent">
+              {REPORT_KIND_META[props.output.kind].icon}{" "}
+              {REPORT_KIND_META[props.output.kind].shortLabel}
+            </span>
+            <h3>{props.output.name}</h3>
+            <span class="muted" style="font-size: 12px">
+              {rendered().itemCount} {rendered().itemCount === 1 ? "row" : "rows"}
+            </span>
+          </div>
+          <div class="row" style="gap: 6px">
+            <Show when={props.onEditInStudio}>
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => {
+                  props.onClose();
+                  props.onEditInStudio?.();
+                }}
+              >
+                ✎ Studio
+              </button>
+            </Show>
+            <button type="button" class="btn compact" onClick={() => void copy(rendered().content)}>
+              {copied() ? "✓ Copied" : "Copy"}
+            </button>
+            <button
+              type="button"
+              class="btn compact primary"
+              onClick={() => {
+                const res = executeDocumentReport(
+                  props.output,
+                  props.container,
+                  props.allNodes,
+                  props.allBlocks,
+                  params(),
+                  props.formsByModel,
+                );
+                props.onNotify?.(res.detail);
+              }}
+            >
+              {props.output.kind === "pdf"
+                ? "↓ Print / Save as PDF"
+                : `↓ Download ${rendered().filename}`}
+            </button>
+            <button type="button" class="icon-btn" onClick={props.onClose}>
+              ×
+            </button>
+          </div>
+        </div>
+
+        <Show when={props.output.docSpec}>
+          {(sp) => (
+            <ParameterControlsBar
+              spec={sp()}
+              values={params()}
+              container={props.container}
+              allNodes={props.allNodes}
+              allBlocks={props.allBlocks}
+              onChange={(k, v) => setParams((prev) => ({ ...prev, [k]: v }))}
+            />
+          )}
+        </Show>
+
+        <Show
+          when={isHtml()}
+          fallback={<pre class="csettings-code" style="max-height: 68vh">{rendered().content}</pre>}
+        >
+          <iframe
+            class="report-preview-frame"
+            style="height: 68vh"
+            title={`Preview ${props.output.name}`}
+            sandbox="allow-same-origin"
+            srcdoc={rendered().content}
+            onLoad={(e) => attachPreviewIframeKeyBridge(e.currentTarget)}
+          />
+        </Show>
+      </div>
+    </div>
+  );
+}

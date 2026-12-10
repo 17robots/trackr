@@ -1,0 +1,146 @@
+// Talking to the vault's server: the cached client, the save-status pill that
+// follows its writes, and polling the event log for changes made elsewhere.
+
+import { createSignal, type Accessor, type Setter } from "solid-js";
+import { TrackrClient, type PageBlock, type TrackrNode, type Workspace } from "../api";
+import { reconcileBlocksById, reconcileNodesById } from "../reactive";
+import { isTypingTarget } from "../shortcuts";
+import type { SaveStatus } from "../TabBar";
+
+export interface ServerSyncDeps {
+  activeUrl: Accessor<string>;
+  workspace: Accessor<Workspace | null>;
+  connected: Accessor<boolean>;
+  connecting: Accessor<boolean>;
+  setRawNodes: Setter<TrackrNode[]>;
+  setAllBlocks: Setter<PageBlock[]>;
+  /** True while a body save for `${wsId}:${nodeId}` is queued or retrying. */
+  isBodyDirty: (key: string) => boolean;
+}
+
+export function createServerSync(deps: ServerSyncDeps) {
+  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty } = deps;
+
+  // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
+  const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
+  const effectiveSaveStatus = (): SaveStatus => (!connected() ? "offline" : saveStatusRaw());
+
+  let cachedClient = new TrackrClient(activeUrl());
+  let lastSyncedEventSeq = 0;
+  let eventCursorReady = false;
+  let lastLocalMutationAt = 0;
+  function markLocalMutation() {
+    lastLocalMutationAt = Date.now();
+  }
+  async function drainEventCursor(c: TrackrClient, wsId: number, startSeq: number): Promise<number> {
+    let seq = startSeq;
+    for (let page = 0; page < 200; page += 1) {
+      const evRes = await c.listEvents(wsId, seq, 500);
+      const evs = evRes.events ?? [];
+      if (evs.length === 0) break;
+      const last = evs[evs.length - 1].seq;
+      if (last <= seq) break;
+      seq = last;
+      if (evs.length < 500) break;
+    }
+    return seq;
+  }
+  function client() {
+    const u = activeUrl().replace(/\/+$/, "");
+    if (cachedClient.baseUrl !== u) cachedClient = new TrackrClient(u);
+    return cachedClient;
+  }
+
+  /** Drives the save-status pill from the client's writes; returns the cleanup. */
+  function trackMutations(): () => void {
+    let inFlightMutations = 0;
+    let savedFadeTimer: number | undefined;
+    TrackrClient.onMutation = (state) => {
+      if (state === "start") {
+        inFlightMutations++;
+        if (savedFadeTimer !== undefined) {
+          window.clearTimeout(savedFadeTimer);
+          savedFadeTimer = undefined;
+        }
+        setSaveStatusRaw("saving");
+      } else if (state === "ok") {
+        inFlightMutations = Math.max(0, inFlightMutations - 1);
+        if (inFlightMutations === 0) {
+          setSaveStatusRaw("saved");
+          savedFadeTimer = window.setTimeout(() => {
+            setSaveStatusRaw("idle");
+            savedFadeTimer = undefined;
+          }, 2200);
+        }
+      } else if (state === "error") {
+        inFlightMutations = Math.max(0, inFlightMutations - 1);
+        setSaveStatusRaw("error");
+      }
+    };
+    return () => {
+      TrackrClient.onMutation = null;
+      if (savedFadeTimer !== undefined) window.clearTimeout(savedFadeTimer);
+    };
+  }
+
+  /** Polls the event log while the tab is visible; returns the cleanup. */
+  function startPolling(): () => void {
+    let syncBusy = false;
+    const pollExternalEvents = async () => {
+      if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
+      const ws = workspace();
+      if (!ws || !connected() || connecting()) return;
+      if (Date.now() - lastLocalMutationAt < 2000) return;
+      if (isTypingTarget(document.activeElement)) return;
+      syncBusy = true;
+      try {
+        const latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+        if (latestSeq > lastSyncedEventSeq) {
+          lastSyncedEventSeq = latestSeq;
+          const [nRes, bRes] = await Promise.all([
+            client().listNodes(ws.id),
+            client().listAllBlocks(ws.id),
+          ]);
+          setRawNodes((prev) => {
+            // Keep bodies that still have a queued or retrying save.
+            const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
+            const fresh = nRes.nodes.map((n) =>
+              isBodyDirty(`${ws.id}:${n.id}`) && localBody.has(n.id)
+                ? { ...n, body_md: localBody.get(n.id)! }
+                : n,
+            );
+            return reconcileNodesById(prev, fresh);
+          });
+          setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
+        }
+      } catch {
+        // Silent retry on next interval
+      } finally {
+        syncBusy = false;
+      }
+    };
+    const syncTimer = window.setInterval(() => void pollExternalEvents(), 4500);
+    const onVisChange = () => {
+      if (document.visibilityState === "visible") void pollExternalEvents();
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      window.clearInterval(syncTimer);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }
+
+  return {
+    effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
+    getCachedClient: () => cachedClient,
+    setCachedClient: (c: TrackrClient) => {
+      cachedClient = c;
+    },
+    setEventCursorReady: (ready: boolean) => {
+      eventCursorReady = ready;
+    },
+    setLastSyncedEventSeq: (seq: number) => {
+      lastSyncedEventSeq = seq;
+    },
+  };
+}

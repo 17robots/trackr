@@ -1,15 +1,15 @@
-// What the automation screens offer: the collections, containers and pages an
+// What the automation screens offer: the collections and pages an
 // automation can target, opening the editor, and the Automations page props.
 
 import { createMemo, type Accessor, type Setter } from "solid-js";
-import { isTemplateNode, isTrashedNode, parseFlatDcf, resolveBlobUrl, type ContainerBlock, type TrackrNode, type Workspace } from "../api";
+import { isTemplateNode, isTrashedNode, parseFlatDcf, resolveBlobUrl, type PageBlock, type TrackrNode, type Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import type { AutomationsPageProps } from "../AutomationsView";
 import type { createAutomationActions } from "./automationActions";
 import type { AutoModalState } from "./modalState";
 
 export interface AutomationViewDeps {
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   treePages: Accessor<TrackrNode[]>;
   activeUrl: Accessor<string>;
@@ -41,7 +41,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
     }
     return [...seen].map(([value, label]) => ({ value, label }));
   });
-  const automationContainers = createMemo(() => treePages().map((c) => ({ value: String(c.id), label: c.title })));
+  const automationPageOptions = createMemo(() => treePages().map((c) => ({ value: String(c.id), label: c.title })));
   const automationHookUrl = (a: Automation) => `${activeUrl().replace(/\/+$/, "")}/api/v1/workspaces/${workspace()?.id ?? 0}/hooks/${a.id}`;
   const automationFormUrl = (a: Automation) => `${window.location.origin}${window.location.pathname}#form=${a.id}`;
   /** containerId: where a new automation lives (default: the active container). */
@@ -49,7 +49,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
     void autoActions.refreshSecrets();
     setAutoModal({ open: true, initial, containerId });
   }
-  /** Pages and containers a report file can be attached to. */
+  /** Pages a report file can be attached to. */
   const automationPages = createMemo(() =>
     nodes()
       .filter((n) => !isTemplateNode(n) && !isTrashedNode(n))
@@ -59,7 +59,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       })
       .sort((a, b) => a.label.localeCompare(b.label)),
   );
-  /** Props of the Automations page and of Container Settings → Automations, for one container. */
+  /** Props of the Automations page and of page settings → Automations, for one page. */
   function automationPageProps(containerId: () => number | null): AutomationsPageProps {
     return {
       get automations() { return automations(); },
@@ -92,7 +92,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
   }
 
   return {
-    automationCollections, automationContainers, openAutomationEditor, automationPages,
+    automationCollections, automationPageOptions, openAutomationEditor, automationPages,
     automationPageProps,
   };
 }

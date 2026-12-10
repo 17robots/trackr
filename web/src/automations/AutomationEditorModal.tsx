@@ -1,0 +1,456 @@
+import { createMemo, createSignal, createStore, For, Show, snapshot } from "solid-js";
+import {
+  blankAutomation,
+  blankStep,
+  DAY_KEYS,
+  misplacedSecretSteps,
+  reportStepIssues,
+  secretRefs,
+  STEP_META,
+  templateVars,
+  TRIGGER_META,
+  type Automation,
+  type AutomationDraft,
+  type AutomationStep,
+  type AutomationTrigger,
+  type InputType,
+  type ReportOption,
+  type ScheduleEvery,
+  type StepKind,
+  type TriggerKind,
+} from "./model";
+import { writeClipboardText } from "../clipboardText";
+import { Select, TextField, type PickOption } from "./fields";
+import { fromEditorState, fromEditStep, slug, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
+import { StepFields } from "./StepFields";
+
+export interface AutomationEditorProps {
+  initial: Automation | null;
+  containers: PickOption[];
+  collections: PickOption[];
+  models: string[];
+  secrets: string[];
+  /** Reports the generate_report step can render; this page's first. */
+  reports: ReportOption[];
+  /** Pages a report file can be attached to. */
+  pages: PickOption[];
+  onClose: () => void;
+  onSave: (draft: AutomationDraft, existing: Automation | null) => Promise<boolean>;
+  onNotify: (msg: string) => void;
+}
+
+export function AutomationEditorModal(props: AutomationEditorProps) {
+  const [s, setS] = createStore<EditorState>(toEditorState(props.initial ?? blankAutomation()));
+  const [error, setError] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+
+  const asksInputs = () => s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
+  const itemScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
+
+  const anywhere = (label: string): PickOption[] => [{ value: "", label }];
+  const pageOptions = (empty: string) => [...anywhere(empty), ...props.containers];
+  const collectionOptions = () => [...anywhere("Any collection"), ...props.collections];
+  const modelOptions = () => [...anywhere("Any model"), ...props.models.map((m) => ({ value: m, label: m }))];
+
+  // Read the store itself (not snapshot(), which does not track) so these follow every edit.
+  const liveDraft = createMemo(() => fromEditorState(s));
+
+  const missingSecrets = createMemo(() => {
+    const used = new Set<string>(secretRefs(JSON.stringify(liveDraft().steps)));
+    if (s.trigger.secret) used.add(s.trigger.secret);
+    return [...used].filter((n) => !props.secrets.includes(n));
+  });
+
+  const misplacedSecrets = createMemo(() => misplacedSecretSteps(liveDraft().steps));
+
+  const vars = createMemo(() => {
+    const draft = liveDraft();
+    const hasCreated = draft.steps.some((st) => st.kind === "create_item");
+    const hasReport = draft.steps.some((st) => st.kind === "generate_report");
+    return templateVars(draft, hasCreated, hasReport);
+  });
+
+  /** Report steps whose report, or one of its params, was removed since. */
+  const reportWarnings = createMemo(() =>
+    liveDraft().steps.flatMap((st, i) =>
+      st.kind === "generate_report" ? reportStepIssues(st, props.reports, itemScoped()).warnings.map((w) => `Step ${i + 1}: ${w}.`) : [],
+    ),
+  );
+
+  function setTrigger(fn: (t: AutomationTrigger) => void) {
+    setS((st) => {
+      fn(st.trigger);
+      // Without an item trigger there is no "item that started the run".
+      if (st.trigger.kind !== "item_created" && st.trigger.kind !== "prop_changed") {
+        for (const step of st.steps) {
+          if (step.kind === "update_item" && (step.target ?? "item") === "item") step.target = "created";
+          if (step.kind === "generate_report" && step.saveTo === "item") step.saveTo = "download";
+        }
+      }
+    });
+  }
+
+  /** "Inside the page step N creates" choices for step i. */
+  const stepPages = (i: number): PickOption[] =>
+    s.steps
+      .slice(0, i)
+      .map((st, j) => ({ st, j }))
+      .filter(({ st }) => st.kind === "create_item")
+      .map(({ j }) => ({ value: `step:${j + 1}`, label: `The page step ${j + 1} creates` }));
+
+  function setStep(i: number, fn: (st: EditStep) => void) {
+    setS((st) => {
+      fn(st.steps[i]);
+    });
+  }
+
+  function addStep(kind: StepKind) {
+    setS((st) => {
+      const step = blankStep(kind);
+      if (kind === "update_item") step.target = itemScoped() ? "item" : "created";
+      if (kind === "create_item" && asksInputs() && st.inputs.length > 0) step.title = `{{input.${st.inputs[0].id}}}`;
+      if (kind === "generate_report" && itemScoped()) step.saveTo = "item";
+      st.steps.push(toEditStep(step));
+    });
+  }
+
+  function moveStep(i: number, by: number) {
+    setS((st) => {
+      const j = i + by;
+      if (j < 0 || j >= st.steps.length) return;
+      const [x] = st.steps.splice(i, 1);
+      st.steps.splice(j, 0, x);
+    });
+  }
+
+  function applyPreset(i: number, patch: Partial<AutomationStep>) {
+    setStep(i, (st) => {
+      const e = toEditStep({ ...fromEditStep(st), ...patch } as AutomationStep);
+      Object.assign(st, { ...e, uid: st.uid });
+      if (!patch.headers) st.headers = [];
+      if (!patch.props) st.props = [];
+      if (patch.props) st.props = toPairs(patch.props);
+      if (patch.headers) st.headers = patch.headers.map((h) => ({ k: h.name, v: h.value }));
+    });
+  }
+
+  async function submit(ev: SubmitEvent) {
+    ev.preventDefault();
+    const draft = fromEditorState(snapshot(s));
+    const problem = validate(draft, props.reports);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      if (await props.onSave(draft, props.initial)) props.onClose();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function copyVar(v: string) {
+    void writeClipboardText(`{{${v}}}`).then((ok) => props.onNotify(ok ? `Copied {{${v}}}` : "The browser blocked clipboard access"));
+  }
+
+  const secretOptions = () => [...anywhere("No token (anyone with the link)"), ...props.secrets.map((n) => ({ value: n, label: `secret.${n}` }))];
+
+  return (
+    <div class="modal-backdrop" onClick={props.onClose}>
+      <form class="modal model-editor-modal auto-editor" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
+        <div class="modal-head">
+          <h3>{props.initial ? `Edit “${props.initial.name}”` : "New automation"}</h3>
+          <button type="button" class="icon-btn" onClick={props.onClose}>
+            ×
+          </button>
+        </div>
+
+        <div class="model-identity-grid">
+          <TextField label="Name" value={s.name} placeholder="e.g. Triage new bugs" onInput={(v) => setS((st) => void (st.name = v))} />
+          <TextField label="Description" hint="optional" value={s.description} onInput={(v) => setS((st) => void (st.description = v))} />
+        </div>
+
+        {/* WHEN */}
+        <div class="auto-section">
+          <div class="auto-section-head">
+            <span class="auto-section-title">When</span>
+            <label class="req-toggle">
+              <input type="checkbox" checked={s.enabled} onChange={(e) => setS((st) => void (st.enabled = e.currentTarget.checked))} />
+              <span>On</span>
+            </label>
+          </div>
+          <div class="auto-choice-grid">
+            <For each={Object.keys(TRIGGER_META) as TriggerKind[]}>
+              {(k) => (
+                <button
+                  type="button"
+                  class={s.trigger.kind === k ? "auto-choice active" : "auto-choice"}
+                  onClick={() => setTrigger((t) => void (t.kind = k))}
+                >
+                  <span class="auto-choice-icon">{TRIGGER_META[k].icon}</span>
+                  <span>{TRIGGER_META[k].label}</span>
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="muted auto-hint">{TRIGGER_META[s.trigger.kind].hint}</div>
+
+          <Show when={itemScoped()}>
+            <div class="field-grid">
+              <Select
+                label="Only pages in"
+                value={String(s.trigger.containerId ?? "")}
+                options={pageOptions("Anywhere")}
+                onChange={(v) => setTrigger((t) => void (t.containerId = v ? Number(v) : undefined))}
+              />
+              <Select label="Collection" value={s.trigger.collection ?? ""} options={collectionOptions()} onChange={(v) => setTrigger((t) => void (t.collection = v || undefined))} />
+              <Select label="Model" value={s.trigger.model ?? ""} options={modelOptions()} onChange={(v) => setTrigger((t) => void (t.model = v || undefined))} />
+            </div>
+            <Show when={s.trigger.containerId}>
+              <label class="req-toggle auto-direct-toggle">
+                <input type="checkbox" checked={Boolean(s.trigger.directChildren)} onChange={(e) => setTrigger((t) => void (t.directChildren = e.currentTarget.checked || undefined))} />
+                <span>Only pages directly in it (not deeper)</span>
+              </label>
+            </Show>
+          </Show>
+          <Show when={s.trigger.kind === "prop_changed"}>
+            <div class="field-grid">
+              <TextField label="Property" hint="empty = any" value={s.trigger.prop ?? ""} placeholder="status" onInput={(v) => setTrigger((t) => void (t.prop = v))} />
+              <TextField label="Changes to" hint="optional, any case" value={s.trigger.to ?? ""} placeholder="any value" onInput={(v) => setTrigger((t) => void (t.to = v))} />
+            </div>
+          </Show>
+          <Show when={s.trigger.kind === "schedule"}>
+            <div class="field-grid">
+              <Select
+                label="Repeat"
+                value={s.trigger.every ?? "day"}
+                options={[
+                  { value: "minutes", label: "Every few minutes" },
+                  { value: "hour", label: "Every hour" },
+                  { value: "day", label: "Every day" },
+                  { value: "week", label: "On chosen weekdays" },
+                ]}
+                onChange={(v) =>
+                  setTrigger((t) => {
+                    t.every = v as ScheduleEvery;
+                    t.at = v === "hour" ? "0" : "09:00";
+                  })
+                }
+              />
+              <Show when={s.trigger.every === "minutes"}>
+                <TextField label="Minutes" hint="5 or more" type="number" value={String(s.trigger.interval ?? 60)} onInput={(v) => setTrigger((t) => void (t.interval = Number(v)))} />
+              </Show>
+              <Show when={s.trigger.every === "hour"}>
+                <TextField label="Minutes past the hour" type="number" value={s.trigger.at ?? "0"} onInput={(v) => setTrigger((t) => void (t.at = v))} />
+              </Show>
+              <Show when={(s.trigger.every ?? "day") === "day" || s.trigger.every === "week"}>
+                <TextField label="At" type="time" value={s.trigger.at ?? "09:00"} onInput={(v) => setTrigger((t) => void (t.at = v))} />
+              </Show>
+            </div>
+            <Show when={s.trigger.every === "week"}>
+              <div class="auto-days">
+                <For each={DAY_KEYS}>
+                  {(d) => {
+                    const on = () => (s.trigger.days ?? "").split(",").includes(d);
+                    return (
+                      <button
+                        type="button"
+                        class={on() ? "auto-day active" : "auto-day"}
+                        onClick={() =>
+                          setTrigger((t) => {
+                            const set = new Set((t.days ?? "").split(",").filter(Boolean));
+                            if (set.has(d)) set.delete(d);
+                            else set.add(d);
+                            t.days = DAY_KEYS.filter((x) => set.has(x)).join(",");
+                          })
+                        }
+                      >
+                        {d}
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+            <div class="muted auto-hint">Times use this computer's time zone, as the server sees it.</div>
+          </Show>
+          <Show when={s.trigger.kind === "webhook" || s.trigger.kind === "form"}>
+            <Select
+              label="Require a token"
+              hint="optional"
+              value={s.trigger.secret ?? ""}
+              options={secretOptions()}
+              onChange={(v) => setTrigger((t) => void (t.secret = v || undefined))}
+            />
+            <Show when={s.trigger.kind === "webhook"}>
+              <div class="muted auto-hint">The URL appears in the list after saving. Callers send the token as an X-Trackr-Token header or ?token=.</div>
+            </Show>
+          </Show>
+        </div>
+
+        {/* ASK FOR */}
+        <Show when={asksInputs()}>
+          <div class="auto-section">
+            <div class="auto-section-head">
+              <span class="auto-section-title">{s.trigger.kind === "webhook" ? "Expect these fields" : "Ask for"}</span>
+              <span class="muted">{s.trigger.kind === "form" ? "the form's fields" : "optional"}</span>
+            </div>
+            <For each={s.inputs}>
+              {(inp, i) => (
+                <div class="auto-input-row">
+                  <input
+                    class="input compact"
+                    value={inp.label}
+                    placeholder="Label"
+                    onInput={(e) => {
+                      const v = e.currentTarget.value;
+                      setS((st) => {
+                        st.inputs[i()].label = v;
+                        if (!st.inputs[i()].idTouched) st.inputs[i()].id = slug(v);
+                      });
+                    }}
+                  />
+                  <input
+                    class="input compact mono-input"
+                    value={inp.id}
+                    title="Use it in steps as {{input.<name>}}"
+                    onInput={(e) => {
+                      const v = e.currentTarget.value.replace(/[^A-Za-z0-9_]/g, "_");
+                      setS((st) => {
+                        st.inputs[i()].id = v;
+                        st.inputs[i()].idTouched = true;
+                      });
+                    }}
+                  />
+                  <select class="input compact" value={inp.type} onChange={(e) => setS((st) => void (st.inputs[i()].type = e.currentTarget.value as InputType))}>
+                    <option value="text">Text</option>
+                    <option value="textarea">Long text</option>
+                    <option value="number">Number</option>
+                    <option value="date">Date</option>
+                    <option value="select">Choice</option>
+                  </select>
+                  <Show
+                    when={inp.type === "select"}
+                    fallback={
+                      <input class="input compact" value={inp.default} placeholder="Default" onInput={(e) => setS((st) => void (st.inputs[i()].default = e.currentTarget.value))} />
+                    }
+                  >
+                    <input class="input compact" value={inp.choicesText} placeholder="Choices, comma separated" onInput={(e) => setS((st) => void (st.inputs[i()].choicesText = e.currentTarget.value))} />
+                  </Show>
+                  <label class="req-toggle" title="Required">
+                    <input type="checkbox" checked={inp.required} onChange={(e) => setS((st) => void (st.inputs[i()].required = e.currentTarget.checked))} />
+                    <span>Req.</span>
+                  </label>
+                  <button type="button" class="icon-btn" title="Remove" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}>
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+            <button
+              type="button"
+              class="ghost-tool"
+              style="align-self: flex-start"
+              onClick={() =>
+                setS((st) => {
+                  const first = st.inputs.length === 0;
+                  st.inputs.push({ uid: uid(), id: first ? "title" : "", idTouched: false, label: first ? "Title" : "", type: "text", choicesText: "", required: first, default: "" });
+                })
+              }
+            >
+              + Field
+            </button>
+          </div>
+        </Show>
+
+        {/* DO */}
+        <div class="auto-section">
+          <div class="auto-section-head">
+            <span class="auto-section-title">Do</span>
+            <span class="muted">steps run in order; the first failure stops the run</span>
+          </div>
+          <For each={s.steps}>
+            {(step, i) => (
+              <div class="auto-step">
+                <div class="auto-step-head">
+                  <span class="auto-step-num">{i() + 1}</span>
+                  <strong>
+                    {STEP_META[step.kind].icon} {STEP_META[step.kind].label}
+                  </strong>
+                  <span style="flex: 1" />
+                  <button type="button" class="icon-btn" title="Move up" disabled={i() === 0} onClick={() => moveStep(i(), -1)}>
+                    ↑
+                  </button>
+                  <button type="button" class="icon-btn" title="Move down" disabled={i() === s.steps.length - 1} onClick={() => moveStep(i(), 1)}>
+                    ↓
+                  </button>
+                  <button type="button" class="icon-btn" title="Remove step" onClick={() => setS((st) => void st.steps.splice(i(), 1))}>
+                    ×
+                  </button>
+                </div>
+                <StepFields
+                  step={step}
+                  itemScoped={itemScoped()}
+                  stepPages={stepPages(i())}
+                  containers={props.containers}
+                  collections={props.collections}
+                  models={props.models}
+                  reports={props.reports}
+                  pages={props.pages}
+                  set={(fn) => setStep(i(), fn)}
+                  applyPreset={(p) => applyPreset(i(), p)}
+                />
+              </div>
+            )}
+          </For>
+          <div class="auto-add-steps">
+            <For each={Object.keys(STEP_META) as StepKind[]}>
+              {(k) => (
+                <button type="button" class="ghost-tool" title={STEP_META[k].hint} onClick={() => addStep(k)}>
+                  + {STEP_META[k].label}
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="auto-vars">
+            <span class="muted">Insert values with</span>
+            <For each={vars()}>
+              {(v) => (
+                <button type="button" class="auto-var" title="Copy" onClick={() => copyVar(v)}>
+                  {`{{${v}}}`}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <Show when={misplacedSecrets().length > 0}>
+          <div class="auto-warning">
+            {misplacedSecrets().length === 1 ? "Step" : "Steps"} {misplacedSecrets().join(", ")}: secrets are only filled in a webhook or import URL and headers. Anywhere else {"{{secret.…}}"} is left empty, so it can't leak into pages or messages.
+          </div>
+        </Show>
+        <Show when={reportWarnings().length > 0}>
+          <div class="auto-warning">{reportWarnings().join(" ")}</div>
+        </Show>
+        <Show when={missingSecrets().length > 0}>
+          <div class="auto-warning">
+            Not set up yet: {missingSecrets().map((n) => `secret.${n}`).join(", ")}. Add {missingSecrets().length === 1 ? "it" : "them"} under Automations → Secrets, or runs will fail.
+          </div>
+        </Show>
+        <Show when={error()}>
+          <div class="error-banner">{error()}</div>
+        </Show>
+        <div class="modal-footer">
+          <button type="button" class="btn" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button type="submit" class="btn primary" disabled={saving()}>
+            {saving() ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

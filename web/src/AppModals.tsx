@@ -3,11 +3,12 @@
 
 import { lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
 import {
+  descendantIdSet,
   isCanvasBlock,
   parseFlatDcf,
   type CollectionItemTemplate,
-  type ContainerBlock,
-  type ContainerTemplate,
+  type PageBlock,
+  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type PageTemplate,
@@ -30,7 +31,7 @@ import type {
   PeekState,
 } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
-import { descendantIdSet, nodeIconOf, type NodesUpdate } from "./app/workspaceHelpers";
+import { nodeIconOf, type NodesUpdate } from "./app/workspaceHelpers";
 import type { Automation } from "./automations/model";
 import type { PaletteMode } from "./CommandPalette";
 import type { PageSettingsTab } from "./PageSettingsView";
@@ -45,7 +46,7 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import type { ReportOption } from "./AutomationsView";
 import type { CaptureCollectionTarget } from "./paletteHelpers";
 import { isCollectionPage, type PageView } from "./pageView";
-import type { ContainerReportDef } from "./reports";
+import type { ReportDef } from "./reports";
 import {
   makeTabId,
   THEMES,
@@ -117,12 +118,12 @@ export interface AppModalsCtx {
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   newPageModal: Accessor<NewPageModalState | null>;
   models: Accessor<Model[]>;
-  templates: Accessor<ContainerTemplate[]>;
+  templates: Accessor<PageBlocksTemplate[]>;
   modalError: Accessor<string>;
   setNewPageModal: Setter<NewPageModalState | null>;
   submitNewPageModal: (cm: Accessor<NewPageModalState>, title: string, choice: NewPageChoice) => Promise<void>;
   createModal: Accessor<CreateModalState | null>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   handleSetCollectionDefaultTemplate: (blockId: number, tplId: string | null) => Promise<void>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   nodes: Accessor<TrackrNode[]>;
@@ -132,16 +133,16 @@ export interface AppModalsCtx {
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   treePages: Accessor<TrackrNode[]>;
-  workspaceCollections: (excludeBlockId?: number) => { block: ContainerBlock; containerTitle: string; title: string; }[];
+  workspaceCollections: (excludeBlockId?: number) => { block: PageBlock; containerTitle: string; title: string; }[];
   automations: Accessor<Automation[]>;
-  containerReports: Accessor<ContainerReportDef[]>;
+  hostReports: Accessor<ReportDef[]>;
   setAddBlockTargetSectionId: Setter<number | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
   handleAddBlock: (input: { kind: string; title: string; config_dcf: string; w: number; h: number; existingPageId?: number; }) => Promise<void>;
-  editBlockModal: Accessor<ContainerBlock | null>;
+  editBlockModal: Accessor<PageBlock | null>;
   currentPageId: () => number | null;
-  setEditBlockModal: Setter<ContainerBlock | null>;
-  commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
+  setEditBlockModal: Setter<PageBlock | null>;
+  commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   modelModal: Accessor<ModelModalState | null>;
   settingsHostNode: Accessor<TrackrNode | null>;
   formsByModelId: Accessor<Record<number, ModelForm>>;
@@ -149,7 +150,7 @@ export interface AppModalsCtx {
   saveModelModal: (mm: Accessor<ModelModalState>, name: string, schemaDcf: string, scopeNodeId: number | null) => Promise<void>;
   handleDeleteModel: (m: Model) => Promise<void>;
   autoModal: Accessor<AutoModalState | null>;
-  automationContainers: Accessor<{ value: string; label: string; }[]>;
+  automationPageOptions: Accessor<{ value: string; label: string; }[]>;
   automationCollections: Accessor<{ value: string; label: string; }[]>;
   autoActions: ReturnType<typeof createAutomationActions>;
   automationReports: Accessor<ReportOption[]>;
@@ -189,9 +190,9 @@ export interface AppModalsCtx {
   scale: Accessor<ScaleId>;
   setPaletteOpen: (open: boolean) => void;
   openNodeInSplit: (n: TrackrNode, replaceCurrentSplit?: boolean) => void;
-  openCollectionInCurrentTab: (blk: ContainerBlock) => void;
-  openCollectionInNewTab: (blk: ContainerBlock) => void;
-  openCollectionInSplit: (blk: ContainerBlock, replaceCurrentSplit?: boolean) => void;
+  openCollectionInCurrentTab: (blk: PageBlock) => void;
+  openCollectionInNewTab: (blk: PageBlock) => void;
+  openCollectionInSplit: (blk: PageBlock, replaceCurrentSplit?: boolean) => void;
   setModalError: Setter<string>;
   setBrowseBaseModel: (next: string) => void;
   setContainerTab: (next: ContainerTab) => void;
@@ -233,13 +234,13 @@ export interface AppModalsCtx {
   handleSaveTemplateFromQuickCapture: (opts: { name: string; body_md: string; props: Record<string, PropValue>; collectionBlockId: number | null; openInEditor: boolean; }) => Promise<string | null>;
   handleQuickCaptureSubmit: (opts: { title: string; body_md: string; view: PageView | null; containerId: number | null; collectionBlockId: number | null; props: Record<string, PropValue>; models?: string[]; templateId?: string | null; openAfter: boolean; }) => Promise<TrackrNode | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
-  owningCollectionsForNode: (node: TrackrNode) => ContainerBlock[];
+  owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   handleAssignNodeToCollection: (node: TrackrNode, col: CaptureCollectionTarget) => Promise<void>;
   movePageUnder: (node: TrackrNode, target: TrackrNode | null) => Promise<void>;
   moveParentTarget: Accessor<MoveParentTarget | null>;
   rawNodes: Accessor<TrackrNode[]>;
-  ownedLocalItemsForBlock: (block: ContainerBlock) => TrackrNode[];
-  handleMoveCollectionBlock: (block: ContainerBlock, targetParentId: number) => Promise<void>;
+  ownedLocalItemsForBlock: (block: PageBlock) => TrackrNode[];
+  handleMoveCollectionBlock: (block: PageBlock, targetParentId: number) => Promise<void>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   shortcutsOpen: Accessor<boolean>;
   pageMenu: Accessor<{ page: TrackrNode; left: number; top: number; } | null>;
@@ -277,16 +278,16 @@ export interface AppModalsCtx {
   handleDeleteWorkspace: (ws: Workspace) => Promise<void>;
   importModalSource: Accessor<"notion" | "obsidian" | null>;
   setRawNodes: Setter<TrackrNode[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   trashOpen: Accessor<boolean>;
   emptyTrash: () => Promise<void>;
   restoreTrashedNode: (node: TrackrNode) => Promise<void>;
   permanentlyDeleteNode: (node: TrackrNode) => Promise<void>;
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   setGlobalError: Setter<string>;
-  runReportModal: Accessor<{ output: ContainerReportDef; container: TrackrNode; } | null>;
+  runReportModal: Accessor<{ output: ReportDef; container: TrackrNode; } | null>;
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
-  setRunReportModal: Setter<{ output: ContainerReportDef; container: TrackrNode; } | null>;
+  setRunReportModal: Setter<{ output: ReportDef; container: TrackrNode; } | null>;
   blueprintModal: Accessor<string | null>;
   setBlueprintModal: Setter<string | null>;
   extractDockHover: Accessor<string | null>;
@@ -303,10 +304,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, treePages,
-    workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
+    workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
-    handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
+    handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
     automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
@@ -510,7 +511,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             sourcePages={treePages()}
             allCollections={workspaceCollections()}
             automations={automations()}
-            reports={containerReports()}
+            reports={hostReports()}
             onClose={() => {
               setAddBlockTargetSectionId(null);
               setAddBlockKind(null);
@@ -529,7 +530,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             sourcePages={treePages()}
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
-            reports={containerReports()}
+            reports={hostReports()}
             onClose={() => setEditBlockModal(null)}
             onSave={async (updated) => {
               setEditBlockModal(null);
@@ -571,7 +572,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <Loading fallback={null}>
             <AutomationEditorModal
               initial={am().initial}
-              containers={automationContainers()}
+              containers={automationPageOptions()}
               collections={automationCollections()}
               models={[...new Set(models().map((m) => m.name))].sort()}
               secrets={autoActions.secrets().map((x) => x.name)}
@@ -703,7 +704,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           }}
           onOpenPageSettings={currentPage() ? () => openCurrentPageSettings("general") : undefined}
           onStepTopLevelPage={stepTopLevelPage}
-          onNewContainerFromTemplate={(tpl) => {
+          onNewPageFromBlocksTemplate={(tpl) => {
             const ws = workspace();
             if (!ws) return;
             void (async () => {

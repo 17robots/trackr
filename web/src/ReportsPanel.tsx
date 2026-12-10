@@ -1,9 +1,9 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import type { ContainerBlock, ModelForm, TrackrNode } from "./api";
+import type { PageBlock, ModelForm, TrackrNode } from "./api";
 import { ReportStudioModal, RunReportModal } from "./ReportBuilderModal";
 import { executeDocumentReport } from "./reportRunner";
 import { specForReport, type ReportBlueprintId } from "./reportStudio";
-import { REPORT_KIND_META, type ContainerReportDef } from "./reports";
+import { REPORT_KIND_META, type ReportDef } from "./reports";
 
 const STARTERS: { id: ReportBlueprintId; icon: string; label: string; hint: string }[] = [
   { id: "invoice", icon: "▣", label: "Invoice", hint: "Line items with totals and tax" },
@@ -14,19 +14,19 @@ const STARTERS: { id: ReportBlueprintId; icon: string; label: string; hint: stri
 /** Reports: saved documents built from this container's items, run on demand. */
 export function ReportsPanel(props: {
   container: TrackrNode;
-  reports: ContainerReportDef[];
+  reports: ReportDef[];
   allNodes: TrackrNode[];
-  allBlocks: ContainerBlock[];
+  allBlocks: PageBlock[];
   formsByModel: Record<string, ModelForm>;
-  onSave: (def: Omit<ContainerReportDef, "id" | "containerId">, existingId?: number) => Promise<void>;
-  onDelete: (out: ContainerReportDef) => Promise<void>;
+  onSave: (def: Omit<ReportDef, "id" | "containerId">, existingId?: number) => Promise<void>;
+  onDelete: (out: ReportDef) => Promise<void>;
   onNotify?: (msg: string) => void;
   /** A report id to open in the Studio (e.g. from a run window elsewhere), or "new" for a blank one; cleared via onStudioOpened. */
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
 }) {
-  const [studio, setStudio] = createSignal<{ initial: ContainerReportDef | null; blueprint?: ReportBlueprintId } | null>(null);
-  const [running, setRunning] = createSignal<ContainerReportDef | null>(null);
+  const [studio, setStudio] = createSignal<{ initial: ReportDef | null; blueprint?: ReportBlueprintId } | null>(null);
+  const [running, setRunning] = createSignal<ReportDef | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<number | null>(null);
 
   createEffect(
@@ -53,7 +53,7 @@ export function ReportsPanel(props: {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  function describe(out: ContainerReportDef): string {
+  function describe(out: ReportDef): string {
     const spec = specForReport(out, props.container, props.allNodes);
     const parts = [REPORT_KIND_META[out.kind].label];
     const sources = spec.sources.map((s) => s.name).filter(Boolean);
@@ -62,7 +62,7 @@ export function ReportsPanel(props: {
     return parts.join(" · ");
   }
 
-  function run(out: ContainerReportDef) {
+  function run(out: ReportDef) {
     if (specForReport(out, props.container, props.allNodes).params.length > 0) {
       setRunning(out);
       return;

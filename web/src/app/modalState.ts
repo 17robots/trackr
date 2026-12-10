@@ -4,7 +4,7 @@
 import type {
   CollectionFieldSpec,
   CollectionItemTemplate,
-  ContainerBlock,
+  PageBlock,
   Model,
   PropValue,
   TrackrNode,
@@ -61,7 +61,7 @@ export interface PeekState {
   rowOrder?: number[];
 }
 
-export type MoveParentTarget = { kind: "block"; block: ContainerBlock };
+export type MoveParentTarget = { kind: "block"; block: PageBlock };
 
 /** One undoable action on the App-wide undo / redo stacks. */
 export interface HistoryEntry {

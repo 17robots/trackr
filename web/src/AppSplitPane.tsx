@@ -2,7 +2,7 @@
 // screen as the primary pane), plus the pane's own bar and picker.
 
 import { Show, type Accessor, type Setter } from "solid-js";
-import type { ContainerBlock, TrackrNode } from "./api";
+import type { PageBlock, TrackrNode } from "./api";
 import type { PickerCandidate } from "./app/workspaceHelpers";
 import { PaneContent, type PaneContentCtx } from "./PaneContent";
 import { SplitPaneShell } from "./SplitPaneShell";
@@ -16,7 +16,7 @@ export interface AppSplitPaneCtx {
   activeTabId: Accessor<string>;
   setSplitTabId: Setter<string | null>;
   setSplitPickerOpen: Setter<boolean>;
-  openCollectionInSplit: (blk: ContainerBlock, replaceCurrentSplit?: boolean) => void;
+  openCollectionInSplit: (blk: PageBlock, replaceCurrentSplit?: boolean) => void;
   openNodeInSplit: (n: TrackrNode, replaceCurrentSplit?: boolean) => void;
   setActivePane: Setter<"primary" | "split">;
   activePane: Accessor<"primary" | "split">;

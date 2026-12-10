@@ -15,7 +15,7 @@ import {
   resolveBlobUrl,
   resolveCollectionNodes,
   resolveModelsForScope,
-  type ContainerBlock,
+  type PageBlock,
   type FormField,
   type Model,
   type SavedBaseView,
@@ -38,7 +38,7 @@ import {
   type ReportDocSpec,
 } from "../src/reportStudio";
 import { renderReportDocument } from "../src/reportRunner";
-import { encodeReportConfig, parseReportBlock, type ContainerReportDef } from "../src/reports";
+import { encodeReportConfig, parseReportBlock, type ReportDef } from "../src/reports";
 import {
   blankAutomation,
   describeTrigger,
@@ -136,7 +136,7 @@ function makeNode(partial: Partial<TrackrNode> & { id: number; title: string }):
   };
 }
 
-function makeBlock(partial: Partial<ContainerBlock> & { id: number; kind: string }): ContainerBlock {
+function makeBlock(partial: Partial<PageBlock> & { id: number; kind: string }): PageBlock {
   return {
     id: partial.id,
     workspace_id: 1,
@@ -1563,7 +1563,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       collectionRowViewForNode,
       effectiveFullWidthForNode,
     } = await import("../src/app/nodeInheritance");
-    const colBlock: ContainerBlock = {
+    const colBlock: PageBlock = {
       id: 50,
       workspace_id: 1,
       container_id: 1,
@@ -2148,7 +2148,7 @@ describe("Following wikilinks (markdownHelpers)", () => {
 });
 
 describe("Automations model (automations/model)", () => {
-  const block = (id: number, kind: string, cfg: Record<string, string>, containerId = 7): ContainerBlock => ({
+  const block = (id: number, kind: string, cfg: Record<string, string>, containerId = 7): PageBlock => ({
     id,
     container_id: containerId,
     kind,
@@ -2157,7 +2157,7 @@ describe("Automations model (automations/model)", () => {
     y: 0,
     w: 1,
     h: 1,
-  } as ContainerBlock);
+  } as PageBlock);
 
   test("version-2 config round-trips; older configs are not parsed", () => {
     const draft = { ...blankAutomation(), name: "Stamp", trigger: { kind: "prop_changed" as const, prop: "status", to: "done" } };
@@ -2220,7 +2220,7 @@ describe("Reports (reportStudio, reportRunner)", () => {
     item(3, "Beta", { _collection: "tasks", status: "" }),
     item(4, "Gamma", { _collection: "notes", status: "done" }),
   ];
-  const legacy = (over: Partial<ContainerReportDef>): ContainerReportDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
+  const legacy = (over: Partial<ReportDef>): ReportDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
 
   test("v1 document layout converts to an item list with bodies, keeping its filters", () => {
     const out = legacy({ layout: "document", sourceCollectionTag: "tasks", filterField: "status", includeProps: "owner" });
@@ -2245,7 +2245,7 @@ describe("Reports (reportStudio, reportRunner)", () => {
 
   test("saving a converted report stores only the Studio spec", () => {
     const spec = docSpecFromLegacy(legacy({ layout: "cards" }), hub, nodes);
-    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as ContainerBlock;
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
     const parsed = parseReportBlock(block);
     expect(parsed?.docSpec?.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
     expect(JSON.parse(parseFlatDcf(block.config_dcf).report_json).layout).toBeUndefined();
@@ -2549,7 +2549,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
     blocks: [],
     ...over,
   });
-  const out = (kind: ContainerReportDef["kind"]): ContainerReportDef => ({ id: 1, containerId: 1, name: "R", kind });
+  const out = (kind: ReportDef["kind"]): ReportDef => ({ id: 1, containerId: 1, name: "R", kind });
 
   test("a table whose source was deleted, or whose filter is broken, shows an error and no rows", () => {
     const table = (sourceId: string) => ({

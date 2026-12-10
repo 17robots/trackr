@@ -4,7 +4,7 @@ import type {
   Attachment,
   CollectionItemTemplate,
   CollectionFieldSpec,
-  ContainerBlock,
+  PageBlock,
   ModelForm,
   PageTemplate,
   PropValue,
@@ -29,8 +29,8 @@ import { createCollectionBlockActions } from "./collectionBlocks";
 /** What drawing a page's blocks needs from the app. */
 export interface BlockSurfaceProps {
   page: TrackrNode;
-  blocks: ContainerBlock[];
-  allBlocks: ContainerBlock[];
+  blocks: PageBlock[];
+  allBlocks: PageBlock[];
   allNodes: TrackrNode[];
   formsByModel: Record<string, ModelForm>;
   /** Blocks can be dragged and resized. */
@@ -43,23 +43,23 @@ export interface BlockSurfaceProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenCollectionNode?: (
     node: TrackrNode,
-    block: ContainerBlock,
+    block: PageBlock,
     mode: OpenDisplayMode,
     rowOrder?: number[],
   ) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
-  onOpenBlockNewTab?: (block: ContainerBlock) => void;
-  onOpenDocTile?: (block: ContainerBlock, inNewTab: boolean) => void;
+  onOpenBlockNewTab?: (block: PageBlock) => void;
+  onOpenDocTile?: (block: PageBlock, inNewTab: boolean) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   /** Saves the text of the page a tile shows. */
-  onSaveDocBlock: (block: ContainerBlock, body: string) => void;
+  onSaveDocBlock: (block: PageBlock, body: string) => void;
   /** Saves a page's body (a diagram drawn in a tile). */
   onUpdateBody: (node: TrackrNode, body: string) => void;
-  onCommitBlock: (block: ContainerBlock) => void;
-  onCommitBlocks?: (blocks: ContainerBlock[], label?: string) => void;
-  onEditBlock: (block: ContainerBlock) => void;
+  onCommitBlock: (block: PageBlock) => void;
+  onCommitBlocks?: (blocks: PageBlock[], label?: string) => void;
+  onEditBlock: (block: PageBlock) => void;
   onDeleteBlock: (blockId: number) => void;
-  onRunButtonBlock: (block: ContainerBlock) => void;
+  onRunButtonBlock: (block: PageBlock) => void;
   onCreateChild: (opts: {
     parentId?: number;
     parentLabel?: string;
@@ -88,24 +88,24 @@ export interface BlockSurfaceProps {
   onDuplicateNode?: (node: TrackrNode) => void;
   onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
   onEditModel?: (modelName: string, autoAddField?: boolean) => void;
-  onAddExtraField?: (block: ContainerBlock, fieldName: string) => void;
+  onAddExtraField?: (block: PageBlock, fieldName: string) => void;
   onUpsertCollectionField?: (
-    block: ContainerBlock,
+    block: PageBlock,
     spec: CollectionFieldSpec,
     prevName?: string,
     choiceRenames?: Record<string, string>,
   ) => void;
-  onRenameExtraField?: (block: ContainerBlock, oldName: string, newName: string) => void;
-  onDeleteExtraField?: (block: ContainerBlock, fieldName: string) => void;
+  onRenameExtraField?: (block: PageBlock, oldName: string, newName: string) => void;
+  onDeleteExtraField?: (block: PageBlock, fieldName: string) => void;
   onCreateItemFromTemplate?: (
-    block: ContainerBlock,
+    block: PageBlock,
     tpl: CollectionItemTemplate,
     extraProps?: Record<string, PropValue>,
   ) => void;
-  onNewCollectionTemplate?: (block: ContainerBlock) => void;
-  onEditCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onDeleteCollectionTemplate?: (block: ContainerBlock, tpl: CollectionItemTemplate) => void;
-  onSaveCollectionTemplates?: (block: ContainerBlock, templates: CollectionItemTemplate[]) => void;
+  onNewCollectionTemplate?: (block: PageBlock) => void;
+  onEditCollectionTemplate?: (block: PageBlock, tpl: CollectionItemTemplate) => void;
+  onDeleteCollectionTemplate?: (block: PageBlock, tpl: CollectionItemTemplate) => void;
+  onSaveCollectionTemplates?: (block: PageBlock, templates: CollectionItemTemplate[]) => void;
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPasteNodes?: (opts: {
     parentId?: number;
@@ -122,13 +122,13 @@ export interface BlockSurfaceProps {
     preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section",
     sectionId?: number,
   ) => void;
-  onPromoteCollectionToModel?: (block: ContainerBlock) => void;
-  onMoveCollectionBlock?: (block: ContainerBlock) => void;
+  onPromoteCollectionToModel?: (block: PageBlock) => void;
+  onMoveCollectionBlock?: (block: PageBlock) => void;
   /** Turns a collection block into its own collection page. */
-  onPromoteCollectionBlock?: (block: ContainerBlock) => void;
+  onPromoteCollectionBlock?: (block: PageBlock) => void;
   onMovePageNode?: (container: TrackrNode) => void;
   onDropNodesOnPage?: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number }) => void;
-  onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: ContainerBlock) => void;
+  onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: PageBlock) => void;
   onUploadFile?: (file: File, nodeId?: number) => Promise<Attachment | null>;
 }
 
@@ -152,15 +152,15 @@ export interface BlockPlace {
 export interface BlockArrangement {
   place: (blockId: number) => BlockPlace | null;
   dropOnBlock: (srcId: number, targetId: number, zone: DropZone) => void;
-  moveVertical: (b: ContainerBlock, dir: -1 | 1) => void;
-  moveHorizontal: (b: ContainerBlock, dir: -1 | 1) => void;
-  makeFullWidth: (b: ContainerBlock) => void;
-  equalizeRow: (b: ContainerBlock) => void;
-  moveToSection: (b: ContainerBlock, sectionId: number | null) => void;
+  moveVertical: (b: PageBlock, dir: -1 | 1) => void;
+  moveHorizontal: (b: PageBlock, dir: -1 | 1) => void;
+  makeFullWidth: (b: PageBlock) => void;
+  equalizeRow: (b: PageBlock) => void;
+  moveToSection: (b: PageBlock, sectionId: number | null) => void;
   /** Takes a block off the page. */
   remove: (blockId: number) => void;
   /** Puts a page tile's text into the page in its place (text pages). */
-  mergeTile?: (b: ContainerBlock, target: TrackrNode) => void;
+  mergeTile?: (b: PageBlock, target: TrackrNode) => void;
 }
 
 export function createBlockSurface(deps: BlockSurfaceDeps) {
@@ -170,11 +170,11 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
   const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
 
   // The floating ⋯ / right-click block menu.
-  const [blockMenu, setBlockMenu] = createSignal<{ block: ContainerBlock; left: number; top: number } | null>(
+  const [blockMenu, setBlockMenu] = createSignal<{ block: PageBlock; left: number; top: number } | null>(
     null,
   );
 
-  function openBlockMenuAt(block: ContainerBlock, left: number, top: number) {
+  function openBlockMenuAt(block: PageBlock, left: number, top: number) {
     setBlockMenu({
       block,
       left: Math.max(12, Math.min(left, window.innerWidth - 225)),
@@ -182,7 +182,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     });
   }
 
-  function openBlockMenuFromButton(block: ContainerBlock, ev: MouseEvent) {
+  function openBlockMenuFromButton(block: PageBlock, ev: MouseEvent) {
     ev.stopPropagation();
     if (blockMenu()?.block.id === block.id) {
       setBlockMenu(null);
@@ -192,7 +192,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     openBlockMenuAt(block, rect.right - 210, rect.bottom + 4);
   }
 
-  function openBlockMenuFromContext(block: ContainerBlock, ev: MouseEvent) {
+  function openBlockMenuFromContext(block: PageBlock, ev: MouseEvent) {
     ev.preventDefault();
     ev.stopPropagation();
     openBlockMenuAt(block, ev.clientX, ev.clientY);
@@ -294,8 +294,6 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
   };
 }
 
-export type BlockSurface = ReturnType<typeof createBlockSurface>;
-
 interface BlockSurfaceDeps {
   props: BlockSurfaceProps;
   model: CanvasModel;
@@ -303,7 +301,7 @@ interface BlockSurfaceDeps {
   isBlockFocused: (id: number) => boolean;
   setFocusedBlockId: (id: number | null) => void;
   isFullPageDb: () => boolean;
-  expandedBlock: Accessor<ContainerBlock | null>;
+  expandedBlock: Accessor<PageBlock | null>;
   /** What j past a collection's last row (or k past its first) does, if anything. */
   blockExit: (blockId: number, dir: 1 | -1) => (() => void) | undefined;
   pageKeys?: () => PageKeyActions;

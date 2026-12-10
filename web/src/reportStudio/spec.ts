@@ -1,0 +1,201 @@
+// The Report Studio spec: the saved shape of a report document and its defaults.
+import { monthStartIso, todayIso } from "../dates";
+
+export type ReportParamType = "text" | "date" | "number" | "select";
+
+export interface ReportParamDef {
+  id: string;
+  key: string;
+  label: string;
+  type: ReportParamType;
+  defaultValue?: string;
+  /** Optional: populate select options dynamically from a field on a data source */
+  sourceId?: string;
+  sourceField?: string;
+  /** Optional static comma-separated choices */
+  choices?: string;
+}
+
+export interface ReportDataSource {
+  id: string;
+  name: string; // e.g. "work", "items"
+  collectionBlockId?: number;
+  collectionTag?: string;
+  dateField?: string;
+  startDateParam?: string; // param key, e.g. "start_date"
+  endDateParam?: string; // param key, e.g. "end_date"
+  filterField?: string;
+  filterParam?: string; // param key, e.g. "customer"
+  filterValue?: string; // static fallback when filterParam is not set
+  filterScript?: string;
+  sortField?: string;
+  sortDir?: "asc" | "desc";
+}
+
+export type ReportDocTheme = "invoice" | "clean" | "executive" | "minimal" | "mono";
+export type ReportFontFamily = "sans" | "serif" | "mono";
+export type ReportMargins = "compact" | "normal" | "wide";
+export type ReportValueFormat = "text" | "number" | "currency" | "percent" | "date";
+
+interface ReportDocStyle {
+  pageSize: "letter" | "a4" | "legal";
+  orientation: "portrait" | "landscape";
+  margins: ReportMargins;
+  theme: ReportDocTheme;
+  fontFamily: ReportFontFamily;
+  fontSize: number; // pt (9..13)
+  accentColor: string;
+  currencySymbol: string;
+  showPageNumbers: boolean;
+  headerText?: string;
+  footerText?: string;
+}
+
+export type ReportTableAgg = "none" | "sum" | "avg" | "count" | "min" | "max";
+
+export interface ReportTableColumn {
+  id: string;
+  label: string;
+  mode: "field" | "formula";
+  field?: string;
+  formula?: string;
+  format: ReportValueFormat;
+  align: "left" | "center" | "right";
+  summary: ReportTableAgg;
+}
+
+export interface ReportCalcRow {
+  id: string;
+  key: string; // variable name exposed to subsequent calculations & {{key}}
+  label: string;
+  expr: string;
+  format: ReportValueFormat;
+  emphasize?: boolean;
+}
+
+export interface ReportMetaPair {
+  label: string;
+  value: string;
+}
+
+export type ReportDocBlock =
+  | {
+      id: string;
+      kind: "header";
+      title: string;
+      subtitle?: string;
+      rightTitle?: string;
+      rightLines?: string;
+      align: "split" | "left" | "center";
+      showAccentBar?: boolean;
+    }
+  | {
+      id: string;
+      kind: "meta";
+      leftHeading?: string;
+      leftPairs: ReportMetaPair[];
+      rightHeading?: string;
+      rightPairs: ReportMetaPair[];
+    }
+  | {
+      id: string;
+      kind: "text";
+      heading?: string;
+      markdown: string;
+    }
+  | {
+      id: string;
+      kind: "table";
+      heading?: string;
+      sourceId: string;
+      columns: ReportTableColumn[];
+      striped?: boolean;
+      bordered?: boolean;
+      compact?: boolean;
+      emptyText?: string;
+    }
+  | {
+      id: string;
+      kind: "calculations";
+      heading?: string;
+      layout: "totals" | "kpis";
+      rows: ReportCalcRow[];
+    }
+  | {
+      id: string;
+      kind: "equation";
+      label?: string;
+      math: string;
+      evalExpr?: string;
+      format?: ReportValueFormat;
+      showEvaluated?: boolean;
+    }
+  | {
+      id: string;
+      kind: "divider";
+      style: "line" | "dashed" | "space";
+    }
+  | {
+      /** One section (or card) per row: title, chosen fields, optionally the page body. */
+      id: string;
+      kind: "items";
+      heading?: string;
+      sourceId: string;
+      /** Comma-separated fields shown under each title; "*" = every property, empty = none. */
+      fields: string;
+      showBody: boolean;
+      layout: "sections" | "cards";
+      emptyText?: string;
+    };
+
+export interface ReportDocSpec {
+  version: 2;
+  params: ReportParamDef[];
+  sources: ReportDataSource[];
+  style: ReportDocStyle;
+  blocks: ReportDocBlock[];
+}
+
+export type ReportRuntimeParams = Record<string, string>;
+
+export function makeStudioId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function defaultDocStyle(): ReportDocStyle {
+  return {
+    pageSize: "letter",
+    orientation: "portrait",
+    margins: "normal",
+    theme: "clean",
+    fontFamily: "sans",
+    fontSize: 10,
+    accentColor: "#1d4ed8",
+    currencySymbol: "$",
+    showPageNumbers: true,
+    headerText: "",
+    footerText: "Generated from {{page}} · {{today}}",
+  };
+}
+
+/** `prefix1`, `prefix2`, ...: the first one no existing name uses. */
+export function firstUnusedName(prefix: string, existing: string[]): string {
+  const taken = new Set(existing.map((n) => n.trim().toLowerCase()));
+  for (let i = 1; ; i += 1) {
+    if (!taken.has(`${prefix}${i}`.toLowerCase())) return `${prefix}${i}`;
+  }
+}
+
+export function resolveDefaultRuntimeParams(spec: ReportDocSpec): ReportRuntimeParams {
+  const today = todayIso();
+  const monthStart = monthStartIso();
+  const out: ReportRuntimeParams = {};
+  for (const p of spec.params) {
+    let val = p.defaultValue ?? "";
+    val = val
+      .replace(/\{\{\s*today\s*\}\}/gi, today)
+      .replace(/\{\{\s*month_start\s*\}\}/gi, monthStart);
+    out[p.key] = val;
+  }
+  return out;
+}

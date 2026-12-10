@@ -453,6 +453,18 @@ export function computeEdgeCurve(
   return { path, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, mx, my, toAngle, fromAngle };
 }
 
+/** The curve an edge draws between its two cards; unset sides face each other. */
+export function edgeCurveBetween(
+  edge: Pick<CanvasEdge, "fromSide" | "toSide">,
+  from: Pick<CanvasNode, "x" | "y" | "width" | "height">,
+  to: Pick<CanvasNode, "x" | "y" | "width" | "height">,
+): EdgeCurveGeometry {
+  const auto = bestSidesForEdge(from, to);
+  const fs = edge.fromSide ?? auto.fromSide;
+  const ts = edge.toSide ?? auto.toSide;
+  return computeEdgeCurve(anchorPointForSide(from, fs), fs, anchorPointForSide(to, ts), ts);
+}
+
 /** Compute SVG polygon points for a crisp arrowhead at (tipX, tipY) pointing along `angle`. */
 export function arrowHeadPoints(
   tipX: number,

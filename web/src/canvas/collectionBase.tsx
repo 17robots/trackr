@@ -11,13 +11,12 @@ import {
   resolveDefaultProps,
   type BaseViewStyle,
   type CollectionItemTemplate,
-  type ContainerBlock,
+  type PageBlock,
   type PropValue,
   type TrackrNode,
 } from "../api";
 import { CollectionViews } from "../CollectionViews";
 import type { BlockSurfaceProps } from "./blockSurface";
-import { parseCsvList } from "../gridLayout";
 import type { OpenDisplayMode } from "../NodePageView";
 import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
@@ -50,9 +49,9 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
   } = collections;
 
   function renderCollectionBase(
-    initialBlock: ContainerBlock,
+    initialBlock: PageBlock,
     expanded: boolean,
-    hostBlock?: ContainerBlock,
+    hostBlock?: PageBlock,
   ) {
     const liveBlock = createMemo(
       () => props.allBlocks.find((x) => x.id === initialBlock.id) ?? initialBlock,
@@ -67,7 +66,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
 
     const views = createMemo(() => parseSavedViews(cfg(), fallbackType));
     const activeViewId = () => cfg().active_view || views()[0].id;
-    const extraFields = createMemo(() => parseCsvList(cfg().extra_fields));
+    const extraFields = createMemo(() => parseCsvStrings(cfg().extra_fields));
     const localFieldSpecs = createMemo(() => parseCollectionFields(cfg()));
 
     const nodes = createMemo(
@@ -498,11 +497,11 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
 
 interface CollectionBaseDeps {
   props: BlockSurfaceProps;
-  cfgOf: (b: ContainerBlock) => Record<string, string>;
+  cfgOf: (b: PageBlock) => Record<string, string>;
   resolvedCollectionNodesMap: Accessor<Map<number, TrackrNode[]>>;
   isFullPageDb: () => boolean;
-  openBlockMenuAt: (block: ContainerBlock, left: number, top: number) => void;
-  openBlockMenuFromButton: (block: ContainerBlock, ev: MouseEvent) => void;
+  openBlockMenuAt: (block: PageBlock, left: number, top: number) => void;
+  openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
   collections: CollectionBlockActions;
   /**
    * Where j past a collection's last row (dir 1) or k past its first (dir -1) goes on

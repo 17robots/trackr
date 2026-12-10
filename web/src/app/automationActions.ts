@@ -1,5 +1,5 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type AutomationRun, type ContainerBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
+import { encodeFlatDcf, parseFlatDcf, type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
 import { downloadFile } from "../exporting";
 import {
   encodeAutomationConfig,
@@ -21,8 +21,8 @@ import { reportIdOfButton } from "../reports";
 export interface AutomationActionsDeps {
   client: () => TrackrClient;
   workspace: Accessor<Workspace | null>;
-  allBlocks: Accessor<ContainerBlock[]>;
-  setAllBlocks: Setter<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
   showToast: (msg: string) => void;
   setGlobalError: (msg: string) => void;
   markLocalMutation: () => void;
@@ -37,8 +37,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
 
   // Unchanged blocks keep their object identity across reloads, so caching the
   // parse keeps open forms and lists from rebuilding (and losing focus).
-  const parsed = new WeakMap<ContainerBlock, Automation | null>();
-  const parseCached = (b: ContainerBlock): Automation | null => {
+  const parsed = new WeakMap<PageBlock, Automation | null>();
+  const parseCached = (b: PageBlock): Automation | null => {
     if (b.kind !== "automation") return null;
     if (!parsed.has(b)) parsed.set(b, parseAutomationBlock(b));
     return parsed.get(b) ?? null;
@@ -63,7 +63,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     return e instanceof Error ? e.message : String(e);
   }
 
-  function upsertLocalBlock(saved: ContainerBlock) {
+  function upsertLocalBlock(saved: PageBlock) {
     setAllBlocks((prev) => (prev.some((b) => b.id === saved.id) ? prev.map((b) => (b.id === saved.id ? saved : b)) : [...prev, saved]));
   }
 
@@ -305,7 +305,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
-  async function deleteSource(wsId: number, b: ContainerBlock) {
+  async function deleteSource(wsId: number, b: PageBlock) {
     await client().deleteBlock(wsId, b.container_id, b.id);
     setAllBlocks((prev) => prev.filter((x) => x.id !== b.id));
   }
@@ -395,5 +395,3 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     migrateLegacyBlocks,
   };
 }
-
-export type AutomationActions = ReturnType<typeof createAutomationActions>;

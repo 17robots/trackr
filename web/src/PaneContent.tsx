@@ -4,7 +4,7 @@
 // empty tab, the graph, vault health, a page's automations and a model's base.
 
 import { createMemo, lazy, Loading, Match, Show, Switch, type Accessor, type Setter } from "solid-js";
-import type { ContainerBlock, ModelForm, PropValue, SavedBaseView, TrackrNode } from "./api";
+import type { PageBlock, ModelForm, PropValue, SavedBaseView, TrackrNode } from "./api";
 import type { CreateModalState, PeekState } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
 import type { AutomationsPageProps } from "./AutomationsView";
@@ -38,7 +38,7 @@ export interface PaneContentCtx {
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   nonTemplateNodes: Accessor<TrackrNode[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
   setSettingsSection: Setter<PageSettingsTab>;
@@ -76,7 +76,7 @@ export interface PaneContentProps {
   /** Opens a row of a collection on this pane's page (in a peek or in full). */
   openCollectionNode: (
     node: TrackrNode,
-    block: ContainerBlock,
+    block: PageBlock,
     mode: OpenDisplayMode,
     rowOrder?: number[],
   ) => void;

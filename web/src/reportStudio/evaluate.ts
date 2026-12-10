@@ -1,0 +1,527 @@
+// Evaluates a Studio spec: resolves data sources, params and calculations,
+// and turns table and item blocks into rows of display values.
+import {
+  isComputedField,
+  isInternalPropKey,
+  isTemplateNode,
+  isTrashedNode,
+  parseCollectionFields,
+  parseFlatDcf,
+  resolveCollectionNodes,
+  type PageBlock,
+  type ModelForm,
+  type TrackrNode,
+} from "../api";
+import {
+  compileFilterScript,
+  evaluateExpr,
+  formatCurrency,
+  interpolateExpressions,
+  readNodeField,
+  toNumber,
+  type ExprEnv,
+  type ExprSources,
+  type FormulaVal,
+} from "../formulas";
+import { isoDayPrefix, monthStartIso, todayIso } from "../dates";
+import { listsInUntaggedCollection } from "../pageView";
+import {
+  resolveDefaultRuntimeParams,
+  type ReportDataSource,
+  type ReportDocBlock,
+  type ReportDocSpec,
+  type ReportParamDef,
+  type ReportRuntimeParams,
+  type ReportValueFormat,
+} from "./spec";
+
+/* ---------------- Expressions (the shared language in formulas.ts) ---------------- */
+
+interface ReportEvalEnv {
+  vars: Record<string, FormulaVal>;
+  sourcesByName: Record<string, TrackrNode[]>;
+  currencySymbol: string;
+  /** Lets row fields read formula/rollup fields of the items' models. */
+  allNodes?: TrackrNode[];
+  formsByModel?: Record<string, ModelForm>;
+}
+
+/** The formulas.ts environment for report-level expressions, or for one row when given. */
+function studioExprEnv(env: ReportEvalEnv, row?: TrackrNode): ExprEnv {
+  const byName = env.sourcesByName ?? {};
+  const sources: ExprSources = {
+    names: Object.keys(byName),
+    rows: (name) => {
+      const key = name.trim().toLowerCase();
+      for (const [k, rows] of Object.entries(byName)) {
+        if (k.toLowerCase() === key) return rows;
+      }
+      return undefined;
+    },
+    rowEnv: (r) => studioExprEnv(env, r),
+  };
+  return {
+    node: row,
+    sources,
+    currencySymbol: env.currencySymbol,
+    resolveVar: (name) => {
+      // A row's own fields first, then report variables.
+      if (row) {
+        const rv = readNodeField(row, name, env);
+        if (rv !== null) return rv;
+      }
+      if (Object.prototype.hasOwnProperty.call(env.vars, name)) return env.vars[name];
+      const low = name.toLowerCase();
+      for (const [k, v] of Object.entries(env.vars)) {
+        if (k.toLowerCase() === low) return v;
+      }
+      return null;
+    },
+  };
+}
+
+export function evalReportExpr(
+  expr: string,
+  env: ReportEvalEnv,
+  row?: TrackrNode,
+): { ok: true; value: FormulaVal } | { ok: false; error: string } {
+  return evaluateExpr(expr, studioExprEnv(env, row));
+}
+
+export function interpolateTemplateExprs(text: string, env: ReportEvalEnv): string {
+  return interpolateExpressions(text, studioExprEnv(env));
+}
+
+export function formatReportValue(
+  raw: FormulaVal,
+  format: ReportValueFormat,
+  currencySymbol = "$",
+): string {
+  if (raw === null || raw === undefined || raw === "") {
+    return format === "currency" ? formatCurrency(0, currencySymbol) : "";
+  }
+  if (format === "currency") {
+    const n = toNumber(raw);
+    return Number.isFinite(n) ? formatCurrency(n, currencySymbol) : String(raw);
+  }
+  if (format === "number") {
+    const n = toNumber(raw);
+    if (!Number.isFinite(n)) return String(raw);
+    return Number.isInteger(n)
+      ? n.toLocaleString()
+      : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+  if (format === "percent") {
+    const n = toNumber(raw);
+    if (!Number.isFinite(n)) return String(raw);
+    return `${Number.isInteger(n) ? n : Math.round(n * 100) / 100}%`;
+  }
+  if (format === "date") {
+    const s = String(raw).trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : s;
+  }
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) ? String(raw) : String(Math.round(raw * 100) / 100);
+  }
+  if (typeof raw === "boolean") return raw ? "Yes" : "No";
+  return String(raw);
+}
+
+/** A value for a CSV/JSON cell: numbers stay plain numbers for number-like formats. */
+export function rawReportValue(raw: FormulaVal, format: ReportValueFormat, currencySymbol: string): string {
+  if (format === "number" || format === "currency" || format === "percent") {
+    const n = toNumber(raw);
+    if (Number.isFinite(n)) return String(n);
+  }
+  return formatReportValue(raw, format === "currency" ? "text" : format, currencySymbol);
+}
+
+/* ---------------- Dynamic Data Source Resolution ---------------- */
+
+/** Interpolates {{param}} into a source's filter script and compiles it. */
+function compileSourceFilter(src: ReportDataSource, params: ReportRuntimeParams) {
+  const interpolated = (src.filterScript ?? "").replace(/\{\{([^}]+)\}\}/g, (_, k: string) =>
+    JSON.stringify(params[k.trim()] ?? ""),
+  );
+  return compileFilterScript(interpolated);
+}
+
+function resolveReportSourceRows(
+  src: ReportDataSource,
+  page: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  params: ReportRuntimeParams,
+  formsByModel?: Record<string, ModelForm>,
+): { rows: TrackrNode[]; error?: string } {
+  let rows: TrackrNode[] = [];
+  const fieldCtx = { allNodes, formsByModel };
+  const colBlk =
+    src.collectionBlockId !== undefined
+      ? allBlocks.find((b) => b.id === src.collectionBlockId)
+      : src.collectionTag
+        ? allBlocks.find(
+            (b) =>
+              b.kind === "collection" &&
+              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
+          )
+        : undefined;
+
+  if (src.collectionBlockId !== undefined && !colBlk) {
+    return { rows: [], error: `The collection that source "${src.name}" reads was deleted; pick another in the Data tab.` };
+  }
+  if (colBlk) {
+    rows = resolveCollectionNodes(colBlk, allNodes, allBlocks);
+  } else {
+    rows = allNodes.filter(
+      (n) =>
+        n.parent_id === page.id &&
+        listsInUntaggedCollection(n) &&
+        !isTemplateNode(n) &&
+        !isTrashedNode(n),
+    );
+    if (src.collectionTag?.trim()) {
+      const tag = src.collectionTag.trim();
+      rows = rows.filter((n) => String(n.props._collection ?? "").trim() === tag);
+    }
+  }
+
+  // 1. Date Period Filter (e.g. Work done between start_date and end_date!)
+  if (src.dateField?.trim()) {
+    const df = src.dateField.trim();
+    const startVal = src.startDateParam ? (params[src.startDateParam] ?? "").trim() : "";
+    const endVal = src.endDateParam ? (params[src.endDateParam] ?? "").trim() : "";
+    const startIso = isoDayPrefix(startVal);
+    const endIso = isoDayPrefix(endVal);
+    if (startIso || endIso) {
+      rows = rows.filter((n) => {
+        const day = isoDayPrefix(readNodeField(n, df, fieldCtx));
+        if (!day) return false;
+        if (startIso && day < startIso) return false;
+        if (endIso && day > endIso) return false;
+        return true;
+      });
+    }
+  }
+
+  // 2. Field Equality Filter (e.g. Customer == {{customer}})
+  if (src.filterField?.trim()) {
+    const ff = src.filterField.trim();
+    const expectedRaw = src.filterParam
+      ? (params[src.filterParam] ?? "").trim()
+      : (src.filterValue ?? "").trim();
+    const expected = expectedRaw.toLowerCase();
+    if (expected && expected !== "all" && expected !== "*") {
+      rows = rows.filter((n) => {
+        const actual = String(readNodeField(n, ff, fieldCtx) ?? "").trim().toLowerCase();
+        return actual === expected;
+      });
+    }
+  }
+
+  // 3. Scriptable Filter (supports parameter interpolation {{param}} + full formulas.ts filter syntax!)
+  if (src.filterScript?.trim()) {
+    const compiled = compileSourceFilter(src, params);
+    // A broken filter matches nothing rather than letting every row through.
+    if (!compiled.ok) return { rows: [], error: `Filter script: ${compiled.error}` };
+    if (!compiled.empty) {
+      rows = rows.filter((n) => compiled.test(n, fieldCtx));
+    }
+  }
+
+  // 4. Sort
+  if (src.sortField?.trim()) {
+    const sf = src.sortField.trim();
+    const mult = src.sortDir === "desc" ? -1 : 1;
+    rows = [...rows].sort((a, b) => {
+      const av = String(readNodeField(a, sf, fieldCtx) ?? "").trim();
+      const bv = String(readNodeField(b, sf, fieldCtx) ?? "").trim();
+      if (av === bv) return a.id - b.id;
+      if (av === "") return 1;
+      if (bv === "") return -1;
+      const an = toNumber(av);
+      const bn = toNumber(bv);
+      if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * mult;
+      return av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" }) * mult;
+    });
+  }
+
+  return { rows };
+}
+
+export function discoverSourceFields(
+  src: ReportDataSource,
+  page: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  formsByModel?: Record<string, ModelForm>,
+): string[] {
+  const fields: string[] = ["title"];
+  const seen = new Set<string>(fields);
+  const add = (name: string) => {
+    const clean = name.trim();
+    if (clean && !clean.startsWith("_") && !seen.has(clean)) {
+      seen.add(clean);
+      fields.push(clean);
+    }
+  };
+  const colBlk =
+    src.collectionBlockId !== undefined
+      ? allBlocks.find((b) => b.id === src.collectionBlockId)
+      : src.collectionTag
+        ? allBlocks.find(
+            (b) =>
+              b.kind === "collection" &&
+              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
+          )
+        : undefined;
+
+  if (colBlk) {
+    const cfg = parseFlatDcf(colBlk.config_dcf);
+    for (const f of parseCollectionFields(cfg)) add(f.name);
+    const mName = (cfg.model || "").trim();
+    if (mName && formsByModel?.[mName]) {
+      for (const f of formsByModel[mName].fields) add(f.name);
+    }
+  }
+
+  const unfiltered = resolveReportSourceRows(
+    { ...src, dateField: undefined, filterField: undefined, filterScript: undefined },
+    page,
+    allNodes,
+    allBlocks,
+    {},
+  ).rows;
+  for (const n of unfiltered) {
+    for (const k of Object.keys(n.props ?? {})) add(k);
+  }
+  add("updated_at");
+  return fields;
+}
+
+export function distinctValuesForSourceField(
+  src: ReportDataSource | undefined,
+  field: string,
+  page: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+): string[] {
+  if (!src || !field.trim()) return [];
+  const unfiltered = resolveReportSourceRows(
+    { ...src, dateField: undefined, filterField: undefined, filterScript: undefined },
+    page,
+    allNodes,
+    allBlocks,
+    {},
+  ).rows;
+  const vals = new Set<string>();
+  for (const n of unfiltered) {
+    const v = String(readNodeField(n, field) ?? "").trim();
+    if (v) vals.add(v);
+  }
+  return Array.from(vals).sort((a, b) => a.localeCompare(b));
+}
+
+export interface EvaluatedStudioContext {
+  env: ReportEvalEnv;
+  sourcesById: Record<string, TrackrNode[]>;
+  calcResults: Record<string, { value: FormulaVal; formatted: string; error?: string }>;
+  /** Why a source has no rows: a broken filter script or a deleted collection. */
+  sourceErrors: Record<string, string>;
+  totalRows: number;
+}
+
+/** A param as an expression value: number params (and plain decimals like "12.5") become numbers. */
+function paramValue(def: ReportParamDef | undefined, v: string): FormulaVal {
+  const t = v.trim();
+  if (t === "") return v;
+  if (def?.type === "number") {
+    const n = Number(t);
+    return Number.isFinite(n) ? n : v;
+  }
+  return /^-?(0|[1-9]\d*)(\.\d+)?$/.test(t) ? Number(t) : v;
+}
+
+export function evaluateStudioSpec(
+  spec: ReportDocSpec,
+  reportName: string,
+  page: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  runtimeParams?: ReportRuntimeParams,
+  formsByModel?: Record<string, ModelForm>,
+): EvaluatedStudioContext {
+  const mergedParams: ReportRuntimeParams = {
+    ...resolveDefaultRuntimeParams(spec),
+    ...(runtimeParams ?? {}),
+  };
+  const sourcesById: Record<string, TrackrNode[]> = {};
+  const sourcesByName: Record<string, TrackrNode[]> = {};
+  // Items the report covers: each counted once, even when two sources share it.
+  const covered = new Set<number>();
+  const sourceErrors: Record<string, string> = {};
+
+  for (const src of spec.sources) {
+    const { rows, error } = resolveReportSourceRows(src, page, allNodes, allBlocks, mergedParams, formsByModel);
+    if (error) sourceErrors[src.id] = error;
+    sourcesById[src.id] = rows;
+    sourcesByName[src.name || src.id] = rows;
+    for (const n of rows) covered.add(n.id);
+  }
+  const totalRows = covered.size;
+
+  const vars: Record<string, FormulaVal> = {
+    today: todayIso(),
+    month_start: monthStartIso(),
+    page: page.title,
+    report: reportName,
+    count: totalRows,
+  };
+  for (const [k, v] of Object.entries(mergedParams)) {
+    vars[k] = paramValue(spec.params.find((p) => p.key === k), v);
+  }
+
+  const env: ReportEvalEnv = {
+    vars,
+    sourcesByName,
+    currencySymbol: spec.style.currencySymbol || "$",
+    allNodes,
+    formsByModel,
+  };
+
+  // Pre-evaluate all calculation blocks in order so chained variables are available across the whole doc!
+  const calcResults: Record<string, { value: FormulaVal; formatted: string; error?: string }> = {};
+  for (const blk of spec.blocks) {
+    if (blk.kind !== "calculations") continue;
+    for (const row of blk.rows) {
+      const res = evalReportExpr(row.expr, env);
+      if (res.ok) {
+        const formatted = formatReportValue(res.value, row.format, env.currencySymbol);
+        calcResults[row.id] = { value: res.value, formatted };
+        if (row.key.trim()) {
+          env.vars[row.key.trim()] = res.value;
+        }
+      } else {
+        calcResults[row.id] = { value: null, formatted: `ERR: ${res.error}`, error: res.error };
+      }
+    }
+  }
+
+  return { env, sourcesById, calcResults, sourceErrors, totalRows };
+}
+
+/** The rows a table/items block shows, or why it cannot show any. */
+function blockSourceRows(sourceId: string, ctx: EvaluatedStudioContext): { rows: TrackrNode[]; error?: string } {
+  const ids = Object.keys(ctx.sourcesById);
+  // A block with no source picked uses the report's only source, never one of several.
+  const id = !sourceId && ids.length === 1 ? ids[0] : sourceId;
+  const rows = ctx.sourcesById[id];
+  if (!rows) {
+    return { rows: [], error: sourceId ? "This block's data source was deleted; pick another." : "Pick a data source for this block." };
+  }
+  return { rows, error: ctx.sourceErrors[id] };
+}
+
+export function evalTableBlockData(
+  blk: Extract<ReportDocBlock, { kind: "table" }>,
+  ctx: EvaluatedStudioContext,
+): {
+  headers: string[];
+  rows: { cells: string[]; rawVals: FormulaVal[] }[];
+  summaries: string[];
+  /** Summary values for CSV/JSON: plain numbers where the column is number-like. */
+  rawSummaries: string[];
+  hasSummary: boolean;
+  error?: string;
+} {
+  const { rows: sourceRows, error } = blockSourceRows(blk.sourceId, ctx);
+  const sym = ctx.env.currencySymbol;
+  const headers = blk.columns.map((c) => c.label || c.field || "Column");
+  const rows: { cells: string[]; rawVals: FormulaVal[] }[] = [];
+
+  for (const n of sourceRows) {
+    const rawVals: FormulaVal[] = [];
+    const cells: string[] = [];
+    for (const col of blk.columns) {
+      let val: FormulaVal = null;
+      if (col.mode === "formula") {
+        const res = evalReportExpr(col.formula ?? "", ctx.env, n);
+        val = res.ok ? res.value : `ERR`;
+      } else {
+        val = readNodeField(n, col.field ?? "title", ctx.env);
+      }
+      rawVals.push(val);
+      cells.push(formatReportValue(val, col.format, sym));
+    }
+    rows.push({ cells, rawVals });
+  }
+
+  const hasSummary = blk.columns.some((c) => c.summary && c.summary !== "none");
+  const aggs = blk.columns.map((col, ci): number | null => {
+    if (!col.summary || col.summary === "none") return null;
+    if (col.summary === "count") return rows.length;
+    const nums = rows
+      .map((r) => r.rawVals[ci])
+      .filter((v) => v !== null && v !== "")
+      .map(toNumber)
+      .filter(Number.isFinite);
+    if (nums.length === 0) return null;
+    if (col.summary === "sum") return nums.reduce((a, b) => a + b, 0);
+    if (col.summary === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+    if (col.summary === "min") return Math.min(...nums);
+    return Math.max(...nums);
+  });
+  const summaries = blk.columns.map((col, ci) => {
+    const agg = aggs[ci];
+    if (agg === null) return "";
+    if (col.summary === "count") return `${agg}`;
+    const fmt = col.format === "text" || col.format === "date" ? "number" : col.format;
+    return formatReportValue(agg, fmt, sym);
+  });
+  const rawSummaries = aggs.map((agg) => (agg === null ? "" : String(agg)));
+
+  return { headers, rows, summaries, rawSummaries, hasSummary, error };
+}
+
+interface ItemsBlockRow {
+  title: string;
+  fields: { label: string; value: string }[];
+  body: string;
+}
+
+export function evalItemsBlockData(
+  blk: Extract<ReportDocBlock, { kind: "items" }>,
+  ctx: EvaluatedStudioContext,
+): { rows: ItemsBlockRow[]; error?: string } {
+  const { rows: sourceRows, error } = blockSourceRows(blk.sourceId, ctx);
+  const chosen = blk.fields
+    .split(",")
+    .map((f) => f.trim())
+    .filter(Boolean);
+  const forms = ctx.env.formsByModel ?? {};
+  const rows = sourceRows.map((n) => {
+    let keys = chosen;
+    if (chosen.includes("*")) {
+      // Every property, plus the formula/rollup fields of the item's models.
+      const all = new Set(Object.keys(n.props).filter((k) => !isInternalPropKey(k)));
+      for (const m of n.models) {
+        for (const f of forms[m]?.fields ?? []) if (isComputedField(f)) all.add(f.name);
+      }
+      keys = [...all];
+    }
+    const fields: { label: string; value: string }[] = [];
+    for (const k of keys) {
+      const v = readNodeField(n, k, ctx.env);
+      if (v === null || v === "") continue;
+      fields.push({ label: k, value: typeof v === "boolean" ? (v ? "Yes" : "No") : String(v) });
+    }
+    return { title: n.title, fields, body: blk.showBody ? stripEmbedLines(n.body_md).trim() : "" };
+  });
+  return { rows, error };
+}
+
+/** Page bodies hold `:::trackr-embed N:::` and `:::trackr-row …:::` block lines; they mean nothing outside Trackr. */
+function stripEmbedLines(md: string): string {
+  return md.replace(/^:::trackr-(?:embed|row)\b[^\n]*:::[ \t]*$\n?/gm, "");
+}

@@ -5,7 +5,7 @@ import {
   encodeFlatDcf,
   isInternalPropKey,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
@@ -57,7 +57,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
   const [sectionTitleDrafts, setSectionTitleDrafts] = createSignal<Record<number, string>>({});
   const [btnFlashId, setBtnFlashId] = createSignal<number | null>(null);
 
-  function docTextForBlock(b: ContainerBlock, cfg: Record<string, string>): string {
+  function docTextForBlock(b: PageBlock, cfg: Record<string, string>): string {
     const draft = docDrafts()[b.id];
     if (draft !== undefined) return draft;
     const nodeId = pageTileTargetId(cfg);
@@ -68,11 +68,11 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     return cfg.body ?? "";
   }
 
-  function docModeForBlock(b: ContainerBlock): ObsidianMode {
+  function docModeForBlock(b: PageBlock): ObsidianMode {
     return docModes()[b.id] ?? "live";
   }
 
-  function renderDocModeToggle(b: ContainerBlock, mode: ObsidianMode) {
+  function renderDocModeToggle(b: PageBlock, mode: ObsidianMode) {
     return (
       <div class="doc-mode-pills">
         <button
@@ -103,7 +103,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     );
   }
 
-  function renderBlockInner(blockId: number, initialBlock: ContainerBlock): JSX.Element {
+  function renderBlockInner(blockId: number, initialBlock: PageBlock): JSX.Element {
     const live = () => blocksByIdMap().get(blockId) ?? initialBlock;
     const cfg = () => cfgOf(live());
 
@@ -117,8 +117,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
   function renderSectionBlock(
     blockId: number,
-    initialBlock: ContainerBlock,
-    live: () => ContainerBlock,
+    initialBlock: PageBlock,
+    live: () => PageBlock,
     cfg: () => Record<string, string>,
   ) {
     const isCollapsed = () => cfg().collapsed === "true";
@@ -386,7 +386,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     );
   }
 
-  function renderButtonBlock(blockId: number, live: () => ContainerBlock, cfg: () => Record<string, string>) {
+  function renderButtonBlock(blockId: number, live: () => PageBlock, cfg: () => Record<string, string>) {
     const action = () => cfg().action || "create";
     const glyph = () => {
       if (action() === "automation") return "▷";
@@ -434,8 +434,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
   function renderCollectionBlock(
     blockId: number,
-    initialBlock: ContainerBlock,
-    live: () => ContainerBlock,
+    initialBlock: PageBlock,
+    live: () => PageBlock,
     cfg: () => Record<string, string>,
   ) {
     const isPageMode = () => cfg().display === "page";
@@ -507,8 +507,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
   // otherwise it is a link row.
   function renderPageTile(
     blockId: number,
-    initialBlock: ContainerBlock,
-    live: () => ContainerBlock,
+    initialBlock: PageBlock,
+    live: () => PageBlock,
     cfg: () => Record<string, string>,
   ) {
     const target = () => linkedPageForBlock(cfg());
@@ -846,20 +846,20 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
 interface BlockRendererDeps {
   props: BlockSurfaceProps;
-  blocksByIdMap: Accessor<Map<number, ContainerBlock>>;
+  blocksByIdMap: Accessor<Map<number, PageBlock>>;
   nodesByIdMap: Accessor<Map<number, TrackrNode>>;
   resolvedCollectionNodesMap: Accessor<Map<number, TrackrNode[]>>;
-  cfgOf: (b: ContainerBlock) => Record<string, string>;
-  blocksInSection: (sectionId: number) => ContainerBlock[];
+  cfgOf: (b: PageBlock) => Record<string, string>;
+  blocksInSection: (sectionId: number) => PageBlock[];
   isBlockFocused: (id: number) => boolean;
   setFocusedBlockId: (id: number | null) => void;
-  expandedBlock: Accessor<ContainerBlock | null>;
-  openBlockMenuFromButton: (block: ContainerBlock, ev: MouseEvent) => void;
-  openBlockMenuFromContext: (block: ContainerBlock, ev: MouseEvent) => void;
+  expandedBlock: Accessor<PageBlock | null>;
+  openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
+  openBlockMenuFromContext: (block: PageBlock, ev: MouseEvent) => void;
   renderCollectionBase: (
-    initialBlock: ContainerBlock,
+    initialBlock: PageBlock,
     expanded: boolean,
-    hostBlock?: ContainerBlock,
+    hostBlock?: PageBlock,
   ) => JSX.Element;
   collections: CollectionBlockActions;
   arrangement: BlockArrangement;

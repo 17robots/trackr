@@ -7,7 +7,7 @@ import {
   COLLECTION_PRESETS,
   encodeFlatDcf,
   parseFlatDcf,
-  type ContainerBlock,
+  type PageBlock,
   type PageTemplate,
   type PropValue,
   type SavedBaseView,
@@ -19,7 +19,7 @@ import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
 import { PAGE_BLOCK_ADDED } from "../PageBody";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, CreateModalState } from "./modalState";
-import { cloneNodeLayoutBlocks, remapEmbedMarkersInBody } from "./templateCloning";
+import { clonePageBlocks, remapEmbedMarkersInBody } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
@@ -28,10 +28,10 @@ import type { PageView } from "../pageView";
 export interface CreationDeps {
   workspace: Accessor<Workspace | null>;
   setModalError: Setter<string>;
-  canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
+  canvasBlocksForNode: (nodeId: number) => PageBlock[];
   client: () => TrackrClient;
-  setAllBlocks: Setter<ContainerBlock[]>;
-  allBlocks: Accessor<ContainerBlock[]>;
+  setAllBlocks: Setter<PageBlock[]>;
+  allBlocks: Accessor<PageBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setNodes: (next: NodesUpdate) => void;
   nodes: Accessor<TrackrNode[]>;
@@ -394,7 +394,7 @@ export function createCreationActions(deps: CreationDeps) {
       }
       let extraNodes: TrackrNode[] = [];
       if (opts.templateNodeId) {
-        const cloned = await cloneNodeLayoutBlocks({
+        const cloned = await clonePageBlocks({
           client: client(),
           workspaceId: ws.id,
           sourceNodeId: opts.templateNodeId,

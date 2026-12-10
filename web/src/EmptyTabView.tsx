@@ -11,7 +11,7 @@ export interface EmptyTabViewProps {
   onOpenQuickOpen: () => void;
   onOpenQuickCapture?: () => void;
   onNewPage: () => void;
-  onNewContainer: () => void;
+  onOpenNewPageModal: () => void;
   onOpenDailyNote: () => void;
   onOpenGraph: () => void;
 }
@@ -56,7 +56,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
           <button
             type="button"
             class="empty-tab-action"
-            onClick={() => props.onNewContainer()}
+            onClick={() => props.onOpenNewPageModal()}
           >
             <span class="empty-tab-action-label">New page, choosing its view</span>
             <span class="kbd">C</span>

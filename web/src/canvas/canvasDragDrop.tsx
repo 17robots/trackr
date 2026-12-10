@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { parseFlatDcf, type ContainerBlock } from "../api";
+import { parseFlatDcf, type PageBlock } from "../api";
 import { activeNodeDrag, BLOCK_DRAG_TYPE, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
 import type { DropZone } from "../gridLayout";
 import { isPageTile, pageTileTargetId } from "../pageTile";
@@ -121,7 +121,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
   }
 
   // Node drags (rows picked up in a collection) onto a collection block or a page tile.
-  function nodeDropTarget(blockId: number): ContainerBlock | null {
+  function nodeDropTarget(blockId: number): PageBlock | null {
     const nd = activeNodeDrag();
     const blk = blocksByIdMap().get(blockId);
     if (!nd || nd.nodeIds.length === 0 || draggingBlockId() !== null || !blk) return null;
@@ -287,8 +287,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
 
 interface CanvasDragDropDeps {
   props: BlockSurfaceProps;
-  blocksByIdMap: Accessor<Map<number, ContainerBlock>>;
+  blocksByIdMap: Accessor<Map<number, PageBlock>>;
   isBlockFocused: (id: number) => boolean;
   setFocusedBlockId: (id: number | null) => void;
-  renderBlockInner: (blockId: number, initialBlock: ContainerBlock) => JSX.Element;
+  renderBlockInner: (blockId: number, initialBlock: PageBlock) => JSX.Element;
 }

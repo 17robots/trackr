@@ -1,17 +1,17 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   parseFlatDcf,
-  type ContainerBlock,
-  type ContainerTemplate,
+  type PageBlock,
+  type PageBlocksTemplate,
   type Model,
   type ModelForm,
   type TrackrNode,
 } from "./api";
-import { ContainerAutomations, type AutomationsPageProps } from "./AutomationsView";
+import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { ReportsPanel } from "./ReportsPanel";
 import {
   parseBulkImportText,
-  type ContainerReportDef,
+  type ReportDef,
   type ImportedEntry,
 } from "./reports";
 
@@ -32,10 +32,10 @@ export interface PageSettingsViewProps {
   onNotify?: (msg: string) => void;
 
   // Container context
-  canvasBlocks: ContainerBlock[];
-  allBlocks?: ContainerBlock[];
+  canvasBlocks: PageBlock[];
+  allBlocks?: PageBlock[];
   allNodes: TrackrNode[];
-  templates: ContainerTemplate[];
+  templates: PageBlocksTemplate[];
   models: Model[];
   formsByModel: Record<string, ModelForm>;
 
@@ -43,8 +43,8 @@ export interface PageSettingsViewProps {
   onRenamePage: (nextTitle: string) => Promise<void>;
   onToggleFullWidth: (fullWidth: boolean) => void;
   onMovePage?: () => void;
-  onSaveLayoutTemplate: (name: string) => Promise<void>;
-  onDeleteLayoutTemplate: (tpl: ContainerTemplate) => Promise<void>;
+  onSaveBlocksTemplate: (name: string) => Promise<void>;
+  onDeleteBlocksTemplate: (tpl: PageBlocksTemplate) => Promise<void>;
   onExportBlueprint: () => Promise<void>;
   onDeletePage: () => Promise<void>;
 
@@ -64,12 +64,12 @@ export interface PageSettingsViewProps {
   onOpenAutomations: () => void;
 
   // Outputs
-  reports: ContainerReportDef[];
+  reports: ReportDef[];
   onSaveReport: (
-    def: Omit<ContainerReportDef, "id" | "containerId">,
+    def: Omit<ReportDef, "id" | "containerId">,
     existingId?: number,
   ) => Promise<void>;
-  onDeleteReport: (out: ContainerReportDef) => Promise<void>;
+  onDeleteReport: (out: ReportDef) => Promise<void>;
   /** Open this report in the Studio once the Reports section shows. */
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
@@ -297,7 +297,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                   onClick={() => {
                     const n = tplNameDraft().trim() || `${props.page.title} Template`;
                     setTplNameDraft("");
-                    void props.onSaveLayoutTemplate(n);
+                    void props.onSaveBlocksTemplate(n);
                   }}
                 >
                   ⊞ Save Layout as Template
@@ -316,7 +316,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                         <button
                           type="button"
                           class="popover-ghost danger"
-                          onClick={() => void props.onDeleteLayoutTemplate(tpl)}
+                          onClick={() => void props.onDeleteBlocksTemplate(tpl)}
                         >
                           Delete
                         </button>
@@ -532,7 +532,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
 
         {/* ================= 4. AUTOMATIONS ================= */}
         <Show when={props.section === "automations"}>
-          <ContainerAutomations {...props.automationProps} onOpenAll={props.onOpenAutomations} />
+          <PageAutomations {...props.automationProps} onOpenAll={props.onOpenAutomations} />
         </Show>
 
         {/* ================= 5. REPORTS ================= */}

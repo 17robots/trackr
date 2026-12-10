@@ -1,0 +1,652 @@
+import { todayIso } from "../dates";
+import type { FormField, ModelForm, PropValue } from "./types";
+
+// Field values: pill colors, flat DCF configs, collection-local fields, the DCF doc
+// annotations (@relation, @colors, @multiselect, @default, @formula, @rollup) and dates.
+
+export type NotionColor =
+  | "gray"
+  | "brown"
+  | "orange"
+  | "yellow"
+  | "green"
+  | "blue"
+  | "purple"
+  | "pink"
+  | "red";
+
+export const ALL_NOTION_COLORS: NotionColor[] = [
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+];
+
+const NOTION_PALETTE_CYCLE: NotionColor[] = [
+  "blue",
+  "purple",
+  "green",
+  "orange",
+  "pink",
+  "yellow",
+  "brown",
+  "red",
+];
+
+// Notion-style semantic pill coloring for statuses, priorities & tags (respecting custom model option colors!).
+export function notionColorForValue(
+  raw: string,
+  customColors?: Record<string, NotionColor>,
+): NotionColor {
+  const trimmed = raw.trim();
+  if (customColors) {
+    if (customColors[trimmed]) return customColors[trimmed];
+    const lowerKey = trimmed.toLowerCase();
+    for (const [k, c] of Object.entries(customColors)) {
+      if (k.trim().toLowerCase() === lowerKey) return c;
+    }
+  }
+  const s = trimmed.toLowerCase().replace(/[\s-]+/g, "_");
+  if (!s) return "gray";
+  if (
+    s === "done" ||
+    s === "complete" ||
+    s === "completed" ||
+    s === "shipped" ||
+    s === "approved" ||
+    s === "active" ||
+    s === "success" ||
+    s === "published" ||
+    s === "low" ||
+    s === "resolved"
+  ) {
+    return "green";
+  }
+  if (
+    s === "in_progress" ||
+    s === "doing" ||
+    s === "working" ||
+    s === "review" ||
+    s === "in_review" ||
+    s === "testing" ||
+    s === "open" ||
+    s === "next"
+  ) {
+    return "blue";
+  }
+  if (
+    s === "todo" ||
+    s === "to_do" ||
+    s === "backlog" ||
+    s === "draft" ||
+    s === "pending" ||
+    s === "planned" ||
+    s === "not_started" ||
+    s === "unassigned" ||
+    s === "archived"
+  ) {
+    return "gray";
+  }
+  if (
+    s === "medium" ||
+    s === "waiting" ||
+    s === "paused" ||
+    s === "on_hold" ||
+    s === "hold" ||
+    s === "warning" ||
+    s === "soon"
+  ) {
+    return "yellow";
+  }
+  if (
+    s === "high" ||
+    s === "urgent" ||
+    s === "critical" ||
+    s === "blocked" ||
+    s === "bug" ||
+    s === "error" ||
+    s === "failed" ||
+    s === "cancelled" ||
+    s === "canceled" ||
+    s === "overdue"
+  ) {
+    return "red";
+  }
+  if (s === "idea" || s === "design" || s === "research" || s === "epic" || s === "feature") {
+    return "purple";
+  }
+  if (s === "personal" || s === "home" || s === "health") {
+    return "pink";
+  }
+  if (s === "work" || s === "finance" || s === "ops") {
+    return "orange";
+  }
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) | 0;
+  }
+  return NOTION_PALETTE_CYCLE[Math.abs(hash) % NOTION_PALETTE_CYCLE.length];
+}
+
+// Lossless flat key = value parser for block `config_dcf`.
+export function parseFlatDcf(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const rawVal = line.slice(eq + 1).trim();
+    if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+      let decoded = "";
+      for (let i = 1; i < rawVal.length - 1; i++) {
+        const ch = rawVal[i];
+        if (ch === "\\" && i + 1 < rawVal.length - 1) {
+          const next = rawVal[++i];
+          if (next === "n") decoded += "\n";
+          else if (next === "t") decoded += "\t";
+          else decoded += next;
+        } else {
+          decoded += ch;
+        }
+      }
+      out[key] = decoded;
+    } else {
+      out[key] = rawVal;
+    }
+  }
+  return out;
+}
+
+/** A DCF string literal: quoted, with backslashes and quotes escaped. */
+export function quoteDcfString(v: string): string {
+  return `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+export function encodeFlatDcf(map: Record<string, string>): string {
+  return Object.entries(map)
+    .filter(([, v]) => v !== "")
+    .map(([k, v]) => {
+      const bare = /^[A-Za-z0-9_./-]+$/.test(v);
+      if (bare) return `${k} = ${v}`;
+      const escaped = v
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n");
+      return `${k} = "${escaped}"`;
+    })
+    .join("\n");
+}
+
+export type CollectionFieldType =
+  | "text"
+  | "number"
+  | "select"
+  | "multiselect"
+  | "checkbox"
+  | "date"
+  | "url"
+  | "email"
+  | "relation";
+
+export interface CollectionFieldSpec {
+  name: string;
+  type: CollectionFieldType;
+  choices?: string[];
+  choiceColors?: Record<string, NotionColor>;
+  relationTarget?: string;
+  defaultValue?: string;
+}
+
+export function isInternalPropKey(key: string): boolean {
+  const k = key.trim();
+  return (
+    !k ||
+    k.startsWith("_") ||
+    k === "full_width" ||
+    k === "icon" ||
+    k === "description" ||
+    k === "completed_dates" ||
+    k === "source_format"
+  );
+}
+
+export function parseCollectionFields(cfg: Record<string, string>): CollectionFieldSpec[] {
+  if (!cfg.fields_json) return [];
+  try {
+    const parsed = JSON.parse(cfg.fields_json) as CollectionFieldSpec[];
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (f) => f && typeof f.name === "string" && f.name.trim().length > 0 && !isInternalPropKey(f.name),
+      );
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField {
+  const cleanChoices = (spec.choices ?? []).map((c) => c.trim()).filter(Boolean);
+  const defVal = (spec.defaultValue ?? "").trim();
+  const colorEntries = Object.entries(spec.choiceColors ?? {}).filter(
+    ([k, v]) => k.trim() && ALL_NOTION_COLORS.includes(v),
+  );
+  const colorsTag =
+    colorEntries.length > 0
+      ? `@colors(${colorEntries.map(([k, v]) => `${k.trim()}:${v}`).join(",")})`
+      : "";
+  switch (spec.type) {
+    case "number":
+      return {
+        name: spec.name,
+        dcf_type: "float",
+        widget: "number",
+        required: false,
+        default: defVal,
+        format: "",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+    case "checkbox":
+      return {
+        name: spec.name,
+        dcf_type: "bool",
+        widget: "checkbox",
+        required: false,
+        default: defVal === "true" ? "true" : "false",
+        format: "",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+    case "date":
+      return {
+        name: spec.name,
+        dcf_type: "string",
+        widget: "date",
+        required: false,
+        default: defVal,
+        format: "date",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+    case "url":
+      return {
+        name: spec.name,
+        dcf_type: "string",
+        widget: "url",
+        required: false,
+        default: defVal,
+        format: "url",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+    case "email":
+      return {
+        name: spec.name,
+        dcf_type: "string",
+        widget: "email",
+        required: false,
+        default: defVal,
+        format: "email",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+    case "select":
+      return {
+        name: spec.name,
+        dcf_type: "string",
+        widget: "select",
+        required: false,
+        default: defVal,
+        format: "",
+        min: "",
+        max: "",
+        choices: cleanChoices,
+        doc: colorsTag,
+      };
+    case "multiselect":
+      return {
+        name: spec.name,
+        dcf_type: "list<string>",
+        widget: "text",
+        required: false,
+        default: defVal,
+        format: "",
+        min: "",
+        max: "",
+        choices: cleanChoices,
+        doc: [
+          `@multiselect(${cleanChoices.join(",")})`,
+          colorsTag,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
+    case "relation":
+      return {
+        name: spec.name,
+        dcf_type: "int",
+        widget: "number",
+        required: false,
+        default: defVal,
+        format: "",
+        min: "",
+        max: "",
+        choices: [],
+        doc: `@relation(${spec.relationTarget || "any"})`,
+      };
+    default:
+      return {
+        name: spec.name,
+        dcf_type: "string",
+        widget: "text",
+        required: false,
+        default: defVal,
+        format: "",
+        min: "",
+        max: "",
+        choices: [],
+        doc: "",
+      };
+  }
+}
+
+export function resolveDefaultProps(form?: ModelForm): Record<string, PropValue> {
+  const out: Record<string, PropValue> = {};
+  if (!form) return out;
+  const today = todayIso();
+
+  for (const f of form.fields) {
+    if (isComputedField(f)) continue;
+    const raw = ((f.default ?? "").trim() || defaultAnnotationOf(f)).trim();
+    if (!raw) continue;
+    if (f.widget === "checkbox") {
+      if (raw === "true") out[f.name] = true;
+      continue;
+    }
+    if (isMultiSelectField(f)) {
+      const vals = parseMultiValue(raw);
+      if (vals.length > 0) out[f.name] = formatMultiValue(vals, f.dcf_type);
+      continue;
+    }
+    if (relationTargetOf(f)) {
+      const id = Number(raw);
+      out[f.name] = !Number.isNaN(id) && id > 0 ? id : raw;
+      continue;
+    }
+    if (f.widget === "number") {
+      const num = Number(raw);
+      if (!Number.isNaN(num)) out[f.name] = num;
+      continue;
+    }
+    if (f.widget === "date") {
+      out[f.name] = raw.toLowerCase() === "today" ? today : raw;
+      continue;
+    }
+    out[f.name] = raw;
+  }
+  return out;
+}
+
+export function mergeCollectionForm(
+  modelForm: ModelForm | undefined,
+  localFields: CollectionFieldSpec[],
+  fallbackName = "Collection",
+): ModelForm | undefined {
+  if (!modelForm && localFields.length === 0) return undefined;
+  const outFields: FormField[] = [...(modelForm?.fields ?? [])];
+  const byName = new Map(outFields.map((f, idx) => [f.name, idx]));
+  for (const spec of localFields) {
+    const converted = collectionFieldToFormField(spec);
+    const existingIdx = byName.get(spec.name);
+    if (existingIdx !== undefined) {
+      // Allow local overrides only if not model-defined
+      continue;
+    }
+    byName.set(spec.name, outFields.length);
+    outFields.push(converted);
+  }
+  return {
+    model: modelForm?.model ?? fallbackName,
+    version: modelForm?.version ?? 1,
+    fields: outFields,
+  };
+}
+
+export interface CollectionItemTemplate {
+  id: string;
+  name: string;
+  icon?: string;
+  titlePrefix?: string;
+  props?: Record<string, PropValue>;
+  body_md: string;
+  nodeId?: number;
+  /** The view of pages made from a template node (its view_mode). */
+  view?: string;
+}
+
+export function parseCollectionTemplates(cfg: Record<string, string>): CollectionItemTemplate[] {
+  if (!cfg.item_templates_json) return [];
+  try {
+    const parsed = JSON.parse(cfg.item_templates_json) as CollectionItemTemplate[];
+    if (Array.isArray(parsed)) {
+      return parsed.filter((t) => t && typeof t.name === "string" && t.name.trim().length > 0);
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+// --- Field annotations ---
+
+export function relationTargetOf(field: FormField): string | null {
+  if (field.relation_model && field.relation_model.trim()) {
+    return field.relation_model.trim();
+  }
+  const m = (field.doc || "").match(/@relation\(([^)]+)\)/);
+  return m ? m[1].trim() : null;
+}
+
+export function choiceColorsOf(field: FormField): Record<string, NotionColor> {
+  const out: Record<string, NotionColor> = {};
+  const m = (field.doc || "").match(/@colors\(([^)]+)\)/);
+  if (!m) return out;
+  for (const part of m[1].split(",")) {
+    const colon = part.lastIndexOf(":");
+    if (colon <= 0) continue;
+    const key = part.slice(0, colon).trim();
+    const col = part.slice(colon + 1).trim() as NotionColor;
+    if (key && ALL_NOTION_COLORS.includes(col)) {
+      out[key] = col;
+    }
+  }
+  return out;
+}
+
+export function multiSelectChoicesOf(field: FormField): string[] {
+  const m = (field.doc || "").match(/@multiselect\(([^)]*)\)/);
+  if (!m) return [];
+  return m[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function isMultiSelectField(field: FormField): boolean {
+  return /@multiselect\(/.test(field.doc || "");
+}
+
+export function parseMultiValue(raw: PropValue | undefined): string[] {
+  if (raw === undefined || raw === "" || typeof raw === "boolean") return [];
+  const s = String(raw).trim();
+  if (!s) return [];
+  if (s.startsWith("[") && s.endsWith("]")) {
+    return s
+      .slice(1, -1)
+      .split(",")
+      .map((x) => x.trim().replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+  }
+  return s
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+export function formatMultiValue(items: string[], dcfType?: string): string {
+  const clean = items.map((s) => s.trim()).filter(Boolean);
+  if (dcfType === "list") {
+    return `[${clean.map((x) => `"${x.replace(/"/g, '\\"')}"`).join(", ")}]`;
+  }
+  return clean.join(", ");
+}
+
+export function defaultAnnotationOf(field: FormField): string {
+  const m = (field.doc || "").match(/@default\(([^)]+)\)/);
+  return m ? m[1].trim() : "";
+}
+
+export function cleanFieldDoc(field: FormField): string {
+  let s = field.doc || "";
+  s = stripBalancedAnnotation(s, "@formula");
+  s = stripBalancedAnnotation(s, "@rollup");
+  return s
+    .replace(/@relation\([^)]+\)/g, "")
+    .replace(/@colors\([^)]*\)/g, "")
+    .replace(/@multiselect\([^)]*\)/g, "")
+    .replace(/@default\([^)]*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// --- Computed Properties: Formulas & Rollups (DCF 0.6 doc annotations) ---
+
+export type RollupAgg = "count" | "sum" | "avg" | "min" | "max" | "percent_done";
+
+export interface RollupSpec {
+  relation: string;
+  agg: RollupAgg;
+  prop?: string;
+}
+
+// Where `tag(` starts and where its matching `)` sits; quotes may hold parens.
+function annotationSpan(doc: string, tag: string): { at: number; close: number } | null {
+  const at = doc.indexOf(`${tag}(`);
+  if (at < 0) return null;
+  let depth = 0;
+  let inQuote: string | null = null;
+  for (let i = at + tag.length; i < doc.length; i++) {
+    const ch = doc[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < doc.length) {
+        i++;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inQuote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return { at, close: i };
+    }
+  }
+  return null;
+}
+
+function extractBalancedAnnotation(doc: string, tag: string): string | null {
+  const span = annotationSpan(doc, tag);
+  return span ? doc.slice(span.at + tag.length + 1, span.close).trim() : null;
+}
+
+function stripBalancedAnnotation(doc: string, tag: string): string {
+  let out = doc;
+  for (let span = annotationSpan(out, tag); span; span = annotationSpan(out, tag)) {
+    out = out.slice(0, span.at) + out.slice(span.close + 1);
+  }
+  return out;
+}
+
+export function formulaExprOf(field: FormField): string | null {
+  return extractBalancedAnnotation(field.doc || "", "@formula");
+}
+
+const VALID_ROLLUP_AGGS: RollupAgg[] = ["count", "sum", "avg", "min", "max", "percent_done"];
+
+export function rollupSpecOf(field: FormField): RollupSpec | null {
+  const raw = extractBalancedAnnotation(field.doc || "", "@rollup");
+  if (raw === null) return null;
+  let relation = "";
+  let agg: RollupAgg = "count";
+  let prop: string | undefined;
+  for (const part of raw.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim().toLowerCase();
+    const v = part.slice(eq + 1).trim();
+    if (k === "relation") relation = v;
+    else if (k === "agg" && VALID_ROLLUP_AGGS.includes(v as RollupAgg)) agg = v as RollupAgg;
+    else if (k === "prop") prop = v;
+  }
+  return { relation, agg, prop };
+}
+
+export function isComputedField(field: FormField): boolean {
+  return formulaExprOf(field) !== null || rollupSpecOf(field) !== null;
+}
+
+interface DateRangeValue {
+  start: string;
+  end: string;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Parse a single ISO date ("2026-12-10") or date range ("2026-12-10 -> 2026-12-14"). */
+export function parseDateRange(raw: unknown): DateRangeValue | null {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const rangeMatch = s.match(
+    /^(\d{4}-\d{2}-\d{2})(?:\s*(?:->|→|\.\.|\/)\s*(\d{4}-\d{2}-\d{2}))?/,
+  );
+  if (!rangeMatch) return null;
+  const start = rangeMatch[1];
+  const end = rangeMatch[2] && rangeMatch[2] >= start ? rangeMatch[2] : "";
+  return { start, end };
+}
+
+/** Serialize start + optional end date back into a property string. */
+export function formatDateRangeValue(start: string, end?: string): string {
+  const s = (start || "").trim();
+  if (!ISO_DATE_RE.test(s)) return "";
+  const e = (end || "").trim();
+  if (!e || !ISO_DATE_RE.test(e) || e <= s) return s;
+  return `${s} -> ${e}`;
+}
+
+/** Pretty display string for table cells, chips, and badges. */
+export function formatDateRangeDisplay(raw: unknown): string {
+  const parsed = parseDateRange(raw);
+  if (!parsed) return raw !== undefined && raw !== null ? String(raw) : "";
+  return parsed.end ? `${parsed.start} → ${parsed.end}` : parsed.start;
+}

@@ -1,33 +1,14 @@
-import { createEffect, createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
 import {
-  BUILTIN_PAGE_TEMPLATES,
-  collectionTemplateBlockId,
-  encodeFlatDcf,
-  isCanvasBlock,
-  isPageTemplateNode,
   isTemplateNode,
-  isTrashedNode,
   parseFlatDcf,
-  parseTemplateBlock,
-  resolveCollectionNodes,
   resolveBlobUrl,
-  resolveModelsForScope,
-  TrackrClient,
-  type CollectionFieldSpec,
-  type ContainerBlock,
-  type ContainerTemplate,
-  type Model,
-  type ModelForm,
-  type PageTemplate,
   type SavedBaseView,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
 } from "./api";
 import { createAutomationActions } from "./app/automationActions";
-import type { Automation } from "./automations/model";
-import type { PaletteMode } from "./CommandPalette";
-import type { PageSettingsTab } from "./PageSettingsView";
 import { createAppKeyHandler } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
 import { createDocBlockActions } from "./app/docBlocks";
@@ -48,125 +29,49 @@ import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
 import { createModelActions } from "./app/modelActions";
 import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
+import { createWorkspaceData } from "./app/workspaceData";
+import { createFeedback } from "./app/feedback";
+import { createServerSync } from "./app/serverSync";
+import { createBrowserSync } from "./app/browserSync";
+import { createOverlayState } from "./app/overlayState";
+import { createQuickActions } from "./app/quickActions";
+import { createDisplayPrefs } from "./app/displayPrefs";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import type { PaneContentCtx } from "./PaneContent";
-import type {
-  AddBlockKind,
-  AutoModalState,
-  NewPageModalState,
-  CreateModalState,
-  HistoryEntry,
-  ModelModalState,
-  MoveParentTarget,
-  PeekState,
-} from "./app/modalState";
-import { writeClipboardText } from "./clipboardText";
-import { isCollectionPage, isRow } from "./pageView";
-import { isPageTile, PAGE_TILE } from "./pageTile";
-import type { PeekEditKey } from "./PagePeek";
-
-const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
-import { isReportBlock, type ContainerReportDef, type ImportedEntry } from "./reports";
-import { reconcileBlocksById, reconcileNodesById, shallowArrayEqual } from "./reactive";
+import { isCollectionPage } from "./pageView";
+import { shallowArrayEqual } from "./reactive";
 import { Sidebar } from "./Sidebar";
-import { TabBar, type SaveStatus } from "./TabBar";
-import { buildNodeHash, parseNodeIdFromHash } from "./paletteHelpers";
+import { TabBar } from "./TabBar";
 import { createNodeClipboardActions } from "./app/nodeClipboard";
 import { createNodeDropActions } from "./app/nodeDrops";
 import { createTemplateActions } from "./app/templateActions";
 import { createTabManager } from "./app/useTabManager";
 import {
-  collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
-  collectionDefaultFullWidthForNode as resolveCollectionDefaultFullWidth,
-  collectionFieldsForNode as resolveCollectionFields,
-  effectiveFullWidthForNode as resolveEffectiveFullWidth,
-  owningCollectionsForNode as resolveOwningCollections,
-  siblingsForNode as resolveSiblingsForNode,
-} from "./app/nodeInheritance";
-import {
   buildTabPickerCandidates,
   computeTabDisplayInfo,
+  loadJsonIds,
   nodeIconOf,
-  sortNodesBySidebarOrder,
-  type NodesUpdate,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
-import { isTypingTarget } from "./shortcuts";
-import { todayIso } from "./dates";
 import { createSyncStatus, syncPillState } from "./syncStatus";
 import {
-  applyScale,
-  applyTheme,
   defaultVaultUrl,
   loadLastSession,
-  loadSavedScale,
-  loadSavedSidebarCollapsed,
-  loadSavedTheme,
   loadSavedVaults,
   normalizeVaultUrl,
   pageVaultPrefix,
-  parseFormHash,
-  saveLastSession,
-  SIDEBAR_STORAGE_KEY,
-  type ScaleId,
-  type ThemeId,
   type WorkspaceTab,
 } from "./workspacePrefs";
 
+const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
+
 export function App() {
-  // Standalone Shareable Intake Form route (#form=<automationId>)
-  const [intakeFormId, setIntakeFormId] = createSignal<number | null>(parseFormHash());
-  function onHashChange() {
-    setIntakeFormId(parseFormHash());
-  }
-  onSettled(() => {
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  });
+  const { sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, scale, selectScale } =
+    createDisplayPrefs();
 
-  function openIntakeForm(a: Automation) {
-    window.location.hash = `#form=${a.id}`;
-    setIntakeFormId(a.id);
-  }
-
-  function closeIntakeForm() {
-    if (window.location.hash) {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    }
-    setIntakeFormId(null);
-  }
-
-  // Sidebar collapse (Notion/Obsidian-style, persisted, Cmd+\), Theme & Display Scale
-  const [sidebarCollapsed, setSidebarCollapsedRaw] = createSignal(loadSavedSidebarCollapsed());
-  function setSidebarCollapsed(next: boolean) {
-    setSidebarCollapsedRaw(next);
-    try {
-      localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
-    } catch {
-      // ignore
-    }
-  }
-  const initialTheme = loadSavedTheme();
-  const [theme, setTheme] = createSignal<ThemeId>(initialTheme);
-  applyTheme(initialTheme);
-
-  const initialScale = loadSavedScale();
-  const [scale, setScale] = createSignal<ScaleId>(initialScale);
-  applyScale(initialScale);
-
-  function selectTheme(next: ThemeId) {
-    setTheme(next);
-    applyTheme(next);
-  }
-
-  function selectScale(next: ScaleId) {
-    setScale(next);
-    applyScale(next);
-  }
-
-  // Vault / server connections (bottom of sidebar) + restore last accessed vault/workspace/container
+  // Vault / server connections (bottom of sidebar) + restore last accessed vault/workspace/page
   const initialVaults = loadSavedVaults();
   const initialSession = loadLastSession();
   // A page opened at a vault's own address (/v/NAME on a server hosting
@@ -187,51 +92,42 @@ export function App() {
   const [connecting, setConnecting] = createSignal(true);
   const [connected, setConnected] = createSignal(false);
   const [serverVersion, setServerVersion] = createSignal("");
-  const [vaultOpen, setVaultOpen] = createSignal(false);
-  const [appSettingsOpen, setAppSettingsOpen] = createSignal(false);
-  const [appSettingsSection, setAppSettingsSection] = createSignal<"general" | "vaults">("general");
   const [serverWorkspaces, setServerWorkspaces] = createSignal<Workspace[]>([]);
-
-  // Workspace data (allBlocks cached across workspace for 0ms container switching & linked collections!)
   const [workspace, setWorkspace] = createSignal<Workspace | null>(null);
-  const [models, setModels] = createSignal<Model[]>([]);
-  const [formsByModelId, setFormsByModelId] = createSignal<Record<number, ModelForm>>({});
-  const formsByModel = createMemo<Record<string, ModelForm>>(() => {
-    const out: Record<string, ModelForm> = {};
-    const byId = formsByModelId();
-    // Global models first, then scoped fallbacks if no global shares the name
-    for (const m of models()) {
-      if ((m.scope_node_id ?? null) === null && byId[m.id]) {
-        out[m.name] = byId[m.id];
-      }
-    }
-    for (const m of models()) {
-      if (!out[m.name] && byId[m.id]) {
-        out[m.name] = byId[m.id];
-      }
-    }
-    return out;
-  });
-  const [allBlocks, setAllBlocks] = createSignal<ContainerBlock[]>([]);
-  const [blocksLoaded, setBlocksLoaded] = createSignal(false);
-  const [rawNodes, setRawNodes] = createSignal<TrackrNode[]>([]);
+  const [globalError, setGlobalError] = createSignal("");
 
-  // Only hide stale internal collection-template utility nodes whose owning collection block was deleted.
-  // Regular pages/items are NEVER hidden as "orphaned" under the unified node model.
-  const activeBlockIdSet = createMemo(() => new Set(allBlocks().map((b) => b.id)));
+  const {
+    undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
+    setConfirmDialog, askConfirm, showToast, pushHistory, performUndo, performRedo,
+  } = createFeedback({ setGlobalError });
 
-  function isOrphanedNode(n: TrackrNode): boolean {
-    if (!blocksLoaded()) return false;
-    const tplBlkId = collectionTemplateBlockId(n);
-    if (tplBlkId !== null) {
-      return !activeBlockIdSet().has(tplBlkId);
-    }
-    return false;
-  }
-
-  const nodes = createMemo(() =>
-    rawNodes().filter((n) => !isTrashedNode(n) && !isOrphanedNode(n)),
+  // Sidebar order & inline rename
+  const [sidebarOrder, setSidebarOrderRaw] = createSignal<number[]>(
+    loadJsonIds("trackr.sidebarOrder.v1"),
   );
+  const [sidebarRenameId, setSidebarRenameId] = createSignal<number | null>(null);
+  const [sidebarRenameDraft, setSidebarRenameDraft] = createSignal("");
+
+  // Workspace data (allBlocks cached across the workspace for instant page switching & linked collections)
+  const {
+    models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
+    setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, modelsForScope,
+    formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
+    templates, canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
+    pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
+    collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
+    siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,
+  } = createWorkspaceData({ sidebarOrder });
+
+  const {
+    effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
+    getCachedClient, setCachedClient, setEventCursorReady, setLastSyncedEventSeq,
+  } = createServerSync({
+    activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks,
+    isBodyDirty: (key) => bodySaves.isDirty(key),
+  });
+  const syncStatus = createSyncStatus(activeUrl);
+
   const {
     addExtraFieldToBlock,
     upsertCollectionField,
@@ -242,117 +138,18 @@ export function App() {
     commitBlock: (b, recordHistory) => commitBlock(b, recordHistory),
   });
 
-  const nodesById = createMemo(() => {
-    const m = new Map<number, TrackrNode>();
-    for (const n of nodes()) m.set(n.id, n);
-    return m;
-  });
-  function modelsForScope(scopeNodeId: number | null): Model[] {
-    return resolveModelsForScope(models(), scopeNodeId, nodesById());
-  }
-  function formsForScope(scopeNodeId: number | null): Record<string, ModelForm> {
-    const resolved = modelsForScope(scopeNodeId);
-    const byId = formsByModelId();
-    const fallback = formsByModel();
-    const out: Record<string, ModelForm> = {};
-    for (const m of resolved) {
-      const f = byId[m.id] ?? fallback[m.name];
-      if (f) out[m.name] = f;
-    }
-    return out;
-  }
-  // Every page in the sidebar tree (no collection rows or templates), by title.
-  const treePages = createMemo(
-    () =>
-      nodes()
-        .filter((n) => !isRow(n) && !isTemplateNode(n))
-        .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" })),
-    { equals: shallowArrayEqual },
-  );
-  const nonTemplateNodes = createMemo(
-    () => nodes().filter((n) => !isTemplateNode(n)),
-    { equals: shallowArrayEqual },
-  );
-  const orphanedNodesList = createMemo(() =>
-    rawNodes().filter((n) => !isTrashedNode(n) && isOrphanedNode(n)),
-  );
-  const trashedNodes = createMemo(() =>
-    rawNodes()
-      .filter((n) => isTrashedNode(n))
-      .sort((a, b) =>
-        String(b.props?._trashed_at || b.updated_at).localeCompare(
-          String(a.props?._trashed_at || a.updated_at),
-        ),
-      ),
-  );
-  // Replaces the active (visible) nodes, keeping trashed and orphaned ones.
-  // Pass an updater to build on the latest pending list: writes made earlier in
-  // the same tick are not visible through nodes() until the next flush.
-  function setNodes(next: NodesUpdate) {
-    setRawNodes((prevRaw) => {
-      const hidden = (n: TrackrNode) => isTrashedNode(n) || isOrphanedNode(n);
-      const nextActive = typeof next === "function" ? next(prevRaw.filter((n) => !hidden(n))) : next;
-      const nextIds = new Set(nextActive.map((n) => n.id));
-      const preserved = prevRaw.filter((n) => !nextIds.has(n.id) && hidden(n));
-      return [...nextActive, ...preserved];
-    });
-  }
-  const [trashOpen, setTrashOpen] = createSignal(false);
-  const [globalError, setGlobalError] = createSignal("");
-
   // Obsidian-style Workspace Tabs & Split View Manager (extracted to src/app/useTabManager.ts)
   const {
-    tabs,
-    setTabs,
-    activeTabId,
-    setActiveTabId,
-    splitTabId,
-    setSplitTabId,
-    splitRatio,
-    setSplitRatio,
-    splitResizing,
-    activePane,
-    setActivePane,
-    newTabPickerOpen,
-    setNewTabPickerOpen,
-    splitPickerOpen,
-    setSplitPickerOpen,
-    activeTab,
-    currentPageId,
-    containerTab,
-    expandedBlockId,
-    browseBaseModel,
-    primaryTabs,
-    focusedTab,
-    patchTabById,
-    patchActiveTab,
-    patchFocusedPaneTab,
-    setCurrentPageId,
-    setContainerTab,
-    setExpandedBlockId,
-    setBrowseBaseModel,
-    activateTab,
-    openInNewTab,
-    openBlankTab,
-    openTargetInSplit,
-    closeSplitPane,
-    closeTab,
-    canReopenClosedTab,
-    reopenClosedTab,
-    activatePrimaryTabByIndex,
-    reorderPrimaryTab,
-    duplicateTab,
-    closeOtherTabs,
-    closeTabsToRight,
-    stepOpenTab,
-    swapSplitPanes,
-    promoteSplitToMain,
-    toggleActivePaneFocus,
-    toggleSplitView,
-    startSplitResize,
-    openGraphView,
-    closeGraphView,
-    openVaultHealthView,
+    tabs, setTabs, activeTabId, setActiveTabId, splitTabId, setSplitTabId, splitRatio,
+    setSplitRatio, splitResizing, activePane, setActivePane, newTabPickerOpen,
+    setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab, currentPageId,
+    containerTab, expandedBlockId, browseBaseModel, primaryTabs, focusedTab, patchTabById,
+    patchActiveTab, patchFocusedPaneTab, setCurrentPageId, setContainerTab, setExpandedBlockId,
+    setBrowseBaseModel, activateTab, openInNewTab, openBlankTab, openTargetInSplit,
+    closeSplitPane, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
+    reorderPrimaryTab, duplicateTab, closeOtherTabs, closeTabsToRight, stepOpenTab,
+    swapSplitPanes, promoteSplitToMain, toggleActivePaneFocus, toggleSplitView,
+    startSplitResize, openGraphView, closeGraphView, openVaultHealthView,
   } = createTabManager({
     getFallbackPageId: () => rootPages()[0]?.id ?? 0,
     getPersistContext: () => ({
@@ -376,239 +173,17 @@ export function App() {
     openNode: (n) => openNode(n),
   });
 
-
-  // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
-  const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
-  const effectiveSaveStatus = (): SaveStatus => (!connected() ? "offline" : saveStatusRaw());
-  const syncStatus = createSyncStatus(activeUrl);
-
-  function handleReopenClosedTab() {
-    if (reopenClosedTab()) {
-      showToast("Reopened closed tab");
-    }
-  }
-
-  function copyNodeDirectLink(nodeId: number) {
-    const target = nodesById().get(nodeId);
-    const url = `${window.location.origin}${window.location.pathname}${buildNodeHash(nodeId)}`;
-    void writeClipboardText(url).then((ok) => {
-      if (!ok) {
-        showToast("Couldn't copy the link: the browser blocked clipboard access");
-        return;
-      }
-      showToast(target ? `Copied link to "${target.title}"` : "Copied page link");
-    });
-  }
-
-  // Sync browser/PWA document title and URL hash (#node/<id>) with the active page
-  let suppressHashPush = false;
-  createEffect(
-    () => {
-      const ws = workspace();
-      const ft = focusedTab();
-      if (!ws || !connected()) return { title: "Trackr", nodeId: null as number | null };
-      if (!ft || ft.containerTab === "empty") {
-        return { title: `New Tab — ${ws.name}`, nodeId: null as number | null };
-      }
-      if (ft.containerTab === "graph") {
-        return { title: `Knowledge Graph — ${ws.name}`, nodeId: null as number | null };
-      }
-      if (ft.containerTab === "health") {
-        return { title: `Vault Health — ${ws.name}`, nodeId: null as number | null };
-      }
-      const node = ft.containerId > 0 ? nodesById().get(ft.containerId) : undefined;
-      return {
-        title: node ? `${node.title} — ${ws.name}` : `${ws.name} — Trackr`,
-        nodeId: node ? node.id : null,
-      };
-    },
-    ({ title, nodeId }) => {
-      if (typeof document !== "undefined") {
-        document.title = title;
-      }
-      if (typeof window !== "undefined" && nodeId !== null && !suppressHashPush) {
-        const desiredHash = buildNodeHash(nodeId);
-        if (window.location.hash !== desiredHash) {
-          if (!window.location.hash) {
-            window.history.replaceState({ nodeId }, "", desiredHash);
-          } else {
-            window.history.pushState({ nodeId }, "", desiredHash);
-          }
-        }
-      }
-    },
-  );
-
-  // The next load opens the page the active tab shows now.
-  createEffect(
-    () => [connected(), workspace()?.id ?? 0, activeUrl(), currentPageId()] as const,
-    ([isConn, wsId, url, pageId]) => {
-      if (isConn && wsId && url && pageId) saveLastSession({ url, workspaceId: wsId, containerId: pageId });
-    },
-  );
-
-  // Favorites / Pinned, Recent visits, Sidebar order & inline rename / DnD, Quick Capture
-  const loadJsonIds = (key: string): number[] => {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) return [];
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === "number") : [];
-    } catch {
-      return [];
-    }
-  };
-  const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.pinned.v1"));
-  const [recentIds, setRecentIdsRaw] = createSignal<number[]>(loadJsonIds("trackr.recent.v1"));
-  const [sidebarOrder, setSidebarOrderRaw] = createSignal<number[]>(
-    loadJsonIds("trackr.sidebarOrder.v1"),
-  );
-  const [sidebarRenameId, setSidebarRenameId] = createSignal<number | null>(null);
-  const [sidebarRenameDraft, setSidebarRenameDraft] = createSignal("");
-  const [quickCaptureOpen, setQuickCaptureOpen] = createSignal(false);
-  const [moveNodeTarget, setMoveNodeTarget] = createSignal<TrackrNode | null>(null);
-  const [moveParentTarget, setMoveParentTarget] = createSignal<MoveParentTarget | null>(null);
-  const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>(
-    (() => {
-      try {
-        return localStorage.getItem("trackr.defaultPageTemplate.v1") || "";
-      } catch {
-        return "";
-      }
-    })(),
-  );
   const {
-    persistWorkspaceSettings, setDefaultPageTemplate, isPinned, togglePin, recordRecent,
-    dismissRecent, pruneNodeIdsFromHistory,
-  } = createWorkspaceSettingsActions({
-    workspace, setWorkspace, client, setDefaultPageTemplateIdRaw, showToast, pinnedIds,
-    setPinnedIdsRaw, recentIds, setRecentIdsRaw,
-    pageTemplates: () => pageTemplates(),
+    pinnedIds, setPinnedIdsRaw, recentIds, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
+    setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
+    pruneNodeIdsFromHistory,
+  } = createWorkspaceSettingsActions({ workspace, setWorkspace, client, showToast, pageTemplates });
+
+  const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush } = createBrowserSync({
+    workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
+    openNode: (n) => openNode(n),
   });
-
-  const dueTodayNodes = createMemo(
-    (): TrackrNode[] => {
-      const today = todayIso();
-      return nodes().filter((n) => {
-        if (n.props._collection_template || n.props._page_template) return false;
-        for (const [k, v] of Object.entries(n.props)) {
-          if (k.startsWith("_")) continue;
-          if (typeof v === "string" && v.slice(0, 10) === today) return true;
-        }
-        return false;
-      });
-    },
-    { equals: shallowArrayEqual },
-  );
-
-  async function openDailyNote() {
-    const ws = workspace();
-    if (!ws) return;
-    const today = todayIso();
-    const existingNote = nodes().find(
-      (n) => !isTemplateNode(n) && n.title.trim() === today,
-    );
-    if (existingNote) {
-      openNode(existingNote);
-      showToast(`Opened Daily Note · ${today}`);
-      return;
-    }
-    try {
-      let dailyPage = nodes().find(
-        (n) =>
-          !isRow(n) &&
-          !isTemplateNode(n) &&
-          (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
-      );
-      if (!dailyPage) {
-        const created = await client().createNode(ws.id, {
-          title: "Daily Notes",
-          parent_id: null,
-          body_md: "",
-          models: [],
-          props: { icon: "◷" },
-        });
-        dailyPage = created;
-        setNodes((prev) => [...prev, created]);
-      }
-      const weekday = new Date().toLocaleDateString(undefined, {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-      });
-      const created = await client().createNode(ws.id, {
-        title: today,
-        parent_id: dailyPage.id,
-        body_md: `# ${weekday}\n\n## Focus\n- [ ] \n\n## Notes\n`,
-        models: [],
-        props: { date: today },
-      });
-      const nextY = allBlocks()
-        .filter((b) => b.container_id === dailyPage!.id)
-        .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-      const dailyBlk = await client().upsertBlock(ws.id, dailyPage.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({ title: today, node_id: String(created.id) }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks((prev) => [...prev, dailyBlk]);
-      setNodes((prev) => [...prev, created]);
-      openNode(created);
-      showToast(`Created Daily Note · ${today}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  function collectionBadgeLabelForNode(node: TrackrNode): string {
-    return resolveCollectionBadgeLabel(node, allBlocks());
-  }
-
-  const [extractDockHover, setExtractDockHover] = createSignal<string | null>(null);
-
-
-  function handleAddCollectionPropertyFromPage(node: TrackrNode, spec: CollectionFieldSpec) {
-    const colBlock = owningCollectionsForNode(node)[0];
-    if (colBlock) {
-      void upsertCollectionField(colBlock, spec);
-      showToast(`Added property "${spec.name}"`);
-    }
-  }
-
-  function buildPickerCandidates(rawQuery: string, includeOpenTabs = false): PickerCandidate[] {
-    return buildTabPickerCandidates({
-      rawQuery,
-      includeOpenTabs,
-      tabs: tabs(),
-      activeTabId: activeTabId(),
-      splitTabId: splitTabId(),
-      nodes: nodes(),
-      allBlocks: allBlocks(),
-      collections: workspaceCollections(),
-    });
-  }
-
-  function sortBySidebarOrder(list: TrackrNode[]): TrackrNode[] {
-    return sortNodesBySidebarOrder(list, sidebarOrder());
-  }
-
-  function ownedLocalItemsForBlock(block: ContainerBlock): TrackrNode[] {
-    if (block.kind !== "collection") return [];
-    const cfg = parseFlatDcf(block.config_dcf);
-    const scope = cfg.scope || "local";
-    const explicitContainers = (cfg.source_containers || "").trim();
-    if (scope !== "local" || explicitContainers.length > 0) return [];
-    return resolveCollectionNodes(block, nodes(), allBlocks()).filter(
-      (n) => n.parent_id === block.container_id,
-    );
-  }
-
-  function tabDisplayInfo(t: WorkspaceTab): { icon: string; title: string } {
-    return computeTabDisplayInfo(t, nodes(), allBlocks());
-  }
 
   const autoActions = createAutomationActions({
     client,
@@ -623,16 +198,28 @@ export function App() {
   });
   const automations = autoActions.automations;
   const triggerAutomationById = (id: number) => autoActions.runById(id);
+  const runAutoPrompt = autoActions.runPrompt;
+  const setRunAutoPrompt = autoActions.setRunPrompt;
 
-  const templates = createMemo((): ContainerTemplate[] =>
-    allBlocks()
-      .map(parseTemplateBlock)
-      .filter((t): t is ContainerTemplate => t !== null),
-  );
-
-  function canvasBlocksForNode(nodeId: number): ContainerBlock[] {
-    return allBlocks().filter((b) => b.container_id === nodeId && isCanvasBlock(b));
-  }
+  const {
+    vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
+    setAppSettingsSection, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
+    moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
+    setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
+    studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,
+    setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
+    pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
+    globalSearchOpen, setGlobalSearchOpen, shortcutsOpen, setShortcutsOpen, editBlockModal,
+    setEditBlockModal, addBlockKind, setAddBlockKind, addBlockTargetSectionId,
+    setAddBlockTargetSectionId, addBlockHostId, openAddBlock, newPageModal, setNewPageModal,
+    createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
+    blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,
+    setPageMenu, modalError, setModalError, extractDockHover, setExtractDockHover, hasOpenModal,
+    onDocPointerDown, setPeekReturnFocusEl,
+  } = createOverlayState({
+    currentPageId, runAutoPrompt, newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen,
+    setSplitPickerOpen,
+  });
 
   // The page the active tab shows.
   const currentPage = createMemo((): TrackrNode | null => {
@@ -640,17 +227,6 @@ export function App() {
     return id !== null ? (nodesById().get(id) ?? null) : null;
   });
 
-  const [nodeSettingsId, setNodeSettingsId] = createSignal<number | null>(null);
-  let lastSettingsNavKey = currentPageId();
-  createEffect(
-    () => currentPageId(),
-    (pageId) => {
-      if (pageId === lastSettingsNavKey) return;
-      lastSettingsNavKey = pageId;
-      // Settings opened for the page being navigated to stay open.
-      if (nodeSettingsId() !== pageId) setNodeSettingsId(null);
-    },
-  );
   const settingsHostNode = createMemo<TrackrNode | null>(() => {
     const nsid = nodeSettingsId();
     if (nsid !== null) return nodesById().get(nsid) ?? null;
@@ -658,254 +234,10 @@ export function App() {
     return cid !== null ? (nodesById().get(cid) ?? null) : null;
   });
 
-  function workflowCountForNode(nodeId: number): number {
-    let count = 0;
-    for (const m of models()) {
-      if ((m.scope_node_id ?? null) === nodeId) count += 1;
-    }
-    for (const b of allBlocks()) {
-      if (
-        b.container_id === nodeId &&
-        (isReportBlock(b) || b.kind === "automation")
-      ) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
-  const [settingsSection, setSettingsSection] = createSignal<PageSettingsTab>("general");
-
-  const [autoModal, setAutoModal] = createSignal<AutoModalState | null>(null);
-  const runAutoPrompt = autoActions.runPrompt;
-  const setRunAutoPrompt = autoActions.setRunPrompt;
-  /** A report to open in the Studio once Container Settings → Reports shows. */
-  const [studioRequest, setStudioRequest] = createSignal<number | "new" | null>(null);
-  const [runReportModal, setRunReportModal] = createSignal<{
-    output: ContainerReportDef;
-    container: TrackrNode;
-  } | null>(null);
   const [globalBaseViews, setGlobalBaseViews] = createSignal<
     Record<string, { views: SavedBaseView[]; activeId: string }>
   >({});
   const [expanded, setExpanded] = createSignal<Record<number, boolean>>({});
-
-  // Quick Open (⌘K) & Command Palette (⌘⇧P) & Keyboard Shortcuts (?)
-  const [paletteMode, setPaletteMode] = createSignal<PaletteMode | null>(null);
-  const [paletteInitialQuery, setPaletteInitialQuery] = createSignal("");
-  const [pendingHeadingTarget, setPendingHeadingTarget] = createSignal<{
-    nodeId: number;
-    heading: string;
-  } | null>(null);
-  // A key pressed in a peek for the full page it opens (PagePeek). Only a text page takes
-  // it, so it lapses if no page did.
-  const [pendingPageEdit, setPendingPageEditRaw] = createSignal<{ nodeId: number; how: PeekEditKey } | null>(null);
-  let pendingPageEditTimer: ReturnType<typeof setTimeout> | undefined;
-  function setPendingPageEdit(next: { nodeId: number; how: PeekEditKey } | null) {
-    clearTimeout(pendingPageEditTimer);
-    setPendingPageEditRaw(next);
-    if (next) pendingPageEditTimer = setTimeout(() => setPendingPageEditRaw(null), 3000);
-  }
-  const paletteOpen = () => paletteMode() !== null;
-  const setPaletteOpen = (open: boolean) => {
-    if (!open) setPaletteInitialQuery("");
-    setPaletteMode(open ? "open" : null);
-  };
-  const openTagSearch = (tag: string) => {
-    setPaletteInitialQuery(`#${tag}`);
-    setPaletteMode("open");
-  };
-  const [globalSearchOpen, setGlobalSearchOpen] = createSignal(false);
-  const [vimMode, setVimMode] = createSignal(
-    (() => {
-      try {
-        return localStorage.getItem("trackr_vim_mode") === "1";
-      } catch {
-        return false;
-      }
-    })(),
-  );
-  const setVimModeEnabled = (next: boolean) => {
-    const changed = next !== vimMode();
-    setVimMode(next);
-    try {
-      localStorage.setItem("trackr_vim_mode", next ? "1" : "0");
-    } catch {
-      // ignore
-    }
-    persistWorkspaceSettings({ vimMode: next });
-    if (changed) {
-      showToast(next ? "Vim mode enabled globally (:w to save)" : "Vim mode disabled");
-    }
-  };
-  const toggleVimMode = () => setVimModeEnabled(!vimMode());
-  const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
-
-  // Modals & Grid focus state
-  const [editBlockModal, setEditBlockModal] = createSignal<ContainerBlock | null>(null);
-  const [addBlockKind, setAddBlockKind] = createSignal<AddBlockKind | null>(null);
-  const [addBlockTargetSectionId, setAddBlockTargetSectionId] = createSignal<number | null>(null);
-  // The node the Add Block modal adds to; null means the active layout host.
-  const [addBlockHostId, setAddBlockHostId] = createSignal<number | null>(null);
-  function openAddBlock(
-    kind: AddBlockKind,
-    opts: { hostId?: number; sectionId?: number | null } = {},
-  ) {
-    setAddBlockHostId(opts.hostId ?? null);
-    setAddBlockTargetSectionId(opts.sectionId ?? null);
-    setAddBlockKind(kind);
-  }
-  const [newPageModal, setNewPageModal] = createSignal<NewPageModalState | null>(null);
-  const [createModal, setCreateModal] = createSignal<CreateModalState | null>(null);
-  const [modelModal, setModelModal] = createSignal<ModelModalState | null>(null);
-  const [peekState, setPeekState] = createSignal<PeekState | null>(null);
-
-  let peekReturnFocusEl: HTMLElement | null = null;
-  let lastPeekFocusState: readonly [number | null, number | null] = [null, currentPageId()];
-  createEffect(
-    () => [peekState()?.nodeId ?? null, currentPageId()] as const,
-    ([peekId, pageId]) => {
-      const [prevPeekId, prevPageId] = lastPeekFocusState;
-      if (peekId === prevPeekId && pageId === prevPageId) return;
-      lastPeekFocusState = [peekId, pageId];
-      const closedPeek = prevPeekId !== null && peekId === null;
-      const leftPage = prevPageId !== null && pageId !== prevPageId;
-      if (closedPeek && !leftPage) {
-        const ret = peekReturnFocusEl;
-        peekReturnFocusEl = null;
-        if (ret && ret.isConnected) {
-          queueMicrotask(() => {
-            if (!document.querySelector(".peek-backdrop, .modal-backdrop")) {
-              ret.focus({ preventScroll: true });
-            }
-          });
-        }
-      } else if (peekId === null) {
-        peekReturnFocusEl = null;
-      }
-      if (closedPeek || leftPage) {
-        queueMicrotask(() => {
-          window.dispatchEvent(new CustomEvent("trackr:restore-calendar-focus"));
-        });
-      }
-    },
-  );
-  const [blueprintModal, setBlueprintModal] = createSignal<string | null>(null);
-  const [importModalSource, setImportModalSource] = createSignal<"obsidian" | "notion" | null>(
-    null,
-  );
-  const [pageMenu, setPageMenu] = createSignal<{
-    page: TrackrNode;
-    left: number;
-    top: number;
-  } | null>(null);
-  const [modalError, setModalError] = createSignal("");
-
-  // Undo / Redo history + subtle toast feedback
-  const [undoStack, setUndoStack] = createSignal<HistoryEntry[]>([]);
-  const [redoStack, setRedoStack] = createSignal<HistoryEntry[]>([]);
-  const [toastMsg, setToastMsg] = createSignal("");
-  const [toastCanUndo, setToastCanUndo] = createSignal(false);
-  let toastTimer: number | undefined;
-
-  const [confirmDialog, setConfirmDialog] = createSignal<{
-    title: string;
-    message: string;
-    confirmLabel: string;
-    danger?: boolean;
-    resolve: (ok: boolean) => void;
-  } | null>(null);
-
-  function askConfirm(opts: {
-    title: string;
-    message: string;
-    confirmLabel?: string;
-    danger?: boolean;
-  }): Promise<boolean> {
-    return new Promise((resolve) => {
-      setConfirmDialog({
-        title: opts.title,
-        message: opts.message,
-        confirmLabel: opts.confirmLabel ?? "Confirm",
-        danger: opts.danger,
-        resolve,
-      });
-    });
-  }
-
-  function showToast(msg: string, canUndo?: boolean) {
-    const offerUndo =
-      canUndo ?? (/⌘Z|undo/i.test(msg) && !/^Undid:/i.test(msg) && undoStack().length > 0);
-    setToastMsg(msg);
-    setToastCanUndo(offerUndo);
-    if (toastTimer !== undefined) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(
-      () => {
-        setToastMsg("");
-        setToastCanUndo(false);
-      },
-      offerUndo ? 4200 : 2400,
-    );
-  }
-
-  function pushHistory(entry: HistoryEntry) {
-    setUndoStack((prev) => [...prev.slice(-39), entry]);
-    setRedoStack([]);
-  }
-
-  async function performUndo() {
-    const stack = undoStack();
-    if (stack.length === 0) return;
-    const entry = stack[stack.length - 1];
-    setUndoStack((prev) => prev.slice(0, -1));
-    try {
-      await entry.undo();
-      setRedoStack((prev) => [...prev.slice(-39), entry]);
-      showToast(`Undid: ${entry.label}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function performRedo() {
-    const stack = redoStack();
-    if (stack.length === 0) return;
-    const entry = stack[stack.length - 1];
-    setRedoStack((prev) => prev.slice(0, -1));
-    try {
-      await entry.redo();
-      setUndoStack((prev) => [...prev.slice(-39), entry]);
-      showToast(`Redid: ${entry.label}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  let cachedClient = new TrackrClient(activeUrl());
-  let lastSyncedEventSeq = 0;
-  let eventCursorReady = false;
-  let lastLocalMutationAt = 0;
-  function markLocalMutation() {
-    lastLocalMutationAt = Date.now();
-  }
-  async function drainEventCursor(c: TrackrClient, wsId: number, startSeq: number): Promise<number> {
-    let seq = startSeq;
-    for (let page = 0; page < 200; page += 1) {
-      const evRes = await c.listEvents(wsId, seq, 500);
-      const evs = evRes.events ?? [];
-      if (evs.length === 0) break;
-      const last = evs[evs.length - 1].seq;
-      if (last <= seq) break;
-      seq = last;
-      if (evs.length < 500) break;
-    }
-    return seq;
-  }
-  function client() {
-    const u = activeUrl().replace(/\/+$/, "");
-    if (cachedClient.baseUrl !== u) cachedClient = new TrackrClient(u);
-    return cachedClient;
-  }
 
   const {
     handleUploadFile, handleListAttachments, handleDeleteAttachment,
@@ -913,247 +245,21 @@ export function App() {
     workspace, showToast, markLocalMutation, client,
   });
 
-  const docBlocksByPageId = createMemo(() => {
-    const grouped = new Map<number, ContainerBlock[]>();
-    for (const b of allBlocks()) {
-      if (
-        b.kind !== "collection" &&
-        b.kind !== "hoist" &&
-        !isPageTile(b) &&
-        b.kind !== "embed" &&
-        b.kind !== "section" &&
-        b.kind !== "button"
-      ) {
-        continue;
-      }
-      let list = grouped.get(b.container_id);
-      if (!list) {
-        list = [];
-        grouped.set(b.container_id, list);
-      }
-      list.push(b);
-    }
-    return grouped;
+  const {
+    openDailyNote, createFirstPage, handleBulkImport, openBlueprint,
+    handleAddCollectionPropertyFromPage, handleReopenClosedTab, copyNodeDirectLink,
+    stepTopLevelPage,
+  } = createQuickActions({
+    workspace, client, nodes, nodesById, setNodes, allBlocks, setAllBlocks, rootPages, focusedTab,
+    currentPageId, setCurrentPageId, settingsHostNode, owningCollectionsForNode,
+    upsertCollectionField, reopenClosedTab, recordRecent, setVaultOpen, setBlueprintModal,
+    showToast, setGlobalError,
+    openNode: (n) => openNode(n),
   });
-
-  const EMPTY_DOC_BLOCKS: ContainerBlock[] = [];
-  function docBlocksForNode(nodeId: number): ContainerBlock[] {
-    return docBlocksByPageId().get(nodeId) ?? EMPTY_DOC_BLOCKS;
-  }
-
-  function hasOpenModal(): boolean {
-    return Boolean(
-      paletteOpen() ||
-        quickCaptureOpen() ||
-        moveNodeTarget() !== null ||
-        moveParentTarget() !== null ||
-        shortcutsOpen() ||
-        appSettingsOpen() ||
-        trashOpen() ||
-        addBlockKind() ||
-        editBlockModal() ||
-        newPageModal() ||
-        createModal() ||
-        modelModal() ||
-        autoModal() ||
-        runAutoPrompt() ||
-        runReportModal() !== null ||
-        blueprintModal() !== null ||
-        Boolean(document.querySelector(".modal-backdrop")),
-    );
-  }
-
-  // Previous / next top-level page, from the palette.
-  function stepTopLevelPage(delta: -1 | 1) {
-    const list = rootPages();
-    if (list.length <= 1) return;
-    const curId = focusedTab()?.containerId ?? currentPageId();
-    const idx = list.findIndex((c) => c.id === curId);
-    const next = list[(idx + delta + list.length) % list.length];
-    if (next) openNode(next);
-  }
-
-  function onDocPointerDown(e: PointerEvent) {
-    const target = e.target as HTMLElement | null;
-    if (pageMenu() !== null) {
-      if (!target || !target.closest(".page-context-menu")) {
-        setPageMenu(null);
-      }
-    }
-    if (newTabPickerOpen()) {
-      if (!target || !target.closest(".new-tab-popover-anchor")) {
-        setNewTabPickerOpen(false);
-      }
-    }
-    if (splitPickerOpen()) {
-      if (!target || !target.closest(".split-picker-anchor")) {
-        setSplitPickerOpen(false);
-      }
-    }
-  }
-
-  onSettled(() => {
-    let inFlightMutations = 0;
-    let savedFadeTimer: number | undefined;
-    TrackrClient.onMutation = (state) => {
-      if (state === "start") {
-        inFlightMutations++;
-        if (savedFadeTimer !== undefined) {
-          window.clearTimeout(savedFadeTimer);
-          savedFadeTimer = undefined;
-        }
-        setSaveStatusRaw("saving");
-      } else if (state === "ok") {
-        inFlightMutations = Math.max(0, inFlightMutations - 1);
-        if (inFlightMutations === 0) {
-          setSaveStatusRaw("saved");
-          savedFadeTimer = window.setTimeout(() => {
-            setSaveStatusRaw("idle");
-            savedFadeTimer = undefined;
-          }, 2200);
-        }
-      } else if (state === "error") {
-        inFlightMutations = Math.max(0, inFlightMutations - 1);
-        setSaveStatusRaw("error");
-      }
-    };
-
-    const onPopState = () => {
-      const targetId = parseNodeIdFromHash(window.location.hash);
-      if (targetId === null) return;
-      const targetNode = nodesById().get(targetId);
-      if (!targetNode) return;
-      suppressHashPush = true;
-      try {
-        openNode(targetNode);
-      } finally {
-        suppressHashPush = false;
-      }
-    };
-
-    const onStorageSync = (e: StorageEvent) => {
-      if (e.key === "trackr_vim_mode") {
-        setVimMode(e.newValue === "1");
-      }
-    };
-
-    window.addEventListener("storage", onStorageSync);
-    window.addEventListener("popstate", onPopState);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerdown", onDocPointerDown);
-    void connectTo(
-      activeUrl(),
-      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
-        ? initialSession.workspaceId
-        : undefined,
-      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
-        ? initialSession.containerId
-        : undefined,
-    );
-    let syncBusy = false;
-    const pollExternalEvents = async () => {
-      if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
-      const ws = workspace();
-      if (!ws || !connected() || connecting()) return;
-      if (Date.now() - lastLocalMutationAt < 2000) return;
-      if (isTypingTarget(document.activeElement)) return;
-      syncBusy = true;
-      try {
-        const latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
-        if (latestSeq > lastSyncedEventSeq) {
-          lastSyncedEventSeq = latestSeq;
-          const [nRes, bRes] = await Promise.all([
-            client().listNodes(ws.id),
-            client().listAllBlocks(ws.id),
-          ]);
-          setRawNodes((prev) => {
-            // Keep bodies that still have a queued or retrying save.
-            const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
-            const fresh = nRes.nodes.map((n) =>
-              bodySaves.isDirty(`${ws.id}:${n.id}`) && localBody.has(n.id)
-                ? { ...n, body_md: localBody.get(n.id)! }
-                : n,
-            );
-            return reconcileNodesById(prev, fresh);
-          });
-          setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
-        }
-      } catch {
-        // Silent retry on next interval
-      } finally {
-        syncBusy = false;
-      }
-    };
-    const syncTimer = window.setInterval(() => void pollExternalEvents(), 4500);
-    const stopRunPolling = autoActions.startRunPolling();
-    const onVisChange = () => {
-      if (document.visibilityState === "visible") void pollExternalEvents();
-    };
-    document.addEventListener("visibilitychange", onVisChange);
-
-    return () => {
-      TrackrClient.onMutation = null;
-      if (savedFadeTimer !== undefined) window.clearTimeout(savedFadeTimer);
-      window.clearInterval(syncTimer);
-      stopRunPolling();
-      document.removeEventListener("visibilitychange", onVisChange);
-      window.removeEventListener("storage", onStorageSync);
-      window.removeEventListener("popstate", onPopState);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointerdown", onDocPointerDown);
-    };
-  });
-
-  // The sidebar tree: every page by parent. Collection rows (and the pages
-  // under them) and templates stay out; a page whose parent is gone sits at the top.
-  const pagesByParentId = createMemo(() => {
-    const grouped = new Map<number | null, TrackrNode[]>();
-    const byId = nodesById();
-    const hidden = (n: TrackrNode) => isRow(n) || isTemplateNode(n);
-    for (const n of nodes()) {
-      if (hidden(n)) continue;
-      let underHidden = false;
-      let walk = n.parent_id;
-      let guard = 0;
-      while (walk !== null && guard < 32) {
-        const anc = byId.get(walk);
-        if (!anc) break;
-        if (hidden(anc)) {
-          underHidden = true;
-          break;
-        }
-        walk = anc.parent_id;
-        guard++;
-      }
-      if (underHidden) continue;
-      const pid = n.parent_id !== null && byId.has(n.parent_id) ? n.parent_id : null;
-      let list = grouped.get(pid);
-      if (!list) {
-        list = [];
-        grouped.set(pid, list);
-      }
-      list.push(n);
-    }
-    const sorted = new Map<number | null, TrackrNode[]>();
-    for (const [pid, list] of grouped) {
-      sorted.set(pid, sortBySidebarOrder(list));
-    }
-    return sorted;
-  });
-
-  const rootPages = createMemo(
-    (): TrackrNode[] => pagesByParentId().get(null) ?? [],
-    { equals: shallowArrayEqual },
-  );
-
-  function childPages(parentId: number): TrackrNode[] {
-    return pagesByParentId().get(parentId) ?? [];
-  }
-
 
   const {
     handleAddDocCollection,
-    handleAddDocContainer,
+    handleAddDocPageLink,
     handleAddDocNode,
     handleCreateSubPageInNode,
     handleAddDocSection,
@@ -1179,9 +285,8 @@ export function App() {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
     askConfirm, currentPage,
-    refreshPageBlocks: (wsId, containerId) => refreshPageBlocks(wsId, containerId),
+    refreshPageBlocks: (wsId, pageId) => refreshPageBlocks(wsId, pageId),
   });
-
 
   const breadcrumbs = createMemo(
     (): TrackrNode[] => {
@@ -1220,54 +325,31 @@ export function App() {
       })
       .map((b) => {
         const cfg = parseFlatDcf(b.config_dcf);
-        const cont = nodes().find((n) => n.id === b.container_id);
+        const host = nodes().find((n) => n.id === b.container_id);
         return {
           block: b,
-          containerTitle: cont?.title ?? "Page",
+          containerTitle: host?.title ?? "Page",
           title: cfg.title || b.kind,
         };
       });
   }
 
-  // Containers strictly render only their explicit blocks — never auto-inject removed items back!
-  async function ensureBlocksForPage(
-    _wsId: number,
-    _container: TrackrNode,
-    _nodeList: TrackrNode[],
-    _blockList: ContainerBlock[],
-  ) {
-    return;
+  function buildPickerCandidates(rawQuery: string, includeOpenTabs = false): PickerCandidate[] {
+    return buildTabPickerCandidates({
+      rawQuery,
+      includeOpenTabs,
+      tabs: tabs(),
+      activeTabId: activeTabId(),
+      splitTabId: splitTabId(),
+      nodes: nodes(),
+      allBlocks: allBlocks(),
+      collections: workspaceCollections(),
+    });
   }
 
-  const pageTemplates = (): PageTemplate[] => {
-    const custom: PageTemplate[] = nodes()
-      .filter(isPageTemplateNode)
-      .map((n) => ({
-        id: `node_${n.id}`,
-        name: n.title,
-        icon: typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "⊞",
-        body_md: n.body_md,
-        builtin: false,
-        nodeId: n.id,
-      }));
-    return [...custom, ...BUILTIN_PAGE_TEMPLATES];
-  };
-
-  const owningCollectionsForNode = (node: TrackrNode) =>
-    resolveOwningCollections(node, allBlocks());
-
-  const collectionFieldsForNode = (node: TrackrNode) =>
-    resolveCollectionFields(node, allBlocks());
-
-  const collectionDefaultFullWidthForNode = (
-    node: TrackrNode | null | undefined,
-    sourceBlockId?: number,
-  ) => resolveCollectionDefaultFullWidth(node, allBlocks(), sourceBlockId);
-
-  const effectiveFullWidthForNode = (
-    node: TrackrNode | null | undefined,
-    sourceBlockId?: number,
-  ) => resolveEffectiveFullWidth(node, allBlocks(), sourceBlockId);
+  function tabDisplayInfo(t: WorkspaceTab): { icon: string; title: string } {
+    return computeTabDisplayInfo(t, nodes(), allBlocks());
+  }
 
   const {
     templateContextLabelForNode,
@@ -1301,6 +383,11 @@ export function App() {
     showToast,
     setGlobalError,
   });
+
+  let nextOptimisticId = -1;
+  function takeOptimisticId() {
+    return nextOptimisticId--;
+  }
 
   const {
     itemClipboard,
@@ -1341,20 +428,9 @@ export function App() {
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
-
   const peekNode = () => {
     const ps = peekState();
     return ps ? (nodes().find((n) => n.id === ps.nodeId) ?? null) : null;
-  };
-
-  const siblingsForNode = (node: TrackrNode, sourceBlockId?: number) => {
-    const inCollection = resolveSiblingsForNode(node, nodes(), allBlocks(), sourceBlockId);
-    if (inCollection.length > 0) return inCollection;
-    // Pages outside a collection step through their sidebar siblings.
-    if (isRow(node)) return [];
-    return sortBySidebarOrder(
-      nodes().filter((n) => n.parent_id === node.parent_id && !isRow(n) && !isTemplateNode(n)),
-    );
   };
 
   const {
@@ -1373,21 +449,9 @@ export function App() {
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, vimMode, persistWorkspaceSettings,
     drainEventCursor, autoActions, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
-    setSplitTabId, setSplitRatio, setActivePane, ensureBlocksForPage,
+    setSplitTabId, setSplitRatio, setActivePane, getCachedClient, setCachedClient,
+    setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
     openNode: (n) => openNode(n),
-    getCachedClient: () => cachedClient,
-    setCachedClient: (c) => {
-      cachedClient = c;
-    },
-    setEventCursorReady: (ready) => {
-      eventCursorReady = ready;
-    },
-    setLastSyncedEventSeq: (seq) => {
-      lastSyncedEventSeq = seq;
-    },
-    setSuppressHashPush: (on) => {
-      suppressHashPush = on;
-    },
   });
 
   const {
@@ -1407,10 +471,7 @@ export function App() {
     nodes, client, setNodes,
     commitBlock, peekState, peekNode, setPaletteOpen,
     activeTab, setPendingHeadingTarget, currentPage, showToast,
-    setGlobalError,
-    setPeekReturnFocusEl: (el) => {
-      peekReturnFocusEl = el;
-    },
+    setGlobalError, setPeekReturnFocusEl,
   });
 
   const {
@@ -1432,8 +493,8 @@ export function App() {
   });
 
   const {
-    containerReports, automationReports, handlePromoteCollectionBlock, saveContainerReport,
-    deleteContainerReport, handleRunReportById,
+    hostReports, automationReports, handlePromoteCollectionBlock, savePageReport,
+    deletePageReport, handleRunReportById,
   } = createReportActions({
     settingsHostNode, allBlocks, autoModal, currentPageId, nodesById, workspace, client,
     reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, currentPage, nodes,
@@ -1441,14 +502,13 @@ export function App() {
   });
 
   const {
-    automationCollections, automationContainers, openAutomationEditor, automationPages,
+    automationCollections, automationPageOptions, openAutomationEditor, automationPages,
     automationPageProps,
   } = createAutomationViews({
     allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
     automations, openIntakeForm, openNode, showToast,
   });
 
-  let nextOptimisticId = -1;
   const {
     createChildPage,
     newChildPageOnScreen,
@@ -1467,36 +527,6 @@ export function App() {
     takeOptimisticId, markLocalMutation,
   });
 
-  function takeOptimisticId() {
-    return nextOptimisticId--;
-  }
-
-  async function handleBulkImport(
-    entries: ImportedEntry[],
-    opts: { targetModel?: string; targetCollectionTag?: string },
-  ) {
-    const ws = workspace();
-    const cur = settingsHostNode();
-    if (!ws || !cur || entries.length === 0) return;
-    const createdList: TrackrNode[] = [];
-    for (const entry of entries) {
-      const created = await client().createNode(ws.id, {
-        title: entry.title,
-        parent_id: cur.id,
-        models: opts.targetModel ? [opts.targetModel] : [],
-        props: {
-          ...entry.props,
-          ...(opts.targetCollectionTag ? { _collection: opts.targetCollectionTag } : {}),
-        },
-        body_md: entry.body_md,
-      });
-      createdList.push(created);
-    }
-    setNodes((prev) => [...prev, ...createdList]);
-    showToast(`Imported ${createdList.length} ${createdList.length === 1 ? "entry" : "entries"}`);
-  }
-
-
   const {
     handleUpdateNodeModels, openModelEditorByName, handleDeleteModel,
   } = createModelActions({
@@ -1504,17 +534,6 @@ export function App() {
     nodesById, setModalError, setModelModal, setModels, formsByModelId, setFormsByModelId,
     modelModal, browseBaseModel, setBrowseBaseModel, containerTab, setContainerTab, showToast,
   });
-
-  async function openBlueprint() {
-    const ws = workspace();
-    if (!ws) return;
-    setVaultOpen(false);
-    try {
-      setBlueprintModal(await client().getBlueprint(ws.id));
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
 
   const { submitNewPageModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, formsByModelId,
@@ -1555,7 +574,7 @@ export function App() {
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
-    handleAddDocContainer, handleAddDocNode, handleCreateSubPageInNode,
+    handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
@@ -1564,8 +583,8 @@ export function App() {
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
     setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, templates, saveCurrentPageAsTemplate, deleteTemplate, openBlueprint,
-    setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
-    saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
+    setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
+    savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
     instantCreateDoc, setNewPageModal, openDailyNote,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
@@ -1595,19 +614,38 @@ export function App() {
     performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode, newChildPageOnScreen,
   });
 
-  // A vault with no pages starts with one top-level text page.
-  async function createFirstPage() {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      const created = await client().createNode(ws.id, { title: "Untitled", parent_id: null, body_md: "" });
-      setNodes((prev) => [...prev, created]);
-      setCurrentPageId(created.id);
-      recordRecent(created.id);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
+  onSettled(() => {
+    const stopMutationStatus = trackMutations();
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key === "trackr_vim_mode") {
+        setVimMode(e.newValue === "1");
+      }
+    };
+
+    window.addEventListener("storage", onStorageSync);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onDocPointerDown);
+    void connectTo(
+      activeUrl(),
+      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
+        ? initialSession.workspaceId
+        : undefined,
+      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
+        ? initialSession.containerId
+        : undefined,
+    );
+    const stopPolling = startPolling();
+    const stopRunPolling = autoActions.startRunPolling();
+
+    return () => {
+      stopMutationStatus();
+      stopPolling();
+      stopRunPolling();
+      window.removeEventListener("storage", onStorageSync);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onDocPointerDown);
+    };
+  });
 
   const paneCtx: PaneContentCtx = {
     sharedEmptyTabProps, sharedSettingsProps, sharedPageProps,
@@ -1638,10 +676,10 @@ export function App() {
     models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, nodesById, treePages,
-    workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
+    workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
-    handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
+    handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
     automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
@@ -1696,7 +734,7 @@ export function App() {
           .filter(Boolean)
           .join(" ")}
       >
-      {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Containers + bottom Vault Switcher */}
+      {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Pages + bottom Vault Switcher */}
       <Sidebar
         nodes={nodes()}
         rootPages={rootPages()}

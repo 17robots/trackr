@@ -9,7 +9,7 @@ import {
   isComputedField,
   isTemplateNode,
   type CollectionFieldSpec,
-  type ContainerBlock,
+  type PageBlock,
   type Model,
   type ModelForm,
   type PropValue,
@@ -42,8 +42,8 @@ export interface PagePeekProps {
   view: PageView;
   mode: "center" | "side";
   allNodes: TrackrNode[];
-  allBlocks?: ContainerBlock[];
-  docBlocks?: ContainerBlock[];
+  allBlocks?: PageBlock[];
+  docBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
   collectionFields?: CollectionFieldSpec[];

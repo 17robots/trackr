@@ -1,7 +1,7 @@
 // A page tile: a block that shows one page on its host, kind "page" with the
 // page's id in node_id.
 
-import { parseFlatDcf, type ContainerBlock } from "./api";
+import { parseFlatDcf, type PageBlock } from "./api";
 
 export const PAGE_TILE = "page";
 
@@ -32,7 +32,7 @@ export function pageTileDisplay(cfg: Record<string, string>): "link" | "card" | 
 export type TileDisplaySetting = "" | "inline" | "seamless";
 
 /** The tile's config with its display set; display alone decides it from then on. */
-export function withTileDisplay(b: ContainerBlock, display: TileDisplaySetting): Record<string, string> {
+export function withTileDisplay(b: PageBlock, display: TileDisplaySetting): Record<string, string> {
   const cfg = parseFlatDcf(b.config_dcf);
   cfg.display = display;
   delete cfg.inline;
