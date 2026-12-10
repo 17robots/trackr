@@ -13,14 +13,13 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { isStandaloneHub } from "../pageView";
 import { instantiateTemplateSpecsToContainer } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface ContainerTemplateDeps {
   currentPage: Accessor<TrackrNode | null>;
   workspace: Accessor<Workspace | null>;
-  rootContainers: Accessor<TrackrNode[]>;
+  rootPages: Accessor<TrackrNode[]>;
   nodes: Accessor<TrackrNode[]>;
   canvasBlocksForNode: (nodeId: number) => ContainerBlock[];
   client: () => TrackrClient;
@@ -34,7 +33,7 @@ export interface ContainerTemplateDeps {
 
 export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
   const {
-    currentPage, workspace, rootContainers, nodes, canvasBlocksForNode, client, setAllBlocks,
+    currentPage, workspace, rootPages, nodes, canvasBlocksForNode, client, setAllBlocks,
     showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
   } = deps;
 
@@ -45,8 +44,8 @@ export function createContainerTemplateActions(deps: ContainerTemplateDeps) {
   ) {
     const ws = workspace();
     const cur = source;
-    const hostContainer =
-      rootContainers()[0] ?? cur ?? nodes().find((n) => isStandaloneHub(n));
+    // Saved layout templates are kept on the first top-level page.
+    const hostContainer = rootPages()[0] ?? cur;
     if (!ws || !cur || !hostContainer) return;
     const cleanName = name.trim() || `${cur.title} Template`;
     const specs: TemplateBlockSpec[] = canvasBlocksForNode(cur.id).map((b) => {

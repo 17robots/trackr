@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Model, TrackrNode } from "../api";
 import { searchWorkspaceMatches, type SearchMatchLine } from "../searchEngine";
-import { pageIcon } from "../pageView";
+import { pageIcon, type PageView } from "../pageView";
 
 export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
@@ -31,7 +31,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
   const [caseSensitive, setCaseSensitive] = createSignal(false);
-  const [kindFilter, setKindFilter] = createSignal<"all" | "page" | "hub">("all");
+  const [viewFilter, setViewFilter] = createSignal<"all" | PageView>("all");
   const [modelFilter, setModelFilter] = createSignal("");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   let ftsTimer: number | undefined;
@@ -61,7 +61,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const hits = createMemo(() => {
     const local = searchWorkspaceMatches(props.nodes, query(), {
       caseSensitive: caseSensitive(),
-      kindFilter: kindFilter(),
+      viewFilter: viewFilter(),
       modelFilter: modelFilter(),
     });
     const ranks = ftsRankMap();
@@ -145,16 +145,18 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 each={
                   [
                     ["all", "All"],
-                    ["page", "Pages"],
-                    ["hub", "Layout pages"],
+                    ["text", "Text"],
+                    ["layout", "Layout"],
+                    ["canvas", "Canvas"],
+                    ["collection", "Collection"],
                   ] as const
                 }
               >
                 {([k, label]) => (
                   <button
                     type="button"
-                    class={kindFilter() === k ? "active" : ""}
-                    onClick={() => setKindFilter(k)}
+                    class={viewFilter() === k ? "active" : ""}
+                    onClick={() => setViewFilter(k)}
                   >
                     {label}
                   </button>

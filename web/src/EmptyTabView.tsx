@@ -5,7 +5,7 @@ import { pageIcon } from "./pageView";
 export interface EmptyTabViewProps {
   pinnedNodes?: TrackrNode[];
   recentNodes: TrackrNode[];
-  rootContainers: TrackrNode[];
+  rootPages: TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
   onOpenQuickOpen: () => void;
@@ -135,11 +135,11 @@ export function EmptyTabView(props: EmptyTabViewProps) {
           </div>
         </Show>
 
-        <Show when={props.rootContainers.length > 0}>
+        <Show when={props.rootPages.length > 0}>
           <div class="empty-tab-section">
             <div class="empty-tab-section-label">Pages</div>
             <div class="empty-tab-links">
-              <For each={props.rootContainers.slice(0, 8)}>
+              <For each={props.rootPages.slice(0, 8)}>
                 {(c) => (
                   <button
                     type="button"

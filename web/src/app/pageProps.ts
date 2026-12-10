@@ -23,7 +23,8 @@ import type { PaletteMode } from "../CommandPalette";
 import type { ContainerSettingsTab, ContainerSettingsViewProps } from "../ContainerSettingsView";
 import type { GridCanvasProps } from "../GridCanvas";
 import type { NodePageViewProps } from "../NodePageView";
-import { isStandaloneHub } from "../pageView";
+import type { PeekEditKey } from "../PagePeek";
+import { pageViewOf } from "../pageView";
 import type { ContainerReportDef, ImportedEntry } from "../reports";
 import type {
   AddBlockKind,
@@ -44,6 +45,8 @@ export interface PagePropsDeps {
   collectionDefaultFullWidthForNode: (node: TrackrNode | null | undefined, sourceBlockId?: number) => boolean;
   siblingsForNode: (node: TrackrNode, sourceBlockId?: number) => TrackrNode[];
   pendingHeadingTarget: Accessor<{ nodeId: number; heading: string; } | null>;
+  pendingPageEdit: Accessor<{ nodeId: number; how: PeekEditKey; } | null>;
+  setPendingPageEdit: (next: { nodeId: number; how: PeekEditKey } | null) => void;
   vimMode: Accessor<boolean>;
   templateContextLabelForNode: (node: TrackrNode) => string | undefined;
   isTemplateNodeDefault: (node: TrackrNode) => boolean;
@@ -122,7 +125,7 @@ export interface PagePropsDeps {
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
   pinnedIds: Accessor<number[]>;
   recentIds: Accessor<number[]>;
-  rootContainers: Accessor<TrackrNode[]>;
+  rootPages: Accessor<TrackrNode[]>;
   setPaletteMode: Setter<PaletteMode | null>;
   setQuickCaptureOpen: Setter<boolean>;
   instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
@@ -160,7 +163,7 @@ export interface PagePropsDeps {
 export function createPageProps(deps: PagePropsDeps) {
   const {
     nodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
-    pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget,
+    pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
     vimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
     collectionBadgeLabelForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
@@ -179,7 +182,7 @@ export function createPageProps(deps: PagePropsDeps) {
     canvasBlocksForNode, templates, saveCurrentContainerAsTemplate, deleteTemplate, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
     saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
-    automationPageProps, pinnedIds, recentIds, rootContainers, setPaletteMode, setQuickCaptureOpen,
+    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
     instantCreateDoc, setNewPageModal, openDailyNote, editLayout, setEditLayout,
     openCollectionInNewTab, openDocTileAsPage, openWikilink, instantCreateCanvasDiagram,
     handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
@@ -210,6 +213,11 @@ export function createPageProps(deps: PagePropsDeps) {
         const target = pendingHeadingTarget();
         return target?.nodeId === node().id ? target.heading : null;
       },
+      get startEdit() {
+        const pending = pendingPageEdit();
+        return pending?.nodeId === node().id ? pending.how : null;
+      },
+      onStartedEdit: () => setPendingPageEdit(null),
       get vimMode() { return vimMode(); },
       get templateContextLabel() { return templateContextLabelForNode(node()); },
       get isDefaultTemplate() { return isTemplateNodeDefault(node()); },
@@ -300,7 +308,9 @@ export function createPageProps(deps: PagePropsDeps) {
       onMoveContainer: () => setMoveNodeTarget(container()),
       onSaveLayoutTemplate: async (name: string) => {
         const target = container();
-        if (isStandaloneHub(target)) {
+        // A layout keeps its blocks as a layout template; a text page its text as a page template.
+        const view = pageViewOf(target);
+        if (view === "layout" || view === "collection") {
           await saveCurrentContainerAsTemplate(name, "", target);
         } else {
           await handleSavePageAsTemplate(target);
@@ -340,7 +350,7 @@ export function createPageProps(deps: PagePropsDeps) {
     return {
       get pinnedNodes() { return liveNodes(pinnedIds()); },
       get recentNodes() { return liveNodes(recentIds()); },
-      get rootContainers() { return rootContainers(); },
+      get rootPages() { return rootPages(); },
       nodeIconOf,
       onOpenQuickOpen: () => setPaletteMode("open"),
       onOpenQuickCapture: () => setQuickCaptureOpen(true),

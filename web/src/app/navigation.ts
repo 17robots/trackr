@@ -6,7 +6,7 @@ import type { Accessor, Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type ContainerBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
-import { isCollectionPage, isHub } from "../pageView";
+import { isCollectionPage } from "../pageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
@@ -158,7 +158,8 @@ export function createNavigationActions(deps: NavigationDeps) {
     block: ContainerBlock,
     mode: OpenDisplayMode,
   ) {
-    if (isHub(node) || isLayoutSurface(node, block.id) || mode === "full") {
+    // Any page can show in a peek; "full" opens it in the tab.
+    if (mode === "full") {
       setPeekState(null);
       openNode(node);
       return;

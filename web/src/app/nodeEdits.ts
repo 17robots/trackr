@@ -20,11 +20,11 @@ import {
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
 import { rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "../markdownHelpers";
-import { isCollectionPage, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
+import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
-import type { HistoryEntry, PeekState } from "./modalState";
-import { isSidebarContainer, type NodesUpdate } from "./workspaceHelpers";
+import type { HistoryEntry } from "./modalState";
+import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface NodeEditDeps {
   client: () => TrackrClient;
@@ -47,7 +47,6 @@ export interface NodeEditDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   focusedTab: () => WorkspaceTab | null;
   peekNode: () => TrackrNode | null;
-  setPeekState: Setter<PeekState | null>;
   isLayoutSurface: (n: TrackrNode, sourceBlockId?: number) => boolean;
   markLocalMutation: () => void;
   pushHistory: (entry: HistoryEntry) => void;
@@ -61,7 +60,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
     nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
-    patchFocusedPaneTab, focusedTab, peekNode, setPeekState, isLayoutSurface, markLocalMutation,
+    patchFocusedPaneTab, focusedTab, peekNode, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
   } = deps;
 
@@ -215,14 +214,15 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     patchFocusedPaneTab({ containerId: node.id, containerTab: "layout", expandedBlockId: null });
   }
 
-  function nearestSidebarContainerParentId(node: TrackrNode): number | null {
+  // The nearest page above this one that the sidebar tree lists (rows are not in it).
+  function nearestTreeParentId(node: TrackrNode): number | null {
     const byId = nodesById();
     let pid = node.parent_id;
     let guard = 0;
     while (pid !== null && guard < 16) {
       const p = byId.get(pid);
       if (!p) break;
-      if (isSidebarContainer(p) && p.id !== node.id) return p.id;
+      if (!isRow(p) && p.id !== node.id) return p.id;
       pid = p.parent_id;
       guard++;
     }
@@ -240,12 +240,13 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     const savedSurface = colSurface && target === colSurface ? "" : target;
     if (target === "grid") {
       if (savedSurface === "grid") {
-        const parentContId = nearestSidebarContainerParentId(node);
+        const parentContId = nearestTreeParentId(node);
         if (parentContId !== null) {
           setExpanded((prev) => ({ ...prev, [parentContId]: true }));
         }
       }
-      showInFocusedPane(node);
+      // A peeked page switches in place; the peek's preview follows its view.
+      if (peekNode()?.id !== node.id) showInFocusedPane(node);
     }
     showToast(
       target === "grid"
@@ -285,13 +286,10 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     if (current === "canvas" && node.body_md.trim()) await handleQuickBodyChange(node, "");
     const fresh = nodesById().get(node.id) ?? node;
     if (target === "collection") {
-      if (peekNode()?.id === node.id) setPeekState(null);
-      const parentContId = nearestSidebarContainerParentId(node);
+      const parentContId = nearestTreeParentId(node);
       if (parentContId !== null) setExpanded((prev) => ({ ...prev, [parentContId]: true }));
-      showInFocusedPane(node);
-    } else if (peekNode()?.id !== node.id) {
-      showInFocusedPane(node);
     }
+    if (peekNode()?.id !== node.id) showInFocusedPane(node);
     showToast(`Switched "${node.title}" → ${VIEW_NAMES[target]} view`);
     await handleViewChange(fresh, target);
   }
@@ -300,7 +298,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     const ft = focusedTab();
     const target = peekNode() ?? (ft ? (nodesById().get(ft.containerId) ?? null) : null);
     if (!target || isCanvasPageNode(target)) return;
-    if (peekNode()) setPeekState(null);
     const nextSurface: "doc" | "grid" = isLayoutSurface(target) ? "doc" : "grid";
     void handleSwitchSurface(target, nextSurface);
   }

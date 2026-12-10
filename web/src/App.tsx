@@ -63,7 +63,8 @@ import type {
   PeekState,
 } from "./app/modalState";
 import { writeClipboardText } from "./clipboardText";
-import { isRow, isStandaloneHub } from "./pageView";
+import { isRow } from "./pageView";
+import type { PeekEditKey } from "./PagePeek";
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
 import { isReportBlock, type ContainerReportDef, type ImportedEntry } from "./reports";
@@ -88,7 +89,6 @@ import {
 import {
   buildTabPickerCandidates,
   computeTabDisplayInfo,
-  isSidebarContainer,
   layoutHostFor,
   nodeIconOf,
   sortNodesBySidebarOrder,
@@ -263,16 +263,16 @@ export function App() {
     }
     return out;
   }
-  const allContainers = createMemo(
-    () => nodes().filter((n) => isSidebarContainer(n)),
+  // Every page in the sidebar tree (no collection rows or templates), by title.
+  const treePages = createMemo(
+    () =>
+      nodes()
+        .filter((n) => !isRow(n) && !isTemplateNode(n))
+        .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" })),
     { equals: shallowArrayEqual },
   );
   const nonTemplateNodes = createMemo(
     () => nodes().filter((n) => !isTemplateNode(n)),
-    { equals: shallowArrayEqual },
-  );
-  const allDocs = createMemo(
-    () => nodes().filter((n) => !isStandaloneHub(n) && !isTemplateNode(n)),
     { equals: shallowArrayEqual },
   );
   const orphanedNodesList = createMemo(() =>
@@ -493,7 +493,6 @@ export function App() {
     (): TrackrNode[] => {
       const today = todayIso();
       return nodes().filter((n) => {
-        if (isStandaloneHub(n)) return false;
         if (n.props._collection_template || n.props._page_template) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
@@ -510,7 +509,7 @@ export function App() {
     if (!ws) return;
     const today = todayIso();
     const existingNote = nodes().find(
-      (n) => !isStandaloneHub(n) && n.title.trim() === today,
+      (n) => !isTemplateNode(n) && n.title.trim() === today,
     );
     if (existingNote) {
       openNode(existingNote);
@@ -520,7 +519,8 @@ export function App() {
     try {
       let dailyContainer = nodes().find(
         (n) =>
-          isStandaloneHub(n) &&
+          !isRow(n) &&
+          !isTemplateNode(n) &&
           (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
       );
       if (!dailyContainer) {
@@ -711,6 +711,15 @@ export function App() {
     nodeId: number;
     heading: string;
   } | null>(null);
+  // A key pressed in a peek for the full page it opens (PagePeek). Only a text page takes
+  // it, so it lapses if no page did.
+  const [pendingPageEdit, setPendingPageEditRaw] = createSignal<{ nodeId: number; how: PeekEditKey } | null>(null);
+  let pendingPageEditTimer: ReturnType<typeof setTimeout> | undefined;
+  function setPendingPageEdit(next: { nodeId: number; how: PeekEditKey } | null) {
+    clearTimeout(pendingPageEditTimer);
+    setPendingPageEditRaw(next);
+    if (next) pendingPageEditTimer = setTimeout(() => setPendingPageEditRaw(null), 3000);
+  }
   const paletteOpen = () => paletteMode() !== null;
   const setPaletteOpen = (open: boolean) => {
     if (!open) setPaletteInitialQuery("");
@@ -1158,11 +1167,6 @@ export function App() {
     return pagesByParentId().get(parentId) ?? [];
   }
 
-  // Saved layout templates live under the first top-level hub.
-  const rootHubs = createMemo(
-    (): TrackrNode[] => rootPages().filter((n) => isStandaloneHub(n)),
-    { equals: shallowArrayEqual },
-  );
 
   const {
     handleAddDocCollection,
@@ -1444,14 +1448,14 @@ export function App() {
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
     nodesById, setNodeSettingsId, setExpandedBlockId, collectionDefaultSurfaceForNode, setExpanded,
-    patchFocusedPaneTab, focusedTab, peekNode, setPeekState, isLayoutSurface, markLocalMutation,
+    patchFocusedPaneTab, focusedTab, peekNode, isLayoutSurface, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes,
   });
 
   const {
     saveCurrentContainerAsTemplate, deleteTemplate, instantiateTemplateIntoContainer,
   } = createContainerTemplateActions({
-    currentPage, workspace, rootContainers: rootHubs, nodes, canvasBlocksForNode, client, setAllBlocks,
+    currentPage, workspace, rootPages, nodes, canvasBlocksForNode, client, setAllBlocks,
     showToast, allBlocks, refreshContainerBlocks, templates, setNodes,
   });
 
@@ -1468,7 +1472,7 @@ export function App() {
     automationCollections, automationContainers, openAutomationEditor, automationPages,
     automationPageProps,
   } = createAutomationViews({
-    allBlocks, nodesById, allContainers, activeUrl, workspace, autoActions, setAutoModal, nodes,
+    allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
     automations, openIntakeForm, openNode, showToast,
   });
 
@@ -1480,7 +1484,6 @@ export function App() {
     instantCreateDoc,
     instantCreateCanvasDiagram,
     instantCreateItem,
-    instantCreateContainer,
     handleQuickCreate,
     handleAddBlock,
     handleQuickInsertBlock,
@@ -1575,7 +1578,7 @@ export function App() {
     sharedPageProps, sharedSettingsProps, sharedEmptyTabProps, sharedCanvasProps,
   } = createPageProps({
     nodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
-    pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget,
+    pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
     vimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
     collectionBadgeLabelForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
@@ -1594,7 +1597,7 @@ export function App() {
     canvasBlocksForNode, templates, saveCurrentContainerAsTemplate, deleteTemplate, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, containerReports,
     saveContainerReport, deleteContainerReport, studioRequest, setStudioRequest,
-    automationPageProps, pinnedIds, recentIds, rootContainers: rootPages, setPaletteMode, setQuickCaptureOpen,
+    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
     instantCreateDoc, setNewPageModal, openDailyNote, editLayout, setEditLayout,
     openCollectionInNewTab, openDocTileAsPage, openWikilink, instantCreateCanvasDiagram,
     handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
@@ -1664,16 +1667,16 @@ export function App() {
 
   const modalsCtx: AppModalsCtx = {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
-    handleChangePeekMode, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
+    handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
+    handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
     models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
-    addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
+    addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, treePages,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
-    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, currentPageId, setEditBlockModal,
+    setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
-    automationReports, automationPages, setAutoModal, rootContainers: rootPages, showToast, runAutoPrompt,
+    automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab, isLayoutSurface,
@@ -1682,7 +1685,7 @@ export function App() {
     currentPage, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
-    instantCreateCanvasDiagram, instantCreateContainer, instantCreateItem, setNodes,
+    instantCreateCanvasDiagram, instantCreateItem, setNodes,
     instantiateTemplateIntoContainer, handleCreateDocFromTemplate,
     saveCurrentContainerAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,

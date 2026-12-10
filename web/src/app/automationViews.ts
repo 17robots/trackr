@@ -11,7 +11,7 @@ import type { AutoModalState } from "./modalState";
 export interface AutomationViewDeps {
   allBlocks: Accessor<ContainerBlock[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
-  allContainers: Accessor<TrackrNode[]>;
+  treePages: Accessor<TrackrNode[]>;
   activeUrl: Accessor<string>;
   workspace: Accessor<Workspace | null>;
   autoActions: ReturnType<typeof createAutomationActions>;
@@ -25,7 +25,7 @@ export interface AutomationViewDeps {
 
 export function createAutomationViews(deps: AutomationViewDeps) {
   const {
-    allBlocks, nodesById, allContainers, activeUrl, workspace, autoActions, setAutoModal, nodes,
+    allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
     automations, openIntakeForm, openNode, showToast,
   } = deps;
 
@@ -41,7 +41,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
     }
     return [...seen].map(([value, label]) => ({ value, label }));
   });
-  const automationContainers = createMemo(() => allContainers().map((c) => ({ value: String(c.id), label: c.title })));
+  const automationContainers = createMemo(() => treePages().map((c) => ({ value: String(c.id), label: c.title })));
   const automationHookUrl = (a: Automation) => `${activeUrl().replace(/\/+$/, "")}/api/v1/workspaces/${workspace()?.id ?? 0}/hooks/${a.id}`;
   const automationFormUrl = (a: Automation) => `${window.location.origin}${window.location.pathname}#form=${a.id}`;
   /** containerId: where a new automation lives (default: the active container). */

@@ -1,6 +1,6 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
 import { EMBED_MARKER_RE } from "./docEmbeds";
-import { isStandaloneHub } from "./pageView";
+import { pageViewOf, type PageView } from "./pageView";
 
 export interface SearchMatchLine {
   kind: "title" | "prop" | "body";
@@ -22,8 +22,8 @@ interface SearchNodeHit {
 interface GlobalSearchOptions {
   caseSensitive?: boolean;
   modelFilter?: string;
-  /** "hub": layout and collection pages that are not rows; "page": the rest. */
-  kindFilter?: "all" | "page" | "hub";
+  /** Only pages that show in this view. */
+  viewFilter?: "all" | PageView;
   maxNodes?: number;
   maxLinesPerNode?: number;
 }
@@ -77,7 +77,7 @@ export function searchWorkspaceMatches(
   const needle = caseSensitive ? q : q.toLowerCase();
   const maxNodes = opts.maxNodes ?? 60;
   const maxLinesPerNode = opts.maxLinesPerNode ?? 6;
-  const kindFilter = opts.kindFilter ?? "all";
+  const viewFilter = opts.viewFilter ?? "all";
   const modelFilter = (opts.modelFilter ?? "").trim().toLowerCase();
 
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -85,7 +85,7 @@ export function searchWorkspaceMatches(
 
   for (const n of nodes) {
     if (isTemplateNode(n) || isTrashedNode(n)) continue;
-    if (kindFilter !== "all" && isStandaloneHub(n) !== (kindFilter === "hub")) continue;
+    if (viewFilter !== "all" && pageViewOf(n) !== viewFilter) continue;
     if (modelFilter && !(n.models ?? []).some((m) => m.toLowerCase() === modelFilter)) continue;
 
     const matches: SearchMatchLine[] = [];

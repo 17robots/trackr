@@ -34,10 +34,7 @@ import { runPageKey, type PageKeyActions } from "./pageKeys";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { downloadCanvasFile, isCanvasPageNode, parseCanvasDocument } from "./canvasDiagram";
 import {
-  isCollectionPage,
-  isHub,
   isRow,
-  isStandaloneHub,
   pageIcon,
   VIEW_LABELS,
   pageViewOf,
@@ -82,7 +79,6 @@ export interface NodePageViewProps {
   formsByModel: Record<string, ModelForm>;
   collectionFields?: CollectionFieldSpec[];
   pageTemplates?: PageTemplate[];
-  displayMode?: OpenDisplayMode;
   paneActive?: boolean;
   defaultFullWidth?: boolean;
   onChangeDisplayMode?: (mode: OpenDisplayMode) => void;
@@ -94,6 +90,9 @@ export interface NodePageViewProps {
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onClickTag?: (tag: string) => void;
   scrollToHeading?: string | null;
+  /** A key a peek passed on when it opened this page: start typing (i / a / o) or add a checklist line (c). */
+  startEdit?: "i" | "a" | "o" | "c" | null;
+  onStartedEdit?: () => void;
   vimMode?: boolean;
   onEditModel?: (modelName: string) => void;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
@@ -211,9 +210,6 @@ export interface NodePageViewProps {
 const READING_STEP_PX = 80;
 
 export function NodePageView(props: NodePageViewProps) {
-  const mode = (): OpenDisplayMode => props.displayMode ?? "full";
-  const isPeek = () => mode() !== "full";
-
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
   const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
@@ -237,8 +233,8 @@ export function NodePageView(props: NodePageViewProps) {
     return props.allNodes
       .filter(
         (n) =>
-          isHub(n) &&
           n.id !== props.node.id &&
+          !isRow(n) &&
           !isTrashedNode(n) &&
           !isTemplateNode(n) &&
           (!q || n.title.toLowerCase().includes(q)),
@@ -251,7 +247,6 @@ export function NodePageView(props: NodePageViewProps) {
     return props.allNodes
       .filter(
         (n) =>
-          !isStandaloneHub(n) &&
           n.id !== props.node.id &&
           !isTrashedNode(n) &&
           !isTemplateNode(n) &&
@@ -609,6 +604,7 @@ export function NodePageView(props: NodePageViewProps) {
     _segIdx = 0,
     edge: "start" | "end" = "start",
     vimInsert?: "i" | "a" | "o",
+    attempts = 4,
   ) {
     setFocusedSlot(notesSlotIdx());
     if (vimInsert && noteMode() === "preview") {
@@ -634,8 +630,23 @@ export function NodePageView(props: NodePageViewProps) {
         requestAnimationFrame(() => tryFocus(attemptsLeft - 1));
       }
     };
-    queueMicrotask(() => tryFocus(4));
+    queueMicrotask(() => tryFocus(attempts));
   }
+
+  // A peek's i / a / o / c open this page and land here. The editor may still be
+  // loading, so the cursor waits for it a little longer than a key press does.
+  createEffect(
+    () => props.startEdit ?? null,
+    (how) => {
+      if (!how || isCanvasPageNode(props.node)) return;
+      props.onStartedEdit?.();
+      if (how === "c") {
+        addChecklistLine(60);
+        return;
+      }
+      enterTextSegment(0, how === "i" ? "start" : "end", how, 60);
+    },
+  );
 
   // Reading view has no editor to put the cursor in, so its text is one slot that
   // j/k scroll through; k at the top goes back up to the properties.
@@ -686,9 +697,9 @@ export function NodePageView(props: NodePageViewProps) {
 
   function onPageKeyDown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
-    if (!isPeek() && props.paneActive === false) return;
-    // If a peek overlay is open above a full-page view, let the peek panel handle keys first
-    if (!isPeek() && document.querySelector(".peek-backdrop")) return;
+    if (props.paneActive === false) return;
+    // A peek open above the page takes the keys.
+    if (document.querySelector(".peek-backdrop")) return;
     if (document.querySelector(".modal-backdrop")) return;
 
     if (
@@ -869,12 +880,7 @@ export function NodePageView(props: NodePageViewProps) {
         if (textPage) enterTextSegment(0, how === "i" ? "start" : "end", how);
       },
       addChecklist: () => {
-        if (!textPage) return;
-        const cur = editorBody();
-        const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
-        setBodyDraft(next);
-        flushBody(next);
-        enterTextSegment(0, "end", "a");
+        if (textPage) addChecklistLine();
       },
       openModelPicker:
         props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
@@ -903,6 +909,14 @@ export function NodePageView(props: NodePageViewProps) {
     };
   }
 
+  function addChecklistLine(attempts = 4) {
+    const cur = editorBody();
+    const next = cur.trim() ? `${cur.trimEnd()}\n\n- [ ] ` : "- [ ] ";
+    setBodyDraft(next);
+    flushBody(next);
+    enterTextSegment(0, "end", "a", attempts);
+  }
+
   // n: a child page. A text page links to it at the end of its text, so it is found
   // where it was made; a page shown as a layout gets a tile for it instead.
   async function newChildPage() {
@@ -920,21 +934,6 @@ export function NodePageView(props: NodePageViewProps) {
     props.onOpenNode(made.page);
   }
   onSettled(() => {
-    const onPageCaptureKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !isPeek() || !props.onChangeDisplayMode) return;
-      if (document.querySelector(".modal-backdrop")) return;
-      const t = e.target instanceof HTMLElement ? e.target : null;
-      if (t?.closest(".base-popover, .page-prop-add-box")) return;
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && !e.shiftKey && !e.altKey && e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        flushTitle();
-        if (bodyDraft() !== null) flushBody(bodyDraft()!);
-        props.onChangeDisplayMode("full");
-      }
-    };
     const onOutsidePointer = (e: PointerEvent) => {
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor"))) {
@@ -947,17 +946,15 @@ export function NodePageView(props: NodePageViewProps) {
     // Alt+N (app/keyboard.ts): the page on screen makes the child page, as with n.
     const onNewChildRequest = (e: Event) => {
       if (e.defaultPrevented || !props.onNewChildPage) return;
-      if (!isPeek() && (props.paneActive === false || document.querySelector(".peek-backdrop"))) return;
+      if (props.paneActive === false || document.querySelector(".peek-backdrop")) return;
       e.preventDefault();
       void newChildPage();
     };
-    window.addEventListener("keydown", onPageCaptureKeyDown, { capture: true });
     window.addEventListener("keydown", onPageKeyDown);
     window.addEventListener("pointerdown", onOutsidePointer);
     window.addEventListener("trackr:new-child-page", onNewChildRequest);
     return () => {
       window.removeEventListener("trackr:new-child-page", onNewChildRequest);
-      window.removeEventListener("keydown", onPageCaptureKeyDown, { capture: true });
       window.removeEventListener("keydown", onPageKeyDown);
       window.removeEventListener("pointerdown", onOutsidePointer);
     };
@@ -1156,7 +1153,6 @@ export function NodePageView(props: NodePageViewProps) {
       <>
       <Show
         when={
-          !isPeek() &&
           (props.onAddDocCollection || props.onAddDocContainer || props.onAddDocNode) &&
           !isEditingTemplate() &&
           !isCanvasPageNode(props.node)
@@ -1219,11 +1215,11 @@ export function NodePageView(props: NodePageViewProps) {
                     <span class="popover-item-label">New sub-page</span>
                   </button>
                 </div>
-                <Show when={props.allNodes.some((n) => isHub(n) && n.id !== props.node.id)}>
+                <Show when={embeddableContainers().length > 0 || embedContainerFilter() !== ""}>
                   <input
                     class="input compact"
                     style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                    placeholder="Embed existing page…"
+                    placeholder="Link an existing page…"
                     value={embedContainerFilter()}
                     onInput={(e) => setEmbedContainerFilter(e.currentTarget.value)}
                   />
@@ -1240,17 +1236,9 @@ export function NodePageView(props: NodePageViewProps) {
                             })
                           }
                         >
-                          <span class="base-view-icon">
-                            {typeof c.props.icon === "string" && c.props.icon.trim()
-                              ? c.props.icon.trim()
-                              : isCollectionPage(c)
-                                ? "⊞"
-                                : "▣"}
-                          </span>
+                          <span class="base-view-icon">{pageIcon(c)}</span>
                           <span class="popover-item-label">{c.title}</span>
-                          <span class="popover-item-meta">
-                            {isCollectionPage(c) ? "collection" : "layout"}
-                          </span>
+                          <span class="popover-item-meta">{VIEW_LABELS[pageViewOf(c)]}</span>
                         </button>
                       )}
                     </For>
@@ -1386,7 +1374,7 @@ export function NodePageView(props: NodePageViewProps) {
           </Show>
         </div>
       </Show>
-      <Show when={!isPeek() && !isCanvasPageNode(props.node)}>
+      <Show when={!isCanvasPageNode(props.node)}>
         <div class="popover-anchor note-mode-anchor">
           <button
             type="button"
@@ -1485,12 +1473,6 @@ export function NodePageView(props: NodePageViewProps) {
         onSetFullWidth={isCanvasPageNode(props.node) ? undefined : setItemFullWidth}
         editorMode={noteMode()}
         onSetEditorMode={isCanvasPageNode(props.node) ? undefined : setNoteMode}
-        peekMode={mode() === "center" ? "center" : "side"}
-        onTogglePeekMode={
-          isPeek() && props.onChangeDisplayMode
-            ? () => props.onChangeDisplayMode?.(mode() === "center" ? "side" : "center")
-            : undefined
-        }
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
         onDelete={() => void props.onDelete(props.node)}
         exportExtra={
@@ -1583,19 +1565,6 @@ export function NodePageView(props: NodePageViewProps) {
         barLeft={renderBarLeft()}
         barRight={renderBarRight()}
         menu={renderMenu()}
-        isPeek={isPeek()}
-        onExpandPeek={
-          props.onChangeDisplayMode
-            ? () => {
-                flushAllDrafts();
-                props.onChangeDisplayMode?.("full");
-              }
-            : undefined
-        }
-        onClosePeek={() => {
-          flushAllDrafts();
-          props.onBack();
-        }}
       />
     );
   }
@@ -1627,7 +1596,7 @@ export function NodePageView(props: NodePageViewProps) {
         startAddTick={startAddTick()}
         onExitUp={() => focusSlot(0)}
         onExitDown={isCanvasPageNode(props.node) ? undefined : () => focusSlot(notesSlotIdx())}
-        paneActive={isPeek() ? true : props.paneActive}
+        paneActive={props.paneActive}
       />
     );
   }
@@ -1735,7 +1704,6 @@ export function NodePageView(props: NodePageViewProps) {
       }}
       class={[
         "node-page-shell",
-        mode() === "center" ? "peek-center" : mode() === "side" ? "peek-side" : "",
         isFullWidth() ? "full-width" : "",
       ]
         .filter(Boolean)
@@ -2036,7 +2004,7 @@ export function NodePageView(props: NodePageViewProps) {
                 <ObsidianEditor
                   value={editorBody()}
                   mode={noteMode()}
-                  expanded={!isPeek()}
+                  expanded={true}
                   scrollToHeading={props.scrollToHeading}
                   onClickTag={props.onClickTag}
                   vimMode={props.vimMode}

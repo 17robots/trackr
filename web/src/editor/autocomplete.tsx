@@ -258,7 +258,7 @@ export function createEditorAutocomplete(
               label: "Embed Item / Page / Diagram",
               hint: "Pick existing",
               icon: "❖",
-              keywords: "embed item page diagram container existing link transclude",
+              keywords: "embed item page diagram existing link transclude",
               insert: () => ({ text: "" }),
               action: () => {
                 const cur = slashSuggest();

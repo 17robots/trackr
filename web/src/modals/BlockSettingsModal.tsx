@@ -17,7 +17,8 @@ export function BlockSettingsModal(props: {
   models: Model[];
   docs: TrackrNode[];
   containers: TrackrNode[];
-  allContainers: TrackrNode[];
+  /** Pages a collection can gather rows from. */
+  sourcePages: TrackrNode[];
   otherCollections: { block: ContainerBlock; containerTitle: string; title: string }[];
   automations: Automation[];
   reports?: ContainerReportDef[];
@@ -342,7 +343,7 @@ export function BlockSettingsModal(props: {
               <div class="field">
                 <label><span>Gather from Specific Pages</span></label>
                 <div class="source-chip-list">
-                  <For each={props.allContainers}>
+                  <For each={props.sourcePages}>
                     {(c) => (
                       <button
                         type="button"

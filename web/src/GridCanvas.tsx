@@ -34,7 +34,7 @@ import type { OpenDisplayMode } from "./NodePageView";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { mergeProseWithPreservedEmbeds, stripAllEmbedMarkers } from "./docEmbeds";
-import { isCollectionPage, isRow, isStandaloneHub, viewSwitchBlocked, type PageView } from "./pageView";
+import { isCollectionPage, isRow, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { siblingStep, type PageKeyActions } from "./pageKeys";
@@ -554,12 +554,7 @@ export function GridCanvas(props: GridCanvasProps) {
 
   const autoBaseNodes = createMemo(
     () =>
-      props.allNodes.filter(
-        (n) =>
-          n.parent_id === props.container.id &&
-          !isStandaloneHub(n) &&
-          !isTemplateNode(n),
-      ),
+      props.allNodes.filter((n) => n.parent_id === props.container.id && !isTemplateNode(n)),
     { equals: shallowArrayEqual },
   );
 
@@ -574,6 +569,9 @@ export function GridCanvas(props: GridCanvasProps) {
         if (blk.kind === "doc" || blk.kind === "node") {
           const nid = Number(cfgOf(blk).node_id || 0);
           if (nid > 0) placedDocIds.add(nid);
+        } else if (blk.kind === "container") {
+          const cid = Number(cfgOf(blk).container_id || 0);
+          if (cid > 0) placedDocIds.add(cid);
         } else if (blk.kind === "collection" || blk.kind === "hoist") {
           for (const n of resolvedMap.get(blk.id) ?? []) {
             shownInLocalCollections.add(n.id);
@@ -584,7 +582,6 @@ export function GridCanvas(props: GridCanvasProps) {
         .filter(
           (n) =>
             n.parent_id === props.container.id &&
-            !isStandaloneHub(n) &&
             !isTemplateNode(n) &&
             !placedDocIds.has(n.id) &&
             !shownInLocalCollections.has(n.id),

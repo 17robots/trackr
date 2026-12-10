@@ -3,6 +3,7 @@
 
 import { flush, type Accessor, type Setter } from "solid-js";
 import {
+  isTemplateNode,
   parseFlatDcf,
   TrackrClient,
   type ContainerBlock,
@@ -13,7 +14,6 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../paletteHelpers";
-import { isStandaloneHub } from "../pageView";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {
   loadSavedTabsState,
@@ -241,10 +241,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       const res = await c.listAllBlocks(wsId);
       setAllBlocks(res.blocks);
     } catch {
-      // Fallback for older server binary without /blocks endpoint: fetch per container in parallel
-      const containerIds = allNodes.filter((n) => isStandaloneHub(n)).map((n) => n.id);
+      // Fallback for older server binary without /blocks endpoint: fetch per page in parallel
+      const pageIds = allNodes.map((n) => n.id);
       const lists = await Promise.all(
-        containerIds.map((cid) => c.listBlocks(wsId, cid).then((r) => r.blocks).catch(() => [])),
+        pageIds.map((cid) => c.listBlocks(wsId, cid).then((r) => r.blocks).catch(() => [])),
       );
       setAllBlocks(lists.flat());
     }
@@ -351,13 +351,12 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
         setFormsByModelId(loadedById);
 
-        // The page open last (any page), else the first top-level hub.
+        // The page open last, else the first top-level page.
         const rootContainer =
           (preferredContainerId !== undefined && liveIds.has(preferredContainerId)
             ? nRes.nodes.find((n) => n.id === preferredContainerId)
             : undefined) ??
-          nRes.nodes.find((n) => isStandaloneHub(n) && n.parent_id === null) ??
-          nRes.nodes.find((n) => isStandaloneHub(n)) ??
+          nRes.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
           nRes.nodes[0] ??
           null;
 

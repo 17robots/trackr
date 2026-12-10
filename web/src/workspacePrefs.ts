@@ -7,7 +7,7 @@ const SCALE_STORAGE_KEY = "trackr.scale.v1";
 export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
 const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
-export type ContainerTab = "layout" | "base" | "automations" | "settings" | "graph" | "health" | "empty";
+export type ContainerTab = "layout" | "base" | "automations" | "graph" | "health" | "empty";
 
 /**
  * A tab shows one page, kept in containerId. openNodeId is always null in a
@@ -232,7 +232,6 @@ const VALID_CONTAINER_TABS = new Set<ContainerTab>([
   "layout",
   "base",
   "automations",
-  "settings",
   "graph",
   "health",
   "empty",
@@ -259,10 +258,9 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
       if (!t || typeof t.id !== "string" || !t.id || seenIds.has(t.id)) continue;
       if (typeof t.containerId !== "number") continue;
       seenIds.add(t.id);
-      // Settings is an overlay now, so an old saved settings tab reopens the page.
-      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab) && t.containerTab !== "settings"
-        ? t.containerTab
-        : "layout";
+      // Anything else, such as an old saved "settings" tab (settings open in place now),
+      // reopens the page.
+      const tabKind: ContainerTab = VALID_CONTAINER_TABS.has(t.containerTab) ? t.containerTab : "layout";
       cleanTabs.push({
         id: t.id,
         containerId: t.containerId,

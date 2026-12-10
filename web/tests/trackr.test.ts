@@ -26,6 +26,7 @@ import { addDays, isoDate, isoDayPrefix, monthStartIso, pad2, parseIsoDay, today
 import { renderMathHtml } from "../src/mathRender";
 import { componentOwnsKey, resolveShortcutScope, type ShortcutFacts } from "../src/shortcuts";
 import { pageKeyAction, siblingStep } from "../src/pageKeys";
+import { peekCanvasSummary, peekCollectionRows, peekLayoutItems } from "../src/pagePeekPreview";
 import { uniqueTitle } from "../src/app/workspaceHelpers";
 import {
   docSpecFromLegacy,
@@ -2743,5 +2744,78 @@ describe("uniqueTitle", () => {
     expect(uniqueTitle("Untitled", [])).toBe("Untitled");
     expect(uniqueTitle("Untitled", [{ title: "untitled" }])).toBe("Untitled 2");
     expect(uniqueTitle("Untitled", [{ title: "Untitled" }, { title: "Untitled 2" }])).toBe("Untitled 3");
+  });
+});
+
+describe("Peek previews (pagePeekPreview)", () => {
+  test("peekLayoutItems lists blocks top to bottom with section contents nested and row counts", () => {
+    const nodes = [
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home" }),
+      makeNode({ id: 2, title: "Plan", kind: "doc", view_mode: "" }),
+      makeNode({ id: 3, title: "Row 1", props: { _collection: "t" } }),
+      makeNode({ id: 4, title: "Row 2", props: { _collection: "t" } }),
+    ];
+    const blocks = [
+      makeBlock({ id: 10, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "Tasks", collection_tag: "t" }) }),
+      makeBlock({ id: 11, kind: "section", y: 0, config_dcf: encodeFlatDcf({ title: "Top" }) }),
+      makeBlock({ id: 12, kind: "doc", y: 5, config_dcf: encodeFlatDcf({ node_id: "2", section_id: "11" }) }),
+      makeBlock({ id: 13, kind: "button", y: 3, config_dcf: encodeFlatDcf({ label: "Go" }) }),
+    ];
+    const items = peekLayoutItems(blocks, nodes, blocks);
+    expect(items.map((i) => [i.title, i.depth, i.meta])).toEqual([
+      ["Top", 0, ""],
+      ["Plan", 1, "Page"],
+      ["Tasks", 0, "2 rows"],
+      ["Go", 0, "Button"],
+    ]);
+  });
+
+  test("peekCollectionRows follows the view's sort, caps the rows and keeps fields with values", () => {
+    const nodes = [
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
+      ...Array.from({ length: 10 }, (_, i) =>
+        makeNode({ id: 20 + i, title: `Item ${i}`, props: { _collection: "c", rank: String(10 - i), empty: "" } }),
+      ),
+    ];
+    const views: SavedBaseView[] = [
+      { id: "v", name: "Table", type: "table", filters: [], sortField: "rank", sortDir: "asc" },
+    ];
+    const block = makeBlock({
+      id: 30,
+      kind: "collection",
+      config_dcf: encodeFlatDcf({ title: "C", collection_tag: "c", views_json: JSON.stringify(views), active_view: "v" }),
+    });
+    const res = peekCollectionRows(nodes[0], [block], nodes, [block], {}, 8);
+    expect(res.total).toBe(10);
+    expect(res.rows.length).toBe(8);
+    expect(res.rows[0].node.title).toBe("Item 9");
+    expect(res.fields).toEqual(["rank"]);
+    expect(res.rows[0].values).toEqual(["1"]);
+  });
+
+  test("peekCollectionRows lists child pages when the page has no collection block", () => {
+    const nodes = [
+      makeNode({ id: 1, kind: "container", parent_id: null, title: "Home", view_mode: "collection" }),
+      makeNode({ id: 2, title: "B", parent_id: 1 }),
+      makeNode({ id: 3, title: "A", parent_id: 1, view_mode: "layout" }),
+      makeNode({ id: 4, title: "Gone", parent_id: 1, props: { _trashed: "true" } }),
+    ];
+    const res = peekCollectionRows(nodes[0], [], nodes, [], {});
+    expect(res.rows.map((r) => r.node.title)).toEqual(["A", "B"]);
+  });
+
+  test("peekCanvasSummary counts cards and links and names a few cards", () => {
+    const body = JSON.stringify({
+      nodes: [
+        { id: "a", type: "text", text: "# Idea\nmore", x: 0, y: 0, width: 100, height: 60 },
+        { id: "b", type: "link", url: "https://example.com", x: 0, y: 0, width: 100, height: 60 },
+        { id: "g", type: "group", label: "Group", x: 0, y: 0, width: 300, height: 300 },
+      ],
+      edges: [{ id: "e", fromNode: "a", toNode: "b" }],
+    });
+    const sum = peekCanvasSummary(body);
+    expect(sum.cards).toBe(2);
+    expect(sum.links).toBe(1);
+    expect(sum.titles).toEqual(["Idea", "https://example.com", "Group"]);
   });
 });

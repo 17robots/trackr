@@ -53,9 +53,11 @@ export interface PageHeaderProps {
   /** The page's ⋯ menu. */
   menu: JSX.Element;
 
-  /** Peeks keep their own controls: open in full, and close. */
+  /** Peeks keep their own controls: open in full, side or center, and close. */
   isPeek?: boolean;
   onExpandPeek?: () => void;
+  peekMode?: "center" | "side";
+  onTogglePeekMode?: () => void;
   onClosePeek?: () => void;
 }
 
@@ -138,8 +140,8 @@ export function PageHeader(props: PageHeaderProps) {
             <button
               type="button"
               class="ghost-tool peek-expand-btn"
-              title="Open temporarily in full page (⌘↵ / Ctrl+Enter)"
-              aria-label="Open temporarily in full page"
+              title="Open the full page (Enter)"
+              aria-label="Open the full page"
               onClick={() => props.onExpandPeek?.()}
             >
               ⤢
@@ -158,81 +160,79 @@ export function PageHeader(props: PageHeaderProps) {
             )}
           </Show>
           {props.barLeft}
-          <Show when={!props.isPeek}>
-            <For each={props.node.models}>
-              {(m) => (
-                <span class="subtle-tag page-model-tag" style="gap: 4px">
-                  <button
-                    type="button"
-                    style="background: transparent; border: none; color: inherit; font: inherit; cursor: pointer; padding: 0"
-                    title={`Edit "${m}" model`}
-                    onClick={() => props.onEditModel?.(m)}
-                  >
-                    ❖ {m}
-                  </button>
-                  <Show when={props.onUpdateModels}>
-                    <button
-                      type="button"
-                      class="filter-x"
-                      title={`Detach "${m}" model`}
-                      onClick={() =>
-                        props.onUpdateModels?.(
-                          props.node,
-                          props.node.models.filter((x) => x !== m),
-                        )
-                      }
-                    >
-                      ×
-                    </button>
-                  </Show>
-                </span>
-              )}
-            </For>
-            <Show when={props.onUpdateModels && (props.availableModels?.length ?? 0) > 0}>
-              <div class="popover-anchor model-picker-anchor">
+          <For each={props.node.models}>
+            {(m) => (
+              <span class="subtle-tag page-model-tag" style="gap: 4px">
                 <button
                   type="button"
-                  class="ghost-tool"
-                  style="font-size: 12px"
-                  title="Attach a model (M)"
-                  onClick={() => setModelPickerOpen(!modelPickerOpen())}
+                  style="background: transparent; border: none; color: inherit; font: inherit; cursor: pointer; padding: 0"
+                  title={`Edit "${m}" model`}
+                  onClick={() => props.onEditModel?.(m)}
                 >
-                  + Model
+                  ❖ {m}
                 </button>
-                <Show when={modelPickerOpen()}>
-                  <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
-                    <div class="popover-label">Attach Model</div>
-                    <div class="popover-list">
-                      <For each={props.availableModels ?? []}>
-                        {(m) => {
-                          const attached = () => props.node.models.includes(m.name);
-                          return (
-                            <button
-                              type="button"
-                              class={attached() ? "popover-item active" : "popover-item"}
-                              onClick={() => {
-                                const next = attached()
-                                  ? props.node.models.filter((x) => x !== m.name)
-                                  : [...props.node.models, m.name];
-                                props.onUpdateModels?.(props.node, next);
-                                props.onModelAttached?.();
-                                setModelPickerOpen(false);
-                              }}
-                            >
-                              <span class="base-view-icon">❖</span>
-                              <span class="popover-item-label">{m.name}</span>
-                              <Show when={attached()}>
-                                <span class="popover-check">✓</span>
-                              </Show>
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </div>
+                <Show when={props.onUpdateModels}>
+                  <button
+                    type="button"
+                    class="filter-x"
+                    title={`Detach "${m}" model`}
+                    onClick={() =>
+                      props.onUpdateModels?.(
+                        props.node,
+                        props.node.models.filter((x) => x !== m),
+                      )
+                    }
+                  >
+                    ×
+                  </button>
                 </Show>
-              </div>
-            </Show>
+              </span>
+            )}
+          </For>
+          <Show when={props.onUpdateModels && (props.availableModels?.length ?? 0) > 0}>
+            <div class="popover-anchor model-picker-anchor">
+              <button
+                type="button"
+                class="ghost-tool"
+                style="font-size: 12px"
+                title="Attach a model (M)"
+                onClick={() => setModelPickerOpen(!modelPickerOpen())}
+              >
+                + Model
+              </button>
+              <Show when={modelPickerOpen()}>
+                <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
+                  <div class="popover-label">Attach Model</div>
+                  <div class="popover-list">
+                    <For each={props.availableModels ?? []}>
+                      {(m) => {
+                        const attached = () => props.node.models.includes(m.name);
+                        return (
+                          <button
+                            type="button"
+                            class={attached() ? "popover-item active" : "popover-item"}
+                            onClick={() => {
+                              const next = attached()
+                                ? props.node.models.filter((x) => x !== m.name)
+                                : [...props.node.models, m.name];
+                              props.onUpdateModels?.(props.node, next);
+                              props.onModelAttached?.();
+                              setModelPickerOpen(false);
+                            }}
+                          >
+                            <span class="base-view-icon">❖</span>
+                            <span class="popover-item-label">{m.name}</span>
+                            <Show when={attached()}>
+                              <span class="popover-check">✓</span>
+                            </Show>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+            </div>
           </Show>
         </div>
 
@@ -283,6 +283,17 @@ export function PageHeader(props: PageHeaderProps) {
             </button>
           </Show>
           {props.menu}
+          <Show when={props.isPeek && props.onTogglePeekMode}>
+            <button
+              type="button"
+              class="ghost-tool peek-mode-btn"
+              title={props.peekMode === "side" ? "Show as a centered card (1)" : "Show as a side panel (2)"}
+              aria-label={props.peekMode === "side" ? "Show as a centered card" : "Show as a side panel"}
+              onClick={() => props.onTogglePeekMode?.()}
+            >
+              {props.peekMode === "side" ? "◧" : "◫"}
+            </button>
+          </Show>
           <Show when={props.isPeek && props.onClosePeek}>
             <button
               type="button"

@@ -1,0 +1,613 @@
+// The peek: a page shown over the one on screen, as a centered card or a side
+// panel. It has the page's header, ⋯ menu and properties, all editable, and a
+// short read-only preview of the body. Enter or ⤢ opens the full page, where
+// the body is edited.
+
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
+import {
+  isCanvasBlock,
+  isComputedField,
+  isTemplateNode,
+  type CollectionFieldSpec,
+  type ContainerBlock,
+  type Model,
+  type ModelForm,
+  type PropValue,
+  type TrackrNode,
+} from "./api";
+import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
+import { ensureEmbedMarkersInBody } from "./docEmbeds";
+import { PageHeader } from "./PageHeader";
+import { PageMenu } from "./PageMenu";
+import { runPageKey, type PageKeyActions } from "./pageKeys";
+import {
+  loadPropsCollapsed,
+  pageCustomKeys,
+  pageModelFields,
+  PagePropertiesPanel,
+  savePropsCollapsed,
+} from "./PagePropertiesPanel";
+import { peekBlockItem, peekCanvasSummary, peekCollectionRows, peekLayoutItems } from "./pagePeekPreview";
+import { viewSwitchBlocked, type PageView } from "./pageView";
+
+const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
+
+/** A key the full page should act on once the peek has opened it. */
+export type PeekEditKey = "i" | "a" | "o" | "c";
+
+export interface PagePeekProps {
+  node: TrackrNode;
+  /** How the page shows in full; the preview follows it. */
+  view: PageView;
+  mode: "center" | "side";
+  allNodes: TrackrNode[];
+  allBlocks?: ContainerBlock[];
+  docBlocks?: ContainerBlock[];
+  formsByModel: Record<string, ModelForm>;
+  availableModels?: Model[];
+  collectionFields?: CollectionFieldSpec[];
+  blobBaseUrl?: string;
+  siblingNodes?: TrackrNode[];
+  onSelectSibling?: (node: TrackrNode) => void;
+  isPinned?: boolean;
+  onTogglePin?: (node: TrackrNode) => void;
+  defaultFullWidth?: boolean;
+  nodeWorkflowCount?: number;
+  collectionBadgeLabel?: string;
+  onMoveToCollection?: (node: TrackrNode) => void;
+  onUpdateTitle: (node: TrackrNode, title: string) => void;
+  onUpdateBody: (node: TrackrNode, body: string) => void;
+  onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
+  onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
+  onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
+  onEditModel?: (modelName: string) => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+  onClickTag?: (tag: string) => void;
+  onRunReportById?: (reportId: number) => void;
+  onSaveAsTemplate?: (node: TrackrNode) => void;
+  onChangeView?: (node: TrackrNode, view: PageView) => void;
+  onOpenNodeSettings?: (node: TrackrNode) => void;
+  onOpenLocalGraph?: (node: TrackrNode) => void;
+  onDelete: (node: TrackrNode) => Promise<void>;
+  onNewChildPage?: (parent: TrackrNode) => Promise<{ page: TrackrNode; tiled: boolean } | null>;
+  /** Opens the full page in the current tab, passing on a key to act on there. */
+  onOpenFull: (edit?: PeekEditKey) => void;
+  onChangeMode: (mode: "center" | "side") => void;
+  onClose: () => void;
+}
+
+export function PagePeek(props: PagePeekProps) {
+  const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
+  // -1 none, 0 the title, 1..n the property rows, n+1 "+ Add property".
+  const [focusedSlot, setFocusedSlot] = createSignal(-1);
+  const [propsCollapsed, setPropsCollapsedRaw] = createSignal(loadPropsCollapsed());
+  const [modelPickerTick, setModelPickerTick] = createSignal(0);
+  const [startAddTick, setStartAddTick] = createSignal(0);
+  const [cut, setCut] = createSignal(false);
+  let titleInputEl: HTMLInputElement | undefined;
+  let previewBox: HTMLDivElement | undefined;
+  let previewInner: HTMLDivElement | undefined;
+  // Escape in the title drops the draft; a plain flag because blur runs before the write lands.
+  let titleCancelled = false;
+
+  function setPropsCollapsed(next: boolean) {
+    setPropsCollapsedRaw(next);
+    savePropsCollapsed(next);
+  }
+
+  const modelFields = createMemo(() => pageModelFields(props.node, props.formsByModel, props.collectionFields));
+  const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
+  const visiblePropCount = () => (propsCollapsed() ? 0 : modelFields().length + customKeys().length);
+  const addPropSlot = () => visiblePropCount() + 1;
+
+  // The page the title draft belongs to; the peek can step to a sibling before blur.
+  let draftOwner: TrackrNode = props.node;
+  function flushTitle() {
+    const d = titleDraft();
+    setTitleDraft(null);
+    if (d !== null && d.trim() && d.trim() !== draftOwner.title) props.onUpdateTitle(draftOwner, d.trim());
+  }
+  const node = () => props.node;
+  createEffect(
+    () => props.node,
+    (n) => {
+      if (n.id !== draftOwner.id) {
+        flushTitle();
+        setFocusedSlot(-1);
+      }
+      draftOwner = n;
+    },
+  );
+  onCleanup(() => flushTitle());
+
+  const isFullWidth = () => {
+    const raw = node().props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    return Boolean(props.defaultFullWidth);
+  };
+  function setFullWidth(next: boolean) {
+    props.onUpdateProp(node(), "full_width", next === Boolean(props.defaultFullWidth) ? "" : next);
+  }
+
+  const parent = () =>
+    node().parent_id !== null ? (props.allNodes.find((n) => n.id === node().parent_id) ?? null) : null;
+  const pageBlocks = createMemo(() =>
+    (props.allBlocks ?? []).filter((b) => b.container_id === node().id && isCanvasBlock(b)),
+  );
+
+  function openFull(edit?: PeekEditKey) {
+    flushTitle();
+    props.onOpenFull(props.view === "text" ? edit : undefined);
+  }
+
+  function close() {
+    flushTitle();
+    props.onClose();
+  }
+
+  function stepSibling(delta: -1 | 1): boolean {
+    const list = props.siblingNodes ?? [];
+    if (list.length <= 1 || !props.onSelectSibling) return false;
+    const idx = list.findIndex((n) => n.id === node().id);
+    if (idx < 0) return false;
+    const next = list[(idx + delta + list.length) % list.length];
+    if (!next || next.id === node().id) return false;
+    flushTitle();
+    props.onSelectSibling(next);
+    return true;
+  }
+
+  function focusSlot(idx: number) {
+    const clamped = Math.max(0, Math.min(addPropSlot(), idx));
+    setFocusedSlot(clamped);
+    queueMicrotask(() => {
+      document.querySelector(`.peek-panel [data-item-slot="${clamped}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function rename() {
+    setFocusedSlot(0);
+    titleInputEl?.focus();
+    titleInputEl?.select();
+  }
+
+  // n: a child page. A text page links to it at the end of its text, as on its full page.
+  async function newChildPage() {
+    flushTitle();
+    const host = node();
+    const made = await props.onNewChildPage?.(host);
+    if (!made) return;
+    if (!made.tiled && props.view === "text") {
+      const link = `[[${made.page.title}]]`;
+      const cur = host.body_md;
+      props.onUpdateBody(host, cur.trim() ? `${cur.trimEnd()}\n\n${link}\n` : `${link}\n`);
+    }
+    props.onOpenNode(made.page);
+  }
+
+  // The page keys (pageKeys.ts) as a peek does them: the body is edited on the full
+  // page, so typing keys open it; u and Backspace close the peek.
+  function pageKeyActions(): PageKeyActions {
+    return {
+      editText: (how) => openFull(how),
+      addChecklist: () => openFull("c"),
+      openModelPicker:
+        props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
+          ? () => setModelPickerTick((t) => t + 1)
+          : undefined,
+      stepSibling,
+      changeDisplayMode: (m) => (m === "full" ? openFull() : props.onChangeMode(m)),
+      addProperty: () => setStartAddTick((t) => t + 1),
+      togglePin: props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined,
+      rename,
+      deletePage: () => void props.onDelete(node()),
+      newChildPage: props.onNewChildPage ? () => void newChildPage() : undefined,
+      openParent: close,
+    };
+  }
+
+  function isTyping(t: HTMLElement | null): boolean {
+    return Boolean(
+      t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable ||
+          t.closest("[contenteditable='true'], .cm-editor, .base-popover")),
+    );
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
+    if (document.querySelector(".modal-backdrop")) return;
+    const t = e.target instanceof HTMLElement ? e.target : null;
+    const mod = e.metaKey || e.ctrlKey;
+    const stop = () => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    };
+
+    if (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (stepSibling(e.key === "ArrowLeft" ? -1 : 1)) stop();
+      return;
+    }
+    if (mod && e.shiftKey && !e.altKey && e.key === "Enter" && props.onOpenNodeNewTab) {
+      stop();
+      flushTitle();
+      props.onOpenNodeNewTab(node());
+      return;
+    }
+    if (mod || e.altKey || isTyping(t)) return;
+
+    if (e.key === "Escape" && focusedSlot() === 0) {
+      stop();
+      setFocusedSlot(-1);
+      return;
+    }
+    if (runPageKey(e, pageKeyActions())) return;
+
+    const low = e.key.toLowerCase();
+    if (e.key === "ArrowDown" || low === "j") {
+      stop();
+      focusSlot(focusedSlot() < 0 ? 0 : focusedSlot() + 1);
+      return;
+    }
+    if (e.key === "ArrowUp" || low === "k") {
+      stop();
+      focusSlot(focusedSlot() <= 0 ? 0 : focusedSlot() - 1);
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      stop();
+      // The highlighted title renames, as on the full page; otherwise Enter opens the page.
+      if (focusedSlot() === 0) rename();
+      else if (focusedSlot() === addPropSlot()) setStartAddTick((x) => x + 1);
+      else openFull();
+      return;
+    }
+    if (low === "p") {
+      stop();
+      setPropsCollapsed(!propsCollapsed());
+      return;
+    }
+    if (e.shiftKey && low === "w") {
+      stop();
+      setFullWidth(!isFullWidth());
+      return;
+    }
+    if (e.key === "Delete") {
+      stop();
+      const slot = focusedSlot();
+      if (slot === 0) {
+        void props.onDelete(node());
+        return;
+      }
+      if (propsCollapsed()) return;
+      const mLen = modelFields().length;
+      if (slot >= 1 && slot <= mLen) {
+        const f = modelFields()[slot - 1];
+        if (f && !isComputedField(f)) props.onUpdateProp(node(), f.name, f.widget === "checkbox" ? false : "");
+      } else if (slot > mLen && slot <= mLen + customKeys().length) {
+        const k = customKeys()[slot - mLen - 1];
+        if (k) props.onUpdateProp(node(), k, "");
+      }
+    }
+  }
+
+  onSettled(() => {
+    // Ctrl/⌘+Enter opens the full page even from inside the title or a property box.
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector(".modal-backdrop")) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (t?.closest(".base-popover, .page-prop-add-box")) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openFull();
+      }
+    };
+    // Alt+N (app/keyboard.ts) makes a child page of the page in the peek.
+    const onNewChildRequest = (e: Event) => {
+      if (e.defaultPrevented || !props.onNewChildPage) return;
+      e.preventDefault();
+      void newChildPage();
+    };
+    const measure = () => {
+      if (previewBox && previewInner) setCut(previewInner.scrollHeight > previewBox.clientHeight + 2);
+    };
+    const ro = new ResizeObserver(measure);
+    if (previewBox) ro.observe(previewBox);
+    if (previewInner) ro.observe(previewInner);
+    measure();
+    window.addEventListener("keydown", onCaptureKeyDown, { capture: true });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("trackr:new-child-page", onNewChildRequest);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("trackr:new-child-page", onNewChildRequest);
+    };
+  });
+
+  const siblingIndex = () => (props.siblingNodes ?? []).findIndex((n) => n.id === node().id);
+  const isTemplate = () => isTemplateNode(node());
+  const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
+
+  const textBody = createMemo(() => ensureEmbedMarkersInBody(node().body_md, props.docBlocks ?? []));
+  const layoutItems = createMemo(() => peekLayoutItems(pageBlocks(), props.allNodes, props.allBlocks ?? []));
+  const collectionRows = createMemo(() =>
+    peekCollectionRows(node(), pageBlocks(), props.allNodes, props.allBlocks ?? [], props.formsByModel),
+  );
+  const canvasSummary = createMemo(() => peekCanvasSummary(node().body_md));
+
+  function embedChip(blockId: number) {
+    const blk = (props.allBlocks ?? []).find((b) => b.id === blockId);
+    if (!blk) return null;
+    const item = peekBlockItem(blk, props.allNodes, props.allBlocks ?? []);
+    return (
+      <div class="page-peek-item page-peek-embed">
+        <span class="page-peek-item-icon">{item.icon}</span>
+        <span class="page-peek-item-title">{item.title}</span>
+        <span class="page-peek-item-meta">{item.meta}</span>
+      </div>
+    );
+  }
+
+  function renderMenu() {
+    return (
+      <PageMenu
+        page={() => ({ ...node(), title: titleDraft() ?? node().title })}
+        view={props.view}
+        allNodes={props.allNodes}
+        allBlocks={props.allBlocks ?? []}
+        onRunReport={props.onRunReportById}
+        onBeforeAction={flushTitle}
+        onChangeView={props.onChangeView && !isTemplate() ? (v) => props.onChangeView?.(node(), v) : undefined}
+        viewBlockedReason={viewBlocked}
+        onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(node()) : undefined}
+        onOpenSettings={props.onOpenNodeSettings ? () => props.onOpenNodeSettings?.(node()) : undefined}
+        settingsCount={props.nodeWorkflowCount}
+        onOpenGraph={props.onOpenLocalGraph ? () => props.onOpenLocalGraph?.(node()) : undefined}
+        isPinned={props.isPinned}
+        onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
+        fullWidth={isFullWidth()}
+        onSetFullWidth={props.view === "canvas" ? undefined : setFullWidth}
+        peekMode={props.mode}
+        onTogglePeekMode={() => props.onChangeMode(props.mode === "center" ? "side" : "center")}
+        onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(node()) : undefined}
+        onDelete={() => void props.onDelete(node())}
+        exportExtra={
+          props.view === "canvas"
+            ? (closeMenu) => (
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => {
+                    closeMenu();
+                    downloadCanvasFile(node().title, parseCanvasDocument(node().body_md));
+                  }}
+                >
+                  <span class="base-view-icon">❖</span>
+                  <span class="popover-item-label">Canvas (.canvas)</span>
+                </button>
+              )
+            : undefined
+        }
+      />
+    );
+  }
+
+  function renderBarLeft() {
+    return (
+      <>
+        <Show when={siblingIndex() >= 0 && (props.siblingNodes?.length ?? 0) > 1 && props.onSelectSibling}>
+          <div class="item-sibling-nav" title="Previous / next row ([ / ] or Alt+←/→)">
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Previous row ([)" onClick={() => stepSibling(-1)}>
+              ‹
+            </button>
+            <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums">
+              {siblingIndex() + 1} / {props.siblingNodes!.length}
+            </span>
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Next row (])" onClick={() => stepSibling(1)}>
+              ›
+            </button>
+          </div>
+        </Show>
+        <Show when={props.onMoveToCollection && !isTemplate()}>
+          <button
+            type="button"
+            class="ghost-tool toolbar-truncate-btn"
+            title="Move or assign to a collection (Alt+M)"
+            onClick={() => {
+              flushTitle();
+              props.onMoveToCollection?.(node());
+            }}
+          >
+            {props.collectionBadgeLabel ? `⊞ ${props.collectionBadgeLabel}` : "+ Collection"}
+          </button>
+        </Show>
+      </>
+    );
+  }
+
+  return (
+    <div class={isFullWidth() ? "page-peek full-width" : "page-peek"} data-view={props.view}>
+      <PageHeader
+        node={node()}
+        view={props.view}
+        parent={parent()}
+        onBack={close}
+        titleValue={titleDraft() ?? node().title}
+        titlePlaceholder={props.view === "canvas" ? "Untitled diagram" : "Untitled"}
+        titleRef={(el) => {
+          titleInputEl = el;
+        }}
+        onTitleInput={setTitleDraft}
+        onTitleBlur={() => {
+          if (titleCancelled) {
+            titleCancelled = false;
+            setTitleDraft(null);
+            return;
+          }
+          flushTitle();
+        }}
+        onTitleKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            titleCancelled = true;
+            setTitleDraft(null);
+            e.currentTarget.blur();
+            setFocusedSlot(0);
+            return;
+          }
+          if (e.key === "Enter") {
+            e.preventDefault();
+            flushTitle();
+            e.currentTarget.blur();
+            setFocusedSlot(0);
+          }
+        }}
+        titleFocused={focusedSlot() === 0}
+        titleSlot={0}
+        onTitleRowClick={() => setFocusedSlot(0)}
+        onUpdateProp={props.onUpdateProp}
+        availableModels={props.availableModels}
+        onEditModel={props.onEditModel}
+        onUpdateModels={props.onUpdateModels}
+        onModelAttached={() => setPropsCollapsed(false)}
+        modelPickerTick={modelPickerTick()}
+        onChangeView={props.onChangeView && !isTemplate() ? (v) => props.onChangeView?.(node(), v) : undefined}
+        viewBlockedReason={viewBlocked}
+        isPinned={props.isPinned}
+        onTogglePin={props.onTogglePin && !isTemplate() ? () => props.onTogglePin?.(node()) : undefined}
+        barLeft={renderBarLeft()}
+        menu={renderMenu()}
+        isPeek={true}
+        onExpandPeek={() => openFull()}
+        peekMode={props.mode}
+        onTogglePeekMode={() => props.onChangeMode(props.mode === "center" ? "side" : "center")}
+        onClosePeek={close}
+      />
+
+      <PagePropertiesPanel
+        node={node()}
+        allNodes={props.allNodes}
+        formsByModel={props.formsByModel}
+        availableModels={props.availableModels}
+        collectionFields={props.collectionFields}
+        onUpdateProp={props.onUpdateProp}
+        onAddCollectionProperty={props.onAddCollectionProperty}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onOpenWikilink={props.onOpenWikilink}
+        collapsed={propsCollapsed()}
+        onSetCollapsed={setPropsCollapsed}
+        focusedSlot={focusedSlot() >= 1 && focusedSlot() <= addPropSlot() ? focusedSlot() - 1 : -1}
+        onFocusSlot={(s) => setFocusedSlot(s < 0 ? -1 : s + 1)}
+        slotBase={1}
+        startAddTick={startAddTick()}
+        onExitUp={() => focusSlot(0)}
+        paneActive={true}
+      />
+
+      <section class={cut() ? "page-peek-preview cut" : "page-peek-preview"} aria-label="Preview">
+        <div class="page-peek-preview-box" ref={(el) => (previewBox = el)}>
+          <div class="page-peek-preview-inner" ref={(el) => (previewInner = el)}>
+            <Switch>
+              <Match when={props.view === "text"}>
+                <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
+                  <MarkdownPreview
+                    value={textBody()}
+                    readOnly={true}
+                    allNodes={props.allNodes}
+                    blobBaseUrl={props.blobBaseUrl}
+                    renderEmbed={(id) => embedChip(id)}
+                    onModeChange={() => openFull()}
+                    onOpenWikilink={props.onOpenWikilink}
+                    onClickTag={props.onClickTag}
+                    onJumpToHeading={() => {}}
+                    onOpenLightbox={() => {}}
+                    onToggleTask={() => {}}
+                    onToggleCalloutFold={() => {}}
+                  />
+                </Loading>
+              </Match>
+              <Match when={props.view === "layout"}>
+                <Show when={layoutItems().length > 0} fallback={<div class="page-peek-empty">No blocks yet</div>}>
+                  <ul class="page-peek-list">
+                    <For each={layoutItems()}>
+                      {(it) => (
+                        <li class={it.depth ? "page-peek-item nested" : "page-peek-item"}>
+                          <span class="page-peek-item-icon">{it.icon}</span>
+                          <span class="page-peek-item-title">{it.title}</span>
+                          <span class="page-peek-item-meta">{it.meta}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+              </Match>
+              <Match when={props.view === "collection"}>
+                <Show when={collectionRows().rows.length > 0} fallback={<div class="page-peek-empty">No rows yet</div>}>
+                  <table class="page-peek-rows">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <For each={collectionRows().fields}>{(f) => <th>{f}</th>}</For>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={collectionRows().rows}>
+                        {(r) => (
+                          <tr>
+                            <td class="page-peek-row-title">{r.node.title || "Untitled"}</td>
+                            <For each={r.values}>{(v) => <td>{v}</td>}</For>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                  <Show when={collectionRows().total > collectionRows().rows.length}>
+                    <div class="page-peek-more-rows">
+                      {collectionRows().total - collectionRows().rows.length} more
+                    </div>
+                  </Show>
+                </Show>
+              </Match>
+              <Match when={props.view === "canvas"}>
+                <div class="page-peek-canvas">
+                  <div class="page-peek-canvas-stats">
+                    {canvasSummary().cards} {canvasSummary().cards === 1 ? "card" : "cards"} · {canvasSummary().links}{" "}
+                    {canvasSummary().links === 1 ? "link" : "links"}
+                  </div>
+                  <ul class="page-peek-list">
+                    <For each={canvasSummary().titles}>
+                      {(t) => (
+                        <li class="page-peek-item">
+                          <span class="page-peek-item-icon">▭</span>
+                          <span class="page-peek-item-title">{t}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </Match>
+            </Switch>
+          </div>
+        </div>
+        <Show when={cut()}>
+          <button type="button" class="page-peek-more" title="Open the full page (Enter)" onClick={() => openFull()}>
+            … Open full page
+          </button>
+        </Show>
+      </section>
+    </div>
+  );
+}
+

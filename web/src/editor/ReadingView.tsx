@@ -204,6 +204,8 @@ function CodeBlockPreview(props: { lang: string; code: string }) {
 export interface MarkdownPreviewProps {
   value: string;
   expanded?: boolean;
+  /** A preview that can't be edited (a peek): no double-click to edit, task boxes locked. */
+  readOnly?: boolean;
   allNodes?: TrackrNode[];
   blobBaseUrl?: string;
   renderEmbed?: (
@@ -225,19 +227,26 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
   return (
     <div
       class={props.expanded ? "md-preview expanded" : "md-preview"}
-      onDblClick={() => props.onModeChange("live")}
-      title="Double-click or press ⌘E to edit in Live Preview"
+      onDblClick={() => {
+        if (!props.readOnly) props.onModeChange("live");
+      }}
+      title={props.readOnly ? undefined : "Double-click or press ⌘E to edit in Live Preview"}
     >
       <Show
         when={blocks().length > 0}
         fallback={
-          <div
-            class="muted"
-            style="padding: 6px 0; cursor: text"
-            onClick={() => props.onModeChange("live")}
+          <Show
+            when={!props.readOnly}
+            fallback={<div class="muted" style="padding: 6px 0">No text yet</div>}
           >
-            Empty document — click to start writing in Live Preview...
-          </div>
+            <div
+              class="muted"
+              style="padding: 6px 0; cursor: text"
+              onClick={() => props.onModeChange("live")}
+            >
+              Empty document — click to start writing in Live Preview...
+            </div>
+          </Show>
         }
       >
         <For each={blocks()}>
@@ -268,6 +277,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                   <input
                     type="checkbox"
                     checked={blk.checked}
+                    disabled={props.readOnly}
                     onChange={() => props.onToggleTask(blk.lineIdx)}
                   />
                   <span class={blk.checked ? "md-task-done" : ""}>

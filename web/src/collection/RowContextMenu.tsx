@@ -1,6 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
-import type { TrackrNode } from "../api";
-import { isHub } from "../pageView";
+import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import { isRow, pageIcon } from "../pageView";
 
 export interface RowContextMenuProps {
   node: TrackrNode;
@@ -21,8 +21,12 @@ export interface RowContextMenuProps {
 export function RowContextMenu(props: RowContextMenuProps) {
   const [moveOpen, setMoveOpen] = createSignal(false);
 
-  const spaces = () =>
-    props.poolNodes.filter((x) => isHub(x) && x.id !== props.node.parent_id);
+  // Any page in the sidebar tree can take the row.
+  const targets = () =>
+    props.poolNodes
+      .filter((x) => !isRow(x) && !isTemplateNode(x) && !isTrashedNode(x))
+      .filter((x) => x.id !== props.node.id && x.id !== props.node.parent_id)
+      .sort((a, b) => a.title.localeCompare(b.title));
 
   return (
     <div
@@ -121,7 +125,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
           <span>Duplicate</span>
         </button>
       </Show>
-      <Show when={props.onMoveNode && spaces().length > 0}>
+      <Show when={props.onMoveNode && targets().length > 0}>
         <button
           type="button"
           class="popover-item"
@@ -133,7 +137,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
         </button>
         <Show when={moveOpen()}>
           <div class="row-move-list">
-            <For each={spaces().slice(0, 12)}>
+            <For each={targets().slice(0, 12)}>
               {(sp) => (
                 <button
                   type="button"
@@ -146,7 +150,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
                     props.onMoveNode?.(n, sp.id);
                   }}
                 >
-                  <span>▣</span>
+                  <span>{pageIcon(sp)}</span>
                   <span class="popover-item-label">{sp.title}</span>
                 </button>
               )}

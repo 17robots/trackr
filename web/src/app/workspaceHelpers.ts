@@ -5,7 +5,7 @@ import {
   type TrackrNode,
 } from "../api";
 import type { WorkspaceTab } from "../workspacePrefs";
-import { isCollectionPage, isHub, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 // App's setNodes: a new active-node list, or an updater over the latest one.
 export type NodesUpdate = TrackrNode[] | ((prev: TrackrNode[]) => TrackrNode[]);
@@ -44,10 +44,6 @@ export function saveJsonIds(key: string, ids: number[]): void {
   }
 }
 
-
-export function isSidebarContainer(n: TrackrNode): boolean {
-  return isHub(n);
-}
 
 /** base, or base with the first free number after it, so no live page has the same title. */
 export function uniqueTitle(base: string, nodes: readonly { title: string }[]): string {
@@ -125,7 +121,6 @@ export function computeTabDisplayInfo(
   }
   if (t.containerTab === "base") return { icon: "⊞", title: t.browseBaseModel || "Base" };
   if (t.containerTab === "automations") return { icon: "▷", title: "Automations" };
-  if (t.containerTab === "settings") return { icon: "≡", title: cont?.title ?? "Settings" };
   return {
     icon: pageIcon(cont),
     title: cont?.title ?? "Page",
@@ -172,49 +167,38 @@ export function buildTabPickerCandidates(opts: {
     }
   }
 
-  const visibleNodes = opts.nodes.filter(
-    (n) =>
-      !isTemplateNode(n),
-  );
-  const containers = visibleNodes
-    .filter((n) => isSidebarContainer(n))
-    .sort((a, b) => a.title.localeCompare(b.title));
+  // Pages in the sidebar tree come before collection rows.
+  const pages = opts.nodes
+    .filter((n) => !isTemplateNode(n))
+    .sort((a, b) => Number(isRow(a)) - Number(isRow(b)) || a.title.localeCompare(b.title));
   const cols = [...opts.collections].sort((a, b) => a.title.localeCompare(b.title));
-  const docs = visibleNodes
-    .filter((n) => !isSidebarContainer(n))
-    .sort((a, b) => a.title.localeCompare(b.title));
 
-  const matchCont = (n: TrackrNode) =>
-    !q ||
-    n.title.toLowerCase().includes(q) ||
-    (isCollectionPage(n) ? "database collection" : "container").includes(q);
   const matchCol = (c: { title: string; containerTitle: string }) =>
     !q ||
     c.title.toLowerCase().includes(q) ||
     c.containerTitle.toLowerCase().includes(q) ||
     "collection".includes(q);
-  const matchDoc = (n: TrackrNode) =>
+  const matchPage = (n: TrackrNode) =>
     !q ||
     n.title.toLowerCase().includes(q) ||
     (n.models ?? []).some((m) => m.toLowerCase().includes(q)) ||
-    n.kind.includes(q);
+    VIEW_LABELS[pageViewOf(n)].toLowerCase().includes(q);
 
-  const contLimit = q ? 8 : 7;
+  const pageLimit = q ? 12 : 10;
   const colLimit = q ? 8 : 7;
-  const docLimit = q ? 8 : 6;
 
   let added = 0;
-  for (const c of containers) {
-    if (!matchCont(c)) continue;
+  for (const d of pages) {
+    if (!matchPage(d)) continue;
     out.push({
       kind: "node",
-      key: `node:${c.id}`,
-      icon: nodeIconOf(c, isCollectionPage(c) ? "⊞" : "▣"),
-      label: c.title,
-      meta: isCollectionPage(c) ? "Database" : "Page",
-      node: c,
+      key: `node:${d.id}`,
+      icon: nodeIconOf(d, pageIcon(d)),
+      label: d.title,
+      meta: d.models[0] ?? VIEW_LABELS[pageViewOf(d)],
+      node: d,
     });
-    if (++added >= contLimit) break;
+    if (++added >= pageLimit) break;
   }
 
   added = 0;
@@ -229,20 +213,6 @@ export function buildTabPickerCandidates(opts: {
       block: col.block,
     });
     if (++added >= colLimit) break;
-  }
-
-  added = 0;
-  for (const d of docs) {
-    if (!matchDoc(d)) continue;
-    out.push({
-      kind: "node",
-      key: `node:${d.id}`,
-      icon: nodeIconOf(d, pageIcon(d)),
-      label: d.title,
-      meta: d.models[0] ?? VIEW_LABELS[pageViewOf(d)],
-      node: d,
-    });
-    if (++added >= docLimit) break;
   }
 
   return out;

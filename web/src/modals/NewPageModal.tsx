@@ -30,6 +30,7 @@ export function NewPageModal(props: {
   /** The page the new page goes under; null at the top level. */
   parentLabel: string | null;
   initialView?: PageView;
+  initialTitle?: string;
   /** Open with the first template picked (New page from template). */
   fromTemplate?: boolean;
   models?: Model[];
@@ -46,7 +47,7 @@ export function NewPageModal(props: {
     if (props.fromTemplate && !firstPageTpl() && firstLayoutTpl()) return "layout";
     return "text";
   };
-  const [title, setTitle] = createSignal("");
+  const [title, setTitle] = createSignal(props.initialTitle ?? "");
   const [view, setView] = createSignal<PageView>(startView());
   const [pageTemplateId, setPageTemplateId] = createSignal(props.fromTemplate ? (firstPageTpl()?.id ?? "") : "");
   const [templateId, setTemplateId] = createSignal(

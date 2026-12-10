@@ -440,11 +440,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             const t = target();
             return t ? props.allNodes.filter((n) => n.parent_id === t.id).length : 0;
           };
-          const iconStr = () => {
-            const raw = target()?.props?.icon;
-            if (typeof raw === "string" && raw.trim()) return raw.trim();
-            return isDb() ? "⊞" : "▣";
-          };
+          const iconStr = () => pageIcon(target());
           return (
             <div
               class="notion-page-row"

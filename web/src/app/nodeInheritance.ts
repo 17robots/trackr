@@ -8,7 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
-import { explicitView, surfaceToView, isStandaloneHub, matchesItemKind, isHub } from "../pageView";
+import { explicitView, surfaceToView, isStandaloneHub, matchesItemKind } from "../pageView";
 
 /**
  * Resolve all collection blocks that own `node` (explicit collection template,
@@ -91,14 +91,6 @@ export function collectionDefaultSurfaceForNode(
     if (v === "text") return "doc";
   }
   return null;
-}
-
-/**
- * Layout check from the node's own props only. Unlike isLayoutSurfaceForNode it
- * ignores the owning collection's default surface, so it needs no blocks.
- */
-export function isLayoutNode(n: TrackrNode): boolean {
-  return isHub(n);
 }
 
 export function isLayoutSurfaceForNode(

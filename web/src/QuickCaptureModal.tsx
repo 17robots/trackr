@@ -6,9 +6,8 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
-import { isLayoutNode } from "./app/nodeInheritance";
 import { isCanvasPageNode } from "./canvasDiagram";
-import { pageIcon, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
+import { pageIcon, pageViewOf, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
 import {
   parseQuickCaptureInput,
   type CaptureCollectionTarget,
@@ -66,8 +65,7 @@ function saveCreateMorePref(val: boolean) {
 
 function nodeSurfaceGlyph(n: TrackrNode): string {
   if (isCanvasPageNode(n)) return "❖";
-  if (isLayoutNode(n)) return "▣";
-  return "¶";
+  return viewIcon(pageViewOf(n));
 }
 
 type DestOption =
@@ -154,17 +152,12 @@ export function QuickCaptureModal(props: {
   let destSearchEl: HTMLInputElement | undefined;
   let tplSearchEl: HTMLInputElement | undefined;
 
-  // All valid parent pages/hubs (containers first, then non-trashed pages)
+  // Every page a capture can go under, by title.
   const allParentNodes = createMemo<TrackrNode[]>(() => {
     const src = props.nodes && props.nodes.length > 0 ? props.nodes : props.containers;
     return src
       .filter((n) => !n.props?._trashed && !n.props?._page_template && !n.props?._collection_template)
-      .sort((a, b) => {
-        const aLay = isLayoutNode(a) ? 0 : 1;
-        const bLay = isLayoutNode(b) ? 0 : 1;
-        if (aLay !== bLay) return aLay - bLay;
-        return a.title.localeCompare(b.title);
-      });
+      .sort((a, b) => a.title.localeCompare(b.title));
   });
 
   const nodesById = createMemo(() => {
@@ -273,9 +266,8 @@ export function QuickCaptureModal(props: {
   };
 
   const parentBreadcrumb = (n: TrackrNode): string => {
-    if (n.parent_id === null) return isLayoutNode(n) ? "Layout Page" : "Page";
-    const p = nodesById().get(n.parent_id);
-    return p ? p.title : isLayoutNode(n) ? "Layout Page" : "Page";
+    const p = n.parent_id !== null ? nodesById().get(n.parent_id) : undefined;
+    return p ? p.title : "Top level";
   };
 
   const filterDestOptions = (rawQ: string): DestOption[] => {
@@ -294,7 +286,7 @@ export function QuickCaptureModal(props: {
     }
     for (const n of allParentNodes()) {
       const pName = parentBreadcrumb(n);
-      const hay = `${n.title} ${pName} ${isLayoutNode(n) ? "layout hub container" : "page doc"}`.toLowerCase();
+      const hay = `${n.title} ${pName} ${VIEW_NAMES[pageViewOf(n)]} page`.toLowerCase();
       if (terms.length === 0 || terms.every((t) => hay.includes(t))) {
         out.push({ kind: "node", key: `node:${n.id}`, node: n });
         if (out.length >= 30) break;

@@ -365,23 +365,6 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  async function instantCreateContainer(title: string) {
-    const ws = workspace();
-    if (!ws || !title.trim()) return;
-    try {
-      const created = await client().createNode(ws.id, {
-        title: title.trim(),
-        kind: "container",
-        parent_id: currentPage()?.id ?? null,
-      });
-      setNodes((prev) => [...prev, created]);
-      openNode(created);
-      showToast(`Created page "${created.title}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   async function instantCreateItem(title?: string, host: TrackrNode | null = currentPage()) {
     const cur = host;
     if (!cur) return;
@@ -531,5 +514,5 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  return { createChildPage, newChildPageOnScreen, tileOnLayoutParent, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, instantCreateContainer, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
+  return { createChildPage, newChildPageOnScreen, tileOnLayoutParent, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
 }

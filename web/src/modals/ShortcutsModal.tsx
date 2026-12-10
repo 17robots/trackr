@@ -99,7 +99,8 @@ const SHORTCUT_GROUPS: {
     items: [
       { keys: ["←", "→"], desc: "Cycle focused Select / Checkbox property" },
       { keys: ["↵"], desc: "Edit focused Title / Property or focus the text" },
-      { keys: ["⌘", "↵"], desc: "Expand a peek to the full page" },
+      { keys: ["⌘", "↵"], desc: "Open a peek as the full page (↵ too, off a property)" },
+      { keys: ["i", "a", "o"], desc: "In a peek of a text page: open it and start typing" },
       { keys: ["Alt", "←", "→"], desc: "Previous / next item in its Collection" },
       { keys: ["Del"], desc: "Clear the focused property or text (on the title, deletes the page)" },
     ],

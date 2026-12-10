@@ -1,10 +1,10 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
-import { isHub, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 interface MoveParentOption {
   id: string;
-  targetParentId: number | null;
+  targetParentId: number;
   title: string;
   subtitle: string;
   icon: string;
@@ -14,18 +14,13 @@ interface MoveParentOption {
 
 export interface MoveParentModalProps {
   subjectTitle: string;
-  subjectKind: "container" | "collection";
   subtitle?: string;
   currentParentId: number | null;
-  /** Nodes to exclude (e.g. self + descendants, or items owned by the collection being moved). */
+  /** Pages it can't move to (e.g. the rows the collection owns). */
   excludedIds: Set<number>;
-  /** Whether "Top-level (Workspace root)" is a valid target (true for containers/full-page DBs). */
-  allowRoot: boolean;
-  /** Whether non-container documents/items are valid parent hosts (true for collection blocks). */
-  allowDocs: boolean;
   allNodes: TrackrNode[];
   onClose: () => void;
-  onSelectParent: (targetParentId: number | null) => Promise<void>;
+  onSelectParent: (targetParentId: number) => Promise<void>;
 }
 
 function buildBreadcrumb(node: TrackrNode, byId: Map<number, TrackrNode>): string {
@@ -53,73 +48,21 @@ export function MoveParentModal(props: MoveParentModalProps) {
     return m;
   });
 
+  // Every page can host a collection.
   const allOptions = createMemo<MoveParentOption[]>(() => {
     const byId = nodesById();
-    const out: MoveParentOption[] = [];
-
-    if (props.allowRoot) {
-      out.push({
-        id: "root",
-        targetParentId: null,
-        title: "Top-level (Workspace root)",
-        subtitle: "Move out of nested page to the top of the sidebar",
-        icon: "⌂",
-        kindLabel: "Root",
-        isCurrent: props.currentParentId === null,
-      });
-    }
-
-    const eligibleContainers = props.allNodes
-      .filter(
-        (n) =>
-          isHub(n) &&
-          !isTrashedNode(n) &&
-          !isTemplateNode(n) &&
-          !props.excludedIds.has(n.id),
-      )
-      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-
-    for (const c of eligibleContainers) {
-      const iconProp = typeof c.props.icon === "string" && c.props.icon.trim() ? c.props.icon.trim() : "";
-      const crumb = buildBreadcrumb(c, byId);
-      out.push({
-        id: `node:${c.id}`,
-        targetParentId: c.id,
-        title: c.title,
-        subtitle: crumb || "Workspace root",
-        icon: iconProp || pageIcon(c),
-        kindLabel: VIEW_LABELS[pageViewOf(c)],
-        isCurrent: props.currentParentId === c.id,
-      });
-    }
-
-    if (props.allowDocs) {
-      const eligibleDocs = props.allNodes
-        .filter(
-          (n) =>
-            !isHub(n) &&
-            !isTrashedNode(n) &&
-            !isTemplateNode(n) &&
-            !props.excludedIds.has(n.id),
-        )
-        .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-
-      for (const d of eligibleDocs) {
-        const iconProp = typeof d.props.icon === "string" && d.props.icon.trim() ? d.props.icon.trim() : "";
-        const crumb = buildBreadcrumb(d, byId);
-        out.push({
-          id: `node:${d.id}`,
-          targetParentId: d.id,
-          title: d.title,
-          subtitle: crumb || "Document",
-          icon: iconProp || "¶",
-          kindLabel: "Page",
-          isCurrent: props.currentParentId === d.id,
-        });
-      }
-    }
-
-    return out;
+    return props.allNodes
+      .filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !props.excludedIds.has(n.id))
+      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }))
+      .map((n) => ({
+        id: `node:${n.id}`,
+        targetParentId: n.id,
+        title: n.title,
+        subtitle: buildBreadcrumb(n, byId) || "Top level",
+        icon: pageIcon(n),
+        kindLabel: VIEW_LABELS[pageViewOf(n)],
+        isCurrent: props.currentParentId === n.id,
+      }));
   });
 
   const filteredOptions = createMemo(() => {
@@ -194,10 +137,10 @@ export function MoveParentModal(props: MoveParentModalProps) {
               setQuery(e.currentTarget.value);
               setActiveIdx(0);
             }}
-            placeholder={`Move "${props.subjectTitle}" to another parent…`}
+            placeholder={`Move "${props.subjectTitle}" to another page…`}
           />
           <span class="subtle-tag" style="flex-shrink: 0">
-            {props.subjectKind === "container" ? "Reparent" : "Move collection"}
+            Move collection
           </span>
         </div>
 

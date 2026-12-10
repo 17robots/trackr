@@ -714,7 +714,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("11. Universal Vim Mode activates synchronously in Peek Cards, persists in SQLite across reload, and hides _surface prop", async () => {
+    await test("11. Universal Vim Mode is on in the page a peek opens, persists in SQLite across reload, and the peek hides _surface prop", async () => {
       const res = await cdp.eval(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         // Toggle Standard -> Vim Mode in Trackr Settings (Ctrl+Shift+,) to persist vim_mode = true to SQLite
@@ -742,18 +742,25 @@ async function run() {
         await sleep(320);
 
         const hasPeek = Boolean(document.querySelector('.peek-panel'));
-        const hasFatCursor = Boolean(document.querySelector('.peek-panel .cm-fat-cursor'));
-        const vimBar = document.querySelector('.peek-panel .vim-bottom-bar')?.textContent?.trim() || '';
+        // The peek previews the text read-only; the editor (and Vim) is on the full page.
+        const peekHasEditor = Boolean(document.querySelector('.peek-panel .cm-editor'));
         const propKeys = Array.from(document.querySelectorAll('.peek-panel .page-prop-key')).map(el => el.textContent?.trim() || '');
         const hasUnderscoreProp = propKeys.some(k => k.startsWith('_'));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.peek-panel'); i++) await sleep(100);
+        for (let i = 0; i < 30 && !document.querySelector('.node-page-shell .cm-fat-cursor'); i++) await sleep(100);
+        const peekClosed = !document.querySelector('.peek-panel');
+        const openedAlpha = document.querySelector('.node-page-shell .page-title-input')?.value === 'Alpha';
+        const hasFatCursor = Boolean(document.querySelector('.node-page-shell .cm-fat-cursor'));
+        const vimBar = document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent?.trim() || '';
 
         // Clear localStorage vim key and check that SQLite settings_dcf re-hydrates Vim mode on reload!
         localStorage.removeItem('trackr_vim_mode');
-        return { hasPeek, hasFatCursor, vimBar, hasUnderscoreProp };
+        return { hasPeek, peekHasEditor, peekClosed, openedAlpha, hasFatCursor, vimBar, hasUnderscoreProp };
       })()`);
       assert(
-        res.hasPeek && res.hasFatCursor && res.vimBar.includes("NORMAL"),
-        `Peek Card Vim Mode failed: ${JSON.stringify(res)}`,
+        res.hasPeek && !res.peekHasEditor && res.peekClosed && res.openedAlpha && res.hasFatCursor && res.vimBar.includes("NORMAL"),
+        `Vim Mode on the page opened from a peek failed: ${JSON.stringify(res)}`,
       );
       assert(!res.hasUnderscoreProp, `Internal _* property leaked into visible props: ${JSON.stringify(res)}`);
 
@@ -851,17 +858,14 @@ async function run() {
         moreBtn?.click();
         await sleep(80);
 
-        // Press Ctrl+Enter while focused inside Peek Card's CodeMirror editor -> should temporarily open in Full Page
-        const cmContent = document.querySelector('.peek-panel .cm-content');
-        if (cmContent) {
-          cmContent.focus();
-          cmContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
-        } else {
-          peekExpandBtn?.click();
-        }
+        // Ctrl+Enter in the peek opens the full page (the peek has no editor of its own)
+        const peekHasEditor = Boolean(document.querySelector('.peek-panel .cm-content'));
+        const peekPanel = document.querySelector('.peek-panel');
+        if (peekPanel instanceof HTMLElement) peekPanel.focus();
+        (peekPanel || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
         await sleep(220);
         const peekClosedAfterCtrlEnter = !document.querySelector('.peek-panel');
-        const fullPageOpenAfterCtrlEnter = Boolean(document.querySelector('.node-page-shell:not(.peek-center):not(.peek-side)'));
+        const fullPageOpenAfterCtrlEnter = Boolean(document.querySelector('.node-page-shell'));
         const fullPageIsFullWidth = Boolean(document.querySelector('.node-page-inner.full-width'));
 
         // Pressing Shift+W on Full Page toggles Full -> Standard width without closing the tab!
@@ -881,6 +885,7 @@ async function run() {
           collapsedStored,
           expandedStored,
           peekIsFullWidth,
+          peekHasEditor,
           peekClosedAfterCtrlEnter,
           fullPageOpenAfterCtrlEnter,
           fullPageIsFullWidth,
@@ -909,8 +914,8 @@ async function run() {
         `Width: Standard / Full toggle and Shift+W shortcut should work on both Peek Card and Full Page: ${JSON.stringify(res)}`,
       );
       assert(
-        res.peekClosedAfterCtrlEnter && res.fullPageOpenAfterCtrlEnter,
-        `Pressing Ctrl+Enter inside Peek Card should temporarily open Full Page: ${JSON.stringify(res)}`,
+        !res.peekHasEditor && res.peekClosedAfterCtrlEnter && res.fullPageOpenAfterCtrlEnter,
+        `Pressing Ctrl+Enter in the peek should open the full page: ${JSON.stringify(res)}`,
       );
 
       // Verify Collection-level "Page width: Full" applies to entries in that collection automatically
@@ -1192,7 +1197,7 @@ async function run() {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
 
-        // Open Gamma directly from the collection table -> should open in full-pane Layout view (NOT Peek Card)
+        // Open Gamma from the collection table -> a peek previewing it as a layout page; Enter opens the full layout page
         const clickGammaOpen = () => {
           const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
           const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
@@ -1202,7 +1207,10 @@ async function run() {
         };
         const clickedGamma1 = clickGammaOpen();
         await sleep(320);
-        const openedInLayout = Boolean(document.querySelector('.notion-page-root')) && !document.querySelector('.peek-panel');
+        const peekedAsLayout = Boolean(document.querySelector('.peek-panel .page-peek[data-view="layout"]'));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        await sleep(320);
+        const openedInLayout = peekedAsLayout && Boolean(document.querySelector('.notion-page-root')) && !document.querySelector('.peek-panel');
         const layoutTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || document.querySelector('.page-header[data-view="layout"] .page-title-input')?.textContent?.trim() || '';
         const layoutInheritedFullWidth = Boolean(document.querySelector('.notion-page-root.full-width'));
         // Ensure Layout view keeps Gamma's properties visible (if collapsed from Test 12, press 'p' to expand!)
@@ -1317,7 +1325,7 @@ async function run() {
         const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
         gammaRow?.querySelector('.table-open-pill')?.click();
         await sleep(280);
-        const backToInheritedPage = Boolean(document.querySelector('.peek-panel .node-page-inner') || document.querySelector('.node-page-inner'));
+        const backToInheritedPage = Boolean(document.querySelector('.peek-panel .page-peek[data-view="text"]'));
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         return {
           gammaBlockCountAfterRearrange: gammaBlocks.length,
@@ -1338,7 +1346,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("16. True 1-key i/a/o into Vim Insert mode on Peek Cards + Alt+h/l Table column reorder & Shift+W toggle", async () => {
+    await test("16. True 1-key i in a peek opens the page in Vim Insert mode, a/o there too + Alt+h/l Table column reorder & Shift+W toggle", async () => {
       // E2E World in Layout view; Articles items open in Peek Cards (Default view: Page)
       await setSurface(fixture.pageId, "grid");
       await patchBlockConfig(fixture.pageId, fixture.colBlockId, { item_surface: null });
@@ -1406,42 +1414,44 @@ async function run() {
         const widthBtnAfter = Array.from(document.querySelectorAll('.base-header-right .ghost-tool'))
           .find(b => b.textContent?.includes('↔'))?.textContent?.trim() || '';
 
-        // 3. Open Gamma in Peek Card (Vim mode is ON from Test 11) and verify 1-key i, a, o drop straight into INSERT mode!
+        // 3. Open Gamma in a peek (Vim mode is ON from Test 11): i opens the full page straight in INSERT mode, then a and o there
         const rows = Array.from(document.querySelectorAll('.base-wrap table tbody tr'));
         const gammaRow = rows.find(r => r.querySelector('.editable-title-text')?.textContent?.trim() === 'Gamma');
         gammaRow?.querySelector('.table-open-pill')?.click();
         await sleep(300);
 
+        const openedInPeek = Boolean(document.querySelector('.peek-panel'));
         const getVimBar = () =>
-          document.querySelector('.peek-panel .vim-bottom-bar')?.textContent?.trim() || '';
+          document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent?.trim() || '';
 
         // Single keypress 'i' -> should drop straight into INSERT mode!
         document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true }));
-        await sleep(180);
-        const fatAfterI = Boolean(document.querySelector('.peek-panel .cm-fat-cursor'));
+        for (let i = 0; i < 30 && !getVimBar().includes('INSERT'); i++) await sleep(100);
+        const peekClosedOnI = !document.querySelector('.peek-panel');
+        const fatAfterI = Boolean(document.querySelector('.node-page-shell .cm-fat-cursor'));
         const barAfterI = getVimBar();
 
-        // Exit Insert -> Normal -> blur back to Peek Card
-        const cm1 = document.querySelector('.peek-panel .cm-content');
+        // Exit Insert -> Normal -> out of the editor
+        const cm1 = document.querySelector('.node-page-shell .cm-content');
         cm1?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
         cm1?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
 
         // Single keypress 'a' -> should drop straight into INSERT mode at end!
-        document.querySelector('.peek-panel')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true }));
         await sleep(180);
         const barAfterA = getVimBar();
 
-        // Exit Insert -> Normal -> blur back to Peek Card
-        const cm2 = document.querySelector('.peek-panel .cm-content');
+        // Exit Insert -> Normal -> out of the editor
+        const cm2 = document.querySelector('.node-page-shell .cm-content');
         cm2?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
         cm2?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
         await sleep(100);
 
         // Single keypress 'o' -> should drop straight into INSERT mode!
-        document.querySelector('.peek-panel')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', bubbles: true, cancelable: true }));
         await sleep(180);
         const barAfterO = getVimBar();
 
@@ -1452,6 +1462,8 @@ async function run() {
           focusKeptOnHeader,
           widthBtnBefore,
           widthBtnAfter,
+          openedInPeek,
+          peekClosedOnI,
           fatAfterI,
           barAfterI,
           barAfterA,
@@ -1470,7 +1482,9 @@ async function run() {
         `Collection Shift+W width toggle failed: ${JSON.stringify(res)}`,
       );
       assert(
-        !res.fatAfterI &&
+        res.openedInPeek &&
+          res.peekClosedOnI &&
+          !res.fatAfterI &&
           res.barAfterI.includes("INSERT") &&
           res.barAfterA.includes("INSERT") &&
           res.barAfterO.includes("INSERT"),
@@ -1509,10 +1523,16 @@ async function run() {
           (el) => el.textContent?.trim() || ''
         );
 
-        // Click "Use template" button in the Layout Template banner
+        // Click "Use template" button in the Layout Template banner: the new page shows in a peek
+        // whose preview lists its cloned blocks; Enter opens it in full
         const useBtn = document.querySelector('.template-edit-banner .btn.primary');
         useBtn?.click();
         await sleep(600);
+        const peekBlockTitles = Array.from(document.querySelectorAll('.peek-panel .page-peek[data-view="layout"] .page-peek-item-title')).map(
+          (el) => el.textContent?.trim() || ''
+        );
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        await sleep(500);
 
         const newHeroTitle = document.querySelector('.page-header[data-view="layout"] .page-title-input')?.value || '';
         const newHasLayoutRoot = Boolean(document.querySelector('.notion-page-root'));
@@ -1524,6 +1544,7 @@ async function run() {
         return {
           bannerText,
           tplBlockTitles,
+          peekBlockTitles,
           newHeroTitle,
           newHasLayoutRoot,
           newHasBanner,
@@ -1541,7 +1562,9 @@ async function run() {
         `Template layout should show saved sub-collections: ${JSON.stringify(uiRes)}`,
       );
       assert(
-        uiRes.newHasLayoutRoot &&
+        uiRes.peekBlockTitles.includes("Peoples") &&
+          uiRes.peekBlockTitles.includes("World Overview") &&
+          uiRes.newHasLayoutRoot &&
           !uiRes.newHasBanner &&
           uiRes.newHeroTitle === "World Hub" &&
           uiRes.clonedBlockTitles.some((t: string) => t.includes("Peoples")) &&
@@ -4906,6 +4929,129 @@ async function run() {
       const leafGone = await deleteShown("text", "none");
       assert(leafGone.asked === null && isTrashed(await getNode(leaf.id)), `a leaf page goes to Trash with no question: ${JSON.stringify(leafGone)}`);
       assert(leafGone.shown === "D102 Grand", `its tab moves to the parent too: ${JSON.stringify(leafGone)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("103. [Peek] Peeking a text row edits its properties and shows the text read-only; Enter opens the full page", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "K103 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "K103 Rows", hub.id, 2);
+      const row = (await listNodes()).find((n) => n.title === "K103 Rows 1");
+      await api("PATCH", `${wsPath}/nodes/${row.id}`, { body_md: "Intro line with **bold** words\n\n- [ ] a task", props: { note: "first note" } });
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const opened = await pressLevels(["j", "Enter", "C-Enter"]);
+      assert(opened[2].startsWith("peek "), `C-Enter on the row opens a peek: ${JSON.stringify(opened)}`);
+      const peek = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('.peek-panel .page-peek-preview .md-preview'); i++) await sleep(100);
+        const preview = document.querySelector('.peek-panel .page-peek-preview .md-preview');
+        const box = document.querySelector('.peek-panel .page-peek-preview-box');
+        const panel = document.querySelector('.peek-panel');
+        return {
+          view: document.querySelector('.peek-panel .page-peek')?.dataset.view ?? '',
+          text: preview?.textContent ?? '',
+          bold: Boolean(preview?.querySelector('strong')),
+          editor: Boolean(document.querySelector('.peek-panel .cm-editor')),
+          taskLocked: Boolean(preview?.querySelector('input[type=checkbox]')?.disabled),
+          boxCapped: Boolean(box && panel && box.getBoundingClientRect().height <= panel.getBoundingClientRect().height * 0.5),
+        };
+      })()`) as { view: string; text: string; bold: boolean; editor: boolean; taskLocked: boolean; boxCapped: boolean };
+      assert(peek.view === "text" && peek.text.includes("Intro line with bold words") && peek.bold, `the peek shows the text as reading-mode markdown: ${JSON.stringify(peek)}`);
+      assert(!peek.editor && peek.taskLocked, `the peek's text is read-only: ${JSON.stringify(peek)}`);
+      assert(peek.boxCapped, `the preview takes at most part of the peek: ${JSON.stringify(peek)}`);
+
+      const edited = await cdp.eval(`(async () => {
+        const input = [...document.querySelectorAll('.peek-panel .page-prop-input')].find((el) => el.value === 'first note');
+        if (!input) return false;
+        input.focus();
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        set.call(input, 'second note');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        input.blur();
+        return true;
+      })()`);
+      assert(edited === true, "the peek lists the row's note property as an input");
+      let saved = "";
+      for (let i = 0; i < 30 && saved !== "second note"; i++) {
+        await Bun.sleep(100);
+        saved = String((await listNodes()).find((n) => n.id === row.id)?.props.note ?? "");
+      }
+      assert(saved === "second note", `editing a property in the peek saves it: ${saved}`);
+
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      if (await cdp.eval(`Boolean(document.querySelector('.peek-panel .item-row-focused[data-item-slot]'))`)) await pressLevels(["Escape"]);
+      const full = await pressLevels(["Enter"]);
+      const shown = await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.node-page-shell .cm-editor'); i++) await new Promise(r => setTimeout(r, 100));
+        return { peek: Boolean(document.querySelector('.peek-panel')), editor: Boolean(document.querySelector('.node-page-shell .cm-editor')), hash: location.hash };
+      })()`) as { peek: boolean; editor: boolean; hash: string };
+      assert(!shown.peek && shown.editor && shown.hash === `#node/${row.id}`, `Enter opens the full page with its editor: ${JSON.stringify({ full, shown })}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("104. [Peek] A layout row and a collection row peek with their block list and their first rows", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "K104 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "K104 Lists", hub.id, 0);
+      const board = (await post(`${wsPath}/nodes`, { title: "K104 Lists 1", kind: "item", parent_id: hub.id, view_mode: "layout", props: { _collection: "k104_lists" } })) as { id: number };
+      const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", kind: "item", parent_id: hub.id, view_mode: "collection", props: { _collection: "k104_lists" } })) as { id: number };
+      await tableBlock(board.id, "K104 Tasks", board.id, 2);
+      await tableBlock(wish.id, "K104 Wishes", wish.id, 3);
+      const peekOf = async (keys: string[]) => {
+        const trail = await pressLevels(keys);
+        const got = await cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          for (let i = 0; i < 40 && !document.querySelector('.peek-panel .page-peek-item, .peek-panel .page-peek-rows'); i++) await sleep(100);
+          await sleep(150);
+          const p = document.querySelector('.peek-panel .page-peek');
+          return {
+            title: p?.querySelector('.page-title-input')?.value ?? '',
+            view: p?.dataset.view ?? '',
+            items: [...document.querySelectorAll('.peek-panel .page-peek-item')].map((el) => el.textContent.trim()),
+            rows: [...document.querySelectorAll('.peek-panel .page-peek-rows .page-peek-row-title')].map((el) => el.textContent.trim()),
+            editor: Boolean(document.querySelector('.peek-panel .cm-editor, .peek-panel .grid-stack, .peek-panel .base-wrap')),
+          };
+        })()`) as { title: string; view: string; items: string[]; rows: string[]; editor: boolean };
+        return { trail, ...got };
+      };
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const layout = await peekOf(["j", "Enter", "C-Enter"]);
+      assert(layout.title === "K104 Lists 1" && layout.view === "layout", `a layout row peeks as a layout page: ${JSON.stringify(layout)}`);
+      assert(layout.items.some((t) => t.includes("K104 Tasks") && t.includes("2 rows")), `the layout preview lists its blocks with row counts: ${JSON.stringify(layout)}`);
+      assert(!layout.editor, `the layout preview is not the live grid: ${JSON.stringify(layout)}`);
+
+      await pressLevels(["Escape"]);
+      const coll = await peekOf(["j", "C-Enter"]);
+      assert(coll.title === "K104 Lists 2" && coll.view === "collection", `a collection row peeks as a collection page: ${JSON.stringify(coll)}`);
+      assert(JSON.stringify(coll.rows) === JSON.stringify(["K104 Wishes 1", "K104 Wishes 2", "K104 Wishes 3"]), `the collection preview shows its first rows: ${JSON.stringify(coll)}`);
+      assert(!coll.editor, `the collection preview is not the live table: ${JSON.stringify(coll)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("105. [Peek] Escape closes a peek and gives focus back to the row it came from, in center and side modes", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "K105 Hub", kind: "container", view_mode: "grid" })) as { id: number };
+      await tableBlock(hub.id, "K105 Rows", hub.id, 3);
+      await openPage(hub.id);
+      await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
+      const center = await pressLevels(["j", "Enter", "j", "C-Enter", "Escape"]);
+      assert(
+        center[3].startsWith("peek ") && center[4] === "K105 Hub row:K105 Rows 2",
+        `Escape closes the center peek and lands on the row: ${JSON.stringify(center)}`,
+      );
+      await pressLevels(["C-Enter"]);
+      const toggled = await cdp.eval(`(async () => {
+        document.querySelector('.peek-panel .peek-mode-btn')?.click();
+        for (let i = 0; i < 20 && !document.querySelector('.peek-panel.side'); i++) await new Promise(r => setTimeout(r, 100));
+        document.activeElement?.blur?.();
+        return Boolean(document.querySelector('.peek-panel.side'));
+      })()`);
+      assert(toggled === true, "the peek's mode button switches it to the side");
+      const side = await pressLevels(["Escape", "j"]);
+      assert(
+        side[0] === "K105 Hub row:K105 Rows 2" && side[1] === "K105 Hub row:K105 Rows 3",
+        `Escape closes the side peek and j moves on from the row: ${JSON.stringify(side)}`,
+      );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

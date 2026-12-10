@@ -16,7 +16,7 @@ import {
 } from "../api";
 import { parseCsvList } from "../gridLayout";
 import type { GridCanvasProps } from "../GridCanvas";
-import { isCollectionPage, isHub, type PageView } from "../pageView";
+import { isCollectionPage, type PageView } from "../pageView";
 
 // Collection-block helpers for the Layout canvas: item templates, the Create
 // form options, paste targets, collapse and display toggles. Extracted from
@@ -82,7 +82,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     const cid = Number(cfg.container_id || 0);
     if (cid > 0) {
       const n = nodesByIdMap().get(cid);
-      return n && isHub(n) ? n : null;
+      return n ?? null;
     }
     return null;
   }

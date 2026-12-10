@@ -39,10 +39,12 @@ import { exportWorkspaceZip } from "./exporting";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import { PageContextMenu } from "./modals/PageContextMenu";
 import type { NewPageChoice } from "./modals/NewPageModal";
-import { NodePageView, type OpenDisplayMode } from "./NodePageView";
+import type { OpenDisplayMode } from "./NodePageView";
+import { PagePeek, type PeekEditKey } from "./PagePeek";
+import { isCanvasPageNode } from "./canvasDiagram";
 import type { ReportOption } from "./AutomationsView";
 import type { CaptureCollectionTarget, CaptureCreateKind } from "./paletteHelpers";
-import { isHub, isStandaloneHub, type PageView } from "./pageView";
+import { isCollectionPage, type PageView } from "./pageView";
 import type { ContainerReportDef } from "./reports";
 import {
   makeTabId,
@@ -105,11 +107,11 @@ export interface AppModalsCtx {
   effectiveFullWidthForNode: (node: TrackrNode | null | undefined, sourceBlockId?: number) => boolean;
   sharedPageProps: ReturnType<typeof createPageProps>["sharedPageProps"];
   handleChangePeekMode: (nextMode: OpenDisplayMode) => void;
+  setPendingPageEdit: (next: { nodeId: number; how: PeekEditKey } | null) => void;
   openNode: (n: TrackrNode) => void;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
   setSettingsSection: Setter<ContainerSettingsTab>;
   setNodeSettingsId: Setter<number | null>;
-  patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
@@ -130,7 +132,7 @@ export interface AppModalsCtx {
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   activeLayoutHostNode: Accessor<TrackrNode | null>;
-  allContainers: Accessor<TrackrNode[]>;
+  treePages: Accessor<TrackrNode[]>;
   workspaceCollections: (excludeBlockId?: number) => { block: ContainerBlock; containerTitle: string; title: string; }[];
   automations: Accessor<Automation[]>;
   containerReports: Accessor<ContainerReportDef[]>;
@@ -138,7 +140,6 @@ export interface AppModalsCtx {
   setAddBlockKind: Setter<AddBlockKind | null>;
   handleAddBlock: (input: { kind: string; title: string; config_dcf: string; w: number; h: number; existingContainerId?: number; }) => Promise<void>;
   editBlockModal: Accessor<ContainerBlock | null>;
-  allDocs: Accessor<TrackrNode[]>;
   currentPageId: () => number | null;
   setEditBlockModal: Setter<ContainerBlock | null>;
   commitBlock: (b: ContainerBlock, recordHistory?: boolean) => Promise<void>;
@@ -155,7 +156,7 @@ export interface AppModalsCtx {
   automationReports: Accessor<ReportOption[]>;
   automationPages: Accessor<{ value: string; label: string; }[]>;
   setAutoModal: Setter<AutoModalState | null>;
-  rootContainers: Accessor<TrackrNode[]>;
+  rootPages: Accessor<TrackrNode[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
   runAutoPrompt: Accessor<Automation | null>;
   setRunAutoPrompt: Setter<Automation | null>;
@@ -202,7 +203,6 @@ export interface AppModalsCtx {
   openIntakeForm: (a: Automation) => void;
   instantCreateDoc: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, sectionId?: number, host?: TrackrNode | null) => Promise<void>;
-  instantCreateContainer: (title: string) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   instantiateTemplateIntoContainer: (containerId: number, templateId: number) => Promise<void>;
@@ -304,16 +304,16 @@ export interface AppModalsCtx {
 export function AppModals(props: { ctx: AppModalsCtx }) {
   const {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
-    handleChangePeekMode, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    patchActiveTab, handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
+    handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
+    handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
     models, templates, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
-    addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, allContainers,
+    addBlockKind, addBlockHostId, nodesById, activeLayoutHostNode, treePages,
     workspaceCollections, automations, containerReports, setAddBlockTargetSectionId,
-    setAddBlockKind, handleAddBlock, editBlockModal, allDocs, currentPageId, setEditBlockModal,
+    setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationContainers, automationCollections, autoActions,
-    automationReports, automationPages, setAutoModal, rootContainers, showToast, runAutoPrompt,
+    automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab, isLayoutSurface,
@@ -322,7 +322,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     currentPage, editLayout, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
-    instantCreateCanvasDiagram, instantCreateContainer, instantCreateItem, setNodes,
+    instantCreateCanvasDiagram, instantCreateItem, setNodes,
     instantiateTemplateIntoContainer, handleCreateDocFromTemplate,
     saveCurrentContainerAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setEditLayout, setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
@@ -345,6 +345,13 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesToContainer,
     handleDropNodesToUnfiled,
   } = props.ctx;
+
+  // How the peeked page would show in full, which its preview follows.
+  const peekView = (n: TrackrNode, sourceBlockId?: number): PageView => {
+    if (isCanvasPageNode(n)) return "canvas";
+    if (isCollectionPage(n)) return "collection";
+    return isLayoutSurface(n, sourceBlockId) ? "layout" : "text";
+  };
 
   // Every page a page can move under: not itself, its own child pages or a template.
   const moveTargetPages = (node: TrackrNode): TrackrNode[] => {
@@ -391,15 +398,21 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               .join(" ")}
             onClick={(e) => e.stopPropagation()}
           >
-            <NodePageView
+            <PagePeek
               {...sharedPageProps(() => peekNode()!, () => peekState()!.sourceBlockId)}
-              displayMode={peekState()!.mode}
-              onChangeDisplayMode={handleChangePeekMode}
+              view={peekView(peekNode()!, peekState()!.sourceBlockId)}
+              mode={peekState()!.mode}
+              onChangeMode={handleChangePeekMode}
+              onOpenFull={(edit) => {
+                const target = peekNode();
+                if (edit && target) setPendingPageEdit({ nodeId: target.id, how: edit });
+                handleChangePeekMode("full");
+              }}
+              onClose={() => setPeekState(null)}
               onSelectSibling={(next) => {
                 const ps = peekState();
                 if (ps) setPeekState({ ...ps, nodeId: next.id });
               }}
-              onBack={() => setPeekState(null)}
               onOpenNode={(n) => {
                 setPeekState(null);
                 openNode(n);
@@ -414,25 +427,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 setSettingsSection("models");
                 setNodeSettingsId(n.id);
               }}
-              onExpandDocBlock={(blk) => {
-                const target = peekNode();
-                setPeekState(null);
-                if (target && blk) {
-                  patchActiveTab({
-                    containerId: target.id,
-                    containerTab: "layout",
-                    expandedBlockId: blk.id,
-                  });
-                }
-              }}
-              onChangeView={(n, v) => {
-                // Layout and collection pages don't open in a peek, so they open in full.
-                if (v === "layout" || v === "collection") {
-                  setPeekState(null);
-                  openNode(n);
-                }
-                void handleSwitchView(n, v);
-              }}
+              onChangeView={(n, v) => void handleSwitchView(n, v)}
               onOpenLocalGraph={(n) => {
                 setPeekState(null);
                 openGraphView(n.id);
@@ -453,6 +448,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <NewPageModal
             parentLabel={cm().parentId === null ? null : cm().parentLabel}
             initialView={cm().initialView}
+            initialTitle={cm().initialTitle}
             fromTemplate={cm().fromTemplate}
             models={models()}
             templates={templates()}
@@ -515,9 +511,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             subContainers={(() => {
               const hostId = addBlockHostId();
               const host = (hostId !== null ? nodesById().get(hostId) : null) ?? activeLayoutHostNode();
-              return host ? nodes().filter((n) => isStandaloneHub(n) && n.parent_id === host.id) : [];
+              return host ? treePages().filter((n) => n.parent_id === host.id) : [];
             })()}
-            allContainers={allContainers()}
+            sourcePages={treePages()}
             allCollections={workspaceCollections()}
             automations={automations()}
             reports={containerReports()}
@@ -535,11 +531,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <BlockSettingsModal
             block={blk()}
             models={models()}
-            docs={allDocs()}
-            containers={nodes().filter(
-              (n) => isHub(n) && n.id !== currentPageId(),
-            )}
-            allContainers={allContainers()}
+            docs={nonTemplateNodes()}
+            containers={treePages().filter((n) => n.id !== currentPageId())}
+            sourcePages={treePages()}
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
             reports={containerReports()}
@@ -592,7 +586,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               pages={automationPages()}
               onClose={() => setAutoModal(null)}
               onSave={async (draft, existing) => {
-                const saved = await autoActions.save(draft, existing, am().containerId ?? currentPageId() ?? rootContainers()[0]?.id ?? 0);
+                const saved = await autoActions.save(draft, existing, am().containerId ?? currentPageId() ?? rootPages()[0]?.id ?? 0);
                 if (saved) showToast(`Saved “${saved.name}”`);
                 return saved !== null;
               }}
@@ -709,7 +703,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenIntakeForm={openIntakeForm}
           onInstantNewDoc={(title) => void instantCreateDoc(title)}
           onInstantNewCanvas={(title) => void instantCreateCanvasDiagram(title)}
-          onInstantNewContainer={(title) => void instantCreateContainer(title)}
+          onNewLayoutPage={(title) => {
+            setModalError("");
+            const cur = currentPage();
+            setNewPageModal({ parentId: cur?.id ?? null, parentLabel: cur?.title ?? "", initialView: "layout", initialTitle: title });
+          }}
           onInstantNewItem={(title) => void instantCreateItem(title)}
           onNewChildPage={newChildPageOnScreen}
           onNewPage={() => {
@@ -806,7 +804,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={quickCaptureOpen()}>
         <Loading fallback={null}>
           <QuickCaptureModal
-            containers={allContainers()}
+            containers={treePages()}
             nodes={nonTemplateNodes()}
             collections={allCollectionTargets()}
             pageTemplates={pageTemplates()}
@@ -852,17 +850,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             const excluded = new Set<number>(owned.map((n) => n.id));
             return {
               subjectTitle: cfg.title || cfg.model || "Collection",
-              subjectKind: "collection" as const,
               subtitle:
                 owned.length > 0
                   ? `${owned.length} ${owned.length === 1 ? "item" : "items"} will move with this collection.`
                   : "Move this collection block to any page or document.",
               currentParentId: t.block.container_id,
               excludedIds: excluded,
-              allowRoot: false,
-              allowDocs: true,
-              onSelectParent: async (pid: number | null) => {
-                if (pid !== null) await handleMoveCollectionBlock(t.block, pid);
+              onSelectParent: async (pid: number) => {
+                await handleMoveCollectionBlock(t.block, pid);
               },
             };
           };
@@ -870,12 +865,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             <Loading fallback={null}>
               <MoveParentModal
                 subjectTitle={info().subjectTitle}
-                subjectKind={info().subjectKind}
                 subtitle={info().subtitle}
                 currentParentId={info().currentParentId}
                 excludedIds={info().excludedIds}
-                allowRoot={info().allowRoot}
-                allowDocs={info().allowDocs}
                 allNodes={nodes()}
                 onClose={() => setMoveParentTarget(null)}
                 onSelectParent={info().onSelectParent}
