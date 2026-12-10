@@ -1,0 +1,93 @@
+/* Media queries that span areas: reduced motion, touch and narrow screens. Kept last so they win. */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================================
+ * Mobile, Tablet & Touch Device Responsive Polish
+ * ============================================================================ */
+
+@media (hover: none) {
+  /* Reveal hover-only controls on touch screens so nothing is unreachable */
+  .base-header-right.base-tools-quiet > .ghost-tool:not(.active),
+  .base-header-right.base-tools-quiet > .popover-anchor > .ghost-tool:not(.active) {
+    opacity: 0.78;
+  }
+
+  .page-desc-input {
+    opacity: 0.55;
+  }
+
+  .page-prop-row .page-prop-del {
+    opacity: 0.65;
+  }
+}
+
+@media (max-width: 780px) {
+  /* Sidebar becomes a clean slide-over drawer so the canvas keeps full width */
+  .shell {
+    position: relative;
+  }
+
+  .shell:not(.collapsed) .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(82vw, 290px);
+    z-index: 95;
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.55);
+  }
+
+  .tabbar {
+    padding: 0 6px;
+    gap: 4px;
+    height: 44px;
+  }
+
+  .tabbar-sidebar-btn,
+  .tab-new-btn,
+  .tabbar-pill,
+  .ghost-tool {
+    min-height: 32px;
+  }
+
+  .tabbar-crumbs {
+    display: none;
+  }
+
+  .ws-tab {
+    max-width: 140px;
+    padding: 0 8px;
+  }
+
+  .canvas-split-host {
+    flex-direction: column;
+  }
+
+  .canvas-split-host .canvas-primary-pane,
+  .canvas-split-host .canvas-split-pane {
+    width: 100%;
+    flex: 1 1 50%;
+    min-height: 0;
+  }
+
+  .split-resize-handle {
+    display: none;
+  }
+
+  .node-page-inner {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .health-view-inner {
+    padding: 12px 14px 24px;
+  }
+}

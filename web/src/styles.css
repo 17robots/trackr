@@ -1,6 +1,10 @@
-/* Modular Trackr Stylesheet (exact cascade order preserved) */
-@import "./styles/01-tokens-and-shell.css";
-@import "./styles/02-collections-and-views.css";
-@import "./styles/03-editor-and-modals.css";
-@import "./styles/04-canvas-and-pages.css";
-@import "./styles/05-settings-studio-and-polish.css";
+/* Trackr stylesheet, one file per area. Order matters: later files win ties. */
+@import "./styles/01-base.css";
+@import "./styles/02-shell.css";
+@import "./styles/03-collections.css";
+@import "./styles/04-page.css";
+@import "./styles/05-blocks.css";
+@import "./styles/06-canvas.css";
+@import "./styles/07-modals.css";
+@import "./styles/08-settings.css";
+@import "./styles/09-responsive.css";
