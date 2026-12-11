@@ -178,6 +178,31 @@ export function defaultDocStyle(): ReportDocStyle {
   };
 }
 
+/**
+ * The spec of a report block whose settings hold no Studio document (none
+ * should: the sweep at open converts older v1 reports): a header and a table
+ * of the page's items by title.
+ */
+export function defaultReportSpec(): ReportDocSpec {
+  return {
+    version: 2,
+    params: [],
+    sources: [{ id: "src_items", name: "items" }],
+    style: defaultDocStyle(),
+    blocks: [
+      { id: "b_header", kind: "header", title: "{{report}}", subtitle: "{{page}} · {{today}}", align: "left", showAccentBar: true },
+      {
+        id: "b_table",
+        kind: "table",
+        sourceId: "src_items",
+        striped: true,
+        columns: [{ id: "col_title", label: "Name", mode: "field", field: "title", format: "text", align: "left", summary: "none" }],
+        emptyText: "No entries matched this report.",
+      },
+    ],
+  };
+}
+
 /** `prefix1`, `prefix2`, ...: the first one no existing name uses. */
 export function firstUnusedName(prefix: string, existing: string[]): string {
   const taken = new Set(existing.map((n) => n.trim().toLowerCase()));

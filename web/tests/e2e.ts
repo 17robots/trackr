@@ -2094,13 +2094,24 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("29. An older v1 report opens in the Studio as its own layout and saves without losing it", async () => {
+    await test("29. A saved report opens in the Studio as its own layout and saves without losing it", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "Report Hub", view_mode: "text" })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "Kickoff notes", parent_id: hub.id, props: { owner: "Ana" }, body_md: "Agreed on scope." });
-      const v1 = { name: "Meeting digest", kind: "markdown", enabled: true, event: "manual", layout: "document", includeBody: true, includeProps: "owner", url: "" };
+      // As the sweep at open stores an older v1 document report (layout document, owner, bodies).
+      const docSpec = {
+        version: 2,
+        params: [],
+        sources: [{ id: "src_items", name: "items" }],
+        style: { pageSize: "letter", orientation: "portrait", margins: "normal", theme: "clean", fontFamily: "sans", fontSize: 10, accentColor: "#1d4ed8", currencySymbol: "$", showPageNumbers: true, headerText: "", footerText: "Generated from {{page}} · {{today}}" },
+        blocks: [
+          { id: "b_header", kind: "header", title: "{{report}}", subtitle: "{{page}} · {{count}} entries · {{today}}", align: "left", showAccentBar: true },
+          { id: "b_items", kind: "items", sourceId: "src_items", fields: "owner", showBody: true, layout: "sections", emptyText: "No entries matched this report." },
+        ],
+      };
+      const stored = { name: "Meeting digest", kind: "markdown", docSpec };
       const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "report",
-        config_dcf: encodeFlatDcf({ title: v1.name, report_json: JSON.stringify(v1) }),
+        config_dcf: encodeFlatDcf({ title: stored.name, report_json: JSON.stringify(stored) }),
         x: 0,
         y: 0,
         w: 0,
@@ -2133,14 +2144,13 @@ async function run() {
         return { step: 'saved', desc, blocks, preview };
       })()`);
       assert(res.step === "saved", `Report flow failed: ${JSON.stringify(res)}`);
-      assert(res.blocks.includes("Item List") && !res.blocks.includes("Data Table"), `Studio should show the v1 layout, not a starter: ${JSON.stringify(res.blocks)}`);
+      assert(res.blocks.includes("Item List") && !res.blocks.includes("Data Table"), `Studio should show the report's layout, not a starter: ${JSON.stringify(res.blocks)}`);
       assert(res.preview.includes("### Kickoff notes") && res.preview.includes("Agreed on scope."), `Preview should render the items: ${JSON.stringify(res.preview)}`);
       const saved = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks.find((b: any) => b.id === blk.id);
-      // Saving turns a report kept under its older names into kind report with report_json.
       assert(saved.kind === "report", `the saved block is a report: ${saved.kind}`);
-      const stored = JSON.parse(parseFlatDcf(saved.config_dcf).report_json);
-      const items = stored.docSpec?.blocks?.find((b: any) => b.kind === "items");
-      assert(items && items.fields === "owner" && items.showBody === true, `Saved spec should keep the v1 settings: ${JSON.stringify(stored)}`);
+      const after = JSON.parse(parseFlatDcf(saved.config_dcf).report_json);
+      const items = after.docSpec?.blocks?.find((b: any) => b.kind === "items");
+      assert(items && items.fields === "owner" && items.showBody === true, `Saved spec should keep the report's settings: ${JSON.stringify(after)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

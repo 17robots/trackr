@@ -80,7 +80,8 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   // places them; layout pages before promotion, so a promoted block's tile
   // takes its grid row's place. Row presets become row template pages,
   // version-1 automations version 2, and input, integration and webhook
-  // output blocks automations, last.
+  // output blocks automations; then the document reports left are made
+  // Studio documents, last.
   try fold_block_templates(arena, eng)
   try rename_builtin_columns(arena, eng)
   try split_columns_blocks(arena, eng)
@@ -89,6 +90,7 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   try fold_row_presets(arena, eng)
   try upgrade_v1_automations(arena, eng)
   try upgrade_legacy_blocks(arena, eng)
+  try upgrade_v1_reports(arena, eng)
   return eng
 }
 

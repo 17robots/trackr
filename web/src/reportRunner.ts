@@ -1,11 +1,11 @@
 import type { PageBlock, ModelForm, TrackrNode } from "./api";
 import { downloadFile, printHtml } from "./exporting";
-import { renderStudioDocument, specForReport, type ReportRuntimeParams } from "./reportStudio";
+import { renderStudioDocument, type ReportRuntimeParams } from "./reportStudio";
 import type { ReportDef, RenderedReportDoc } from "./reports";
 
 /* --- Running a report: render it, then print (PDF) or download the file --- */
 
-/** Renders a report with the Studio; older v1 reports render through their converted spec. */
+/** Renders a report with the Studio. */
 export function renderReportDocument(
   out: ReportDef,
   container: TrackrNode,
@@ -16,7 +16,7 @@ export function renderReportDocument(
 ): RenderedReportDoc {
   return renderStudioDocument(
     out,
-    specForReport(out, container, allNodes),
+    out.docSpec,
     container,
     allNodes,
     allBlocks ?? [],

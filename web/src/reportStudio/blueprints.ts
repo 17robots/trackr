@@ -1,98 +1,20 @@
-// Converts older v1 reports to Studio specs, and builds the starter blueprints.
+// The report formats and the starter blueprints.
 import {
-  isInternalPropKey,
   parseFlatDcf,
   type PageBlock,
   type ModelForm,
   type TrackrNode,
 } from "../api";
-import type { ReportDef, ReportKind } from "../reports";
-import { listsInUntaggedCollection } from "../pageView";
+import type { ReportKind } from "../reports";
 import { discoverSourceFields } from "./evaluate";
 import {
   defaultDocStyle,
   makeStudioId,
   type ReportDataSource,
-  type ReportDocBlock,
   type ReportDocSpec,
   type ReportTableColumn,
   type ReportValueFormat,
 } from "./spec";
-
-/* ---------------- Older (v1) outputs ---------------- */
-
-/**
- * The Studio spec equivalent to an older v1 output (layout table / cards /
- * document with optional bodies, header and footer text, a collection tag and
- * a "field is set / equals" filter). Reports always render and edit through
- * this, so opening an old output in the Studio keeps its settings.
- */
-export function docSpecFromLegacy(out: ReportDef, page: TrackrNode, allNodes: TrackrNode[]): ReportDocSpec {
-  const tag = out.sourceCollectionTag?.trim() ?? "";
-  const src: ReportDataSource = { id: "src_items", name: "items", collectionTag: tag || undefined };
-  const ff = out.filterField?.trim() ?? "";
-  if (ff && out.filterEquals?.trim()) {
-    src.filterField = ff;
-    src.filterValue = out.filterEquals.trim();
-  } else if (ff) {
-    src.filterScript = `filled(prop(${JSON.stringify(ff)}))`;
-  }
-  const chosen = (out.includeProps ?? "")
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-  const includeBody = out.includeBody !== false;
-  const blocks: ReportDocBlock[] = [
-    { id: "b_header", kind: "header", title: "{{report}}", subtitle: "{{page}} · {{count}} entries · {{today}}", align: "left", showAccentBar: true },
-  ];
-  if (out.headerText?.trim()) blocks.push({ id: "b_intro", kind: "text", markdown: out.headerText.trim() });
-  const layout = out.layout ?? "table";
-  if (layout === "table") {
-    // v1 tables showed every property the items had; a Studio table lists its columns.
-    let keys = chosen;
-    if (keys.length === 0) {
-      const seen = new Set<string>();
-      for (const n of allNodes) {
-        if (n.parent_id !== page.id || !listsInUntaggedCollection(n)) continue;
-        if (tag && String(n.props._collection ?? "") !== tag) continue;
-        for (const k of Object.keys(n.props)) if (!isInternalPropKey(k)) seen.add(k);
-      }
-      keys = [...seen];
-    }
-    blocks.push({
-      id: "b_table",
-      kind: "table",
-      sourceId: src.id,
-      striped: true,
-      columns: [
-        { id: "col_title", label: "Name", mode: "field", field: "title", format: "text", align: "left", summary: "none" },
-        ...keys.map((k, i): ReportTableColumn => ({ id: `col_${i}`, label: k, mode: "field", field: k, format: "text", align: "left", summary: "none" })),
-      ],
-      emptyText: "No entries matched this report.",
-    });
-    if (includeBody) blocks.push({ id: "b_notes", kind: "items", heading: "Notes", sourceId: src.id, fields: "", showBody: true, layout: "sections" });
-  } else {
-    blocks.push({
-      id: "b_items",
-      kind: "items",
-      sourceId: src.id,
-      fields: chosen.length > 0 ? chosen.join(", ") : "*",
-      showBody: includeBody,
-      layout: layout === "cards" ? "cards" : "sections",
-      emptyText: "No entries matched this report.",
-    });
-  }
-  const style = defaultDocStyle();
-  style.theme = "clean";
-  style.pageSize = out.pageSize === "a4" ? "a4" : "letter";
-  style.footerText = out.footerText?.trim() || "Generated from {{page}} · {{today}}";
-  return { version: 2, params: [], sources: [src], style, blocks };
-}
-
-/** The spec a report renders and edits with: its own, or the converted v1 settings. */
-export function specForReport(out: ReportDef, page: TrackrNode, allNodes: TrackrNode[]): ReportDocSpec {
-  return out.docSpec?.version === 2 ? out.docSpec : docSpecFromLegacy(out, page, allNodes);
-}
 
 export const REPORT_FORMATS: ReportKind[] = ["pdf", "html", "markdown", "csv", "json"];
 

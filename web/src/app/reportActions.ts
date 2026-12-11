@@ -59,7 +59,7 @@ export function createReportActions(deps: ReportDeps) {
         name: r.name,
         kind: r.kind,
         kindLabel: REPORT_KIND_META[r.kind].shortLabel,
-        params: r.docSpec?.params ?? [],
+        params: r.docSpec.params,
         containerId: r.containerId,
         containerTitle: nodesById().get(r.containerId)?.title ?? "?",
       }))
@@ -119,8 +119,8 @@ export function createReportActions(deps: ReportDeps) {
     }
     const container = nodesById().get(out.containerId) ?? currentPage();
     if (!container) return;
-    const [{ executeDocumentReport }, { specForReport }] = await Promise.all([import("../reportRunner"), import("../reportStudio")]);
-    if (specForReport(out, container, nodes()).params.length > 0) {
+    const { executeDocumentReport } = await import("../reportRunner");
+    if (out.docSpec.params.length > 0) {
       setRunReportModal({ output: out, container });
       return;
     }

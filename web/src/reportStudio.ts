@@ -27,8 +27,6 @@ export {
 export { renderStudioDocument } from "./reportStudio/render";
 export {
   buildReportBlueprint,
-  docSpecFromLegacy,
   REPORT_FORMATS,
-  specForReport,
   type ReportBlueprintId,
 } from "./reportStudio/blueprints";

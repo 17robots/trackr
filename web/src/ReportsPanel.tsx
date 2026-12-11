@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { PageBlock, ModelForm, TrackrNode } from "./api";
 import { ReportStudioModal, RunReportModal } from "./ReportBuilderModal";
 import { executeDocumentReport } from "./reportRunner";
-import { specForReport, type ReportBlueprintId } from "./reportStudio";
+import type { ReportBlueprintId } from "./reportStudio";
 import { REPORT_KIND_META, type ReportDef } from "./reports";
 
 const STARTERS: { id: ReportBlueprintId; icon: string; label: string; hint: string }[] = [
@@ -54,7 +54,7 @@ export function ReportsPanel(props: {
   });
 
   function describe(out: ReportDef): string {
-    const spec = specForReport(out, props.container, props.allNodes);
+    const spec = out.docSpec;
     const parts = [REPORT_KIND_META[out.kind].label];
     const sources = spec.sources.map((s) => s.name).filter(Boolean);
     if (sources.length) parts.push(`from ${sources.join(", ")}`);
@@ -63,7 +63,7 @@ export function ReportsPanel(props: {
   }
 
   function run(out: ReportDef) {
-    if (specForReport(out, props.container, props.allNodes).params.length > 0) {
+    if (out.docSpec.params.length > 0) {
       setRunning(out);
       return;
     }

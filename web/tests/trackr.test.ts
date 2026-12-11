@@ -33,7 +33,6 @@ import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "../src/pag
 import { uniqueTitle } from "../src/app/workspaceHelpers";
 import { isPageTile, pageTileTarget, pageTileTargetId } from "../src/pageTile";
 import {
-  docSpecFromLegacy,
   evalReportExpr,
   evaluateStudioSpec,
   firstUnusedName,
@@ -42,6 +41,7 @@ import {
 } from "../src/reportStudio";
 import { renderReportDocument } from "../src/reportRunner";
 import { encodeReportConfig, parseReportBlock, type ReportDef } from "../src/reports";
+import { defaultDocStyle, defaultReportSpec } from "../src/reportStudio/spec";
 import {
   blankAutomation,
   describeTrigger,
@@ -2272,12 +2272,20 @@ describe("Reports (reportStudio, reportRunner)", () => {
     item(3, "Beta", { _collection: "tasks", status: "" }),
     item(4, "Gamma", { _collection: "notes", status: "done" }),
   ];
-  const legacy = (over: Partial<ReportDef>): ReportDef => ({ id: 9, containerId: 1, name: "Digest", kind: "markdown", ...over });
+  const titleColumn = { id: "col_title", label: "Name", mode: "field" as const, field: "title", format: "text" as const, align: "left" as const, summary: "none" as const };
+  const fieldColumn = (field: string, i: number) => ({ ...titleColumn, id: `col_${i}`, label: field, field });
+  const report = (kind: ReportDef["kind"], sources: ReportDocSpec["sources"], blocks: ReportDocSpec["blocks"]): ReportDef => ({
+    id: 9,
+    containerId: 1,
+    name: "Digest",
+    kind,
+    docSpec: { version: 2, params: [], sources, style: { ...defaultDocStyle(), theme: "clean" }, blocks },
+  });
 
-  test("v1 document layout converts to an item list with bodies, keeping its filters", () => {
-    const out = legacy({ layout: "document", sourceCollectionTag: "tasks", filterField: "status", includeProps: "owner" });
-    const spec = docSpecFromLegacy(out, hub, nodes);
-    expect(spec.sources[0]).toMatchObject({ collectionTag: "tasks", filterScript: 'filled(prop("status"))' });
+  test("an item list shows each row's chosen props and body, keeping its filters", () => {
+    const out = report("markdown", [{ id: "src_items", name: "items", collectionTag: "tasks", filterScript: 'filled(prop("status"))' }], [
+      { id: "b_items", kind: "items", sourceId: "src_items", fields: "owner", showBody: true, layout: "sections" },
+    ]);
     const md = renderReportDocument(out, hub, nodes, []).content;
     expect(md).toContain("### Alpha");
     expect(md).toContain("- **owner:** Ana");
@@ -2287,32 +2295,49 @@ describe("Reports (reportStudio, reportRunner)", () => {
     expect(md).not.toContain("Gamma");
   });
 
-  test("v1 table layout keeps every property as a column and notes below", () => {
-    const out = legacy({ kind: "csv", layout: "table", sourceCollectionTag: "tasks", filterField: "status", filterEquals: "DONE" });
+  test("a table lists its columns, filtered by an equals filter", () => {
+    const out = report("csv", [{ id: "src_items", name: "items", collectionTag: "tasks", filterField: "status", filterValue: "DONE" }], [
+      { id: "b_table", kind: "table", sourceId: "src_items", columns: [titleColumn, fieldColumn("status", 0), fieldColumn("owner", 1)] },
+    ]);
     const csv = renderReportDocument(out, hub, nodes, []).content.split("\n");
     expect(csv[0]).toBe("Name,status,owner");
     expect(csv[1]).toBe("Alpha,done,Ana");
     expect(csv.length).toBe(2);
   });
 
-  test("saving a converted report stores only the Studio spec", () => {
-    const spec = docSpecFromLegacy(legacy({ layout: "cards" }), hub, nodes);
-    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig({ name: "Digest", kind: "html", docSpec: spec }), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
+  test("a report stores only its name, kind and Studio spec", () => {
+    const def = report("html", [{ id: "src_items", name: "items" }], [
+      { id: "b_items", kind: "items", sourceId: "src_items", fields: "*", showBody: true, layout: "cards" },
+    ]);
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig(def), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
     const parsed = parseReportBlock(block);
-    expect(parsed?.docSpec?.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
-    expect(JSON.parse(parseFlatDcf(block.config_dcf).report_json).layout).toBeUndefined();
+    expect(parsed?.docSpec.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
+    expect(Object.keys(JSON.parse(parseFlatDcf(block.config_dcf).report_json))).toEqual(["name", "kind", "docSpec"]);
     const webhook = { ...block, config_dcf: encodeFlatDcf({ report_json: JSON.stringify({ name: "Ping", kind: "slack" }) }) };
     expect(parseReportBlock(webhook)).toBeNull();
     // Migration 4 renamed outputs; nothing reads the older kind or key now.
-    const older = { ...block, kind: "output", config_dcf: encodeFlatDcf({ title: "Old", output_json: JSON.stringify({ name: "Old", kind: "html", docSpec: spec }) }) };
+    const older = { ...block, kind: "output", config_dcf: encodeFlatDcf({ title: "Old", output_json: JSON.stringify({ name: "Old", kind: "html", docSpec: def.docSpec }) }) };
     expect(parseReportBlock(older)).toBeNull();
   });
 
+  test("a report without a Studio spec gets the default spec, not a conversion of v1 settings", () => {
+    // The sweep at open converts v1 reports; one left over is not read for its old settings.
+    const v1 = { name: "Digest", kind: "markdown", layout: "cards", includeProps: "owner", sourceCollectionTag: "tasks" };
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeFlatDcf({ report_json: JSON.stringify(v1) }), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
+    const parsed = parseReportBlock(block);
+    expect(parsed?.docSpec).toEqual(defaultReportSpec());
+    expect(Object.keys(parsed ?? {}).sort()).toEqual(["containerId", "docSpec", "id", "kind", "name"]);
+    const csv = renderReportDocument({ ...parsed!, kind: "csv" }, hub, nodes, []).content.split("\n");
+    expect(csv).toEqual(["Name", "Alpha", "Beta", "Gamma"]);
+  });
+
   test("HTML reports number printed pages, are named .html, and count shared items once", () => {
-    const out = legacy({ kind: "pdf", layout: "table" });
-    const spec = docSpecFromLegacy(out, hub, nodes);
-    spec.sources.push({ ...spec.sources[0], id: "src_again", name: "again" });
-    const html = renderStudioDocument(out, spec, hub, nodes, []);
+    const src = { id: "src_items", name: "items" };
+    const out = report("pdf", [src, { ...src, id: "src_again", name: "again" }], [
+      { id: "b_table", kind: "table", sourceId: "src_items", columns: [titleColumn] },
+      { id: "b_again", kind: "table", sourceId: "src_again", columns: [titleColumn] },
+    ]);
+    const html = renderStudioDocument(out, out.docSpec, hub, nodes, []);
     expect(html.filename).toBe("digest.html");
     expect(html.content).toContain('counter(page) " of " counter(pages)');
     expect(html.itemCount).toBe(3);
@@ -2601,7 +2626,7 @@ describe("[C] one expression language (formulas.ts) for formulas, filters and re
     blocks: [],
     ...over,
   });
-  const out = (kind: ReportDef["kind"]): ReportDef => ({ id: 1, containerId: 1, name: "R", kind });
+  const out = (kind: ReportDef["kind"]): ReportDef => ({ id: 1, containerId: 1, name: "R", kind, docSpec: spec({}) });
 
   test("a table whose source was deleted, or whose filter is broken, shows an error and no rows", () => {
     const table = (sourceId: string) => ({

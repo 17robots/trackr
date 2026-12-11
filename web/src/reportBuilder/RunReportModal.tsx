@@ -104,7 +104,7 @@ export function RunReportModal(props: {
   onNotify?: (msg: string) => void;
 }) {
   const [params, setParams] = createSignal<ReportRuntimeParams>(
-    props.output.docSpec ? resolveDefaultRuntimeParams(props.output.docSpec) : {},
+    resolveDefaultRuntimeParams(props.output.docSpec),
   );
   const { copied, copy } = createCopyFlash();
 
@@ -176,18 +176,14 @@ export function RunReportModal(props: {
           </div>
         </div>
 
-        <Show when={props.output.docSpec}>
-          {(sp) => (
-            <ParameterControlsBar
-              spec={sp()}
-              values={params()}
-              container={props.container}
-              allNodes={props.allNodes}
-              allBlocks={props.allBlocks}
-              onChange={(k, v) => setParams((prev) => ({ ...prev, [k]: v }))}
-            />
-          )}
-        </Show>
+        <ParameterControlsBar
+          spec={props.output.docSpec}
+          values={params()}
+          container={props.container}
+          allNodes={props.allNodes}
+          allBlocks={props.allBlocks}
+          onChange={(k, v) => setParams((prev) => ({ ...prev, [k]: v }))}
+        />
 
         <Show
           when={isHtml()}

@@ -1,0 +1,275 @@
+// Version-1 reports become Studio documents, once.
+//
+// A version-1 report block kept its settings as flat fields in report_json: a
+// layout (table, cards or document), a collection tag, a "field is set" or
+// "field equals" filter, the properties to show, whether to show page bodies,
+// header and footer text and a page size. The client turned those into a
+// Studio document (docSpec, version 2) every time it read one. The sweep at
+// open (upgrade_v1_reports), when migration 10 asks for it, stores that
+// document in the block instead and drops the old fields, so readers know
+// only docSpec.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use json "heap/encoding/json"
+use sorting "core/sort"
+use orm "../deps/dyn_orm/orm"
+
+const V1Source: str = "src_items"
+const V1EmptyText: str = "No entries matched this report."
+const V1DefaultFooter: str = "Generated from {{page}} · {{today}}"
+
+struct ReportBlockRow {
+  id: i64,
+  container_id: i64,
+  config_dcf: str,
+}
+
+struct ChildRow {
+  id: i64,
+  view_mode: str,
+}
+
+struct ChildPropRow {
+  node_id: i64,
+  key: str,
+  val_type: str,
+  val_text: str,
+  val_num: orm.Null<f64>,
+  val_bool: orm.Null<i64>,
+}
+
+// A property key that names a JavaScript array index, with its value: such
+// keys come first, in number order, when the client lists a page's props.
+struct IndexKey {
+  n: u64,
+  key: str,
+}
+
+fn index_key_less(a: IndexKey, b: IndexKey) bool {
+  return a.n < b.n
+}
+
+// The formats a document report is made in; any other kind is not a report
+// the client shows.
+fn is_document_kind(kind: str) bool {
+  return bytes.equal(kind, "pdf") || bytes.equal(kind, "html") || bytes.equal(kind, "markdown") || bytes.equal(kind, "csv") || bytes.equal(kind, "json")
+}
+
+// Whether doc already holds a version-2 Studio document.
+fn has_doc_spec(doc: *const json.Value) bool {
+  spec := json.object_get(doc, "docSpec")
+  if !json.is_object(spec) { return false }
+  version := json.object_get(spec, "version")
+  if json.kind(version) != .Number { return false }
+  return (json.as<i64>(version) catch 0) == 2
+}
+
+// Property keys the client keeps to itself (isInternalPropKey in web/src/api).
+fn is_internal_prop_key(key: str) bool {
+  k := bytes.trim(key)
+  if k.len == 0 || k[0] == '_' { return true }
+  return bytes.equal(k, "full_width") || bytes.equal(k, "icon") || bytes.equal(k, "description") || bytes.equal(k, "completed_dates") || bytes.equal(k, "source_format")
+}
+
+// Whether key is an array index (0 to 2^32 - 2, no leading zero), and its value.
+fn array_index(key: str) IndexKey {
+  if key.len == 0 || key.len > 10 || !all_digits(key) { return IndexKey{} }
+  if key.len > 1 && key[0] == '0' { return IndexKey{} }
+  n: u64 = 0
+  for c in key {
+    n = n * 10 + #cast(u64, c - '0')
+  }
+  if n > 4294967294 { return IndexKey{} }
+  return IndexKey{ n: n + 1, key: key }
+}
+
+// A prop's value as the client sees it: a string, unless it is a stored bool
+// or number (write_prop_entry).
+fn prop_is_string(p: ChildPropRow) bool {
+  if bytes.equal(p.val_type, "bool") && p.val_bool.valid { return false }
+  if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid { return false }
+  return true
+}
+
+// A prop's value as String() writes it in the client.
+fn prop_string(p: ChildPropRow) str {
+  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+    if p.val_bool.value != 0 { return "true" }
+    return "false"
+  }
+  return p.val_text
+}
+
+fn add_key(seen: *array.Array<str>, key: str) {
+  if is_internal_prop_key(key) { return }
+  for k in seen.items {
+    if bytes.equal(k, key) { return }
+  }
+  array.push(seen, key)
+}
+
+// The columns a v1 table without chosen properties showed: every property of
+// the pages the page's untagged collection lists (listsInUntaggedCollection in
+// web/src/pageView.ts), only rows of `tag` when it is set, internal keys left
+// out. Pages in id order, each page's keys as the client lists them: array
+// indexes first, in number order, then the rest in key order.
+fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!io.IoErr {
+  children := try orm.query_sql<ChildRow>(arena, &eng.db, "SELECT id, view_mode FROM nodes WHERE parent_id = {} ORDER BY id", page_id)
+  props := try orm.query_sql<ChildPropRow>(arena, &eng.db, "SELECT p.node_id, p.key, p.val_type, p.val_text, p.val_num, p.val_bool FROM node_props p INNER JOIN nodes n ON n.id = p.node_id WHERE n.parent_id = {} ORDER BY p.node_id, p.key", page_id)
+  seen := array.make_borrowing<str>(arena)
+  for child in children {
+    is_row := false
+    row_tag: str = ""
+    for p in props {
+      if p.node_id != child.id || !bytes.equal(p.key, "_collection") { continue }
+      row_tag = prop_string(p)
+      is_row = prop_is_string(p) && bytes.trim(p.val_text).len > 0
+    }
+    shows_collection := bytes.equal(bytes.trim(child.view_mode), "collection")
+    if !is_row && shows_collection { continue }
+    if tag.len > 0 && !bytes.equal(row_tag, tag) { continue }
+    indexes := array.make_borrowing<IndexKey>(arena)
+    for p in props {
+      if p.node_id != child.id { continue }
+      idx := array_index(p.key)
+      if idx.n > 0 { array.push(&indexes, idx) }
+    }
+    sorting.sort_by(indexes.items, index_key_less)
+    for idx in indexes.items {
+      add_key(&seen, idx.key)
+    }
+    for p in props {
+      if p.node_id != child.id || array_index(p.key).n > 0 { continue }
+      add_key(&seen, p.key)
+    }
+  }
+  return seen.items
+}
+
+fn push_items_source(arena: *mem.Arena, b: *strings.Builder, doc: *const json.Value, tag: str) {
+  strings.push_format(b, "{{\"id\":\"{}\",\"name\":\"items\"", V1Source)
+  if tag.len > 0 { strings.push_format(b, ",\"collectionTag\":{}", json.write_string(arena, tag)) }
+  field := bytes.trim(v1_str(doc, "filterField"))
+  equals := bytes.trim(v1_str(doc, "filterEquals"))
+  if field.len > 0 && equals.len > 0 {
+    strings.push_format(b, ",\"filterField\":{},\"filterValue\":{}", json.write_string(arena, field), json.write_string(arena, equals))
+  } else if field.len > 0 {
+    script := strings.format(arena, "filled(prop({}))", json.write_string(arena, field))
+    strings.push_format(b, ",\"filterScript\":{}", json.write_string(arena, script))
+  }
+  strings.push(b, "}")
+}
+
+fn push_field_column(arena: *mem.Arena, b: *strings.Builder, id: str, label: str, field: str) {
+  strings.push_format(b, "{{\"id\":{},\"label\":{},\"mode\":\"field\",\"field\":{},\"format\":\"text\",\"align\":\"left\",\"summary\":\"none\"}}", json.write_string(arena, id), json.write_string(arena, label), json.write_string(arena, field))
+}
+
+// A version-1 report's settings as the Studio document the client made of
+// them (docSpecFromLegacy, which this replaces); its style is
+// defaultDocStyle() in web/src/reportStudio/spec.ts with the v1 page size and
+// footer. `keys` are the table columns when the report chose no properties
+// (v1_table_keys).
+fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) str {
+  tag := bytes.trim(v1_str(doc, "sourceCollectionTag"))
+  chosen := v1_chosen_props(arena, doc)
+  include_body := true
+  body := json.object_get(doc, "includeBody")
+  if json.kind(body) == .Bool && !body.boolean { include_body = false }
+  layout := v1_str(doc, "layout")
+  if !bytes.equal(layout, "cards") && !bytes.equal(layout, "document") { layout = "table" }
+  page_size: str = "letter"
+  if bytes.equal(v1_str(doc, "pageSize"), "a4") { page_size = "a4" }
+  footer := bytes.trim(v1_str(doc, "footerText"))
+  if footer.len == 0 { footer = V1DefaultFooter }
+  header := bytes.trim(v1_str(doc, "headerText"))
+
+  b := strings.make_builder(arena, 1024)
+  strings.push(&b, "{\"version\":2,\"params\":[],\"sources\":[")
+  push_items_source(arena, &b, doc, tag)
+  strings.push(&b, "],\"style\":{\"pageSize\":")
+  strings.push(&b, json.write_string(arena, page_size))
+  strings.push(&b, ",\"orientation\":\"portrait\",\"margins\":\"normal\",\"theme\":\"clean\",\"fontFamily\":\"sans\",\"fontSize\":10,\"accentColor\":\"#1d4ed8\",\"currencySymbol\":\"$\",\"showPageNumbers\":true,\"headerText\":\"\",\"footerText\":")
+  strings.push(&b, json.write_string(arena, footer))
+  strings.push(&b, "},\"blocks\":[")
+  strings.push(&b, "{\"id\":\"b_header\",\"kind\":\"header\",\"title\":\"{{report}}\",\"subtitle\":\"{{page}} · {{count}} entries · {{today}}\",\"align\":\"left\",\"showAccentBar\":true}")
+  if header.len > 0 {
+    strings.push_format(&b, ",{{\"id\":\"b_intro\",\"kind\":\"text\",\"markdown\":{}}}", json.write_string(arena, header))
+  }
+  if bytes.equal(layout, "table") {
+    columns: []const str = chosen
+    if columns.len == 0 { columns = keys }
+    strings.push_format(&b, ",{{\"id\":\"b_table\",\"kind\":\"table\",\"sourceId\":\"{}\",\"striped\":true,\"columns\":[", V1Source)
+    push_field_column(arena, &b, "col_title", "Name", "title")
+    for i in 0..columns.len {
+      strings.push(&b, ",")
+      push_field_column(arena, &b, strings.format(arena, "col_{}", i), columns[i], columns[i])
+    }
+    strings.push_format(&b, "],\"emptyText\":\"{}\"}}", V1EmptyText)
+    if include_body {
+      strings.push_format(&b, ",{{\"id\":\"b_notes\",\"kind\":\"items\",\"heading\":\"Notes\",\"sourceId\":\"{}\",\"fields\":\"\",\"showBody\":true,\"layout\":\"sections\"}}", V1Source)
+    }
+  } else {
+    fields: str = "*"
+    if chosen.len > 0 { fields = strings.join(arena, chosen, ", ") }
+    items_layout: str = "sections"
+    if bytes.equal(layout, "cards") { items_layout = "cards" }
+    strings.push_format(&b, ",{{\"id\":\"b_items\",\"kind\":\"items\",\"sourceId\":\"{}\",\"fields\":{},\"showBody\":{},\"layout\":\"{}\",\"emptyText\":\"{}\"}}", V1Source, json.write_string(arena, fields), include_body, items_layout, V1EmptyText)
+  }
+  strings.push(&b, "]}")
+  return strings.bytes(&b)
+}
+
+// The properties a v1 report chose (includeProps, comma-separated), trimmed,
+// empty ones dropped.
+fn v1_chosen_props(arena: *mem.Arena, doc: *const json.Value) []str {
+  out := array.make_borrowing<str>(arena)
+  raw := v1_str(doc, "includeProps")
+  if raw.len == 0 { return out.items }
+  for part in strings.split(arena, raw, ",") {
+    p := bytes.trim(part)
+    if p.len > 0 { array.push(&out, p) }
+  }
+  return out.items
+}
+
+// Rewrites every version-1 report block (a document report whose report_json
+// has no version-2 docSpec) to hold its Studio document, with only its name,
+// kind and docSpec left, once, when migration 10 asks for it. Blocks whose
+// settings don't parse are left alone. Runs when a vault opens on its home
+// copy, after the legacy-block sweep has turned webhook reports into
+// automations; a synced device gets the result by sync.
+pub fn upgrade_v1_reports(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  if eng.device != 0 { return }
+  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'")
+  if pending.len == 0 { return }
+  found := try orm.query_sql<ReportBlockRow>(arena, &eng.db, "SELECT id, container_id, config_dcf FROM container_blocks WHERE kind = 'report' ORDER BY id")
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for blk in found {
+    raw := config_text(arena, blk.config_dcf, "report_json")
+    if raw.len == 0 { continue }
+    doc := json.parse(arena, raw) catch { continue }
+    if !json.is_object(doc) { continue }
+    kind := v1_str(doc, "kind")
+    if !is_document_kind(kind) || has_doc_spec(doc) { continue }
+    name := v1_str(doc, "name")
+    if name.len == 0 { name = config_text(arena, blk.config_dcf, "title") }
+    if name.len == 0 { name = "Untitled report" }
+    layout := v1_str(doc, "layout")
+    is_table := !bytes.equal(layout, "cards") && !bytes.equal(layout, "document")
+    keys: []str
+    if is_table && v1_chosen_props(arena, doc).len == 0 {
+      keys = try v1_table_keys(arena, eng, blk.container_id, bytes.trim(v1_str(doc, "sourceCollectionTag")))
+    }
+    spec := v1_report_spec(arena, doc, keys)
+    stored := strings.format(arena, "{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(arena, name), json.write_string(arena, kind), spec)
+    next := config_with(arena, blk.config_dcf, "report_json", dcf_str_lit(arena, stored))
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+  }
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_reports'")
+  try orm.commit(arena, &tx)
+}

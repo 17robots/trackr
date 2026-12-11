@@ -4,7 +4,7 @@ import {
   type PageBlock,
   type PropValue,
 } from "./api";
-import type { ReportDocSpec } from "./reportStudio";
+import { defaultReportSpec, type ReportDocSpec } from "./reportStudio/spec";
 
 /* ============================================================================
  * Reports: a page's saved documents (block kind "report"), rendered by
@@ -15,26 +15,13 @@ import type { ReportDocSpec } from "./reportStudio";
 /** The format a report is produced in; "pdf" prints the HTML page. */
 export type ReportKind = "pdf" | "html" | "markdown" | "csv" | "json";
 
-export type ReportLayout = "table" | "cards" | "document";
-export type ReportPageSize = "letter" | "a4";
-
 export interface ReportDef {
   id: number; // PageBlock.id (kind = "report")
   containerId: number;
   name: string;
   kind: ReportKind;
-  /** The Studio document. Reports saved before the Studio have none; see docSpecFromLegacy. */
-  docSpec?: ReportDocSpec;
-  // Settings of older (v1) reports, read only to convert them.
-  sourceCollectionTag?: string;
-  layout?: ReportLayout;
-  pageSize?: ReportPageSize;
-  includeBody?: boolean;
-  includeProps?: string;
-  headerText?: string;
-  footerText?: string;
-  filterField?: string;
-  filterEquals?: string;
+  /** The Studio document. The vault's sweep at open gave older (v1) reports theirs. */
+  docSpec: ReportDocSpec;
 }
 
 export const REPORT_KIND_META: Record<ReportKind, { label: string; shortLabel: string; icon: string }> = {
@@ -78,28 +65,18 @@ export function parseReportBlock(block: PageBlock): ReportDef | null {
       containerId: block.container_id,
       name: p.name || cfg.title || "Untitled report",
       kind: p.kind,
-      docSpec: p.docSpec && p.docSpec.version === 2 ? p.docSpec : undefined,
-      sourceCollectionTag: p.sourceCollectionTag || "",
-      layout: p.layout === "cards" || p.layout === "document" ? p.layout : "table",
-      pageSize: p.pageSize === "a4" ? "a4" : "letter",
-      includeBody: p.includeBody !== false,
-      includeProps: p.includeProps || "",
-      headerText: p.headerText || "",
-      footerText: p.footerText || "",
-      filterField: p.filterField || "",
-      filterEquals: p.filterEquals || "",
+      docSpec: p.docSpec?.version === 2 ? p.docSpec : defaultReportSpec(),
     };
   } catch {
     return null;
   }
 }
 
-/** Saves the Studio document; the older v1 settings are dropped once a spec exists. */
+/** Saves the Studio document. */
 export function encodeReportConfig(def: Omit<ReportDef, "id" | "containerId">): string {
-  const stored = def.docSpec ? { name: def.name, kind: def.kind, docSpec: def.docSpec } : def;
   return encodeFlatDcf({
     title: def.name,
-    report_json: JSON.stringify(stored),
+    report_json: JSON.stringify({ name: def.name, kind: def.kind, docSpec: def.docSpec }),
   });
 }
 

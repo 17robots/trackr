@@ -14,7 +14,6 @@ import {
   makeStudioId,
   REPORT_FORMATS,
   resolveDefaultRuntimeParams,
-  specForReport,
   type ReportBlueprintId,
   type ReportDataSource,
   type ReportDocBlock,
@@ -41,9 +40,8 @@ export { RunReportModal } from "./reportBuilder/RunReportModal";
 
 /** The Report Studio: a side-by-side report editor and live preview. */
 export function ReportStudioModal(props: StudioModalProps) {
-  // Older v1 reports open as their converted spec, so saving keeps their settings.
   const starter = props.initial
-    ? { name: props.initial.name, spec: cloneSpec(specForReport(props.initial, props.container, props.allNodes)) }
+    ? { name: props.initial.name, spec: cloneSpec(props.initial.docSpec) }
     : buildReportBlueprint(
         props.initialBlueprint ?? "invoice",
         props.container,
