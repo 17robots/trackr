@@ -59,7 +59,7 @@ thread_local foreign_origin: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [51]http.Route<ServerApp> = [
+routes: [52]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -80,6 +80,7 @@ routes: [51]http.Route<ServerApp> = [
   http.post("/api/v1/workspaces/:ws/trash", handle_trash),
   http.post("/api/v1/workspaces/:ws/trash/restore", handle_restore_trash),
   http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
+  http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
   http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
   http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
   http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),

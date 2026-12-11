@@ -7,7 +7,11 @@
 //   POST /api/v1/workspaces/:ws/trash/restore  {"stamp":".."} (a whole step) or {"node_id":n} (a page from Trash)
 //     -> {"blocks":[blocks back],"hosts":[ids],"nodes":[pages back and pages whose text changed]}
 //   POST /api/v1/workspaces/:ws/trash/empty    -> {"deleted":n}
+//   POST /api/v1/workspaces/:ws/nodes/:id/place-back  {"before":"..","after":"..","block_id":n}
+//     -> the page: block n's place, taken out of its text (before -> after), put
+//        back in the text as it is now (core/places.dyn), as an undo does
 
+use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/container/map"
@@ -17,6 +21,7 @@ use "heap/strings"
 use "std/net/http"
 use "std/sync"
 use core "../core"
+use orm "../deps/dyn_orm/orm"
 
 fn ids_field(arena: *mem.Arena, doc: *const json.Value, key: str) []i64 {
   out := array.make_borrowing<i64>(arena)
@@ -149,4 +154,44 @@ fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *Serve
     return
   }
   try send_json(res, 200, strings.format(arena, "{{\"deleted\":{}}}", deleted))
+}
+
+fn handle_place_back(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  before := json.get<str>(doc, "before") catch ""
+  after := json.get<str>(doc, "after") catch ""
+  block_id := json.get<i64>(doc, "block_id") catch 0
+  if block_id <= 0 {
+    try send_json(res, 400, encode_error(arena, "block_id is required"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  node := core.get_node(arena, app.engine, ws_id, node_id) catch {
+    try send_json(res, 404, encode_error(arena, "node not found"))
+    return
+  }
+  back := core.place_block_back(arena, before, after, node.body_md, block_id)
+  if !bytes.equal(back, node.body_md) {
+    node = core.patch_node(arena, app.engine, core.PatchNode{
+      update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to put the place back"))
+      return
+    }
+  }
+  try send_json(res, 200, encode_node(arena, app.engine, node))
 }

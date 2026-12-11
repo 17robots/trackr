@@ -17,13 +17,14 @@
 //
 // Restoring a step brings all of it back; restoring one page from Trash
 // brings back it, the pages under it trashed with it, and the tiles showing
-// them. A block's place goes back by a three-way merge of its host's text
-// (merge3.dyn): the host's text now, against the text right after the place
-// went, toward the text before. Where the host's text changed at that spot
-// since, the block shows where the reader appends blocks the text doesn't
-// name. Emptying Trash deletes trashed pages and blocks for good; deleting
-// a page for good takes the tiles showing it, trashed or not, and their
-// places.
+// them. A block's place goes back into its host's text as it is now
+// (places.dyn): by a three-way merge when that is clean, else by its row
+// (the row holding the blocks it stood with, in its column or as its own
+// column again, with the row's widths from before), else at the line where
+// its row was. So text typed, moved or saved again since, here or on another
+// computer, never sends it to the end. Emptying Trash deletes trashed pages
+// and blocks for good; deleting a page for good takes the tiles showing it,
+// trashed or not, and their places.
 //
 // Rows sync as rows (replica.dyn), so a step taken or undone on one
 // computer reaches the others as the props, block columns and page text it
@@ -368,9 +369,9 @@ pub fn restore_trash(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: 
     array.push(&block_ids, b.id)
     if b.trash_before.len > 0 || b.trash_after.len > 0 {
       now := host_body(arena, eng, workspace_id, b.container_id)
-      merged := merge_text(arena, b.trash_after, now, b.trash_before)
-      if merged.clean && !bytes.equal(merged.text, now) {
-        try set_host_body(arena, eng, workspace_id, b.container_id, merged.text, actor)
+      back := place_block_back(arena, b.trash_before, b.trash_after, now, b.id)
+      if !bytes.equal(back, now) {
+        try set_host_body(arena, eng, workspace_id, b.container_id, back, actor)
         push_unique(&hosts, &host_set, b.container_id)
       }
     }

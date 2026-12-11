@@ -104,9 +104,10 @@ fn test_a_page_goes_to_trash_with_its_subpages_and_tiles_and_comes_back_whole() 
   testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile), ""), "the tile is out of Trash")
 }
 
-// When the place's line was rewritten meanwhile, the text is left as it is
-// and the tile comes back all the same: the reader appends it.
-fn test_a_tile_whose_place_is_gone_comes_back_without_its_place() {
+// When the place's row was rewritten meanwhile (the blocks it stood with
+// gone from the text too), the tile comes back alone at the line where its
+// row was, and the rest of the text stays as it is.
+fn test_a_tile_whose_row_is_gone_comes_back_alone_where_its_row_was() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   eng := open_memory(arena) catch {
@@ -133,8 +134,10 @@ fn test_a_tile_whose_place_is_gone_comes_back_without_its_place() {
     return
   }
   testing.expect(back.nodes.len == 1 && back.blocks.len == 1, "the page and its tile come back")
-  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), rewritten), "the rewritten text stays as it is")
-  testing.expect(back.hosts.len == 0, "the host's text isn't touched")
+  placed := body_of(arena, eng, ws.id, host.id)
+  want := strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n\nThe board went too\n\nTail", tile)
+  testing.expect(bytes.equal(placed, want), strings.format(arena, "the tile is back where its row was, the rest as rewritten: {}", placed))
+  testing.expect(back.hosts.len == 1, "the host's text changed")
   listed := block_ids_of(arena, eng, ws.id, host.id)
   testing.expect(bytes.equal(listed, strings.format(arena, "{},{}", board, tile)), strings.format(arena, "the tile is listed again: {}", listed))
 }
@@ -192,7 +195,9 @@ fn test_blocks_come_back_with_their_ids_and_whatever_names_them_still_works() {
 
   // Undo of undo: the same blocks go again, and a step with nothing live is none.
   again := trash_items(arena, eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
-  testing.expect(again.stamp.len > 0 && !bytes.equal(again.stamp, step.stamp), "a new step gets its own stamp")
+  // A stamp is unique among steps still in Trash: a restored step's stamp
+  // may be taken again within the same millisecond.
+  testing.expect(again.stamp.len > 0 && bytes.equal(raw_trash_stamp(arena, eng, board), again.stamp), "a new step stamps its blocks")
   none := trash_items(arena, eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
   testing.expect(none.stamp.len == 0, "blocks already in Trash make no step")
 }
@@ -302,4 +307,66 @@ fn test_trash_steps_sync_between_home_and_a_device() {
   _ = sync_round(arena, home, dev)
   testing.expect(bytes.equal(body_of(arena, dev, ws.id, host.id), body), "the device gets the board back in its place")
   testing.expect(bytes.equal(block_ids_of(arena, dev, ws.id, host.id), strings.format(arena, "{},{}", board, tile)), "with its id")
+}
+
+// Undo after the host's text changed around the place (typed on the lines
+// touching the row, and saved again by an editor that added a blank line at
+// the end): the block goes back in its row, between the same blocks, with the
+// row's widths from before.
+fn test_a_block_goes_back_in_its_row_when_the_text_around_it_changed() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  a := add_block(arena, eng, ws.id, host.id, "button", "label = A", 0, 0, 3, 1)
+  b := add_block(arena, eng, ws.id, host.id, "collection", "title = B", 3, 0, 6, 4)
+  c := add_block(arena, eng, ws.id, host.id, "button", "label = C", 9, 0, 3, 1)
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, "Intro\n\n:::trackr-row 3:{} 6:{} 3:{}:::\n\nTail", a, b, c))
+  ids: [1]i64 = [b]
+  step := trash_items(arena, eng, ws.id, [], ids[..], "test") catch { break TrashStep{} }
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", a, c)), "the block's column goes")
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, "Intro, typed\n:::trackr-row 6:{} 6:{}:::\nTail, typed\n", a, c))
+  back := restore_trash(arena, eng, ws.id, step.stamp, 0, "test") catch { break Restored{} }
+  testing.expect(back.blocks.len == 1 && back.hosts.len == 1, "the block comes back and its host's text changes")
+  got := body_of(arena, eng, ws.id, host.id)
+  want := strings.format(arena, "Intro, typed\n:::trackr-row 3:{} 6:{} 3:{}:::\nTail, typed\n", a, b, c)
+  testing.expect(bytes.equal(got, want), strings.format(arena, "the block is back between the same blocks, widths as before: {}", got))
+  blk := get_block(arena, eng, ws.id, b) catch { break ContainerBlock{} }
+  testing.expect(bytes.equal(blk.config_dcf, "title = B") && blk.x == 3 && blk.w == 6 && blk.h == 4, "its row is as it was")
+}
+
+// Two tiles of one page on one host, in two rows: the page goes and comes
+// back as one step, each tile in its own row, though the text was edited
+// around both rows meanwhile.
+fn test_two_tiles_of_one_page_go_back_in_their_rows() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  shown := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+  a := add_block(arena, eng, ws.id, host.id, "button", "label = A", 0, 0, 4, 1)
+  t1 := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, shown.id), 4, 0, 4, 2)
+  c := add_block(arena, eng, ws.id, host.id, "button", "label = C", 8, 0, 4, 1)
+  t2 := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, shown.id), 0, 3, 12, 2)
+  body := strings.format(arena, "Top\n\n:::trackr-row 2:{} 7:{} 3:{}:::\n\nMiddle\n\n:::trackr-row 8:{} 4:text\n\nBeside it\n\n:::\n\nEnd", a, t1, c, t2)
+  edit_body(arena, eng, ws.id, host.id, body)
+  ids: [1]i64 = [shown.id]
+  step := trash_items(arena, eng, ws.id, ids[..], [], "test") catch { break TrashStep{} }
+  testing.expect(step.blocks.len == 2, "both tiles go")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, "Top\n\n:::trackr-row 6:{} 6:{}:::\n\nMiddle\n\nBeside it\n\nEnd", a, c)), "both places go; the second row is its text")
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, "Top\n:::trackr-row 6:{} 6:{}:::\nMiddle, typed\n\nBeside it\nEnd, typed", a, c))
+  _ = restore_page(arena, eng, ws.id, shown.id, "test") catch { break Restored{} }
+  got := body_of(arena, eng, ws.id, host.id)
+  want := strings.format(arena, "Top\n:::trackr-row 2:{} 7:{} 3:{}:::\nMiddle, typed\n\n:::trackr-row 8:{} 4:text\n\nBeside it\n\n:::\nEnd, typed", a, t1, c, t2)
+  testing.expect(bytes.equal(got, want), strings.format(arena, "both tiles are back in their rows: {}", got))
 }

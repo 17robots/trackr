@@ -324,6 +324,18 @@ export class TrackrClient {
     });
   }
 
+  /**
+   * Puts block `blockId`'s place back in page `nodeId`'s text, as it is now:
+   * the place was taken out of `before` (giving `after`), and the server puts
+   * it back where it stood (core/places.dyn), as an undo from Trash does.
+   */
+  placeBack(wsId: number, nodeId: number, place: { before: string; after: string; blockId: number }) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/place-back`, {
+      method: "POST",
+      body: JSON.stringify({ before: place.before, after: place.after, block_id: place.blockId }),
+    });
+  }
+
   /** Deletes every page and block in Trash for good. */
   emptyTrash(wsId: number) {
     return this.request<{ deleted: number }>(`/api/v1/workspaces/${wsId}/trash/empty`, { method: "POST" });

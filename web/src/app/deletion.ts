@@ -54,6 +54,33 @@ export interface DeletionDeps {
   isBodyDirty: (nodeId: number) => boolean;
 }
 
+/**
+ * Blocks back from Trash put among the blocks where the server lists them (by
+ * page, then y, x and id), so a page draws them in the order it did before.
+ */
+export function putBlocksBack(current: readonly PageBlock[], back: readonly PageBlock[]): PageBlock[] {
+  const ids = new Set(back.map((b) => b.id));
+  const out = current.filter((b) => !ids.has(b.id));
+  const after = (a: PageBlock, b: PageBlock) => a.y - b.y || a.x - b.x || a.id - b.id;
+  for (const b of back) {
+    let at = -1;
+    let lastSame = -1;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].container_id !== b.container_id) continue;
+      lastSame = i;
+      if (at < 0 && after(out[i], b) > 0) at = i;
+    }
+    if (at < 0) at = lastSame >= 0 ? lastSame + 1 : out.length;
+    out.splice(at, 0, b);
+  }
+  return out;
+}
+
+/** Saves text not yet saved in every editor and page now (before the server changes pages' text). */
+export function flushText() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("trackr:flush-text"));
+}
+
 /** What one delete asks the server to move to Trash. */
 interface TrashRequest {
   nodeIds: number[];
@@ -157,6 +184,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   /** Takes the step on the server once the text of the pages it touches is saved; null when it failed (rolled back). */
   async function sendStep(wsId: number, req: TrashRequest, hidden: PageBlock[], rollback: () => void): Promise<TrashStep | null> {
     try {
+      flushText();
       await bodiesSettled(hidden.map((b) => b.container_id));
       const step = await client().trashItems(wsId, req);
       // The server's stamp, the pages under them and the hosts' text as it left them.
@@ -174,10 +202,10 @@ export function createDeletionActions(deps: DeletionDeps) {
   /** Brings a step back: the pages, the blocks (same ids) and their places in their pages' text. */
   async function restoreStep(wsId: number, step: TrashStep) {
     if (!step.stamp) return;
+    flushText();
     await bodiesSettled(step.hosts);
     const back = await client().restoreTrash(wsId, { stamp: step.stamp });
-    const ids = new Set(back.blocks.map((b) => b.id));
-    if (ids.size > 0) setAllBlocks((prev) => [...prev.filter((b) => !ids.has(b.id)), ...back.blocks]);
+    if (back.blocks.length > 0) setAllBlocks((prev) => putBlocksBack(prev, back.blocks));
     takeServerNodes(back.nodes);
   }
 
@@ -196,6 +224,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     let step = sendStep(ws.id, req, blocks, rollback);
     const entry: HistoryEntry = {
       label,
+      pages: [...new Set(blocks.map((b) => b.container_id))],
       undo: async () => {
         const s = await step;
         if (s) await restoreStep(ws.id, s);
@@ -211,6 +240,25 @@ export function createDeletionActions(deps: DeletionDeps) {
     const done = await step;
     if (!done) dropHistory(entry);
     return done !== null;
+  }
+
+  /**
+   * Blocks left stale by another change (the tiles of a page that moved) go to
+   * Trash as one step, with no undo entry of their own: the change's entry
+   * brings them back with untrash. Null when nothing went (or it failed).
+   */
+  async function trashAlong(blockIds: number[]): Promise<TrashStep | null> {
+    const ws = workspace();
+    if (!ws || blockIds.length === 0) return null;
+    const req: TrashRequest = { nodeIds: [], blockIds };
+    const { blocks, rollback } = hideLocally(req);
+    const step = await sendStep(ws.id, req, blocks, rollback);
+    return step?.stamp ? step : null;
+  }
+
+  async function untrash(step: TrashStep | null) {
+    const ws = workspace();
+    if (ws && step) await restoreStep(ws.id, step);
   }
 
   // The one delete for every page. A page with child pages or blocks asks
@@ -259,9 +307,9 @@ export function createDeletionActions(deps: DeletionDeps) {
     if (!ws) return;
     const wasTrashed = new Set(rawNodes().filter(isTrashedNode).map((n) => n.id));
     try {
+      flushText();
       const back = await client().restoreTrash(ws.id, { nodeId: node.id });
-      const ids = new Set(back.blocks.map((b) => b.id));
-      if (ids.size > 0) setAllBlocks((prev) => [...prev.filter((b) => !ids.has(b.id)), ...back.blocks]);
+      if (back.blocks.length > 0) setAllBlocks((prev) => putBlocksBack(prev, back.blocks));
       takeServerNodes(back.nodes);
       const nested = back.nodes.filter((n) => n.id !== node.id && wasTrashed.has(n.id)).length;
       showToast(
@@ -464,6 +512,6 @@ export function createDeletionActions(deps: DeletionDeps) {
 
   return {
     handleDeleteBlock, handleDeletePageNode, handleBulkDeleteNodes, restoreTrashedNode, permanentlyDeleteNode,
-    confirmAndEmptyTrash, emptyTrash,
+    confirmAndEmptyTrash, emptyTrash, trashAlong, untrash,
   };
 }

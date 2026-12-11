@@ -43,7 +43,9 @@ import {
   moveItemVertically,
   moveTextIntoRow,
   pairRowColumns,
-  normalizeBlockMarkers,
+  normalizeWithAppend,
+  dropPlacedAppend,
+  type AppendedRows,
   proseOutsideRows,
   removeBlockFromBody,
   resizeRowColumns,
@@ -68,6 +70,7 @@ import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagr
 import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
+import type { BodyChangeHow } from "./app/modalState";
 
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
@@ -136,7 +139,8 @@ export interface PageBodyProps extends BodyBlockHandlers {
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onUpdateTitle: (node: TrackrNode, title: string) => void;
-  onUpdateBody: (node: TrackrNode, body: string) => void;
+  /** `how`: typed in the page's editor, or its rows changed outside the text (app/modalState.ts). */
+  onUpdateBody: (node: TrackrNode, body: string, how?: BodyChangeHow) => void;
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
   onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
   onListAttachments?: (nodeId: number) => Promise<Attachment[]>;
@@ -221,6 +225,11 @@ export function createPageBody(props: PageBodyProps) {
   // the text cursor, or (null) at the end. Kept while focus is away in an overlay (a
   // modal or the palette).
   let addAt: { row: number } | "cursor" | null = null;
+  // The rows last put at the end of the text for blocks it had lost (an edit
+  // over a row's line), and the text before that edit: an undo that brings
+  // the line back takes them away again, so the text is exactly as before.
+  let appended: { rows: AppendedRows; before: string } | null = null;
+  let shownText = "";
 
   const loaded = createDraftOwner(
     () => props.node,
@@ -228,6 +237,7 @@ export function createPageBody(props: PageBodyProps) {
     () => flush(),
     (nodeId) => {
       setDraft(null);
+      appended = null;
       setEmbedMenuOpen(false);
       setNoteModeMenuOpen(false);
       setAttLightbox(null);
@@ -266,35 +276,49 @@ export function createPageBody(props: PageBodyProps) {
   const editorText = createMemo(() => {
     const d = draft();
     if (proseOnly()) return d ?? proseOutsideRows(storedProse(props.node.body_md));
-    return normalizeBlockMarkers(d ?? props.node.body_md, model.topLevelBlocks());
+    const blocks = model.topLevelBlocks();
+    const base = d !== null && appended
+      ? dropPlacedAppend(d, appended.rows, new Set(blocks.map((b) => b.id)), appended.before)
+      : (d ?? props.node.body_md);
+    const out = normalizeWithAppend(base, blocks);
+    if (out.appended) {
+      const same = appended !== null && appended.rows.suffix === out.appended.suffix;
+      appended = { rows: out.appended, before: same ? appended!.before : shownText };
+    }
+    shownText = out.text;
+    return out.text;
   });
   const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
 
   // Saves editor text. Prose only keeps its draft while the editor has focus: the
   // stored body drops trailing blank lines, which must not move the cursor.
-  function save(text: string, owner = loaded.owner(), keepDraft = false) {
+  // `how`: typed in the editor, or rows changed outside the text (one undo step either way).
+  function save(text: string, owner = loaded.owner(), keepDraft = false, how?: BodyChangeHow) {
     setDraft(keepDraft ? text : null);
     if (!owner) return;
     const next = toBody(text, owner.body_md);
     if (next !== owner.body_md) {
       if (owner.body_md.trim().length > 0) savePageSnapshot(owner.id, owner.title, owner.body_md);
-      props.onUpdateBody(owner, next);
+      props.onUpdateBody(owner, next, how);
     }
   }
 
   function flush(owner = loaded.owner()) {
     const d = draft();
-    if (d !== null) save(d, owner);
+    if (d !== null) save(d, owner, false, "typed");
   }
 
-  // Unsaved edits are saved when the page closes or the window unloads, not just on blur.
+  // Unsaved edits are saved when the page closes or the window unloads, not just on blur,
+  // and before a delete or a restore changes pages' text on the server (trackr:flush-text).
   const flushOnUnload = () => flush();
   window.addEventListener("beforeunload", flushOnUnload);
+  window.addEventListener("trackr:flush-text", flushOnUnload);
   // Read once: an upload can finish after this view is gone, when props can't be read.
   const finishUploadInApp = props.onFinishUploadInNode;
   let disposed = false;
   onCleanup(() => {
     window.removeEventListener("beforeunload", flushOnUnload);
+    window.removeEventListener("trackr:flush-text", flushOnUnload);
     flush(loaded.last());
     disposed = true;
   });
@@ -573,23 +597,15 @@ export function createPageBody(props: PageBodyProps) {
    * then go to the item next to it (landingAfterDelete), so they never fall to
    * the page. A viewer gets the one view-only toast and nothing changes.
    */
-  // After a delete puts the cursor in the text, the next undo key there before
-  // any edit (Ctrl/⌘+Z, or u in Vim's Normal mode: the editor's onUndoKey) is
-  // the app's undo of that delete, not the editor's. An edit typed meanwhile
-  // ends it (the server's own fix of the text arriving later doesn't).
-  // The page it was for: another page's undo key is the editor's.
-  let undoHandoff: number | null = null;
-  function takeUndoKey(): boolean {
-    const page = undoHandoff;
-    undoHandoff = null;
-    if (page !== props.node.id) return false;
-    if (!props.blockHandlers?.onUndo) return false;
-    props.blockHandlers.onUndo();
-    return true;
+  // An undo key in the text (Ctrl/⌘+Z, or u in Vim's Normal mode: the
+  // editor's onUndoKey) takes back the app's newest change to this page's rows
+  // (a delete, a move taking a tile) when it is newer than the editor's own
+  // newest edit; else it is the editor's undo (app/feedback.ts undoForEditor).
+  function takeUndoKey(editAt: number): boolean {
+    return props.blockHandlers?.onUndoForEditor?.(props.node.id, editAt) ?? false;
   }
 
   function deleteItem(id: number) {
-    undoHandoff = null;
     if (!canEdit()) {
       TrackrClient.onViewOnly?.();
       return;
@@ -600,22 +616,18 @@ export function createPageBody(props: PageBodyProps) {
     const inRow = rowOfBlock(id) !== null;
     const land = () => {
       flushSignals();
-      if (!inRow) {
-        undoHandoff = props.node.id;
-        return;
-      }
+      if (!inRow) return;
       const to = landingAfterDelete(before, editorText(), id, (x) => known.has(x));
       if ("item" in to) {
         selectBlock(to.item, "start");
         return;
       }
-      undoHandoff = props.node.id;
       focusLine(to.line);
     };
     if (id < 0) {
       const next = removeBlockFromBody(before, id);
       if (next === before) return;
-      save(next);
+      save(next, undefined, false, "placed");
       land();
       return;
     }
@@ -1325,11 +1337,8 @@ export function createPageBody(props: PageBodyProps) {
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onModeChange={setNoteMode}
-              onChange={(next) => {
-                undoHandoff = null;
-                setDraft(next);
-              }}
-              onSave={(next) => save(next, undefined, proseOnly())}
+              onChange={(next) => setDraft(next)}
+              onSave={(next) => save(next, undefined, proseOnly(), "typed")}
             />
           </Loading>
         </div>

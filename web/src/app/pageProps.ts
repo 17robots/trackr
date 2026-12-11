@@ -30,6 +30,7 @@ import type {
   CreateModalState,
   ModelModalState,
   MoveParentTarget,
+  BodyChangeHow,
 } from "./modalState";
 import { nodeIconOf } from "./workspaceHelpers";
 import { rowOrderSiblings } from "./nodeInheritance";
@@ -62,7 +63,7 @@ export interface PagePropsDeps {
   openModelEditorByName: (modelName: string, autoAddField?: boolean, scopeNodeId?: number | null) => void;
   handleUpdateNodeModels: (node: TrackrNode, nextModels: string[]) => Promise<void>;
   handleQuickRename: (node: TrackrNode, nextTitle: string) => Promise<void>;
-  handleQuickBodyChange: (node: TrackrNode, nextBody: string) => Promise<void>;
+  handleQuickBodyChange: (node: TrackrNode, nextBody: string, how?: BodyChangeHow) => Promise<void>;
   finishUploadInNode: (nodeId: number, placeholder: string, replacement: string) => Promise<void>;
   handleQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => Promise<void>;
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
@@ -88,6 +89,7 @@ export interface PagePropsDeps {
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   handleDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => Promise<void>;
   performUndo: () => Promise<void>;
+  undoForEditor: (pageId: number, editorEditAt: number) => boolean;
   handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
@@ -158,7 +160,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, undoForEditor, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
@@ -226,7 +228,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onEditModel: (mName: string) => openModelEditorByName(mName, false, node().id),
       onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
       onUpdateTitle: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
-      onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
+      onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => void handleQuickBodyChange(n, b, how),
       onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
       onUpdateProp: ((n, k, v) => void handleQuickPropChange(n, k, v)) satisfies NodePageViewProps["onUpdateProp"],
       onSaveAsTemplate: (n: TrackrNode) => void handleSavePageAsTemplate(n),
@@ -328,7 +330,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
       get formsByModel() { return formsForScope(host().id); },
-      onUpdateBody: (n: TrackrNode, b: string) => void handleQuickBodyChange(n, b),
+      onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => void handleQuickBodyChange(n, b, how),
       get vimMode() { return vimMode(); },
       onOpenNodeNewTab: openNodeInNewTab,
       onOpenBlockNewTab: openCollectionInNewTab,
@@ -341,6 +343,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onEditBlock: (b: PageBlock) => setEditBlockModal(b),
       onDeleteBlock: (id: number, done?: (removed: boolean) => void) => void handleDeleteBlock(id, done),
       onUndo: () => void performUndo(),
+      onUndoForEditor: (pageId: number, at: number) => undoForEditor(pageId, at),
       onCreateChild: ((opts) => {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;

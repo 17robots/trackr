@@ -63,6 +63,8 @@ export interface BlockSurfaceProps {
   onDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => void;
   /** The app's undo (Ctrl+Z outside an editor). */
   onUndo?: () => void;
+  /** The undo key in page `pageId`'s editor (app/feedback.ts undoForEditor): true when the app took it. */
+  onUndoForEditor?: (pageId: number, editorEditAt: number) => boolean;
   onRunButtonBlock: (block: PageBlock) => void;
   onCreateChild: (opts: {
     parentId?: number;

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { flush } from "solid-js";
 import type { PageBlock, TrackrNode, TrashRestored, TrashStep } from "../src/api";
-import { createDeletionActions } from "../src/app/deletion";
+import { createDeletionActions, putBlocksBack } from "../src/app/deletion";
+import { createFeedback } from "../src/app/feedback";
+import { propsBack } from "../src/app/moveUndo";
 import type { HistoryEntry } from "../src/app/modalState";
 import type { WorkspaceTab } from "../src/workspacePrefs";
 
@@ -165,5 +168,95 @@ describe("Deleting goes to Trash on the server, with one undo step", () => {
     await t.undo[0].undo();
     // Same id: the button naming it needs no fixing.
     expect(t.all().map((b) => b.id).sort()).toEqual([10, 12]);
+  });
+});
+
+describe("Undo puts blocks back as they were", () => {
+  const at = (id: number, container: number, x: number, y: number) => ({ ...block(id, container, "button", ""), x, y }) as PageBlock;
+
+  test("blocks back from Trash go where the server lists them, not at the end", () => {
+    const list = [at(1, 1, 0, 0), at(3, 1, 6, 0), at(4, 1, 0, 2), at(7, 2, 0, 0)];
+    expect(putBlocksBack(list, [at(2, 1, 3, 0), at(5, 1, 0, 5), at(9, 3, 0, 0)]).map((b) => b.id)).toEqual([1, 2, 3, 4, 5, 7, 9]);
+    // A block still listed is replaced in place.
+    expect(putBlocksBack(list, [{ ...at(3, 1, 6, 0), h: 9 }]).map((b) => [b.id, b.h])).toEqual([[1, 2], [3, 9], [4, 2], [7, 2]]);
+  });
+
+  test("a delete's undo entry names the pages whose rows it changes", async () => {
+    const t = setup([page(1, "Host"), page(2, "Shown")], [block(10, 1, "page", "node_id = 2"), block(11, 5, "button", "label = Go")]);
+    const deleting = t.actions.handleDeletePageNode(t.raw()[1]);
+    await Promise.resolve();
+    expect(t.undo[0].pages).toEqual([1]);
+    t.trashGates[0].open({ stamp: "S1", blocks: [10], hosts: [1], nodes: [] });
+    await deleting;
+  });
+
+  test("a move's undo sets the props it added back to nothing", () => {
+    expect(propsBack({ a: "1", _collection: "x", kept: "k" }, { a: "2", _collection: "y", kept: "k", added: "z" })).toEqual({ a: "1", _collection: "x", added: null });
+  });
+});
+
+describe("The undo key in a page's editor", () => {
+  const g = globalThis as unknown as { window?: unknown };
+  g.window ??= globalThis;
+  const history = () => {
+    const done: string[] = [];
+    const made = createFeedback({ setGlobalError: (() => "") as never });
+    // Solid batches writes: each push is read after it lands, as between key presses.
+    const fb = {
+      ...made,
+      pushHistory: (e: HistoryEntry) => {
+        made.pushHistory(e);
+        flush();
+      },
+      undoForEditor: (page: number, at: number) => {
+        const took = made.undoForEditor(page, at);
+        flush();
+        return took;
+      },
+    };
+    const entry = (label: string, more: Partial<HistoryEntry> = {}): HistoryEntry => ({
+      label,
+      undo: async () => {
+        done.push(label);
+      },
+      redo: async () => {},
+      ...more,
+    });
+    return { fb, done, entry };
+  };
+
+  test("takes back the app's newer change to that page's rows, passing over that editor's own saves", async () => {
+    const { fb, done, entry } = history();
+    fb.pushHistory(entry("older edit elsewhere"));
+    fb.pushHistory(entry("delete", { pages: [1] }));
+    const deletedAt = fb.undoStack()[1].at ?? 0;
+    fb.pushHistory(entry("typed", { typed: 1 }));
+    // The editor's own edit is newer: it is the editor's undo.
+    expect(fb.undoForEditor(1, deletedAt + 5)).toBe(false);
+    // Nothing newer in the editor: the delete is undone, and the typed save goes with it.
+    expect(fb.undoForEditor(1, deletedAt - 5)).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    flush();
+    expect(done).toEqual(["delete"]);
+    expect(fb.undoStack().map((e) => e.label)).toEqual(["older edit elsewhere"]);
+  });
+
+  test("a save that waited for the server goes below the changes made after it was asked for", () => {
+    const { fb, entry } = history();
+    fb.pushHistory(entry("delete", { pages: [1] }));
+    const deletedAt = fb.undoStack()[0].at ?? 0;
+    fb.pushHistory(entry("typed before the delete", { typed: 1, at: deletedAt - 10 }));
+    expect(fb.undoStack().map((e) => e.label)).toEqual(["typed before the delete", "delete"]);
+  });
+
+  test("leaves another page's changes and changes with no pages to the editor", () => {
+    const { fb, entry } = history();
+    fb.pushHistory(entry("delete on page 2", { pages: [2] }));
+    expect(fb.undoForEditor(1, 0)).toBe(false);
+    fb.pushHistory(entry("rename"));
+    expect(fb.undoForEditor(2, 0)).toBe(false);
+    fb.pushHistory(entry("typed on page 3", { typed: 3 }));
+    expect(fb.undoForEditor(2, 0)).toBe(false);
+    expect(fb.undoStack().length).toBe(3);
   });
 });

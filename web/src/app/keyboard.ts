@@ -492,13 +492,15 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       showToast(`Theme: ${next === "notion" ? "Notion Dark" : "Notion Light"}`);
       return;
     }
-    if (mod && low === "z" && !isTypingTarget(e.target)) {
+    // A canvas page's diagram keeps its own undo (CanvasDiagramView).
+    const inDiagram = e.target instanceof HTMLElement && Boolean(e.target.closest(".cd-viewport"));
+    if (mod && low === "z" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
       if (e.shiftKey) void performRedo();
       else void performUndo();
       return;
     }
-    if (mod && low === "y" && !isTypingTarget(e.target)) {
+    if (mod && low === "y" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
       void performRedo();
       return;

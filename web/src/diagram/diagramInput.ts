@@ -1,6 +1,6 @@
 // Input on the diagram. Pointer: wheel pan/zoom, background pan and marquee,
 // dragging and resizing cards, and dragging a connector off a port. Keys,
-// while the viewport has focus: undo/redo, duplicate, select all, delete,
+// while the viewport has focus: undo/redo (Ctrl/⌘+Z, u), duplicate, select all, delete,
 // zoom, add cards and groups, Tab cycling, Enter to edit or open, and
 // arrows/hjkl to nudge the selection or pan.
 
@@ -401,6 +401,13 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       e.preventDefault();
       if (e.shiftKey) handleRedo();
       else handleUndo();
+      return;
+    }
+    // u is undo too, as in the page's text (Vim).
+    if (!mod && !e.altKey && !e.shiftKey && e.key === "u") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleUndo();
       return;
     }
     if (mod && e.key.toLowerCase() === "d") {

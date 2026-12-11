@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, undoDepth } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import {
@@ -300,6 +300,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     return !!props.onDropBlockAtLine && !!e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE);
   }
 
+  // When each undoable edit was made, by undo depth (editTimes[d - 1] is the
+  // edit undo would take back at depth d): the undo key weighs it against the
+  // app's own changes to this page (PageBody's onUndoKey).
+  let editTimes: number[] = [];
+  const newestEditAt = () => {
+    const d = cmView ? undoDepth(cmView.state) : 0;
+    return d > 0 ? (editTimes[d - 1] ?? 0) : 0;
+  };
+
   function flushSave() {
     if (saveTimer !== undefined) {
       window.clearTimeout(saveTimer);
@@ -414,6 +423,14 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
+            const edited = update.transactions.some(
+              (tr) => tr.docChanged && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") && tr.annotation(Transaction.addToHistory) !== false,
+            );
+            if (edited) {
+              const d = undoDepth(update.state);
+              editTimes.length = d;
+              if (d > 0) editTimes[d - 1] = Date.now();
+            }
             if (!applyingExternalValue) {
               const next = update.state.doc.toString();
               lastEmittedValue = next;
@@ -703,7 +720,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       // An undo key may be the app's to take (right after a delete: PageBody).
       const undoKey = (mod && !e.shiftKey && e.key.toLowerCase() === "z") ||
         (isVimNormal && !mod && !e.shiftKey && e.key === "u" && !vimCommandPending());
-      if (undoKey && props.onUndoKey?.()) {
+      if (undoKey && props.onUndoKey?.(newestEditAt())) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -857,7 +874,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     };
   });
 
+  // A delete or a restore is about to change pages' text on the server: an
+  // edit not yet saved goes first, so it never lands on top of the change.
+  const onFlushText = () => flushSave();
+  window.addEventListener("trackr:flush-text", onFlushText);
   onCleanup(() => {
+    window.removeEventListener("trackr:flush-text", onFlushText);
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
   });
 
@@ -932,14 +954,18 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           return;
         }
         lastEmittedValue = nextVal;
-        dirty = false;
+        // Kept out of undo history so Ctrl+Z can't bring back the previous page's text.
+        // On the same page only the part that differs is replaced, so the rest (a
+        // row's widget with a text cell being typed in, the cursor, undo of other
+        // edits) stays as it is, and an edit not yet saved still saves (the page's
+        // own fix of it, such as a row put back at the end, included).
+        const samePage = valueNodeId === lastNodeId;
+        if (!samePage) {
+          dirty = false;
+          editTimes = [];
+        }
         applyingExternalValue = true;
         try {
-          // Kept out of undo history so Ctrl+Z can't bring back the previous page's text.
-          // On the same page only the part that differs is replaced, so the rest (a
-          // row's widget with a text cell being typed in, the cursor, undo of other
-          // edits) stays as it is.
-          const samePage = valueNodeId === lastNodeId;
           let head = 0;
           const max = samePage ? Math.min(cur.length, nextVal.length) : 0;
           while (head < max && cur.charCodeAt(head) === nextVal.charCodeAt(head)) head += 1;

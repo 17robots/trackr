@@ -16,6 +16,7 @@ import { createDocBlockActions } from "./app/docBlocks";
 import { createQuickCaptureActions } from "./app/quickCapture";
 import { createNodeMoveActions } from "./app/nodeMoves";
 import { createDeletionActions } from "./app/deletion";
+import { createMoveUndo } from "./app/moveUndo";
 import { createCollectionFieldActions } from "./app/collectionFields";
 import { createModalSubmitActions } from "./app/modalSubmits";
 import { createBlockCommitActions } from "./app/blockCommits";
@@ -112,7 +113,7 @@ export function App() {
 
   const {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo,
+    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, undoForEditor,
   } = createFeedback({ setGlobalError });
   TrackrClient.onViewOnly = () => showToast(VIEW_ONLY_MESSAGE);
 
@@ -141,7 +142,7 @@ export function App() {
     isBodyDirty: (key) => bodySaves.isDirty(key),
   });
   const {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty, bodyOf,
   } = createPageBodyActions({
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   });
@@ -315,10 +316,17 @@ export function App() {
     permanentlyDeleteNode,
     confirmAndEmptyTrash,
     emptyTrash,
+    trashAlong,
+    untrash,
   } = createDeletionActions({
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, dropHistory, showToast, setGlobalError, nodes, trashedNodes,
     askConfirm, currentPage, bodiesSettled, isBodyDirty,
+  });
+  // Moves of pages: their stale tiles go to Trash, and one undo puts it all back.
+  const moveUndo = createMoveUndo({
+    workspace, client, allBlocks, setAllBlocks, nodesById, setNodes, pushHistory, trashAlong, untrash, unplaceBlocks,
+    updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
   const breadcrumbs = createMemo(
@@ -442,7 +450,7 @@ export function App() {
     markLocalMutation,
     showToast,
     setGlobalError,
-    unplaceBlocks,
+    moveUndo,
   });
   const {
     handleAssignNodeToCollection,
@@ -455,7 +463,7 @@ export function App() {
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
     sortBySidebarOrder, persistWorkspaceSettings,
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
-    unplaceBlocks,
+    moveUndo, pushHistory, bodyOf, saveBody, bodiesSettled,
   });
 
   const peekNode = () => {
@@ -577,7 +585,7 @@ export function App() {
     handleAddDocNode,
     showToast,
     setGlobalError,
-    unplaceBlocks,
+    moveUndo,
   });
 
   const {
@@ -594,7 +602,7 @@ export function App() {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, undoForEditor, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,

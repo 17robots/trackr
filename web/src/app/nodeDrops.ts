@@ -14,7 +14,8 @@ import {
 } from "../api";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { isCollectionPage } from "../pageView";
-import { PAGE_TILE, pageTileTarget } from "../pageTile";
+import { PAGE_TILE } from "../pageTile";
+import { pageBefore, type MoveRecord, type MoveUndo } from "./moveUndo";
 
 // Drag-and-drop moves of pages and items between collections, sections and
 // host pages. Extracted from App.tsx; App passes its state in.
@@ -32,15 +33,26 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     handleAddDocNode,
     showToast,
     setGlobalError,
-    unplaceBlocks,
+    moveUndo,
   } = deps;
 
+  /**
+   * Drops pages on a collection block: each joins the collection (and its
+   * page); the tiles showing them go to Trash. One undo puts it all back.
+   */
   async function handleDropNodesToCollectionBlock(
     nodeIds: number[],
     targetBlock: PageBlock,
   ) {
+    const move = () => dropOnCollection(nodeIds, targetBlock.id);
+    const rec = await move();
+    if (rec) moveUndo.record(nodeIds.length === 1 ? "Move page into collection" : `Move ${nodeIds.length} pages into collection`, rec, move);
+  }
+
+  async function dropOnCollection(nodeIds: number[], targetBlockId: number): Promise<MoveRecord | null> {
     const ws = workspace();
-    if (!ws || nodeIds.length === 0) return;
+    const targetBlock = allBlocks().find((b) => b.id === targetBlockId);
+    if (!ws || !targetBlock || nodeIds.length === 0) return null;
     const cfg = parseFlatDcf(targetBlock.config_dcf);
     const targetTag = (cfg.collection_tag || "").trim();
     const targetModels = parseCsvStrings(cfg.models || cfg.model);
@@ -54,11 +66,15 @@ export function createNodeDropActions(deps: NodeDropDeps) {
 
     let movedCount = 0;
     let lastTitle = "";
+    const rec: MoveRecord = { pages: [], steps: [], made: [] };
     try {
       markLocalMutation();
-      for (const id of nodeIds) {
+      const going = nodeIds.filter((id) => nodesById().has(id) && id !== targetBlock.container_id);
+      // The tiles showing them go to Trash, as one step.
+      rec.steps = await moveUndo.takeTiles(going);
+      for (const id of going) {
         const node = nodesById().get(id);
-        if (!node || node.id === targetBlock.container_id) continue;
+        if (!node) continue;
 
         const nextModels = [...node.models];
         if (primaryModel && !targetModels.some((m) => nextModels.includes(m))) {
@@ -69,20 +85,6 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           ...node.props,
           _collection: targetTag ? targetTag : null,
         };
-
-        // Remove any old standalone canvas doc tile pointing to this node
-        const oldDocTiles = allBlocks().filter(
-          (b) =>
-            pageTileTarget(b) === node.id,
-        );
-        for (const dt of oldDocTiles) {
-          await client().deleteBlock(ws.id, dt.container_id, dt.id);
-        }
-        if (oldDocTiles.length > 0) {
-          const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
-          unplaceBlocks(oldDocTiles);
-        }
 
         const patch: {
           parent_id?: number;
@@ -96,6 +98,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           patch.parent_id = targetBlock.container_id;
         }
         const clearedKeys = targetTag ? [] : ["_collection"];
+        rec.pages.push(pageBefore(node));
         const updated = await updateNodeClearProps(ws.id, node.id, patch, clearedKeys);
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         movedCount += 1;
@@ -106,11 +109,13 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           movedCount === 1
             ? `Moved "${lastTitle}" → ⊞ ${colTitle}`
             : `Moved ${movedCount} pages → ⊞ ${colTitle}`,
+          true,
         );
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+    return rec.pages.length > 0 || rec.steps.length > 0 ? rec : null;
   }
 
   async function handleDropNodesOnPage(
@@ -140,33 +145,34 @@ export function createNodeDropActions(deps: NodeDropDeps) {
       return;
     }
 
+    const sectionId = opts.sectionId;
+    const move = () => dropInSection(nodeIds, targetPage.id, sectionId);
+    const rec = await move();
+    if (rec) moveUndo.record(nodeIds.length === 1 ? "Move page into section" : `Move ${nodeIds.length} pages into section`, rec, move);
+  }
+
+  /** Drops pages in a section: each moves under its page with a tile in the section; the tiles showing them before go to Trash. */
+  async function dropInSection(nodeIds: number[], targetPageId: number, sectionId: number): Promise<MoveRecord | null> {
+    const ws = workspace();
+    const targetPage = nodesById().get(targetPageId);
+    if (!ws || !targetPage) return null;
     let movedCount = 0;
     let lastTitle = "";
+    const rec: MoveRecord = { pages: [], steps: [], made: [] };
     try {
       markLocalMutation();
-      for (const id of nodeIds) {
+      const going = nodeIds.filter((id) => nodesById().has(id) && id !== targetPage.id);
+      rec.steps = await moveUndo.takeTiles(going);
+      for (const id of going) {
         const node = nodesById().get(id);
-        if (!node || node.id === targetPage.id) continue;
+        if (!node) continue;
 
         const nextProps: Record<string, PropValue | null> = {
           ...node.props,
           _collection: null,
         };
 
-        // Remove any old doc tiles on other containers
-        const oldDocTiles = allBlocks().filter(
-          (b) =>
-            pageTileTarget(b) === node.id,
-        );
-        for (const dt of oldDocTiles) {
-          await client().deleteBlock(ws.id, dt.container_id, dt.id);
-        }
-        if (oldDocTiles.length > 0) {
-          const removed = new Set(oldDocTiles.map((b) => b.id));
-          setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
-          unplaceBlocks(oldDocTiles);
-        }
-
+        rec.pages.push(pageBefore(node));
         const updated = await updateNodeClearProps(
           ws.id,
           node.id,
@@ -187,7 +193,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           title: updated.title,
           node_id: String(updated.id),
         };
-        tileCfg.section_id = String(opts.sectionId);
+        tileCfg.section_id = String(sectionId);
         const docBlk = await client().upsertBlock(ws.id, targetPage.id, {
           kind: PAGE_TILE,
           config_dcf: encodeFlatDcf(tileCfg),
@@ -197,6 +203,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           h: 2,
         });
         setAllBlocks((prev) => [...prev, docBlk]);
+        rec.made.push(docBlk);
 
         movedCount += 1;
         lastTitle = updated.title;
@@ -206,11 +213,13 @@ export function createNodeDropActions(deps: NodeDropDeps) {
           movedCount === 1
             ? `Moved "${lastTitle}" out → ▣ ${targetPage.title}`
             : `Moved ${movedCount} pages out → ▣ ${targetPage.title}`,
+          true,
         );
       }
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+    return rec.pages.length > 0 || rec.steps.length > 0 ? rec : null;
   }
 
   async function handleDropNodesToHostPage(
@@ -294,6 +303,6 @@ interface NodeDropDeps {
   handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<PageBlock | null>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
-  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
-  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
+  /** Takes moved pages' tiles to Trash and records a move's undo (app/moveUndo.ts). */
+  moveUndo: MoveUndo;
 }

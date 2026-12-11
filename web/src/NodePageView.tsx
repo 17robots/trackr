@@ -37,6 +37,7 @@ import {
   PagePropertiesPanel,
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
+import type { BodyChangeHow } from "./app/modalState";
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -68,7 +69,7 @@ export interface NodePageViewProps {
   onEditModel?: (modelName: string) => void;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
   onUpdateTitle: (node: TrackrNode, title: string) => void;
-  onUpdateBody: (node: TrackrNode, body: string) => void;
+  onUpdateBody: (node: TrackrNode, body: string, how?: BodyChangeHow) => void;
   onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
   onSaveAsTemplate?: (node: TrackrNode) => void;
   templateContextLabel?: string;

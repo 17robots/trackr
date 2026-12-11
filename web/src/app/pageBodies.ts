@@ -7,7 +7,7 @@ import type { TrackrClient, TrackrNode, Workspace } from "../api";
 import { removeBlockFromBody } from "../docEmbeds";
 import { swapUploadPlaceholder } from "../markdownHelpers";
 import { createBodySaveQueue } from "./bodySaveQueue";
-import type { HistoryEntry } from "./modalState";
+import type { BodyChangeHow, HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface PageBodyDeps {
@@ -79,14 +79,22 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     if (next !== current) await saveBody(ws.id, nodeId, next);
   }
 
-  async function handleQuickBodyChange(node: TrackrNode, nextBody: string) {
+  /**
+   * Saves a page's text as one undo step. `how`: "typed" for text typed in its
+   * editor (which undoes it itself), "placed" for a change to its rows made
+   * outside the text (the editor's undo key takes it back while it is newer).
+   */
+  async function handleQuickBodyChange(node: TrackrNode, nextBody: string, how?: BodyChangeHow) {
     const ws = workspace();
     if (!ws || nextBody === node.body_md) return;
     const prevBody = node.body_md;
+    const askedAt = Date.now();
     const updated = await saveBody(ws.id, node.id, nextBody);
     if (!updated) return;
     pushHistory({
       label: `Edit "${node.title}"`,
+      at: askedAt,
+      ...(how === "typed" ? { typed: node.id } : how === "placed" ? { pages: [node.id] } : {}),
       undo: async () => {
         await saveBody(ws.id, node.id, prevBody);
       },
@@ -141,6 +149,6 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   }
 
   return {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty, bodyOf,
   };
 }

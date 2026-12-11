@@ -10,6 +10,7 @@ import {
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import type { HistoryEntry } from "./modalState";
+import { pageBefore, type MoveRecord, type MoveUndo } from "./moveUndo";
 
 type NodePatch = {
   parent_id?: number | null;
@@ -31,15 +32,13 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setRawNodes,
     nodes,
     setNodes,
-    allBlocks,
-    setAllBlocks,
     currentPage,
     takeOptimisticId,
     pushHistory,
     markLocalMutation,
     showToast,
     setGlobalError,
-    unplaceBlocks,
+    moveUndo,
   } = deps;
 
   const [itemClipboard, setItemClipboard] = createSignal<{
@@ -178,18 +177,28 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
   }
 
   // Paste after Cut moves the nodes themselves. Copy + delete would cascade
-  // away their sub-pages and embedded blocks and break links to them.
+  // away their sub-pages and embedded blocks and break links to them. The
+  // tiles left on the old parents go to Trash; one undo puts it all back.
   async function moveCutNodes(
     ws: Workspace,
     items: TrackrNode[],
     targetParentId: number | null,
-    opts: {
-      model?: string;
-      collectionTag?: string;
-      defaultProps?: Record<string, PropValue>;
-      overrideProps?: Record<string, PropValue>;
-    },
+    opts: CutMoveOpts,
   ): Promise<TrackrNode[]> {
+    const out = await cutMove(ws, items, targetParentId, opts);
+    if (out.rec) {
+      const again = async () => (await cutMove(ws, items, targetParentId, opts)).rec;
+      moveUndo.record(out.moved.length === 1 ? `Move "${out.moved[0].title}"` : `Move ${out.moved.length} pages`, out.rec, again);
+    }
+    return out.moved;
+  }
+
+  async function cutMove(
+    ws: Workspace,
+    items: TrackrNode[],
+    targetParentId: number | null,
+    opts: CutMoveOpts,
+  ): Promise<{ moved: TrackrNode[]; rec: MoveRecord | null }> {
     const raw = rawNodes();
     const liveById = new Map(raw.map((n) => [n.id, n]));
     const moves: { before: TrackrNode; parentChanged: boolean; patch: NodePatch }[] = [];
@@ -216,7 +225,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       moves.push({ before, parentChanged, patch });
     }
     if (skipped > 0) showToast("Cannot move a page inside itself or one of its sub-pages");
-    if (moves.length === 0) return [];
+    if (moves.length === 0) return { moved: [], rec: null };
 
     const applyPatch = (n: TrackrNode, patch: NodePatch): TrackrNode => {
       const props: Record<string, PropValue> = { ...n.props };
@@ -235,37 +244,27 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setRawNodes((prev) => prev.map((n) => (patchById.has(n.id) ? applyPatch(n, patchById.get(n.id)!) : n)));
     markLocalMutation();
 
-    // Page tiles left on the old parent's canvas would point at a page that moved away.
-    const staleTiles = allBlocks().filter((b) => {
-      const target = pageTileTarget(b);
-      if (target === 0) return false;
-      const m = moves.find((x) => x.before.id === target);
+    // Page tiles left on the old parent's canvas would point at a page that
+    // moved away: they go to Trash, as one step.
+    const isStale = (b: PageBlock) => {
+      const m = moves.find((x) => x.before.id === pageTileTarget(b));
       return Boolean(m && m.parentChanged && b.container_id === m.before.parent_id);
-    });
-    const staleIds = new Set(staleTiles.map((b) => b.id));
-    if (staleIds.size > 0) {
-      setAllBlocks((prev) => prev.filter((b) => !staleIds.has(b.id)));
-      unplaceBlocks(staleTiles);
-    }
+    };
+    const steps = await moveUndo.takeTiles(moves.map((m) => m.before.id), (b) => !isStale(b));
 
     try {
       const moved = await Promise.all(moves.map((m) => client().updateNode(ws.id, m.before.id, m.patch)));
       const movedById = new Map(moved.map((n) => [n.id, n]));
       setRawNodes((prev) => prev.map((n) => movedById.get(n.id) ?? n));
-      for (const b of staleTiles) {
-        await client().deleteBlock(ws.id, b.container_id, b.id);
-      }
       setItemClipboard(null);
-      showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} pages`);
-      return moved;
+      showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} pages`, true);
+      return { moved, rec: { pages: moves.map((m) => pageBefore(m.before)), steps, made: [] } };
     } catch (e) {
       const beforeById = new Map(moves.map((m) => [m.before.id, m.before]));
       setRawNodes((prev) => prev.map((n) => beforeById.get(n.id) ?? n));
-      if (staleTiles.length > 0) {
-        setAllBlocks((prev) => [...prev.filter((b) => !staleIds.has(b.id)), ...staleTiles]);
-      }
+      for (const st of steps) await moveUndo.untrash(st);
       setGlobalError(e instanceof Error ? e.message : String(e));
-      return [];
+      return { moved: [], rec: null };
     }
   }
 
@@ -328,6 +327,13 @@ interface NodeClipboardDeps {
   markLocalMutation: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
-  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
-  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
+  /** Takes moved pages' tiles to Trash and records a move's undo (app/moveUndo.ts). */
+  moveUndo: MoveUndo;
+}
+
+interface CutMoveOpts {
+  model?: string;
+  collectionTag?: string;
+  defaultProps?: Record<string, PropValue>;
+  overrideProps?: Record<string, PropValue>;
 }

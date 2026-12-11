@@ -15,12 +15,14 @@ import {
   type Workspace,
 } from "../api";
 import { removeBlockFromBody } from "../docEmbeds";
+import { flushText } from "./deletion";
+import type { HistoryEntry } from "./modalState";
+import { pageBefore, type MoveRecord, type MoveUndo, type PageBefore } from "./moveUndo";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { type NodesUpdate } from "./workspaceHelpers";
 import type { WorkspaceSettingsPatch } from "./workspaceSettings";
 import { isRow } from "../pageView";
-import { pageTileTarget } from "../pageTile";
 
 export interface NodeMoveDeps {
   workspace: Accessor<Workspace | null>;
@@ -41,8 +43,27 @@ export interface NodeMoveDeps {
   setTabs: Setter<WorkspaceTab[]>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
-  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
-  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
+  /** Takes a moved page's tiles to Trash and records the move's undo (app/moveUndo.ts). */
+  moveUndo: MoveUndo;
+  pushHistory: (entry: HistoryEntry) => void;
+  /** A page's newest text (pageBodies). */
+  bodyOf: (nodeId: number) => string | undefined;
+  saveBody: (wsId: number, nodeId: number, body: string) => Promise<unknown>;
+  /** Waits until these pages' text has no save pending (pageBodies). */
+  bodiesSettled: (nodeIds: Iterable<number>) => Promise<void>;
+}
+
+/** A collection block's move to another page, for its undo. */
+interface BlockMove {
+  /** The block as it was. */
+  block: PageBlock;
+  to: number;
+  /** The pages it owns, as they were. */
+  items: PageBefore[];
+  addedTag: boolean;
+  /** The old page's text before and after its place left it (undefined: it had none). */
+  hostBefore?: string;
+  hostAfter?: string;
 }
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
@@ -50,16 +71,27 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, persistWorkspaceSettings, unplaceBlocks,
+    sortBySidebarOrder, persistWorkspaceSettings, moveUndo, pushHistory, bodyOf, saveBody, bodiesSettled,
   } = deps;
 
+  /** Makes a move and records its one undo step (redo makes it again). */
+  async function withUndo(label: string, move: () => Promise<MoveRecord | null>) {
+    const rec = await move();
+    if (rec) moveUndo.record(label, rec, move);
+  }
+
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
+    await withUndo(`Move "${node.title}" into ${col.title}`, () => assignMove(node.id, col));
+  }
+
+  async function assignMove(nodeId: number, col: CaptureCollectionTarget): Promise<MoveRecord | null> {
     const ws = workspace();
-    if (!ws) return;
+    const node = nodesById().get(nodeId);
+    if (!ws || !node) return null;
     const targetPageId = col.containerId;
     if (descendantIdSet(node.id, rawNodes()).has(targetPageId)) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
-      return;
+      return null;
     }
     try {
 
@@ -78,16 +110,9 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         _collection: col.tag ? col.tag : "",
       };
 
-      // Remove any tile pointing to this node so pinnedDocNodeIds doesn't exclude it
-      const oldDocTiles = allBlocks().filter((b) => pageTileTarget(b) === node.id);
-      for (const dt of oldDocTiles) {
-        await client().deleteBlock(ws.id, dt.container_id, dt.id);
-      }
-      if (oldDocTiles.length > 0) {
-        const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
-        unplaceBlocks(oldDocTiles);
-      }
+      // The tiles showing it go to Trash (pinnedDocNodeIds would hide it from the collection).
+      const before = pageBefore(node);
+      const steps = await moveUndo.takeTiles([node.id]);
 
       // Move the node itself (never copy + delete): its sub-pages, embedded
       // blocks, attachments and relations stay attached to the same id.
@@ -97,20 +122,27 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         props: nextProps,
       });
       setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      showToast(`Assigned "${node.title}" → ⊞ ${col.title}`);
+      showToast(`Assigned "${node.title}" → ⊞ ${col.title}`, true);
+      return { pages: [before], steps, made: [] };
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
     }
   }
 
   /** Moves a collection row out of its collection and under another page. */
   async function moveRowUnder(node: TrackrNode, target: TrackrNode | null) {
+    await withUndo(`Move "${node.title}"`, () => rowMove(node.id, target?.id ?? null));
+  }
+
+  async function rowMove(nodeId: number, targetId: number | null): Promise<MoveRecord | null> {
     const ws = workspace();
-    if (!ws) return;
-    const targetId = target?.id ?? null;
+    const node = nodesById().get(nodeId);
+    if (!ws || !node) return null;
+    const target = targetId !== null ? (nodesById().get(targetId) ?? null) : null;
     if (targetId !== null && descendantIdSet(node.id, rawNodes()).has(targetId)) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
-      return;
+      return null;
     }
     try {
       const nextPropsForPatch: Record<string, PropValue | null> = {
@@ -118,18 +150,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         _collection: null,
       };
 
-      const oldDocTiles = allBlocks().filter(
-        (b) =>
-          pageTileTarget(b) === node.id,
-      );
-      for (const dt of oldDocTiles) {
-        await client().deleteBlock(ws.id, dt.container_id, dt.id);
-      }
-      if (oldDocTiles.length > 0) {
-        const removed = new Set(oldDocTiles.map((b) => b.id));
-        setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
-        unplaceBlocks(oldDocTiles);
-      }
+      const before = pageBefore(node);
+      const steps = await moveUndo.takeTiles([node.id]);
 
       // Reparent in place, like drag-and-drop: copy + delete would cascade
       // away the page's sub-pages and embedded blocks.
@@ -149,39 +171,41 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         target
           ? `Moved "${finalNode.title}" into ${target.title}`
           : `Moved "${finalNode.title}" to top level`,
+        true,
       );
+      return { pages: [before], steps, made: [] };
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
     }
   }
 
   /** Moves a page under another page. */
   async function reparentPage(page: TrackrNode, targetParentId: number | null) {
+    if (page.parent_id === targetParentId) return;
+    await withUndo(`Move "${page.title}"`, () => reparentMove(page.id, targetParentId));
+  }
+
+  async function reparentMove(pageId: number, targetParentId: number | null): Promise<MoveRecord | null> {
     const ws = workspace();
-    if (!ws || page.parent_id === targetParentId) return;
+    const page = rawNodes().find((n) => n.id === pageId);
+    if (!ws || !page || page.parent_id === targetParentId) return null;
     if (targetParentId !== null) {
       const forbidden = descendantIdSet(page.id, rawNodes());
       if (forbidden.has(targetParentId)) {
         showToast("Cannot move a page inside itself or one of its descendants");
-        return;
+        return null;
       }
     }
     try {
+      const before = pageBefore(page);
       const updated = await client().updateNode(ws.id, page.id, {
         parent_id: targetParentId,
       });
       setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
 
-      // The page's tiles stay with its old parent no longer.
-      const oldTiles = allBlocks().filter((b) => pageTileTarget(b) === page.id);
-      for (const t of oldTiles) {
-        await client().deleteBlock(ws.id, t.container_id, t.id);
-      }
-      if (oldTiles.length > 0) {
-        const removedIds = new Set(oldTiles.map((b) => b.id));
-        setAllBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
-        unplaceBlocks(oldTiles);
-      }
+      // The page's tiles stay with its old parent no longer: they go to Trash.
+      const steps = await moveUndo.takeTiles([page.id]);
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
 
@@ -192,9 +216,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         targetNode
           ? `Moved "${page.title}" into ${targetNode.title}`
           : `Moved "${page.title}" to top level`,
+        true,
       );
+      return { pages: [before], steps, made: [] };
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
     }
   }
 
@@ -209,13 +236,36 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     await reparentPage(node, target?.id ?? null);
   }
 
+  /**
+   * Moves a collection block (and the pages it owns) to another page: its
+   * place leaves the old page's text. One undo puts the block back with its
+   * config and box, its pages back, and its place back in the old page's text
+   * where it stood (the server's place-back, core/places.dyn).
+   */
   async function handleMoveCollectionBlock(block: PageBlock, targetParentId: number) {
-    const ws = workspace();
-    if (!ws || block.container_id === targetParentId) return;
-    const targetNode = nodesById().get(targetParentId);
-    if (!targetNode) return;
+    let rec = await moveBlockTo(block.id, targetParentId);
+    if (!rec) return;
+    const cfg = parseFlatDcf(rec.block.config_dcf);
+    pushHistory({
+      label: `Move "${cfg.title || cfg.model || "Collection"}"`,
+      pages: [rec.block.container_id],
+      undo: async () => {
+        if (rec) await moveBlockBack(rec);
+      },
+      redo: async () => {
+        const next = await moveBlockTo(block.id, targetParentId);
+        if (next) rec = next;
+      },
+    });
+  }
 
-    const liveBlock = allBlocks().find((b) => b.id === block.id) ?? block;
+  async function moveBlockTo(blockId: number, targetParentId: number): Promise<BlockMove | null> {
+    const ws = workspace();
+    const liveBlock = allBlocks().find((b) => b.id === blockId);
+    if (!ws || !liveBlock || liveBlock.container_id === targetParentId) return null;
+    const targetNode = nodesById().get(targetParentId);
+    if (!targetNode) return null;
+
     const cfg = parseFlatDcf(liveBlock.config_dcf);
     const title = cfg.title || cfg.model || "Collection";
     const ownedItems = ownedLocalItemsForBlock(liveBlock);
@@ -223,7 +273,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     // Prevent circular move into one of the collection's own items
     if (ownedItems.some((n) => n.id === targetParentId)) {
       showToast("Cannot move a collection inside one of its own pages");
-      return;
+      return null;
     }
 
     try {
@@ -243,6 +293,10 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
           addedNewTag = true;
         }
       }
+
+      // The old page's text as typed, with nothing waiting to save.
+      flushText();
+      await bodiesSettled([liveBlock.container_id]);
 
       const targetBlks = allBlocks().filter((b) => b.container_id === targetParentId);
       const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
@@ -275,15 +329,18 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
 
       setAllBlocks((prev) => prev.map((b) => (b.id === movedBlock.id ? movedBlock : b)));
 
-      // Strip inline embed marker from old host document's body_md if present
-      const oldHost = nodesById().get(liveBlock.container_id);
-      if (oldHost) {
-        const cleanedOldBody = removeBlockFromBody(oldHost.body_md, liveBlock.id);
-        if (cleanedOldBody !== oldHost.body_md) {
-          const updatedOldHost = await client().updateNode(ws.id, oldHost.id, {
-            body_md: cleanedOldBody,
+      // Its place leaves the old page's text.
+      const rec: BlockMove = { block: liveBlock, to: targetParentId, items: ownedItems.map(pageBefore), addedTag: addedNewTag };
+      const hostBefore = bodyOf(liveBlock.container_id);
+      if (hostBefore !== undefined) {
+        const cleaned = removeBlockFromBody(hostBefore, liveBlock.id);
+        if (cleaned !== hostBefore) {
+          const updatedOldHost = await client().updateNode(ws.id, liveBlock.container_id, {
+            body_md: cleaned,
           });
           updatedItemsById.set(updatedOldHost.id, updatedOldHost);
+          rec.hostBefore = hostBefore;
+          rec.hostAfter = cleaned;
         }
       }
 
@@ -303,10 +360,56 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         ownedItems.length > 0
           ? ` (${ownedItems.length} ${ownedItems.length === 1 ? "item" : "items"})`
           : "";
-      showToast(`Moved "${title}"${itemCountSuffix} to ${targetNode.title}`);
+      showToast(`Moved "${title}"${itemCountSuffix} to ${targetNode.title}`, true);
+      return rec;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
     }
+  }
+
+  /** Takes a collection block's move back: the block, its pages and its place in the old page's text. */
+  async function moveBlockBack(m: BlockMove) {
+    const ws = workspace();
+    if (!ws) return;
+    const from = m.block.container_id;
+    flushText();
+    await bodiesSettled([from, m.to]);
+    const back = await client().upsertBlock(ws.id, from, {
+      id: m.block.id,
+      kind: m.block.kind,
+      config_dcf: m.block.config_dcf,
+      x: m.block.x,
+      y: m.block.y,
+      w: m.block.w,
+      h: m.block.h,
+    });
+    setAllBlocks((prev) => prev.map((b) => (b.id === back.id ? back : b)));
+    const updated = new Map<number, TrackrNode>();
+    for (const p of m.items) {
+      const n = await updateNodeClearProps(
+        ws.id,
+        p.id,
+        {
+          parent_id: p.parent_id,
+          ...(m.addedTag ? { props: { _collection: p.props._collection ?? null } } : {}),
+        },
+        m.addedTag && p.props._collection === undefined ? ["_collection"] : [],
+      );
+      updated.set(n.id, n);
+    }
+    // The page it went to names it no longer.
+    const there = bodyOf(m.to);
+    if (there !== undefined) {
+      const cleaned = removeBlockFromBody(there, m.block.id);
+      if (cleaned !== there) await saveBody(ws.id, m.to, cleaned);
+    }
+    if (m.hostBefore !== undefined && m.hostAfter !== undefined) {
+      const host = await client().placeBack(ws.id, from, { before: m.hostBefore, after: m.hostAfter, blockId: m.block.id });
+      updated.set(host.id, host);
+    }
+    if (updated.size > 0) setRawNodes((prev) => prev.map((n) => updated.get(n.id) ?? n));
+    setTabs((prev) => prev.map((t) => (t.expandedBlockId === m.block.id ? { ...t, containerId: from } : t)));
   }
 
   function handleSidebarPageDrop(

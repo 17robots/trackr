@@ -1,0 +1,381 @@
+// Putting a block back where it stood in its page's text: a block back from
+// Trash (trash.dyn) or a move taken back.
+//
+// The place is the block's row, column and spot in the column's stack in
+// the text from before it went (`before`); `after` is that text with the
+// place taken out. The page's text now may have changed since: typed, moved,
+// saved again by an editor that writes rows the clean way, or edited on
+// another computer. The block goes back:
+//
+// 1. as it is, when the text already names it;
+// 2. by a three-way merge of the text now against `after`, toward `before`
+//    (merge3.dyn), when that merges cleanly;
+// 3. else by its row: when a row of the text now holds any other block of
+//    its row before, it goes back in that row: into its column (the one
+//    holding a block that shared its column), next to the item it stood
+//    below or above, or as its own column again where it stood; the row's
+//    widths are the ones from before when the row has its columns again;
+// 4. else (it stood alone in its row, maybe with text cells, or its row is
+//    gone) at the line where its row was: found by diffing `before` to
+//    `after` (where the row went) and `after` to the text now (where that
+//    spot moved). When the lines there are still as `after` left them, the
+//    row comes back as it was (its text cells too, taken back from the
+//    paragraphs they became); else the block comes back on a row of its own
+//    there.
+//
+// Only when the text doesn't name the block at all and has no line to put
+// it at does it stay out of the text, where the reader shows blocks the
+// text doesn't name (at the end).
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/mem"
+use "heap/strings"
+use linediff "heap/text/diff"
+
+// Where a block stands in a body's parts: the row part, its column, and its
+// spot in the column's stack.
+struct BlockSpot {
+  found: bool,
+  part: usize,
+  col: usize,
+  stack: usize,
+}
+
+fn find_spot(parts: []const BodyPart, id: i64) BlockSpot {
+  for p in 0..parts.len {
+    if !parts[p].is_row { continue }
+    cols := parts[p].cols
+    for c in 0..cols.len {
+      for s in 0..cols[c].items.len {
+        x := cols[c].items[s]
+        if !x.is_text && x.block == id { return BlockSpot{ found: true, part: p, col: c, stack: s } }
+      }
+    }
+  }
+  return BlockSpot{}
+}
+
+fn names_block(arena: *mem.Arena, body: str, id: i64) bool {
+  return find_spot(parse_body(arena, body), id).found
+}
+
+fn items_hold(items: []const RowItem, id: i64) bool {
+  for x in items {
+    if !x.is_text && x.block == id { return true }
+  }
+  return false
+}
+
+// The first column of `cols` holding a block of `col` other than `id`, or -1.
+fn column_holding(cols: []const RowColumn, col: RowColumn, id: i64) i64 {
+  for c in 0..cols.len {
+    for x in col.items {
+      if x.is_text || x.block == id { continue }
+      if items_hold(cols[c].items, x.block) { return #cast(i64, c) }
+    }
+  }
+  return -1
+}
+
+// The first row part of `parts` holding a block of `row` other than `id`:
+// the one holding a block from `id`'s own column first. -1 when none does.
+fn row_holding(parts: []const BodyPart, row: []const RowColumn, home: usize, id: i64) i64 {
+  for pass in 0..2 {
+    for p in 0..parts.len {
+      if !parts[p].is_row { continue }
+      for c in 0..row.len {
+        if pass == 0 && c != home { continue }
+        if column_holding(parts[p].cols, row[c], id) >= 0 { return #cast(i64, p) }
+      }
+    }
+  }
+  return -1
+}
+
+// Whether `now` is `was` without its item at `at`: the same blocks and text
+// items in the same order.
+fn same_without(now: []const RowItem, was: []const RowItem, at: usize) bool {
+  if now.len + 1 != was.len { return false }
+  k: usize = 0
+  for i in 0..was.len {
+    if i == at { continue }
+    if now[k].is_text != was[i].is_text { return false }
+    if !now[k].is_text && now[k].block != was[i].block { return false }
+    k += 1
+  }
+  return true
+}
+
+fn index_of_block(items: []const RowItem, id: i64) i64 {
+  for i in 0..items.len {
+    if !items[i].is_text && items[i].block == id { return #cast(i64, i) }
+  }
+  return -1
+}
+
+fn insert_item(arena: *mem.Arena, items: []const RowItem, at: usize, item: RowItem) []RowItem {
+  out := array.make_borrowing<RowItem>(arena)
+  for i in 0..items.len {
+    if i == at { array.push(&out, item) }
+    array.push(&out, items[i])
+  }
+  if at >= items.len { array.push(&out, item) }
+  return out.items
+}
+
+// `id` put back in the stack `now` where it stood at `at` in the stack `was`:
+// at that spot when nothing else in the stack changed, else just below the
+// nearest block it stood under, else just above the nearest one it stood over.
+fn put_in_stack(arena: *mem.Arena, now: []const RowItem, was: []const RowItem, at: usize, id: i64) []RowItem {
+  item := block_item(id)
+  if same_without(now, was, at) { return insert_item(arena, now, at, item) }
+  k := at
+  for k > 0 {
+    k -= 1
+    if was[k].is_text { continue }
+    i := index_of_block(now, was[k].block)
+    if i >= 0 { return insert_item(arena, now, #cast(usize, i) + 1, item) }
+  }
+  for j in at + 1..was.len {
+    if was[j].is_text { continue }
+    i := index_of_block(now, was[j].block)
+    if i >= 0 { return insert_item(arena, now, #cast(usize, i), item) }
+  }
+  pos := at
+  if pos > now.len { pos = now.len }
+  return insert_item(arena, now, pos, item)
+}
+
+fn copy_columns(arena: *mem.Arena, cols: []const RowColumn) []RowColumn {
+  out := mem.push_array<RowColumn>(arena, cols.len)
+  for c in 0..cols.len {
+    items := mem.push_array<RowItem>(arena, cols[c].items.len)
+    for i in 0..items.len { items[i] = cols[c].items[i] }
+    out[c] = RowColumn{ w: cols[c].w, items: items }
+  }
+  return out
+}
+
+// Where a column that went comes back among `now`'s columns: right of the
+// column now holding the nearest column it stood right of, else left of the
+// one holding the nearest column it stood left of.
+fn new_column_at(now: []const RowColumn, was: []const RowColumn, home: usize, id: i64) usize {
+  k := home
+  for k > 0 {
+    k -= 1
+    c := column_holding(now, was[k], id)
+    if c >= 0 { return #cast(usize, c) + 1 }
+  }
+  for j in home + 1..was.len {
+    c := column_holding(now, was[j], id)
+    if c >= 0 { return #cast(usize, c) }
+  }
+  if home > now.len { return now.len }
+  return home
+}
+
+// Whether `now` is `was` without its column `home`: as many columns, and
+// each holding the blocks the one before did.
+fn columns_without(now: []const RowColumn, was: []const RowColumn, home: usize) bool {
+  if now.len + 1 != was.len { return false }
+  k: usize = 0
+  for i in 0..was.len {
+    if i == home { continue }
+    if now[k].items.len != was[i].items.len { return false }
+    for s in 0..was[i].items.len {
+      a := now[k].items[s]
+      b := was[i].items[s]
+      if a.is_text != b.is_text { return false }
+      if !a.is_text && a.block != b.block { return false }
+    }
+    k += 1
+  }
+  return true
+}
+
+// Block `id` put back in the row `now` (a row of the text now) as it stood
+// in `was` (its row before it went) at `spot`.
+fn put_in_row(arena: *mem.Arena, now: []const RowColumn, was: []const RowColumn, spot: BlockSpot, id: i64) []RowColumn {
+  cols := copy_columns(arena, now)
+  home := spot.col
+  if was[home].items.len > 1 {
+    c := column_holding(cols, was[home], id)
+    if c < 0 && cols.len == was.len { c = #cast(i64, home) }
+    if c >= 0 {
+      at := #cast(usize, c)
+      cols[at].items = put_in_stack(arena, cols[at].items, was[home].items, spot.stack, id)
+      if cols.len == was.len {
+        for i in 0..cols.len { cols[i].w = was[i].w }
+      }
+      return cols
+    }
+  }
+  at := home
+  if !columns_without(cols, was, home) { at = new_column_at(cols, was, home, id) }
+  if at > cols.len { at = cols.len }
+  if cols.len >= MaxRowColumns {
+    // No room for a column: at the foot of the one where it stood.
+    last := at
+    if last >= cols.len { last = cols.len - 1 }
+    cols[last].items = insert_item(arena, cols[last].items, cols[last].items.len, block_item(id))
+    return cols
+  }
+  items := mem.push_array<RowItem>(arena, 1)
+  items[0] = block_item(id)
+  out := array.make_borrowing<RowColumn>(arena)
+  for i in 0..cols.len {
+    if i == at { array.push(&out, RowColumn{ w: was[home].w, items: items }) }
+    array.push(&out, cols[i])
+  }
+  if at >= cols.len { array.push(&out, RowColumn{ w: was[home].w, items: items }) }
+  if out.items.len == was.len {
+    for i in 0..out.items.len { out.items[i].w = was[i].w }
+  }
+  settle_widths(out.items)
+  return out.items
+}
+
+// The text with its lines `from`..`to` (inclusive) replaced by `with`.
+fn replace_lines(arena: *mem.Arena, text: str, from: usize, to: usize, with: str) str {
+  lines := strings.split(arena, text, "\n")
+  out := array.make_borrowing<str>(arena)
+  for i in 0..from { array.push(&out, lines[i]) }
+  array.push(&out, with)
+  for i in to + 1..lines.len { array.push(&out, lines[i]) }
+  return strings.join(arena, out.items, "\n")
+}
+
+// The text with `row` put on its own at line `line` (0-based; the end when
+// past it), a blank line between it and the lines around it.
+fn insert_row_at(arena: *mem.Arena, text: str, line: usize, row: str) str {
+  lines := strings.split(arena, text, "\n")
+  if text.len == 0 { return row }
+  at := line
+  if at > lines.len { at = lines.len }
+  out := array.make_borrowing<str>(arena)
+  for i in 0..at { array.push(&out, lines[i]) }
+  if at > 0 && !is_blank(lines[at - 1]) { array.push(&out, "") }
+  array.push(&out, row)
+  if at < lines.len && !is_blank(lines[at]) { array.push(&out, "") }
+  for i in at..lines.len { array.push(&out, lines[i]) }
+  return strings.join(arena, out.items, "\n")
+}
+
+// Where a body's line `line` is in a text the diff `d` made from it: the
+// line it moved to, and whether lines `line`..`line + count` came through
+// unchanged.
+struct MovedLine {
+  line: usize,
+  intact: bool,
+}
+
+fn follow_line(d: *const linediff.Diff, line: usize, count: usize) MovedLine {
+  delta: i64 = 0
+  for h in d.hunks {
+    old_end := h.old_start + h.old_count
+    // A change wholly before the spot moves it; one from its first line on
+    // (or, for a spot with no lines, at it) is after it.
+    if old_end <= line && h.old_start < line {
+      delta += #cast(i64, h.new_count) - #cast(i64, h.old_count)
+      continue
+    }
+    if count == 0 && h.old_start >= line { break }
+    if count > 0 && h.old_start >= line + count { break }
+    // A change over the spot: the spot is where it starts.
+    start := h.new_start
+    if h.old_start >= line { start = #cast(usize, #cast(i64, line) + delta) }
+    return MovedLine{ line: start, intact: false }
+  }
+  return MovedLine{ line: #cast(usize, #cast(i64, line) + delta), intact: true }
+}
+
+fn with_line_break(arena: *mem.Arena, text: str) str {
+  if text.len > 0 && text[text.len - 1] == '\n' { return text }
+  return strings.format(arena, "{}\n", text)
+}
+
+// Whether `row` names a block other than `id`.
+fn row_has_other(row: []const RowColumn, id: i64) bool {
+  for c in row {
+    for x in c.items {
+      if !x.is_text && x.block != id { return true }
+    }
+  }
+  return false
+}
+
+// `text` with its lines `from`..`to` (exclusive) replaced by `with`, compared
+// as `with_line_break` left it: the line break it added goes again.
+fn swap_lines(arena: *mem.Arena, text: str, padded: bool, from: usize, to: usize, with: str) str {
+  lines := strings.split(arena, text, "\n")
+  out := array.make_borrowing<str>(arena)
+  for i in 0..from { array.push(&out, lines[i]) }
+  array.push(&out, with)
+  for i in to..lines.len { array.push(&out, lines[i]) }
+  joined := strings.join(arena, out.items, "\n")
+  if padded && joined.len > 0 && joined[joined.len - 1] == '\n' { return joined[..joined.len - 1] }
+  return joined
+}
+
+// The block put back at the line where its row `row` (a part of `before`)
+// was, as the top of this file says (4). The texts are compared with a line
+// break at their ends, so a last line that only gained or lost one is the
+// same line.
+fn put_at_place(arena: *mem.Arena, before: str, after: str, now: str, row: BodyPart, id: i64) str {
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+  b := with_line_break(arena, before)
+  a := with_line_break(arena, after)
+  n := with_line_break(arena, now)
+  padded := n.len > now.len
+  alone := strings.format(arena, "{} {}{}", EmbedPrefix, id, MarkerEnd)
+  went := linediff.lines(arena, scratch, b, a, MergeMaxEdits)
+  since := linediff.lines(arena, scratch, a, n, MergeMaxEdits)
+  if !went.exact || !since.exact { return insert_row_at(arena, now, linediff.line_count(now), alone) }
+  // Where the row was in `after`: the lines the changes over its lines left.
+  from := follow_line(&went, row.start, 0).line
+  to := from
+  found := false
+  for h in went.hunks {
+    if h.old_start + h.old_count <= row.start || h.old_start > row.end { continue }
+    if !found { from = h.new_start }
+    found = true
+    to = h.new_start + h.new_count
+  }
+  if row_has_other(row.cols, id) {
+    // The blocks it stood with are in no row now: it comes back alone.
+    return insert_row_at(arena, now, follow_line(&since, from, 0).line, alone)
+  }
+  if dissolved_text(arena, row.cols).len == 0 {
+    return insert_row_at(arena, now, follow_line(&since, from, 0).line, row.text)
+  }
+  // Its text cells became paragraphs there: when they are still as they
+  // were, the row takes them back.
+  lines := strings.split(arena, a, "\n")
+  for from < to && is_blank(lines[from]) { from += 1 }
+  for to > from && is_blank(lines[to - 1]) { to -= 1 }
+  at := follow_line(&since, from, to - from)
+  if at.intact && to > from { return swap_lines(arena, n, padded, at.line, at.line + to - from, row.text) }
+  return insert_row_at(arena, now, at.line, alone)
+}
+
+// Block `id`'s place put back in `now`: see the top of this file. `before`
+// and `after` are the text before and after its place was taken out.
+pub fn place_block_back(arena: *mem.Arena, before: str, after: str, now: str, id: i64) str {
+  if names_block(arena, now, id) { return now }
+  merged := merge_text(arena, after, now, before)
+  if merged.clean && names_block(arena, merged.text, id) { return merged.text }
+  was := parse_body(arena, before)
+  spot := find_spot(was, id)
+  if !spot.found { return now }
+  row := was[spot.part].cols
+  parts := parse_body(arena, now)
+  k := row_holding(parts, row, spot.col, id)
+  if k >= 0 {
+    p := parts[#cast(usize, k)]
+    cols := put_in_row(arena, p.cols, row, spot, id)
+    return replace_lines(arena, now, p.start, p.end, format_block_row(arena, cols))
+  }
+  return put_at_place(arena, before, after, now, was[spot.part], id)
+}

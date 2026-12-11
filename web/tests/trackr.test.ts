@@ -762,6 +762,37 @@ describe("Block rows in the text (docEmbeds)", () => {
     );
   });
 
+  test("rows put at the end for blocks an edit took the line of go again when an undo brings the line back", async () => {
+    const { normalizeWithAppend, dropPlacedAppend } = await import("../src/docEmbeds");
+    const blocks = [blk(1, 0, 0, 5), blk(2, 5, 0, 7)];
+    const ids = new Set([1, 2]);
+    const original = "Intro\n\n:::trackr-row 5:1 7:2:::\n\nTail";
+    expect(normalizeWithAppend(original, blocks)).toEqual({ text: original, appended: null });
+    // V j j d over the intro and the row: the blocks go to the end.
+    const cut = "\nTail";
+    const out = normalizeWithAppend(cut, blocks);
+    expect(out.text).toBe("\nTail\n\n:::trackr-row 5:1 7:2:::\n");
+    expect(out.appended).toEqual({ suffix: "\n\n:::trackr-row 5:1 7:2:::\n", tail: "", ids: [1, 2] });
+    // The editor's undo brings the lines back above what was appended: the text is as before.
+    const undone = `Intro\n\n:::trackr-row 5:1 7:2:::\n${out.text}`;
+    expect(dropPlacedAppend(undone, out.appended!, ids)).toBe(original);
+    // The line put back elsewhere (dd, then p) also takes the appended rows away.
+    const pasted = `\nTail\n:::trackr-row 5:1 7:2:::\n\n:::trackr-row 5:1 7:2:::\n`;
+    expect(dropPlacedAppend(pasted, out.appended!, ids)).toBe("\nTail\n:::trackr-row 5:1 7:2:::");
+    // Only one block back, or the appended rows edited: the text stays as it is.
+    const half = `Intro\n\n:::trackr-embed 1:::\n${out.text}`;
+    expect(dropPlacedAppend(half, out.appended!, ids)).toBe(half);
+    expect(dropPlacedAppend(`${undone}more`, out.appended!, ids)).toBe(`${undone}more`);
+    // Given the text before the edit, an undo whose blank lines differ at the end gives it back exactly.
+    const odd = "Intro\n\n:::trackr-row 5:1 7:2:::\n\nTail\n:::trackr-row 5:1 7:2:::\n";
+    expect(dropPlacedAppend(odd, out.appended!, ids, original)).toBe(original);
+    expect(dropPlacedAppend(odd, out.appended!, ids)).toBe(original);
+    // Blank lines the text ended with come back too.
+    const trailing = normalizeWithAppend("Tail\n\n", blocks);
+    expect(trailing.appended?.tail).toBe("\n\n");
+    expect(dropPlacedAppend(`:::trackr-row 5:1 7:2:::\n${trailing.text}`, trailing.appended!, ids)).toBe(":::trackr-row 5:1 7:2:::\nTail\n\n");
+  });
+
   test("drops, resizes and removals rewrite the rows and rebalance their columns", async () => {
     const {
       dropBlockOnBlock,

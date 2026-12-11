@@ -549,19 +549,55 @@ export function proseOutsideRows(bodyMd: string): string {
  * always somewhere to type after the last block.
  */
 export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): string {
+  return normalizeWithAppend(bodyMd, blocks).text;
+}
+
+/** What normalizeBlockMarkers put at the end of a text for blocks it had no row for. */
+export interface AppendedRows {
+  /** The end of the text from the rows' blank line on. */
+  suffix: string;
+  /** The blank lines the text ended with before. */
+  tail: string;
+  /** The blocks in the rows. */
+  ids: number[];
+}
+
+/** normalizeBlockMarkers, and the rows it put at the end (null: none). */
+export function normalizeWithAppend(bodyMd: string, blocks: PageBlock[]): { text: string; appended: AppendedRows | null } {
   const validIds = new Set(blocks.map((b) => b.id));
   const parts = readBody(bodyMd, (id) => validIds.has(id));
   const seen = new Set(parts.flatMap((p) => (p.kind === "row" ? rowBlockIds(p.row) : [])));
-  let out = writeBody(parts);
+  const written = writeBody(parts);
   const missing = blocks.filter((b) => !seen.has(b.id));
   if (missing.length > 0) {
-    const trimmed = out.replace(/\n+$/, "");
+    const trimmed = written.replace(/\n+$/, "");
     const markers = rowsFromGrid(missing).map(formatBlockRow).join("\n\n");
-    out = trimmed.length > 0 ? `${trimmed}\n\n${markers}\n` : `${markers}\n`;
-  } else if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") {
-    out = `${out}\n`;
+    const text = trimmed.length > 0 ? `${trimmed}\n\n${markers}\n` : `${markers}\n`;
+    return {
+      text,
+      appended: { suffix: text.slice(trimmed.length), tail: written.slice(trimmed.length), ids: missing.map((b) => b.id) },
+    };
   }
-  return out;
+  if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") return { text: `${written}\n`, appended: null };
+  return { text: written, appended: null };
+}
+
+/**
+ * Takes the rows `appended` put at the end of `text` away again once every
+ * block in them has a row earlier in the text (an undo brought back the line
+ * an edit had taken, or the line was put back elsewhere): the end is as it
+ * was before. `before` is the text before that edit: when the rest reads as
+ * it, it comes back exactly. Else the text as it is.
+ */
+export function dropPlacedAppend(text: string, appended: AppendedRows, validIds: ReadonlySet<number>, before?: string): string {
+  const rows = appended.suffix.replace(/^\n+/, "");
+  if (!text.endsWith(rows)) return text;
+  const head = text.slice(0, text.length - rows.length).replace(/\n+$/, "");
+  if (head.trim() === "") return text;
+  const placed = new Set(readBody(head, (id) => validIds.has(id)).flatMap((p) => (p.kind === "row" ? rowBlockIds(p.row) : [])));
+  if (!appended.ids.every((id) => placed.has(id))) return text;
+  if (before !== undefined && before.replace(/\n+$/, "") === head) return before;
+  return head + appended.tail;
 }
 
 // ---- Moving blocks and text cells between rows, columns and stacks ----

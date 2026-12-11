@@ -1,0 +1,107 @@
+[
+  {
+    "name": "untouched text takes the place back",
+    "before": "A para\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para",
+    "remove": 2,
+    "now": "A para\n\n:::trackr-row 6:1 6:3:::\n\nB para",
+    "want": "A para\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para"
+  },
+  {
+    "name": "the text already names the block (a stale copy saved back)",
+    "before": "A para\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para",
+    "remove": 2,
+    "now": "A para, typed\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para",
+    "want": "A para, typed\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para"
+  },
+  {
+    "name": "moved text: the row and the paragraphs around it reordered",
+    "before": "A para\n\n:::trackr-row 3:1 6:2 3:3:::\n\nB para\n\nC para",
+    "remove": 2,
+    "now": "C para\n\n:::trackr-row 6:1 6:3:::\n\nA para\n\nB para",
+    "want": "C para\n\n:::trackr-row 3:1 6:2 3:3:::\n\nA para\n\nB para"
+  },
+  {
+    "name": "normalized text: an editor's save added a blank line after the last row",
+    "before": "Intro\n\n:::trackr-row 4:1 8:2,3,4:::",
+    "remove": 3,
+    "now": "Intro\n\n:::trackr-row 4:1 8:2,4:::\n",
+    "want": "Intro\n\n:::trackr-row 4:1 8:2,3,4:::\n"
+  },
+  {
+    "name": "a collapsed row is the row again, though written in its row form since",
+    "before": "Intro\n\n:::trackr-row 6:5 6:9:::\n\nTail",
+    "remove": 9,
+    "now": "Intro\n\n:::trackr-row 12:5:::\n\nTail",
+    "want": "Intro\n\n:::trackr-row 6:5 6:9:::\n\nTail"
+  },
+  {
+    "name": "a collapsed row with the lines around it edited",
+    "before": "Intro\n\n:::trackr-row 7:5 5:9:::\n\nTail",
+    "remove": 9,
+    "now": "Intro, edited\n:::trackr-embed 5:::\nTail, edited",
+    "want": "Intro, edited\n:::trackr-row 7:5 5:9:::\nTail, edited"
+  },
+  {
+    "name": "the middle of a stacked column, the row resized since: its widths come back",
+    "before": "Intro\n\n:::trackr-row 4:1 8:2,3,4:::\n\nTail",
+    "remove": 3,
+    "now": "Intro\n\n:::trackr-row 6:1 6:2,4:::\n\nTail",
+    "want": "Intro\n\n:::trackr-row 4:1 8:2,3,4:::\n\nTail"
+  },
+  {
+    "name": "the middle column of three with uneven widths, its neighbours swapped: right of the one it stood right of, the widths as before",
+    "before": "Intro\n\n:::trackr-row 2:1 7:2 3:3:::\n\nTail",
+    "remove": 2,
+    "now": "Intro\n\n:::trackr-row 6:3 6:1:::\n\nTail",
+    "want": "Intro\n\n:::trackr-row 2:3 7:1 3:2:::\n\nTail"
+  },
+  {
+    "name": "a block alone with a text cell: the row takes its paragraph back (the line below edited)",
+    "before": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it.\n\n:::\n\nOutro",
+    "remove": 12,
+    "now": "Intro\n\nNotes beside it.\nOutro typed",
+    "want": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it.\n\n:::\nOutro typed"
+  },
+  {
+    "name": "a block alone with a text cell whose paragraph was edited comes back alone where its row was",
+    "before": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it.\n\n:::\n\nOutro",
+    "remove": 12,
+    "now": "Intro\n\nNotes beside it, edited.\n\nOutro",
+    "want": "Intro\n\n:::trackr-embed 12:::\n\nNotes beside it, edited.\n\nOutro"
+  },
+  {
+    "name": "text cells kept: a column with text takes its block back over the text",
+    "before": "Intro\n\n:::trackr-row 4:7 4:text 4:8,text\n\nLeft notes\n\n:::trackr-text:::\n\nUnder eight\n\n:::\n\nOutro",
+    "remove": 8,
+    "now": "Intro\n\n:::trackr-row 3:7 3:text 6:text\n\nLeft notes\n\n:::trackr-text:::\n\nUnder eight, typed\n\n:::\n\nOutro",
+    "want": "Intro\n\n:::trackr-row 4:7 4:text 4:8,text\n\nLeft notes\n\n:::trackr-text:::\n\nUnder eight, typed\n\n:::\n\nOutro"
+  },
+  {
+    "name": "host edited elsewhere on the lines touching the row",
+    "before": "Top\n\n:::trackr-row 4:1 4:2 4:3:::\n\nMiddle\n\n:::trackr-row 6:4 6:5:::\n\nEnd",
+    "remove": 2,
+    "now": "Top, edited\n:::trackr-row 6:1 6:3:::\nMiddle, edited\n\n:::trackr-row 6:4 6:5:::\n\nEnd",
+    "want": "Top, edited\n:::trackr-row 4:1 4:2 4:3:::\nMiddle, edited\n\n:::trackr-row 6:4 6:5:::\n\nEnd"
+  },
+  {
+    "name": "row gone entirely: the block comes back alone where its row was",
+    "before": "Top\n\n:::trackr-row 4:1 4:2 4:3:::\n\nMiddle",
+    "remove": 2,
+    "now": "Top\n\nMiddle",
+    "want": "Top\n\n:::trackr-embed 2:::\n\nMiddle"
+  },
+  {
+    "name": "a block alone in the last row, the editor's blank line after the text kept",
+    "before": "Intro\n\n:::trackr-embed 7:::",
+    "remove": 7,
+    "now": "Intro\n",
+    "want": "Intro\n\n:::trackr-embed 7:::\n"
+  },
+  {
+    "name": "a block alone in its row, a line typed in the blank line above its place: below that line",
+    "before": "Intro\n\n:::trackr-embed 7:::\n\nOutro",
+    "remove": 7,
+    "now": "Intro\nTyped where it was\nOutro",
+    "want": "Intro\nTyped where it was\n\n:::trackr-embed 7:::\n\nOutro"
+  }
+]
