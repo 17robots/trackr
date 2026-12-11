@@ -97,7 +97,7 @@ jobs:
           Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
           Expand-Archive -Path sqlite.zip -DestinationPath sqlite-src -Force
           $src = (Get-ChildItem -Path sqlite-src -Filter sqlite3.c -Recurse | Select-Object -First 1).FullName
-          gcc -shared -static-libgcc -O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src -Wl,--out-implib,build/libsqlite3.dll.a -o build/sqlite3.dll
+          gcc -shared -static-libgcc -O2 "-DSQLITE_API=__declspec(dllexport)" -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src "-Wl,--out-implib,build/libsqlite3.dll.a" -o build/sqlite3.dll
           Get-Item build/sqlite3.dll, build/libsqlite3.dll.a
       - name: Build native Win32 + WebView2 bridge
         shell: pwsh
