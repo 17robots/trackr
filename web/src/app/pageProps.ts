@@ -89,7 +89,7 @@ export interface PagePropsDeps {
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   handleDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => Promise<void>;
   performUndo: () => Promise<void>;
-  undoForEditor: (pageId: number, editorEditAt: number) => boolean;
+  performRedo: () => Promise<void>;
   handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
@@ -160,7 +160,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, undoForEditor, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
@@ -343,7 +343,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onEditBlock: (b: PageBlock) => setEditBlockModal(b),
       onDeleteBlock: (id: number, done?: (removed: boolean) => void) => void handleDeleteBlock(id, done),
       onUndo: () => void performUndo(),
-      onUndoForEditor: (pageId: number, at: number) => undoForEditor(pageId, at),
+      onRedo: () => void performRedo(),
       onCreateChild: ((opts) => {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;

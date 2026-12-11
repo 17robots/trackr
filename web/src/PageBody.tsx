@@ -267,6 +267,12 @@ export function createPageBody(props: PageBodyProps) {
     return canvas() ? joinCanvasBody(merged, splitCanvasBody(ownerBody).diagram) : merged;
   }
 
+  /** The page the main editor's undo steps change, and its text for the editor's. */
+  const mainUndoTarget = () => {
+    const owner = loaded.owner() ?? props.node;
+    return { pageId: owner.id, label: `Edit "${owner.title}"`, bodyFor: (doc: string) => toBody(doc, (loaded.owner() ?? props.node).body_md) };
+  };
+
   /** The body with the markers, drafts included. */
   const displayBody = () => {
     const d = draft();
@@ -597,14 +603,6 @@ export function createPageBody(props: PageBodyProps) {
    * then go to the item next to it (landingAfterDelete), so they never fall to
    * the page. A viewer gets the one view-only toast and nothing changes.
    */
-  // An undo key in the text (Ctrl/⌘+Z, or u in Vim's Normal mode: the
-  // editor's onUndoKey) takes back the app's newest change to this page's rows
-  // (a delete, a move taking a tile) when it is newer than the editor's own
-  // newest edit; else it is the editor's undo (app/feedback.ts undoForEditor).
-  function takeUndoKey(editAt: number): boolean {
-    return props.blockHandlers?.onUndoForEditor?.(props.node.id, editAt) ?? false;
-  }
-
   function deleteItem(id: number) {
     if (!canEdit()) {
       TrackrClient.onViewOnly?.();
@@ -729,8 +727,12 @@ export function createPageBody(props: PageBodyProps) {
       deleteItem(rowCell(lead));
       return true;
     }
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r" && props.vimMode && props.blockHandlers?.onRedo) {
+      props.blockHandlers.onRedo();
+      return true;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
-    // u in Vim, like Ctrl+Z on a selected row: the app's undo.
+    // u in Vim, like Ctrl+Z on a selected row: the app's undo (Ctrl+R its redo, below).
     if (e.key === "u" && !e.shiftKey && props.vimMode && props.blockHandlers?.onUndo) {
       props.blockHandlers.onUndo();
       return true;
@@ -1010,6 +1012,7 @@ export function createPageBody(props: PageBodyProps) {
             onExitDown={() => selectBlock(id, "start")}
             onEscape={() => selectBlock(id, "start")}
             onMoveTextSideways={(_text, line, dir, col) => moveCellSideways(id, line, dir, col)}
+            undoTarget={{ pageId: props.node.id, label: `Edit "${props.node.title}"`, bodyFor: (doc) => withText(doc) }}
             onChange={(next) => setDraft(withText(next))}
             onSave={(next) => save(withText(next))}
           />
@@ -1285,7 +1288,7 @@ export function createPageBody(props: PageBodyProps) {
               onClickTag={props.onClickTag}
               vimMode={props.vimMode}
               onVimStatusChange={proseOnly() ? undefined : setVimBarInfo}
-              onUndoKey={takeUndoKey}
+              undoTarget={mainUndoTarget()}
               placeholder="Start writing… Type / for commands, [[ to link a page, # for headings"
               allNodes={props.allNodes}
               currentNode={props.node}

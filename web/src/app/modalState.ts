@@ -61,7 +61,11 @@ export interface PeekState {
 
 export type MoveParentTarget = { kind: "block"; block: PageBlock };
 
-/** How a page's text changed: typed in its editor, or its rows changed outside the text. */
+/**
+ * How a page's text changed: "typed" in an editor or a diagram (which push
+ * their own undo steps), or "placed" (its rows changed outside the text: the
+ * save is its own undo step, as a change with no `how` is).
+ */
 export type BodyChangeHow = "typed" | "placed";
 
 /** One undoable action on the App-wide undo / redo stacks. */
@@ -71,12 +75,4 @@ export interface HistoryEntry {
   redo: () => Promise<void>;
   /** When it was pushed (ms; pushHistory sets it). */
   at?: number;
-  /**
-   * The pages whose text it changes outside their editors (a delete taking a
-   * block's place, a move taking a tile): the undo key in one of those
-   * pages' editors takes it back when it is newer than the editor's own edits.
-   */
-  pages?: number[];
-  /** A save of text typed in this page's editor: that editor's own undo covers it. */
-  typed?: number;
 }

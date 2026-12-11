@@ -1,5 +1,6 @@
 // What the app tells the user and lets them take back: the toast, the
-// undo/redo history it offers, and the confirm dialog.
+// undo/redo history it offers (the app's one undo order: undoHost.ts), and
+// the confirm dialog.
 
 import { createSignal, type Setter } from "solid-js";
 import type { HistoryEntry } from "./modalState";
@@ -73,32 +74,13 @@ export function createFeedback(deps: FeedbackDeps) {
     setRedoStack([]);
   }
 
-  /**
-   * The undo key in page `pageId`'s editor, whose newest edit it can undo was
-   * made at `editorEditAt` (0: none). The app's newest change to that page's
-   * text from outside the editor (a delete, a move) is taken back when it is
-   * newer; saves of text typed in that editor are passed over (the editor
-   * undoes those itself) and go with it. Else the editor undoes (false).
-   */
-  function undoForEditor(pageId: number, editorEditAt: number): boolean {
+  /** Whether `entry` is the newest change on the undo stack (a text step may still grow). */
+  function isNewestHistory(entry: HistoryEntry): boolean {
     const stack = undoStack();
-    let i = stack.length - 1;
-    while (i >= 0 && stack[i].typed === pageId) i -= 1;
-    if (i < 0) return false;
-    const entry = stack[i];
-    if (!entry.pages?.includes(pageId) || (entry.at ?? 0) <= editorEditAt) return false;
-    setUndoStack((prev) => prev.slice(0, i));
-    void (async () => {
-      try {
-        await entry.undo();
-        setRedoStack((prev) => [...prev.slice(-39), entry]);
-        showToast(`Undid: ${entry.label}`);
-      } catch (e) {
-        setGlobalError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-    return true;
+    return stack.length > 0 && stack[stack.length - 1] === entry;
   }
+  const canUndo = () => undoStack().length > 0;
+  const canRedo = () => redoStack().length > 0;
 
   /** Takes an entry off the stacks: its change never happened (it failed on the server). */
   function dropHistory(entry: HistoryEntry) {
@@ -137,6 +119,7 @@ export function createFeedback(deps: FeedbackDeps) {
 
   return {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, undoForEditor,
+    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, isNewestHistory,
+    canUndo, canRedo,
   };
 }

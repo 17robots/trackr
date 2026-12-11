@@ -18,12 +18,14 @@ export interface BlockCommitDeps {
   refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
+  /** A page's text through its save queue (pageBodies.ts). */
+  saveBody: (wsId: number, nodeId: number, body: string) => Promise<unknown>;
 }
 
 export function createBlockCommitActions(deps: BlockCommitDeps) {
   const {
     client, setAllBlocks, allBlocks, workspace, currentPage, pushHistory,
-    setGlobalError, refreshPageBlocks, nodes, setNodes,
+    setGlobalError, refreshPageBlocks, nodes, setNodes, saveBody,
   } = deps;
 
   // Block saves go out one at a time per block, and a server response is only
@@ -158,26 +160,11 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     const nodeId = pageTileTargetId(cfg);
     try {
       if (nodeId > 0) {
+        // Typed in the tile's editor: that editor pushes its own undo steps
+        // (undoHost.ts), so this is a save only.
         const existing = nodes().find((n) => n.id === nodeId);
-        const prevBody = existing?.body_md ?? "";
-        if (prevBody === body) return;
-        // Optimistic update
-        setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
-        const updated = await client().updateNode(ws.id, nodeId, { body_md: body });
-        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-        pushHistory({
-          label: `Edit "${cfg.title || "Page"}"`,
-          undo: async () => {
-            setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: prevBody } : n)));
-            const r = await client().updateNode(ws.id, nodeId, { body_md: prevBody });
-            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
-          },
-          redo: async () => {
-            setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
-            const r = await client().updateNode(ws.id, nodeId, { body_md: body });
-            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
-          },
-        });
+        if ((existing?.body_md ?? "") === body) return;
+        await saveBody(ws.id, nodeId, body);
       } else {
         const created = await client().createNode(ws.id, {
           title: cfg.title || "Notes",

@@ -248,7 +248,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     const cfg = parseFlatDcf(rec.block.config_dcf);
     pushHistory({
       label: `Move "${cfg.title || cfg.model || "Collection"}"`,
-      pages: [rec.block.container_id],
       undo: async () => {
         if (rec) await moveBlockBack(rec);
       },

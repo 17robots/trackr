@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { encodeFlatDcf, parseFlatDcf } from "../src/api";
 import { pageTileTarget } from "../src/pageTile";
@@ -80,6 +80,103 @@ async function seedFixture(baseUrl: string) {
   return { wsId, spaceId: space.id, pageId: page.id, colBlockId: colBlock.id };
 }
 
+// ---- Shards ----
+//
+// `bun run test:e2e` runs the whole suite as parallel shards: each shard is
+// this file run again with E2E_SHARD set, with its own server, vault, browser
+// and ports, and runs its share of the tests in their order. E2E_ONLY=n (one
+// test or a few) and E2E_SHARDS=1 run in one process, as before.
+//
+// Ports, all inside 27000-27999 (never 7331): a sharded run takes a block of
+// 200 at 27000 + (pid % 4) * 200, 20 per shard; a run in one process takes 20
+// at 27800 + (pid % 9) * 20. In each block of 20: the server, the browser's
+// debugging port, then the servers some tests start of their own (extraPort).
+
+const SHARD_COUNT = Math.max(1, Number(process.env.E2E_SHARDS ?? 8) || 8);
+
+// How long a test took (seconds) when it takes clearly longer than most
+// (about 3 s): the shards are balanced with these.
+const SLOW_TESTS: Record<number, number> = {
+  19: 9, 27: 6, 49: 6, 61: 7, 77: 7, 78: 7, 81: 12, 82: 6, 86: 10, 87: 7, 90: 19, 98: 7, 99: 19,
+  102: 7, 109: 12, 111: 7, 117: 5, 119: 7, 120: 6, 138: 11, 139: 9, 141: 12, 151: 18, 152: 31, 153: 24,
+  155: 10, 157: 6, 158: 14,
+};
+
+/** Which shard runs each test (by its number): the slowest first, each to the least loaded shard. */
+function shardPlan(count: number): Map<number, number> {
+  const source = readFileSync(import.meta.path, "utf8");
+  const nums = Array.from(source.matchAll(/await test\("(\d+)\./g), (m) => Number(m[1]));
+  const load = new Array<number>(count).fill(0);
+  const plan = new Map<number, number>();
+  const bySize = [...nums].sort((a, b) => (SLOW_TESTS[b] ?? 3) - (SLOW_TESTS[a] ?? 3) || a - b);
+  for (const n of bySize) {
+    let best = 0;
+    for (let s = 1; s < count; s += 1) if (load[s] < load[best]) best = s;
+    plan.set(n, best);
+    load[best] += SLOW_TESTS[n] ?? 3;
+  }
+  return plan;
+}
+
+/** Runs the suite as SHARD_COUNT shards at once and reports them as one run. */
+async function runShards(): Promise<number> {
+  const t0 = performance.now();
+  const base = 27000 + (process.pid % 4) * 200;
+  const children: ChildProcess[] = [];
+  const stop = () => {
+    for (const c of children) {
+      try { c.kill("SIGTERM"); } catch {}
+    }
+  };
+  process.on("SIGINT", () => { stop(); process.exit(130); });
+  process.on("SIGTERM", () => { stop(); process.exit(143); });
+  const results = await Promise.all(
+    Array.from({ length: SHARD_COUNT }, (_, i) =>
+      new Promise<{ code: number; passed: number; out: string }>((done) => {
+        const child = spawn(process.execPath, [import.meta.path], {
+          cwd: process.cwd(),
+          env: { ...process.env, E2E_SHARD: String(i), E2E_SHARDS: String(SHARD_COUNT), E2E_PORT_BASE: String(base + i * 20) },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        children.push(child);
+        let out = "";
+        let passed = 0;
+        let partial = "";
+        const onData = (chunk: Buffer) => {
+          const text = partial + chunk.toString();
+          const lines = text.split("\n");
+          partial = lines.pop() ?? "";
+          for (const line of lines) {
+            out += `${line}\n`;
+            if (line.startsWith("✓ ")) {
+              passed += 1;
+              console.log(`[${i + 1}/${SHARD_COUNT}] ${line}`);
+            }
+          }
+        };
+        child.stdout?.on("data", onData);
+        child.stderr?.on("data", onData);
+        child.on("close", (code) => {
+          if (partial) out += partial;
+          done({ code: code ?? 1, passed, out });
+        });
+      }),
+    ),
+  );
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  const passed = results.reduce((n, r) => n + r.passed, 0);
+  const failed = results.map((r, i) => ({ ...r, i })).filter((r) => r.code !== 0);
+  for (const r of failed) {
+    console.log(`\n---- shard ${r.i + 1}/${SHARD_COUNT} failed (exit ${r.code}) ----\n${r.out}`);
+  }
+  if (failed.length > 0) {
+    console.error(`E2E FAILED: ${failed.length} of ${SHARD_COUNT} shards failed; ${passed} tests passed (${secs}s)`);
+    return 1;
+  }
+  console.log(`\nAll ${passed} E2E tests passed with 0 browser errors in ${secs}s (${SHARD_COUNT} shards).`);
+  return 0;
+}
+
 async function run() {
   if (!existsSync(BINARY_PATH)) {
     throw new Error(`Trackr binary missing at ${BINARY_PATH}. Run \`just build\` first.`);
@@ -89,8 +186,13 @@ async function run() {
   }
 
   const chromeBin = findChromeBinary();
-  const serverPort = 17400 + (process.pid % 400);
-  const cdpPort = 19400 + (process.pid % 400);
+  const portBase = Number(process.env.E2E_PORT_BASE ?? 27800 + (process.pid % 9) * 20);
+  const serverPort = portBase;
+  const cdpPort = portBase + 1;
+  // The servers some tests start of their own: up to six, each its own port.
+  const extraPort = (k: number) => portBase + 2 + k;
+  const shard = process.env.E2E_SHARD === undefined ? null : Number(process.env.E2E_SHARD);
+  const plan = shard === null ? null : shardPlan(SHARD_COUNT);
   const dbPath = `/tmp/trackr-e2e-${process.pid}.trackr`;
   const chromeProfile = `/tmp/trackr-e2e-chrome-${process.pid}`;
   const baseUrl = `http://127.0.0.1:${serverPort}`;
@@ -120,11 +222,17 @@ async function run() {
       try { rmSync(p, { recursive: true, force: true }); } catch {}
     }
   };
+  // A sharded run stopped early stops its shards: each takes its server and browser with it.
+  process.on("SIGTERM", () => {
+    cleanup();
+    process.exit(143);
+  });
 
   let passed = 0;
   const only = process.env.E2E_ONLY;
   const test = async (name: string, fn: () => Promise<void>) => {
     if (only && !only.split(",").some((n) => name.startsWith(`${n}.`))) return;
+    if (plan && plan.get(Number(name.match(/^(\d+)\./)?.[1] ?? -1)) !== shard) return;
     const t0 = performance.now();
     await fn();
     passed++;
@@ -3994,8 +4102,8 @@ async function run() {
       const devDb = `/tmp/trackr-e2e-device-${process.pid}.trackr`;
       removeVault(homeDb);
       removeVault(devDb);
-      const homePort = serverPort + 1000;
-      const devPort = serverPort + 1001;
+      const homePort = extraPort(0);
+      const devPort = extraPort(1);
       const homeUrl = `http://127.0.0.1:${homePort}`;
       const devUrl = `http://127.0.0.1:${devPort}`;
       let home = extraServer(homeDb, homePort);
@@ -5974,7 +6082,7 @@ async function run() {
     await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
       const db = `/tmp/trackr-e2e-open-${process.pid}.trackr`;
       removeVault(db);
-      const port = serverPort + 1002;
+      const port = extraPort(2);
       const url = `http://127.0.0.1:${port}`;
       const refused = spawnSync(BINARY_PATH, ["serve", db, "--host", "0.0.0.0", "--port", String(port)], { cwd: TRACKR_ROOT, encoding: "utf8" });
       assert(refused.status === 1 && refused.stderr.includes("trackr token new"), `--host without a token should refuse to start: ${refused.stderr}`);
@@ -6011,7 +6119,7 @@ async function run() {
     await test("92. [Vaults] One server hosts a folder of vaults; each address opens its own vault and their pages stay apart", async () => {
       const dir = `/tmp/trackr-e2e-vaults-${process.pid}`;
       rmSync(dir, { recursive: true, force: true });
-      const port = serverPort + 1003;
+      const port = extraPort(3);
       const url = `http://127.0.0.1:${port}`;
       const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
       try {
@@ -6048,7 +6156,7 @@ async function run() {
     await test("93. [Accounts] A vault server with accounts asks members to sign in and keeps others out", async () => {
       const dir = `/tmp/trackr-e2e-accounts-${process.pid}`;
       rmSync(dir, { recursive: true, force: true });
-      const port = serverPort + 1004;
+      const port = extraPort(4);
       const url = `http://127.0.0.1:${port}`;
       const addUser = (name: string, password: string, flags: string[]) => {
         const r = spawnSync(BINARY_PATH, ["user", "add", dir, name, ...flags], { cwd: TRACKR_ROOT, encoding: "utf8", env: { ...process.env, TRACKR_PASSWORD: password } });
@@ -6168,8 +6276,8 @@ async function run() {
       const dirA = `/tmp/trackr-e2e-switch-a-${process.pid}`;
       const dirB = `/tmp/trackr-e2e-switch-b-${process.pid}`;
       for (const d of [dirA, dirB]) rmSync(d, { recursive: true, force: true });
-      const portA = serverPort + 1000;
-      const portB = serverPort + 1001;
+      const portA = extraPort(0);
+      const portB = extraPort(1);
       const urlA = `http://127.0.0.1:${portA}`;
       // Another host name, so the two servers' cookies stay apart as they would on two machines.
       // (Both are on this computer, so neither marks its vaults online; unit tests cover that.)
@@ -6264,7 +6372,7 @@ async function run() {
     await test("137. [Accounts] The admin's users table adds an account, the members list gives it a role, and the member then sees the vault", async () => {
       const dir = `/tmp/trackr-e2e-admin-${process.pid}`;
       rmSync(dir, { recursive: true, force: true });
-      const port = serverPort + 1002;
+      const port = extraPort(2);
       const url = `http://127.0.0.1:${port}`;
       addAccount(dir, "ann", "ann-password", ["--admin"]);
       const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
@@ -6334,8 +6442,8 @@ async function run() {
       const dirR = `/tmp/trackr-e2e-copies-remote-${process.pid}`;
       const dirL = `/tmp/trackr-e2e-copies-local-${process.pid}`;
       for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
-      const portR = serverPort + 1003;
-      const portL = serverPort + 1004;
+      const portR = extraPort(3);
+      const portL = extraPort(4);
       // The remote server by another host name, so the two servers' cookies stay apart.
       const urlR = `http://localhost:${portR}`;
       const urlL = `http://127.0.0.1:${portL}`;
@@ -6475,8 +6583,8 @@ async function run() {
       const dirR = `/tmp/trackr-e2e-live-remote-${process.pid}`;
       const dirL = `/tmp/trackr-e2e-live-local-${process.pid}`;
       for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
-      const portR = serverPort + 1003;
-      const portL = serverPort + 1004;
+      const portR = extraPort(3);
+      const portL = extraPort(4);
       const urlR = `http://localhost:${portR}`;
       const urlL = `http://127.0.0.1:${portL}`;
       addAccount(dirR, "ann", "ann-password", ["--admin"]);
@@ -6778,7 +6886,7 @@ async function run() {
       // A viewer of the vault sees the text, read only, with no cell actions.
       const dir = `/tmp/trackr-e2e-g141-${process.pid}`;
       rmSync(dir, { recursive: true, force: true });
-      const port = serverPort + 1005;
+      const port = extraPort(5);
       const url = `http://127.0.0.1:${port}`;
       addAccount(dir, "ann", "ann-password", ["--admin"]);
       addAccount(dir, "cy", "cy-password", []);
@@ -7251,13 +7359,24 @@ async function run() {
       const afterSoft = `G150 intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-embed ${goneTile}:::\n\nG150 tail`;
       assert((await nodeBody(host.id)) === afterSoft, `the tile leaves its row: ${JSON.stringify(await nodeBody(host.id))}`);
       assert(!(await blocksOf(host.id)).some((x) => x.id === tile), "the tile is in Trash");
-      // For good: the tile showing the page goes, and its place.
-      await mcp([{ name: "trackr_delete_node", arguments: { id: gone.id, permanent: true } }]);
-      assert((await nodeBody(host.id)) === `G150 intro\n\n:::trackr-embed ${a}:::\n\nG150 tail`, `a page deleted for good takes its tile's place: ${JSON.stringify(await nodeBody(host.id))}`);
-      assert(!(await blocksOf(host.id)).some((x) => x.id === goneTile), "and its tile");
-      // The app's Trash brings the soft-deleted page back whole.
+      // MCP has no delete for good: a second page goes to Trash too, its tile with it.
+      await mcp([{ name: "trackr_delete_node", arguments: { id: gone.id } }]);
+      assert((await nodeBody(host.id)) === `G150 intro\n\n:::trackr-embed ${a}:::\n\nG150 tail`, `the second tile leaves its place: ${JSON.stringify(await nodeBody(host.id))}`);
+      assert(isTrashed(await getNode(gone.id)), "the page is in Trash, not gone for good");
+      // For good only from Trash: Delete forever there takes it, its trashed tile and nothing else.
       await openPage(host.id);
       assert((await openTrash()) === "ok", "Trash opens");
+      const purged = await cdp.eval(`(async () => {
+        const row = Array.from(document.querySelectorAll('.trash-row')).find((r) => r.querySelector('.trash-row-title')?.textContent === 'G150 Gone');
+        if (!row) return 'not in Trash';
+        row.querySelector('button[title="Delete permanently"]').click();
+        await new Promise(r => setTimeout(r, 400));
+        return 'ok';
+      })()`);
+      assert(purged === "ok", `Delete forever: ${purged}`);
+      const goneNow = await until("the page is gone for good", async () => (await fetch(`${baseUrl}${wsPath}/nodes/${gone.id}`)).status, (st) => st === 404);
+      assert(goneNow === 404, `the page is deleted for good: ${goneNow}`);
+      // The app's Trash brings the page MCP trashed first back whole.
       const restored = await cdp.eval(`(async () => {
         const row = Array.from(document.querySelectorAll('.trash-row')).find((r) => r.querySelector('.trash-row-title')?.textContent === 'G150 Shown');
         if (!row) return 'not in Trash';
@@ -7734,11 +7853,11 @@ async function run() {
             const body = await nodeBody(host);
             return body !== original && body.includes(row);
           },
-          // Back in the text, in Normal mode (the keys left the text in Insert mode).
+          // Back in the text, in Normal mode: selecting the row ended Insert mode.
           beforeU: async () => {
             await cursorInText();
             const mode = await safeEval(`document.querySelector('.vim-bottom-badge')?.textContent ?? ''`, "");
-            if (mode.includes("INSERT")) await tapKey("Escape", 300);
+            if (!mode.includes("NORMAL")) g8Fails.push(`Backspace onto a row: back in the text Vim is in ${mode || "no mode"}, not Normal`);
           },
         };
       });
@@ -7873,6 +7992,426 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("155. [Copies] Pins and the sidebar order changed on home show on the copy without a reload; a pin made on the copy stays when home's next change arrives", async () => {
+      const dirR = `/tmp/trackr-e2e-pins-remote-${process.pid}`;
+      const dirL = `/tmp/trackr-e2e-pins-local-${process.pid}`;
+      for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      const portR = extraPort(3);
+      const portL = extraPort(4);
+      const urlR = `http://localhost:${portR}`;
+      const urlL = `http://127.0.0.1:${portL}`;
+      addAccount(dirR, "ann", "ann-password", ["--admin"]);
+      const remote = spawn(BINARY_PATH, ["serve", "--vaults", dirR, "--port", String(portR)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const local = spawn(BINARY_PATH, ["serve", "--vaults", dirL, "--port", String(portL)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${urlR}/api/v1/meta`);
+        await waitForHttp(`${urlL}/api/v1/meta`);
+        const ann = ((await (await fetch(`${urlR}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "ann", password: "ann-password" }) })).json()) as { token: string }).token;
+        const asAnn = { Authorization: `Bearer ${ann}`, "Content-Type": "application/json" };
+        const home = `${urlR}/v/personal/api/v1`;
+        const mk = async (title: string) => (await (await fetch(`${home}/workspaces/1/nodes`, { method: "POST", headers: asAnn, body: JSON.stringify({ title }) })).json()) as { id: number };
+        const [one, two, three] = [await mk("S155 One"), await mk("S155 Two"), await mk("S155 Three")];
+        const homeSettings = async () =>
+          parseFlatDcf(((await (await fetch(`${home}/meta`, { headers: asAnn })).json()) as { workspaces: { id: number; settings_dcf: string }[] }).workspaces.find((w) => w.id === 1)?.settings_dcf ?? "");
+        const setHome = async (patch: Record<string, string>) => {
+          const cur = { ...(await homeSettings()), ...patch };
+          assert((await fetch(`${home}/workspaces/1`, { method: "PATCH", headers: asAnn, body: JSON.stringify({ settings_dcf: encodeFlatDcf(cur) }) })).ok, "home takes the settings");
+        };
+        const made = await fetch(`${urlL}/api/v1/copies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: `${urlR}/v/personal`, token: ann }) });
+        assert(made.status === 201, `this computer keeps a copy: ${made.status}`);
+        const copy = ((await made.json()) as { name: string }).name;
+        await until("the copy has the pages", async () => (await fetch(`${urlL}/v/${copy}/api/v1/workspaces/1/nodes/${three.id}`)).status, (st) => st === 200, 20000);
+
+        await cdp.navigate(`${urlL}/v/${copy}/#node/${one.id}`);
+        const sidebar = () => safeEval(`(() => {
+          const titles = (root) => root ? Array.from(root.querySelectorAll('[data-sidebar-node-id] .tree-label')).map((e) => e.textContent.trim()).filter((t) => t.startsWith('S155')) : [];
+          const fav = Array.from(document.querySelectorAll('.sidebar-section')).find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Favorites'));
+          return JSON.stringify({ favorites: titles(fav), pages: titles(document.querySelector('.sidebar-tree')) });
+        })()`, "{}");
+        await until("the copy's sidebar shows the pages", sidebar, (v) => v.includes("S155 Three"), 15000);
+        await cdp.eval(`window.__s155 = 'same page load'`);
+
+        // Home pins Two and puts Three first: the copy shows both, with no reload.
+        await setHome({ pinned: `${two.id}`, sidebar_order: `${three.id},${two.id},${one.id}` });
+        const want1 = JSON.stringify({ favorites: ["S155 Two"], pages: ["S155 Three", "S155 Two", "S155 One"] });
+        const got1 = await until("home's pins and order show on the copy", sidebar, (v) => v === want1, 30000);
+        assert(got1 === want1, `the copy shows home's pins and order: ${got1}`);
+        assert((await safeEval(`window.__s155 ?? ''`, "")) === "same page load", "the page was not reloaded");
+
+        // A pin made here goes first; once home has it, home's next change (the
+        // order) shows here and the pin made here stays.
+        const pinned = await cdp.eval(`(() => {
+          const pin = document.querySelector('.sidebar-tree [data-sidebar-node-id="${one.id}"] .tree-action[title="Pin to Favorites"]');
+          if (!pin) return 'no pin button';
+          pin.click();
+          return 'ok';
+        })()`);
+        assert(pinned === "ok", `pin One on the copy: ${pinned}`);
+        await until("the pin shows at once", sidebar, (v) => JSON.parse(v).favorites?.join("|") === "S155 One|S155 Two", 4000);
+        const homePins = await until("home gets the pin", async () => (await homeSettings()).pinned ?? "", (p) => p === `${one.id},${two.id}`, 30000);
+        assert(homePins === `${one.id},${two.id}`, `home has the copy's pin: ${homePins}`);
+        await setHome({ sidebar_order: `${one.id},${three.id},${two.id}` });
+        const want2 = JSON.stringify({ favorites: ["S155 One", "S155 Two"], pages: ["S155 One", "S155 Three", "S155 Two"] });
+        const got2 = await until("home's new order shows with the pin kept", sidebar, (v) => v === want2, 30000);
+        assert(got2 === want2, `the copy keeps its pin and shows home's order: ${got2}`);
+        assert((await safeEval(`window.__s155 ?? ''`, "")) === "same page load", "still no reload");
+      } finally {
+        remote.kill("SIGKILL");
+        local.kill("SIGKILL");
+        for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("156. [Trash] A deleted automation goes to Trash as one undo step; Trash lists it by its page, brings it back with its id, and deletes it for good", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "T156 Host", view_mode: "text" })) as { id: number };
+      const auto = (await post(
+        `${wsPath}/containers/${hub.id}/blocks`,
+        automationBlock({ name: "T156 Nightly", trigger: { kind: "form" }, steps: [{ kind: "create_item", title: "T156 made" }] }),
+      )) as { id: number };
+      const listed = async () => ((await api("GET", `${wsPath}/trash`)) as { blocks: { id: number; host_title: string }[] }).blocks.filter((b) => b.id === auto.id);
+      const live = async () => (await blocksOf(hub.id)).some((b) => b.id === auto.id);
+      await openPage(hub.id);
+      // Deleted from the Automations page (Delete, then Confirm delete).
+      const deleteInApp = () => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').trim() === text);
+        if (!document.querySelector('.auto-page')) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+          for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await sleep(100);
+          const cmdInput = document.querySelector('.cmd-input');
+          cmdInput.value = 'Open Automations';
+          cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+          await sleep(150);
+          cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        let row = null;
+        for (let i = 0; i < 50 && !row; i++) {
+          await sleep(100);
+          row = Array.from(document.querySelectorAll('.auto-page .auto-row-actions')).map((a) => a.parentElement).find((r) => (r?.textContent || '').includes('T156 Nightly'));
+        }
+        if (!row) return 'no row';
+        button(row, 'Delete').click();
+        await sleep(100);
+        const confirm = button(row, 'Confirm delete');
+        if (!confirm) return 'no confirm';
+        confirm.click();
+        return 'ok';
+      })()`);
+      assert((await deleteInApp()) === "ok", "the automation's Delete");
+      assert(await settle(async () => !(await live()), (v) => v, 6000), "the automation leaves its page");
+      const inTrash = await settle(listed, (l) => l.length === 1, 4000);
+      assert(inTrash.length === 1 && inTrash[0].host_title === "T156 Host", `it is in Trash, named by its page: ${JSON.stringify(inTrash)}`);
+
+      // One undo brings it back with its id.
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await pressUndo();
+      assert(await settle(live, (v) => v, 6000), "Ctrl+Z brings the automation back");
+      assert((await listed()).length === 0, "and it is out of Trash");
+
+      // Deleted again (the server's DELETE route moves it to Trash too), Trash lists it and brings it back.
+      await api("DELETE", `${wsPath}/containers/${hub.id}/blocks/${auto.id}`);
+      assert(!(await live()) && (await listed()).length === 1, "the DELETE route moved it to Trash");
+      await openPage(hub.id);
+      assert((await openTrash()) === "ok", "Trash opens");
+      const rowText = await settle(
+        () => safeEval(`document.querySelector('.trash-block-row[data-block-id="${auto.id}"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? ''`, ""),
+        (t) => t.includes("T156 Nightly"),
+        4000,
+      );
+      assert(rowText.includes('automation "T156 Nightly"') && rowText.includes("on T156 Host"), `Trash lists the automation by its page: ${rowText}`);
+      await cdp.eval(`document.querySelector('.trash-block-row[data-block-id="${auto.id}"] button[title="Restore block"]')?.click()`);
+      assert(await settle(live, (v) => v, 6000), "Restore brings it back");
+      const back = (await blocksOf(hub.id)).find((b) => b.id === auto.id);
+      assert(back && String(back.config_dcf).includes("T156 Nightly"), `with its id and its config: ${JSON.stringify(back)}`);
+
+      // In Trash once more: Delete permanently takes it for good.
+      await api("DELETE", `${wsPath}/containers/${hub.id}/blocks/${auto.id}`);
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      await Bun.sleep(150);
+      assert((await openTrash()) === "ok", "Trash opens again");
+      await settle(() => safeEval(`!!document.querySelector('.trash-block-row[data-block-id="${auto.id}"]')`, false), (v) => v, 4000);
+      await cdp.eval(`document.querySelector('.trash-block-row[data-block-id="${auto.id}"] button[title="Delete permanently"]')?.click()`);
+      assert((await settle(listed, (l) => l.length === 0, 6000)).length === 0, "it leaves Trash");
+      const restoreGone = await rawCall("POST", `${wsPath}/trash/restore`, { block_id: auto.id });
+      const after = await restoreGone.json().catch(() => ({}));
+      assert(!(await live()) && JSON.stringify(after).indexOf(String(auto.id)) < 0, `it is gone for good: ${JSON.stringify(after)}`);
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Drags a collection's row (page `nodeId`) onto `target`, a CSS selector, as the app's own drag does.
+    const dragRowOnto = (fromBlock: number, nodeId: number, target: string) => cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      let row = null;
+      for (let i = 0; i < 40 && !row; i++) {
+        row = document.querySelector('.page-editor-wrap [data-block-id="${fromBlock}"] tr[data-item-id="${nodeId}"]');
+        if (!row) await sleep(100);
+      }
+      const to = document.querySelector(${JSON.stringify(target)});
+      if (!row || !to) return 'missing ' + (row ? 'target' : 'row');
+      const dt = new DataTransfer();
+      row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      await sleep(80);
+      const r = to.getBoundingClientRect();
+      const at = { clientX: r.left + r.width / 2, clientY: r.top + Math.min(20, r.height / 2) };
+      to.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      await sleep(80);
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      row.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+      return 'ok';
+    })()`);
+    // A host: intro, a row of collection A (listing page P) and `other`, a row of a page tile with its own look and a button, tail.
+    const dropPage = async (title: string, other: (host: number) => Promise<number>) => {
+      const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
+      const a = await collectionBlock(host.id, `${title} A`, 0);
+      const tagA = `${title} A`.toLowerCase().replace(/\W+/g, "_");
+      const shown = (await post(`${wsPath}/nodes`, { title: `${title} P`, parent_id: host.id, body_md: `${title} P text`, props: { _collection: tagA } })) as { id: number };
+      const seen = (await post(`${wsPath}/nodes`, { title: `${title} Seen`, body_md: `${title} seen text` })) as { id: number };
+      const tile = await pageTile(host.id, { id: seen.id, title: `${title} Seen` }, { display: "inline", color: "blue" }, { x: 0, y: 3, w: 7, h: 4 });
+      const btn = await button(host.id, `${title} Go`, { x: 7, y: 3, w: 5, h: 1 });
+      const b = await other(host.id);
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${b}:::\n\n:::trackr-row 7:${tile} 5:${btn}:::\n\n${title} tail` });
+      await openHost(host.id, 4);
+      return { host: host.id, a, b, shown: shown.id };
+    };
+
+    await test("157. [Undo] A page dropped on a collection or in a section: u and Ctrl+Z put the page, the text, the block rows and the tiles back as they were", async () => {
+      await g8Case("A page dragged from one collection onto another", async () => {
+        const t = await dropPage("U157 Col", (host) => collectionBlock(host, "U157 Col B", 1));
+        return {
+          host: t.host,
+          remove: async () => {
+            const r = await dragRowOnto(t.a, t.shown, `.page-editor-wrap .cm-embed-slot [data-block-id="${t.b}"]`);
+            if (r !== "ok") g8Fails.push(`drop on a collection: ${r}`);
+          },
+          gone: async () => (await getNode(t.shown)).props?._collection === "u157_col_b",
+          beforeU: cursorInText,
+        };
+      });
+      await g8Case("A page dragged into a section (a tile for it made there)", async () => {
+        const t = await dropPage("U157 Sec", async (host) =>
+          ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "section", config_dcf: encodeFlatDcf({ title: "U157 Box" }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id,
+        );
+        return {
+          host: t.host,
+          remove: async () => {
+            const r = await dragRowOnto(t.a, t.shown, `.page-editor-wrap [data-block-id="${t.b}"] .canvas-section-card`);
+            if (r !== "ok") g8Fails.push(`drop in a section: ${r}`);
+          },
+          // The page leaves collection A for a tile in the section.
+          gone: async () => {
+            const p = await getNode(t.shown);
+            const tiles = (await blocksOf(t.host)).filter((x) => x.kind === "page" && parseFlatDcf(String(x.config_dcf)).node_id === String(t.shown));
+            return !p.props?._collection && tiles.length === 1;
+          },
+          beforeU: cursorInText,
+        };
+      });
+      flushG8();
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("158. [Undo] Cut then paste of a page a tile shows, Vim x on a row's line, and the Delete key next to a row: u and Ctrl+Z put the text, the block rows and the tiles back as they were", async () => {
+      const cmRun = (code: string) => cdp.eval(`(() => {
+        const c = document.querySelector('.page-editor-wrap .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        if (!v) return 'no view';
+        v.focus();
+        ${code}
+        return 'ok';
+      })()`);
+      // Opens the row menu of page `nodeId` in the rows under `root` (a CSS selector) and picks `label`.
+      const rowMenuPick = (root: string, nodeId: number, label: string) => cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        let row = null;
+        for (let i = 0; i < 50 && !row; i++) {
+          row = document.querySelector(${JSON.stringify(root)} + ' tr[data-item-id="${nodeId}"]');
+          if (!row) await sleep(100);
+        }
+        if (!row) return 'no row';
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 5 }));
+        await sleep(150);
+        const item = Array.from(document.querySelectorAll('.popover-item')).find((b) => (b.textContent || '').includes(${JSON.stringify(label)}));
+        if (!item) return 'no ' + ${JSON.stringify(label)};
+        item.click();
+        await sleep(150);
+        return 'ok';
+      })()`);
+      const clickTab = (k: number) => cdp.eval(`(() => { const t = document.querySelectorAll('.ws-tab')[${k}]; if (!t) return 'no tab'; t.click(); return 'ok'; })()`);
+      // A page a tile shows is in no collection's rows; its model's table (a second tab) lists it.
+      await g8Case("Cut a page a tile shows, paste it under another page", async () => {
+        await api("POST", `${wsPath}/models`, { name: "u158m", schema_dcf: "priority: low | high = low" }).catch(() => null);
+        const host = (await post(`${wsPath}/nodes`, { title: "U158 Cut", body_md: "" })) as { id: number };
+        const other = (await post(`${wsPath}/nodes`, { title: "U158 Cut Other", body_md: "" })) as { id: number };
+        const shown = (await post(`${wsPath}/nodes`, { title: "U158 Cut P", parent_id: host.id, models: ["u158m"], body_md: "U158 Cut P text" })) as { id: number };
+        const q = (await post(`${wsPath}/nodes`, { title: "U158 Cut Q", parent_id: other.id, models: ["u158m"] })) as { id: number };
+        const a = await collectionBlock(host.id, "U158 Cut A", 0);
+        const tile = await pageTile(host.id, { id: shown.id, title: "U158 Cut P" }, { display: "inline", color: "blue" }, { x: 0, y: 3, w: 7, h: 4 });
+        const btn = await button(host.id, "U158 Cut Go", { x: 7, y: 3, w: 5, h: 1 });
+        await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U158 Cut intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-row 7:${tile} 5:${btn}:::\n\nU158 Cut tail` });
+        await resetBrowserState();
+        await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', JSON.stringify({
+          url: ${JSON.stringify(baseUrl)},
+          workspaceId: ${fixture.wsId},
+          tabs: [
+            { id: 'u158-host', containerId: ${host.id}, containerTab: 'layout', expandedBlockId: null, openNodeId: ${host.id}, browseBaseModel: '', graphFocusNodeId: null },
+            { id: 'u158-base', containerId: ${other.id}, containerTab: 'base', expandedBlockId: null, openNodeId: null, browseBaseModel: 'u158m', graphFocusNodeId: null },
+          ],
+          activeTabId: 'u158-host',
+          splitTabId: null,
+          splitRatio: 50,
+        }))`);
+        await cdp.navigate(`${baseUrl}/`);
+        const drawn = () => safeEval(`document.querySelectorAll('.page-editor-wrap .cm-embed-slot [data-block-id]').length`, 0);
+        await settle(drawn, (n) => n >= 3, 10000);
+        await Bun.sleep(300);
+        return {
+          host: host.id,
+          remove: async () => {
+            if ((await clickTab(1)) !== "ok") g8Fails.push("no second tab");
+            const cut = await rowMenuPick(".global-base-card", shown.id, "Cut");
+            if (cut !== "ok") g8Fails.push(`cut: ${cut}`);
+            const paste = await rowMenuPick(".global-base-card", q.id, "Paste");
+            if (paste !== "ok") g8Fails.push(`paste: ${paste}`);
+            await settle(async () => (await getNode(shown.id)).parent_id, (p) => p === other.id, 6000);
+            await clickTab(0);
+            await settle(drawn, (n) => n >= 2, 8000);
+            await Bun.sleep(300);
+          },
+          gone: async () => (await getNode(shown.id)).parent_id === other.id && !(await blocksOf(host.id)).some((x) => x.id === tile),
+          beforeU: cursorInText,
+        };
+      });
+      // The text page: intro, a row of a button and a collection, tail.
+      const rowText = async (title: string) => {
+        const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
+        const a = await button(host.id, `${title} A`, { x: 0, y: 0, w: 4, h: 1 });
+        const b = await collectionBlock(host.id, `${title} B`, 1);
+        await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${b}:::\n\n${title} tail` });
+        await openHost(host.id, 2);
+        return { host: host.id, a, row: `5:${a} 7:${b}`, original: await nodeBody(host.id) };
+      };
+      // Vim x with the cursor on the row's own line: the row is kept or put back; either way undo gives back exactly what was there.
+      await g8Case("Vim x on the line of a row, and on the line just above it", async () => {
+        const { host, original } = await rowText("U158 X");
+        return {
+          host,
+          remove: async () => {
+            await cmRun(`v.dispatch({ selection: { anchor: v.state.doc.line(1).to - 1 } });`);
+            await Bun.sleep(100);
+            await tapKey("x", 150);
+            await cmRun(`v.dispatch({ selection: { anchor: v.state.doc.line(3).from } });`);
+            await Bun.sleep(100);
+            await tapKey("x", 300);
+          },
+          gone: async () => (await nodeBody(host)) !== original,
+          undos: 2,
+        };
+      });
+      // Delete (Insert mode) at the end of the line above a row: the blank line
+      // goes, then the row's first block is selected (never taken by the text);
+      // Delete again on the selected block puts it in Trash. Two undos give it all back.
+      await g8Case("Insert mode: Delete from the line above selects the row's block, and Delete again takes it", async () => {
+        const { host, a, row, original } = await rowText("U158 Del");
+        const del = async () => {
+          await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+          await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+          await Bun.sleep(150);
+        };
+        return {
+          host,
+          remove: async () => {
+            await cmRun(`v.dispatch({ selection: { anchor: v.state.doc.line(1).to } });`);
+            await tapKey("a", 120);
+            await del();
+            await del();
+            const body = await nodeBody(host);
+            const selected = await safeEval(`document.activeElement?.classList?.contains('cm-embed-slot') ?? false`, false);
+            if (body === original || !body.includes(row) || !selected) g8Fails.push(`Delete next to a row: the row should be kept and selected: ${JSON.stringify(body)} selected=${selected}`);
+            await del();
+          },
+          gone: blockGone(host, a),
+          undos: 2,
+          beforeU: async () => {
+            await cursorInText();
+            const mode = await safeEval(`document.querySelector('.vim-bottom-badge')?.textContent ?? ''`, "");
+            if (!mode.includes("NORMAL")) g8Fails.push(`Delete onto a row: back in the text Vim is in ${mode || "no mode"}, not Normal`);
+          },
+        };
+      });
+      flushG8();
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("159. [Undo] One order for the whole app: text typed, a block deleted, more text typed; Ctrl+Z outside the editor and u in it take them back newest first, and redo puts them back in order", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "U159", body_md: "" })) as { id: number };
+      const a = await button(host.id, "U159 A", { x: 0, y: 0, w: 6, h: 1 });
+      const b = await button(host.id, "U159 B", { x: 6, y: 0, w: 6, h: 1 });
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U159 one\n\n:::trackr-row 6:${a} 6:${b}:::\n\nU159 two` });
+      await openHost(host.id, 2);
+      const cm = (code: string) => cdp.eval(`(() => {
+        const c = document.querySelector('.page-editor-wrap .cm-content');
+        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+        if (!v) return 'no view';
+        v.focus();
+        ${code}
+        return 'ok';
+      })()`);
+      const typeAt = async (where: string, text: string) => {
+        await cm(`v.dispatch({ selection: { anchor: ${where} } });`);
+        await Bun.sleep(100);
+        await tapKey("a", 120);
+        await cdp.send("Input.insertText", { text });
+        await Bun.sleep(150);
+        await tapKey("Escape", 200);
+        await cdp.eval(`document.activeElement?.blur?.()`);
+      };
+      const snaps = [await nodeBody(host.id)];
+      await typeAt("v.state.doc.line(1).to - 1", " first");
+      snaps.push(await settle(() => nodeBody(host.id), (x) => x.includes("one first")));
+      await selectInRow(a);
+      await pressDelete();
+      assert(await settle(blockGone(host.id, a), (v) => v, 6000), "the Delete takes block A");
+      snaps.push(await settle(() => nodeBody(host.id), (x) => !x.includes(`6:${a}`)));
+      await typeAt("v.state.doc.length - 1", " third");
+      snaps.push(await settle(() => nodeBody(host.id), (x) => x.includes("two third")));
+      const live = async () => (await blocksOf(host.id)).some((x) => x.id === a);
+      const steps: string[] = [];
+      const expectAt = async (what: string, k: number, aLive: boolean) => {
+        const body = await settle(() => nodeBody(host.id), (x) => x === snaps[k], 6000);
+        const blockLive = await settle(live, (v) => v === aLive, 4000);
+        steps.push(`${body === snaps[k] && blockLive === aLive ? "✓" : "✗"} ${what}`);
+        if (body !== snaps[k] || blockLive !== aLive) g8Fails.push(`${what}: ${JSON.stringify(body)} (want ${JSON.stringify(snaps[k])}), A live ${blockLive}`);
+      };
+      // Ctrl+Z with the focus outside the editor: newest first.
+      await pressUndo();
+      await expectAt("Ctrl+Z takes back the text typed last", 2, false);
+      await pressUndo();
+      await expectAt("Ctrl+Z then brings back the deleted block", 1, true);
+      // u in the editor is the same order.
+      await cursorInText();
+      await tapKey("u", 200);
+      await expectAt("u then takes back the text typed first", 0, true);
+      // Redo mirrors it: Ctrl+R in the editor, then Ctrl+Shift+Z and Ctrl+Y outside it.
+      await cursorInText();
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "r", code: "KeyR", windowsVirtualKeyCode: 82, modifiers: 2 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "r", code: "KeyR", windowsVirtualKeyCode: 82, modifiers: 2 });
+      await expectAt("Ctrl+R redoes the text typed first", 1, true);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 10 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 10 });
+      await expectAt("Ctrl+Shift+Z redoes the delete", 2, false);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "y", code: "KeyY", windowsVirtualKeyCode: 89, modifiers: 2 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "y", code: "KeyY", windowsVirtualKeyCode: 89, modifiers: 2 });
+      await expectAt("Ctrl+Y redoes the text typed last", 3, false);
+      for (const l of steps) console.log(`    ${l}`);
+      flushG8();
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
@@ -7880,7 +8419,12 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error("E2E FAILED:", err);
-  process.exit(1);
-});
+const asShards = process.env.E2E_SHARD === undefined && !process.env.E2E_ONLY && SHARD_COUNT > 1;
+if (asShards) {
+  runShards().then((code) => process.exit(code));
+} else {
+  run().catch((err) => {
+    console.error("E2E FAILED:", err);
+    process.exit(1);
+  });
+}

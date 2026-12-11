@@ -13,6 +13,7 @@ import {
   type PropValue,
   type TrackrClient,
   type TrackrNode,
+  type TrashedBlock,
   type VaultConnection,
   type Workspace,
 } from "./api";
@@ -278,8 +279,11 @@ export interface AppModalsCtx {
   emptyTrash: () => Promise<void>;
   restoreTrashedNode: (node: TrackrNode) => Promise<void>;
   permanentlyDeleteNode: (node: TrackrNode) => Promise<void>;
-  pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
-  setGlobalError: Setter<string>;
+  permanentlyDeleteNodes: (list: TrackrNode[]) => Promise<void>;
+  trashedBlocks: Accessor<TrashedBlock[]>;
+  refreshTrashedBlocks: () => Promise<void>;
+  restoreTrashedBlock: (b: TrashedBlock) => Promise<void>;
+  purgeTrashedBlock: (b: TrashedBlock) => Promise<void>;
   runReportModal: Accessor<{ output: ReportDef; container: TrackrNode; } | null>;
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
   setRunReportModal: Setter<{ output: ReportDef; container: TrackrNode; } | null>;
@@ -329,7 +333,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
-    restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
+    restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
+    restoreTrashedBlock, purgeTrashedBlock,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   } = props.ctx;
@@ -645,7 +650,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             openGraphView(cur);
           }}
           onOpenVaultHealth={() => openVaultHealthView()}
-          trashCount={trashedNodes().length + orphanedNodesList().length}
+          trashCount={trashedNodes().length + orphanedNodesList().length + trashedBlocks().length}
           onOpenTrash={() => setTrashOpen(true)}
           onEmptyTrash={() => void confirmAndEmptyTrash()}
           onNavBack={navJumpBack}
@@ -1032,26 +1037,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onEmptyTrash={() => void emptyTrash()}
           onRestoreNode={(item) => void restoreTrashedNode(item)}
           onPermanentlyDeleteNode={(item) => void permanentlyDeleteNode(item)}
-          onPermanentlyDeleteOrphans={async (list) => {
-            const ws = workspace();
-            if (!ws || list.length === 0) return;
-            const ids = new Set(list.map((n) => n.id));
-            const prevRaw = rawNodes();
-            setRawNodes((prev) => prev.filter((n) => !ids.has(n.id)));
-            pruneNodeIdsFromHistory(ids);
-            try {
-              await client().batchDeleteNodes(
-                ws.id,
-                list.map((n) => n.id),
-              );
-              showToast(
-                `Permanently deleted ${list.length} unlinked page${list.length === 1 ? "" : "s"}`,
-              );
-            } catch (e) {
-              setRawNodes(prevRaw);
-              setGlobalError(e instanceof Error ? e.message : String(e));
-            }
-          }}
+          onPermanentlyDeleteOrphans={(list) => void permanentlyDeleteNodes(list)}
+          trashedBlocks={trashedBlocks()}
+          onOpen={() => void refreshTrashedBlocks()}
+          onRestoreBlock={(b) => void restoreTrashedBlock(b)}
+          onPermanentlyDeleteBlock={(b) => void purgeTrashedBlock(b)}
         />
       </Show>
 

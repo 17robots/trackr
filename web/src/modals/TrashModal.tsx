@@ -1,5 +1,6 @@
-import { createSignal, For, Show } from "solid-js";
-import type { TrackrNode } from "../api";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import type { TrackrNode, TrashedBlock } from "../api";
+import { trashedBlockName } from "../app/deletion";
 
 export interface TrashModalProps {
   trashedNodes: TrackrNode[];
@@ -11,6 +12,12 @@ export interface TrashModalProps {
   onRestoreNode: (n: TrackrNode) => void;
   onPermanentlyDeleteNode: (n: TrackrNode) => void;
   onPermanentlyDeleteOrphans: (list: TrackrNode[]) => void;
+  /** Blocks in Trash that come back on their own (a deleted automation or report, say). */
+  trashedBlocks: TrashedBlock[];
+  /** Trash opened: read its blocks. */
+  onOpen: () => void;
+  onRestoreBlock: (b: TrashedBlock) => void;
+  onPermanentlyDeleteBlock: (b: TrashedBlock) => void;
 }
 
 export function TrashModal(props: TrashModalProps) {
@@ -21,6 +28,12 @@ export function TrashModal(props: TrashModalProps) {
     props.trashedNodes.filter(
       (n) => !q() || n.title.toLowerCase().includes(q()) || n.kind.includes(q()),
     );
+  const filteredBlocks = () =>
+    props.trashedBlocks.filter(
+      (b) => !q() || trashedBlockName(b).toLowerCase().includes(q()) || b.host_title.toLowerCase().includes(q()),
+    );
+  const total = () => props.trashedNodes.length + props.trashedBlocks.length;
+  onSettled(() => props.onOpen());
   const filteredOrphans = () =>
     props.orphanedNodes.filter(
       (n) => !q() || n.title.toLowerCase().includes(q()) || n.kind.includes(q()),
@@ -33,7 +46,7 @@ export function TrashModal(props: TrashModalProps) {
           <div>
             <h3>Trash</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
-              Deleted pages stay here until restored or permanently deleted.
+              Deleted pages and blocks stay here until restored or permanently deleted.
             </div>
           </div>
           <button type="button" class="icon-btn" onClick={props.onClose}>
@@ -52,23 +65,23 @@ export function TrashModal(props: TrashModalProps) {
             onInput={(e) => setQuery(e.currentTarget.value)}
             placeholder="Filter Trash..."
           />
-          <Show when={props.trashedNodes.length > 0}>
+          <Show when={total() > 0}>
             <button
               type="button"
               class="btn compact danger"
               onClick={props.onEmptyTrash}
             >
-              Empty Trash ({props.trashedNodes.length})
+              Empty Trash ({total()})
             </button>
           </Show>
         </div>
 
         <div class="trash-list">
           <Show
-            when={filteredTrash().length > 0}
+            when={filteredTrash().length > 0 || filteredBlocks().length > 0}
             fallback={
               <div class="muted" style="padding: 14px 4px; text-align: center; font-size: 12.5px">
-                {props.trashedNodes.length === 0 ? "Trash is empty." : "No matching pages in Trash."}
+                {total() === 0 ? "Trash is empty." : "Nothing in Trash matches."}
               </div>
             }
           >
@@ -110,6 +123,37 @@ export function TrashModal(props: TrashModalProps) {
                   </div>
                 );
               }}
+            </For>
+            <For each={filteredBlocks()}>
+              {(b) => (
+                <div class="trash-row trash-block-row" data-block-id={b.id}>
+                  <span class="ws-tab-icon">▦</span>
+                  <div class="trash-row-main">
+                    <span class="trash-row-title">{trashedBlockName(b)}</span>
+                    <span class="muted" style="font-size: 11px">
+                      on {b.host_title || "a page"}{b.host_trashed ? " (in Trash)" : ""}
+                    </span>
+                  </div>
+                  <div class="row" style="gap: 4px; flex-shrink: 0">
+                    <button
+                      type="button"
+                      class="btn compact"
+                      title="Restore block"
+                      onClick={() => props.onRestoreBlock(b)}
+                    >
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn danger-hover"
+                      title="Delete permanently"
+                      onClick={() => props.onPermanentlyDeleteBlock(b)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              )}
             </For>
           </Show>
 

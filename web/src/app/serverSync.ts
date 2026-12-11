@@ -1,7 +1,7 @@
 // Talking to the vault's server: the cached client, the save-status pill that
 // follows its writes, and polling the event log for changes made elsewhere
 // (on an offline copy, that includes what its sync took from home: a
-// "sync.pulled" event). While the user types, or a page's text still has a
+// "sync.pulled" event), pages, blocks and the vault's settings alike. While the user types, or a page's text still has a
 // save queued, the poll leaves that text alone; sync merges it at home.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
@@ -19,10 +19,12 @@ export interface ServerSyncDeps {
   setAllBlocks: Setter<PageBlock[]>;
   /** True while a body save for `${wsId}:${nodeId}` is queued or retrying. */
   isBodyDirty: (key: string) => boolean;
+  /** The open vault as the server has it now (its settings may have been pulled from elsewhere). */
+  onWorkspacePulled: (ws: Workspace, askedAt: number) => void;
 }
 
 export function createServerSync(deps: ServerSyncDeps) {
-  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty } = deps;
+  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty, onWorkspacePulled } = deps;
 
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
@@ -104,9 +106,11 @@ export function createServerSync(deps: ServerSyncDeps) {
         const latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
-          const [nRes, bRes] = await Promise.all([
+          const askedAt = Date.now();
+          const [nRes, bRes, meta] = await Promise.all([
             client().listNodes(ws.id),
             client().listAllBlocks(ws.id),
+            client().meta(),
           ]);
           setRawNodes((prev) => {
             // Keep bodies that still have a queued or retrying save.
@@ -119,6 +123,8 @@ export function createServerSync(deps: ServerSyncDeps) {
             return reconcileNodesById(prev, fresh);
           });
           setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
+          const fresh = (meta.workspaces ?? []).find((w) => w.id === ws.id);
+          if (fresh) onWorkspacePulled(fresh, askedAt);
         }
       } catch {
         // Silent retry on next interval

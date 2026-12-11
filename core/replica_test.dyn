@@ -128,9 +128,7 @@ fn test_replica_device_syncs_with_home() {
     return
   }
   testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
-  delete_node(arena, dev, ws.id, gone.id, "test") catch {
-    testing.expect(false, "delete on device failed")
-  }
+  testing.expect(delete_for_good(arena, dev, ws.id, gone.id), "delete on device failed")
   edit_body(arena, home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
   _ = update_node(arena, home, UpdateNode{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch { break Node{} }
   home_page := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch { break Node{} }
@@ -159,12 +157,19 @@ fn test_replica_device_syncs_with_home() {
 
   // Home edits a page the device deleted: the edit wins on home, and the
   // device gets the page back.
-  delete_node(arena, dev, ws.id, home_page.id, "test") catch {}
+  _ = delete_for_good(arena, dev, ws.id, home_page.id)
   edit_body(arena, home, ws.id, home_page.id, "kept")
   _ = sync_round(arena, home, dev)
   testing.expect(bytes.equal(body_of(arena, home, ws.id, home_page.id), "kept"), "an edit beats a delete")
   testing.expect(bytes.equal(body_of(arena, dev, ws.id, home_page.id), "kept"), "the device gets the page back")
   testing.expect(pending_count(arena, dev) == 0, "nothing is left to push after the round")
+}
+
+// A page deleted for good the only way there is: to Trash, then out of it.
+fn delete_for_good(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64) bool {
+  ids: [1]i64 = [id]
+  _ = trash_items(arena, eng, ws, ids[..], [], "test") catch { return false }
+  return (purge_trash(arena, eng, ws, ids[..], [], "test") catch 0) == 1
 }
 
 fn pulled_events(arena: *mem.Arena, eng: *const Engine) i64 {

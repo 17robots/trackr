@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { flush } from "solid-js";
 import type { PageBlock, TrackrNode, TrashRestored, TrashStep } from "../src/api";
 import { createDeletionActions, putBlocksBack } from "../src/app/deletion";
+import { createPageBodyActions } from "../src/app/pageBodies";
 import { createFeedback } from "../src/app/feedback";
 import { propsBack } from "../src/app/moveUndo";
 import type { HistoryEntry } from "../src/app/modalState";
@@ -181,11 +182,11 @@ describe("Undo puts blocks back as they were", () => {
     expect(putBlocksBack(list, [{ ...at(3, 1, 6, 0), h: 9 }]).map((b) => [b.id, b.h])).toEqual([[1, 2], [3, 9], [4, 2], [7, 2]]);
   });
 
-  test("a delete's undo entry names the pages whose rows it changes", async () => {
+  test("a delete is one entry on the app's undo stack", async () => {
     const t = setup([page(1, "Host"), page(2, "Shown")], [block(10, 1, "page", "node_id = 2"), block(11, 5, "button", "label = Go")]);
     const deleting = t.actions.handleDeletePageNode(t.raw()[1]);
     await Promise.resolve();
-    expect(t.undo[0].pages).toEqual([1]);
+    expect(t.undo.length).toBe(1);
     t.trashGates[0].open({ stamp: "S1", blocks: [10], hosts: [1], nodes: [] });
     await deleting;
   });
@@ -195,7 +196,7 @@ describe("Undo puts blocks back as they were", () => {
   });
 });
 
-describe("The undo key in a page's editor", () => {
+describe("One undo order for the whole app", () => {
   const g = globalThis as unknown as { window?: unknown };
   g.window ??= globalThis;
   const history = () => {
@@ -208,55 +209,112 @@ describe("The undo key in a page's editor", () => {
         made.pushHistory(e);
         flush();
       },
-      undoForEditor: (page: number, at: number) => {
-        const took = made.undoForEditor(page, at);
+      performUndo: async () => {
+        await made.performUndo();
         flush();
-        return took;
+      },
+      performRedo: async () => {
+        await made.performRedo();
+        flush();
       },
     };
     const entry = (label: string, more: Partial<HistoryEntry> = {}): HistoryEntry => ({
       label,
       undo: async () => {
-        done.push(label);
+        done.push(`undo ${label}`);
       },
-      redo: async () => {},
+      redo: async () => {
+        done.push(`redo ${label}`);
+      },
       ...more,
     });
     return { fb, done, entry };
   };
 
-  test("takes back the app's newer change to that page's rows, passing over that editor's own saves", async () => {
+  test("undo takes back the newest change, whatever surface made it, and redo mirrors it", async () => {
     const { fb, done, entry } = history();
-    fb.pushHistory(entry("older edit elsewhere"));
-    fb.pushHistory(entry("delete", { pages: [1] }));
-    const deletedAt = fb.undoStack()[1].at ?? 0;
-    fb.pushHistory(entry("typed", { typed: 1 }));
-    // The editor's own edit is newer: it is the editor's undo.
-    expect(fb.undoForEditor(1, deletedAt + 5)).toBe(false);
-    // Nothing newer in the editor: the delete is undone, and the typed save goes with it.
-    expect(fb.undoForEditor(1, deletedAt - 5)).toBe(true);
-    await new Promise((r) => setTimeout(r, 0));
-    flush();
-    expect(done).toEqual(["delete"]);
-    expect(fb.undoStack().map((e) => e.label)).toEqual(["older edit elsewhere"]);
+    fb.pushHistory(entry("typed in page 1"));
+    fb.pushHistory(entry("delete a tile"));
+    fb.pushHistory(entry("typed in a text cell"));
+    await fb.performUndo();
+    await fb.performUndo();
+    expect(done).toEqual(["undo typed in a text cell", "undo delete a tile"]);
+    await fb.performRedo();
+    expect(done.at(-1)).toBe("redo delete a tile");
+    expect(fb.undoStack().map((e) => e.label)).toEqual(["typed in page 1", "delete a tile"]);
+    // A new change ends the redo.
+    fb.pushHistory(entry("Alt move"));
+    await fb.performRedo();
+    expect(done.at(-1)).toBe("redo delete a tile");
+  });
+
+  test("an editor's step grows only while it is the newest change", () => {
+    const { fb, entry } = history();
+    const typed = entry("typed");
+    fb.pushHistory(typed);
+    expect(fb.isNewestHistory(typed)).toBe(true);
+    fb.pushHistory(entry("delete"));
+    expect(fb.isNewestHistory(typed)).toBe(false);
+    expect(fb.canUndo()).toBe(true);
+    expect(fb.canRedo()).toBe(false);
   });
 
   test("a save that waited for the server goes below the changes made after it was asked for", () => {
     const { fb, entry } = history();
-    fb.pushHistory(entry("delete", { pages: [1] }));
+    fb.pushHistory(entry("delete"));
     const deletedAt = fb.undoStack()[0].at ?? 0;
-    fb.pushHistory(entry("typed before the delete", { typed: 1, at: deletedAt - 10 }));
-    expect(fb.undoStack().map((e) => e.label)).toEqual(["typed before the delete", "delete"]);
+    fb.pushHistory(entry("moved a row before the delete", { at: deletedAt - 10 }));
+    expect(fb.undoStack().map((e) => e.label)).toEqual(["moved a row before the delete", "delete"]);
+  });
+});
+
+describe("Text put back by an undo whose editor is gone", () => {
+  const actionsWith = (body: string, textBack: (from: string, to: string) => Promise<unknown>) => {
+    let nodes = [{ id: 5, title: "P", body_md: body } as TrackrNode];
+    const saved: string[] = [];
+    const actions = createPageBodyActions({
+      setNodes: (next: unknown) => {
+        nodes = typeof next === "function" ? (next as (n: TrackrNode[]) => TrackrNode[])(nodes) : (next as TrackrNode[]);
+      },
+      nodesById: () => new Map(nodes.map((n) => [n.id, n])),
+      setGlobalError: (() => "") as never,
+      globalError: () => "",
+      workspace: () => ({ id: 1 }) as never,
+      client: () =>
+        ({
+          updateNode: async (_ws: number, id: number, patch: { body_md: string }) => {
+            saved.push(patch.body_md);
+            return { ...nodes[0], id, body_md: patch.body_md };
+          },
+          textBack: (_ws: number, _id: number, from: string, to: string) => textBack(from, to),
+        }) as never,
+      pushHistory: () => {},
+    });
+    return { actions, saved, body: () => nodes[0].body_md };
+  };
+
+  test("the text still as the step left it goes back at once", async () => {
+    const t = actionsWith("a\nb typed\n", async () => {
+      throw new Error("not asked");
+    });
+    await t.actions.restoreText(5, "a\nb typed\n", "a\nb\n");
+    expect(t.saved).toEqual(["a\nb\n"]);
   });
 
-  test("leaves another page's changes and changes with no pages to the editor", () => {
-    const { fb, entry } = history();
-    fb.pushHistory(entry("delete on page 2", { pages: [2] }));
-    expect(fb.undoForEditor(1, 0)).toBe(false);
-    fb.pushHistory(entry("rename"));
-    expect(fb.undoForEditor(2, 0)).toBe(false);
-    fb.pushHistory(entry("typed on page 3", { typed: 3 }));
-    expect(fb.undoForEditor(2, 0)).toBe(false);
-    expect(fb.undoStack().length).toBe(3);
+  test("text changed since is merged on the server, never overwritten", async () => {
+    const asked: string[][] = [];
+    const t = actionsWith("a changed\nb typed\n", async (from, to) => {
+      asked.push([from, to]);
+      return { id: 5, body_md: "a changed\nb\n" };
+    });
+    await t.actions.restoreText(5, "a\nb typed\n", "a\nb\n");
+    expect(t.saved).toEqual([]);
+    expect(asked).toEqual([["a\nb typed\n", "a\nb\n"]]);
+    expect(t.body()).toBe("a changed\nb\n");
+    const refused = actionsWith("a\nb changed again\n", async () => {
+      throw new Error("409");
+    });
+    await expect(refused.actions.restoreText(5, "a\nb typed\n", "a\nb\n")).rejects.toThrow("changed since");
+    expect(refused.saved).toEqual([]);
   });
 });

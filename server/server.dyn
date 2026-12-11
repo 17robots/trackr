@@ -59,7 +59,7 @@ thread_local foreign_origin: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [52]http.Route<ServerApp> = [
+routes: [55]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -77,10 +77,13 @@ routes: [52]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
   http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
   http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
+  http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
   http.post("/api/v1/workspaces/:ws/trash", handle_trash),
   http.post("/api/v1/workspaces/:ws/trash/restore", handle_restore_trash),
+  http.post("/api/v1/workspaces/:ws/trash/purge", handle_purge_trash),
   http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
   http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
+  http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
   http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
   http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
   http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
@@ -778,26 +781,6 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
   try send_json(res, 200, encode_node(arena, app.engine, node))
 }
 
-fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  node_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid node id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  core.delete_node(arena, app.engine, ws_id, node_id, request_actor(req)) catch {
-    try send_json(res, 404, encode_error(arena, "node not found"))
-    return
-  }
-  try send_json(res, 200, "{\"deleted\":true}")
-}
-
 fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
@@ -950,69 +933,6 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
     return
   }
   try send_json(res, 201, encode_node(arena, app.engine, page))
-}
-
-fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  cid := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid container id"))
-    return
-  }
-  bid := parse_id_param(req, "bid") catch {
-    try send_json(res, 400, encode_error(arena, "invalid block id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  core.delete_block(arena, app.engine, ws_id, cid, bid, "api") catch {
-    try send_json(res, 500, encode_error(arena, "failed to delete block"))
-    return
-  }
-  try send_json(res, 200, "{\"deleted\":true}")
-}
-
-fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  doc := json.parse(arena, req.body) catch {
-    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
-    return
-  }
-  ids_val := json.object_get(doc, "ids")
-  if !json.is_array(ids_val) {
-    try send_json(res, 400, encode_error(arena, "ids array is required"))
-    return
-  }
-  ids := array.make_in<i64>(arena)
-  n := json.count(ids_val)
-  for i in 0..n {
-    item := json.at(ids_val, i)
-    if json.is_number(item) {
-      nid := json.as<i64>(item) catch 0
-      if nid > 0 { array.push(&ids, nid) }
-    }
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  deleted := core.batch_delete_nodes(arena, app.engine, ws_id, ids.items, "api") catch {
-    try send_json(res, 500, encode_error(arena, "batch delete failed"))
-    return
-  }
-  w := json.writer(mem.push_bytes(arena, 256))
-  json.object_begin(&w)
-  json.field(&w, "deleted", deleted)
-  json.object_end(&w)
-  out := json.finish(&w) catch "{\"deleted\":0}"
-  try send_json(res, 200, out)
 }
 
 fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

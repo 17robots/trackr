@@ -15,8 +15,8 @@
 //   :::
 //
 // A cell line that would read as a row line gets a backslash before it
-// (`\:::`), and readers take it off again, so any text typed in a cell reads
-// back as typed.
+// (`\:::`), inside the cell's code fences too, and readers take it off
+// again, so any text typed in a cell reads back as typed.
 //
 // This reads and writes them the way the web client does (see the format in
 // web/src/docEmbeds.ts), so a body written here is the body the editor shows;
@@ -225,37 +225,20 @@ fn unescape_cell_line(arena: *mem.Arena, text: str) str {
   return strings.format(arena, "{}{}", text[..e.lead], text[e.lead + 1..])
 }
 
-// Whether a cell's text leaves a code fence open.
-fn leaves_fence_open(arena: *mem.Arena, text: str) bool {
-  fence := Fence{}
-  for line in strings.split(arena, text, "\n") {
-    if fence.found {
-      if fence_closes(fence, line) { fence = Fence{} }
-    } else {
-      fence = fence_opens(line)
-    }
-  }
-  return fence.found
-}
-
-// A cell's text as written: a backslash before each row line, and before
-// each line that is backslashes before a row line; a bare row line inside
-// the cell's own code fence stays as it is, unless `all`.
-fn escape_cell(arena: *mem.Arena, text: str, all: bool) str {
+// A cell's text as written: a backslash before each line that would read
+// as a row line (a lone `:::` included), and before each line that is
+// backslashes before a row line; inside the cell's code fences too, so no
+// reader (one that doesn't count fences included) ends the cell early.
+// Bodies written before, with a bare row line in a cell's fence, still read
+// the same.
+fn escape_cell(arena: *mem.Arena, text: str) str {
   b := strings.make_builder(arena, text.len + 16)
-  fence := Fence{}
   first := true
   for line in strings.split(arena, text, "\n") {
     if !first { strings.push_byte(&b, '\n') }
     first = false
-    fenced := fence.found
-    if fence.found {
-      if fence_closes(fence, line) { fence = Fence{} }
-    } else {
-      fence = fence_opens(line)
-    }
     e := escapable(arena, line)
-    if !e.found || (e.slashes == 0 && fenced && !all) {
+    if !e.found {
       strings.push(&b, line)
       continue
     }
@@ -576,12 +559,6 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
     strings.push(&b, MarkerEnd)
     return strings.bytes(&b)
   }
-  all := false
-  for c in cols {
-    for x in c.items {
-      if x.is_text && leaves_fence_open(arena, x.text) { all = true }
-    }
-  }
   first := true
   for c in cols {
     for x in c.items {
@@ -594,7 +571,7 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
       strings.push(&b, "\n")
       if !is_blank(x.text) {
         strings.push_byte(&b, '\n')
-        strings.push(&b, escape_cell(arena, x.text, all))
+        strings.push(&b, escape_cell(arena, x.text))
         strings.push_byte(&b, '\n')
       }
     }

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading, onSettled, Show, type Setter } from "solid-js";
+import { createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
 import {
   isTemplateNode,
   parseFlatDcf,
@@ -34,6 +34,7 @@ import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync } from "./app/serverSync";
+import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
 import { createQuickActions } from "./app/quickActions";
@@ -113,7 +114,8 @@ export function App() {
 
   const {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, undoForEditor,
+    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, isNewestHistory,
+    canUndo, canRedo,
   } = createFeedback({ setGlobalError });
   TrackrClient.onViewOnly = () => showToast(VIEW_ONLY_MESSAGE);
 
@@ -140,12 +142,24 @@ export function App() {
   } = createServerSync({
     activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks,
     isBodyDirty: (key) => bodySaves.isDirty(key),
+    onWorkspacePulled: (ws, askedAt) => applyPulledSettings(ws, askedAt),
   });
   const {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty, bodyOf,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
   } = createPageBodyActions({
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   });
+  // The app's one undo order: editors and diagrams push their steps here and hand it their undo keys.
+  setUndoHost({
+    undo: () => void performUndo(),
+    redo: () => void performRedo(),
+    canUndo,
+    canRedo,
+    push: pushHistory,
+    isNewest: isNewestHistory,
+    restoreText,
+  });
+  onCleanup(() => setUndoHost(null));
   const syncStatus = createSyncStatus(activeUrl);
   // The accounts window of the server this page came from (users, members).
   const [accountsModal, setAccountsModal] = createSignal<{
@@ -208,7 +222,7 @@ export function App() {
   });
 
   const {
-    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw, applyPulledSettings,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
@@ -229,6 +243,7 @@ export function App() {
     markLocalMutation: () => markLocalMutation(),
     afterRun: () => void reloadWorkspaceData(),
     fileUrl: (url) => resolveBlobUrl(activeUrl(), url),
+    deleteBlocks: (ids, label, toast) => deleteBlocks(ids, label, toast),
   });
   const automations = autoActions.automations;
   const triggerAutomationById = (id: number) => autoActions.runById(id);
@@ -314,10 +329,17 @@ export function App() {
     handleBulkDeleteNodes,
     restoreTrashedNode,
     permanentlyDeleteNode,
+    permanentlyDeleteNodes,
     confirmAndEmptyTrash,
     emptyTrash,
     trashAlong,
     untrash,
+    deleteBlocks,
+    deletePages,
+    trashedBlocks,
+    refreshTrashedBlocks,
+    restoreTrashedBlock,
+    purgeTrashedBlock,
   } = createDeletionActions({
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
     pruneNodeIdsFromHistory, client, pushHistory, dropHistory, showToast, setGlobalError, nodes, trashedNodes,
@@ -325,7 +347,7 @@ export function App() {
   });
   // Moves of pages: their stale tiles go to Trash, and one undo puts it all back.
   const moveUndo = createMoveUndo({
-    workspace, client, allBlocks, setAllBlocks, nodesById, setNodes, pushHistory, trashAlong, untrash, unplaceBlocks,
+    workspace, allBlocks, nodesById, setNodes, pushHistory, trashAlong, untrash,
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
@@ -412,10 +434,10 @@ export function App() {
     allBlocks,
     setAllBlocks,
     formsByModel,
-    setTabs,
     openNode: (n) => openNode(n),
     openNodeFromCollection: (node, block, mode) => openNodeFromCollection(node, block, mode),
     commitBlock: (b, recordHistory) => commitBlock(b, recordHistory),
+    deletePages: (ids, label, toast) => deletePages(ids, label, toast),
     currentPage,
     owningCollectionsForNode,
     defaultPageTemplateId,
@@ -447,6 +469,8 @@ export function App() {
     currentPage,
     takeOptimisticId,
     pushHistory,
+    trashAlong: (items) => trashAlong(items),
+    untrash: (step) => untrash(step),
     markLocalMutation,
     showToast,
     setGlobalError,
@@ -490,7 +514,7 @@ export function App() {
     commitBlocks, commitBlock, handleSaveDocBlock,
   } = createBlockCommitActions({
     client, setAllBlocks, allBlocks, workspace, currentPage, pushHistory,
-    setGlobalError, refreshPageBlocks, nodes, setNodes,
+    setGlobalError, refreshPageBlocks, nodes, setNodes, saveBody,
   });
 
   const {
@@ -524,6 +548,7 @@ export function App() {
     settingsHostNode, allBlocks, autoModal, currentPageId, nodesById, workspace, client,
     reloadWorkspaceData, showToast, setGlobalError, setAllBlocks, currentPage, nodes,
     setRunReportModal, formsForScope,
+    deleteBlocks: (ids, label, toast) => deleteBlocks(ids, label, toast),
   });
 
   const {
@@ -602,7 +627,7 @@ export function App() {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, undoForEditor, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
@@ -732,7 +757,8 @@ export function App() {
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
-    restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
+    restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
+    restoreTrashedBlock, purgeTrashedBlock,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   };

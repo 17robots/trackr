@@ -33,7 +33,7 @@
     "name": "a closing line inside a cell's code fence is code",
     "body": ":::trackr-row 6:1 6:text\n\n```md\n:::\n:::trackr-text:::\n```\n\n:::\nafter",
     "parsed": "row 6:1 6:\"```md\\n:::\\n:::trackr-text:::\\n```\"\n| after",
-    "written": ":::trackr-row 6:1 6:text\n\n```md\n:::\n:::trackr-text:::\n```\n\n:::\nafter"
+    "written": ":::trackr-row 6:1 6:text\n\n```md\n\\:::\n\\:::trackr-text:::\n```\n\n:::\nafter"
   },
   {
     "name": "a fence left open in a cell ends with the cell",
@@ -139,10 +139,10 @@
     "written": ":::trackr-row 6:1 6:text\n\n\\\\:::\n\\\\\\:::trackr-text:::\n\\:::x\n::: note\n\n:::"
   },
   {
-    "name": "a row line in a cell's code fence needs no backslash",
+    "name": "an old body's bare row line in a cell's code fence reads the same, and is written with a backslash",
     "body": ":::trackr-row 6:1 6:text\n\n```\n:::\n\\\\:::\n```\n\\:::\n\n:::",
     "parsed": "row 6:1 6:\"```\\n:::\\n\\\\:::\\n```\\n:::\"",
-    "written": ":::trackr-row 6:1 6:text\n\n```\n:::\n\\\\:::\n```\n\\:::\n\n:::"
+    "written": ":::trackr-row 6:1 6:text\n\n```\n\\:::\n\\\\:::\n```\n\\:::\n\n:::"
   },
   {
     "name": "a fence left open in a cell: the row reads without fences, its row lines escaped",
@@ -155,5 +155,17 @@
     "body": ":::trackr-row 6:1 6:text\n\n```\nopen\n\n:::\n\n```\ncode\n```\n\n:::trackr-embed 5:::",
     "parsed": "row 6:1 6:\"```\\nopen\"\n| \n| ```\n| code\n| ```\n| \nrow 12:5",
     "written": ":::trackr-row 6:1 6:text\n\n```\nopen\n\n:::\n\n```\ncode\n```\n\n:::trackr-embed 5:::"
+  },
+  {
+    "name": "a lone ::: in a cell's code fence carries a backslash, so a reader that doesn't count fences keeps the cell whole",
+    "body": ":::trackr-row 6:1 6:text\n\n```\n\\:::\n```\nafter the fence\n\n:::\nnext",
+    "parsed": "row 6:1 6:\"```\\n:::\\n```\\nafter the fence\"\n| next",
+    "written": ":::trackr-row 6:1 6:text\n\n```\n\\:::\n```\nafter the fence\n\n:::\nnext"
+  },
+  {
+    "name": "a ::: line ending in a carriage return carries a backslash",
+    "body": ":::trackr-row 6:1 6:text\n\nbefore\n\\:::\r\nafter\n\n:::\nnext",
+    "parsed": "row 6:1 6:\"before\\n:::\r\\nafter\"\n| next",
+    "written": ":::trackr-row 6:1 6:text\n\nbefore\n\\:::\r\nafter\n\n:::\nnext"
   }
 ]

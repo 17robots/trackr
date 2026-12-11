@@ -6,6 +6,7 @@ import {
   type PropValue,
   type TrackrClient,
   type TrackrNode,
+  type TrashStep,
   type Workspace,
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
@@ -35,6 +36,8 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     currentPage,
     takeOptimisticId,
     pushHistory,
+    trashAlong,
+    untrash,
     markLocalMutation,
     showToast,
     setGlobalError,
@@ -137,30 +140,19 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
 
       setNodes((prev) => [...prev.filter((n) => !tempIds.has(n.id)), ...createdList]);
       const pastedIds = createdList.map((n) => n.id);
+      // Undo takes the pasted pages to Trash; redo brings them back with their ids.
+      let step: TrashStep | null = null;
       pushHistory({
         label:
           createdList.length === 1
             ? `Paste "${createdList[0].title}"`
             : `Paste ${createdList.length} pages`,
         undo: async () => {
-          const idSet = new Set(pastedIds);
-          setNodes((prev) => prev.filter((n) => !idSet.has(n.id)));
-          await client().batchDeleteNodes(ws.id, pastedIds);
+          step = await trashAlong({ nodeIds: pastedIds });
         },
         redo: async () => {
-          const recreated: TrackrNode[] = [];
-          for (const orig of createdList) {
-            const r = await client().createNode(ws.id, {
-              title: orig.title,
-              parent_id: orig.parent_id,
-              body_md: orig.body_md,
-              view_mode: orig.view_mode,
-              models: orig.models,
-              props: orig.props,
-            });
-            recreated.push(r);
-          }
-          setNodes((prev) => [...prev, ...recreated]);
+          await untrash(step);
+          step = null;
         },
       });
       showToast(
@@ -324,6 +316,9 @@ interface NodeClipboardDeps {
   currentPage: Accessor<TrackrNode | null>;
   takeOptimisticId: () => number;
   pushHistory: (entry: HistoryEntry) => void;
+  /** Pages to Trash as one step with no undo entry of its own, and back (app/deletion.ts). */
+  trashAlong: (items: { nodeIds?: number[]; blockIds?: number[] }) => Promise<TrashStep | null>;
+  untrash: (step: TrashStep | null) => Promise<void>;
   markLocalMutation: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;

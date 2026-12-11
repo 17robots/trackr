@@ -10,6 +10,7 @@ import type {
   TrackrNode,
 } from "../api";
 import type { DropZone } from "../gridLayout";
+import type { BodyChangeHow } from "../app/modalState";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { PageKeyActions } from "../pageKeys";
 import type { PageView } from "../pageView";
@@ -52,7 +53,7 @@ export interface BlockSurfaceProps {
   /** Saves the text of the page a tile shows. */
   onSaveDocBlock: (block: PageBlock, body: string) => void;
   /** Saves a page's body (a diagram drawn in a tile). */
-  onUpdateBody: (node: TrackrNode, body: string) => void;
+  onUpdateBody: (node: TrackrNode, body: string, how?: BodyChangeHow) => void;
   onCommitBlock: (block: PageBlock) => void;
   onCommitBlocks?: (blocks: PageBlock[], label?: string) => void;
   onEditBlock: (block: PageBlock) => void;
@@ -61,10 +62,9 @@ export interface BlockSurfaceProps {
    * with it); `done` hears whether it went, once the page shows it gone.
    */
   onDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => void;
-  /** The app's undo (Ctrl+Z outside an editor). */
+  /** The app's undo and redo (its one undo order: undoHost.ts). */
   onUndo?: () => void;
-  /** The undo key in page `pageId`'s editor (app/feedback.ts undoForEditor): true when the app took it. */
-  onUndoForEditor?: (pageId: number, editorEditAt: number) => boolean;
+  onRedo?: () => void;
   onRunButtonBlock: (block: PageBlock) => void;
   onCreateChild: (opts: {
     parentId?: number;

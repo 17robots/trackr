@@ -68,6 +68,14 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     return "";
   }
 
+  /** The page a tile's editor types in, for its undo steps once the editor is gone. */
+  function tileUndoTarget(b: PageBlock) {
+    const nodeId = pageTileTargetId(cfgOf(b));
+    if (nodeId <= 0) return undefined;
+    const title = nodesByIdMap().get(nodeId)?.title ?? "Page";
+    return { pageId: nodeId, label: `Edit "${title}"`, bodyFor: (doc: string) => doc };
+  }
+
   function docModeForBlock(b: PageBlock): ObsidianMode {
     return docModes()[b.id] ?? "live";
   }
@@ -652,6 +660,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                   vimMode={props.vimMode}
                   allNodes={props.allNodes}
                   currentNode={target() ?? undefined}
+                  undoTarget={tileUndoTarget(live())}
                   onOpenWikilink={props.onOpenWikilink}
                   onOpenNode={props.onOpenNode}
                   onOpenNodeNewTab={props.onOpenNodeNewTab}
@@ -675,7 +684,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                     title={page().title}
                     bodyMd={page().body_md}
                     allNodes={props.allNodes}
-                    onSaveBody={(next) => props.onUpdateBody(page(), next)}
+                    onSaveBody={(next) => props.onUpdateBody(page(), next, "typed")}
                     onOpenNode={(n, inNewTab) => {
                       if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(n);
                       else props.onOpenNode(n);
@@ -815,6 +824,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                 vimMode={props.vimMode}
                 allNodes={props.allNodes}
                 backlinks={docBacklinks()}
+                undoTarget={tileUndoTarget(blk())}
                 blobBaseUrl={props.blobBaseUrl}
                 onUploadFile={
                   props.onUploadFile

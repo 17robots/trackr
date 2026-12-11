@@ -1,10 +1,8 @@
 // Saving page text: one save queue per page that keeps unsaved text and
-// retries, uploads that finish after their page closed, body edits with undo,
-// and the rows of blocks deleted for good taken out of their pages' text.
+// retries, uploads that finish after their page closed, and body edits with undo.
 
 import type { Accessor, Setter } from "solid-js";
 import type { TrackrClient, TrackrNode, Workspace } from "../api";
-import { removeBlockFromBody } from "../docEmbeds";
 import { swapUploadPlaceholder } from "../markdownHelpers";
 import { createBodySaveQueue } from "./bodySaveQueue";
 import type { BodyChangeHow, HistoryEntry } from "./modalState";
@@ -80,9 +78,9 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   }
 
   /**
-   * Saves a page's text as one undo step. `how`: "typed" for text typed in its
-   * editor (which undoes it itself), "placed" for a change to its rows made
-   * outside the text (the editor's undo key takes it back while it is newer).
+   * Saves a page's text. Text "typed" in an editor or a diagram is saved
+   * only: those push their own undo steps (undoHost.ts). Any other change
+   * (its rows moved outside the text, say) is one undo step of its own.
    */
   async function handleQuickBodyChange(node: TrackrNode, nextBody: string, how?: BodyChangeHow) {
     const ws = workspace();
@@ -90,43 +88,44 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     const prevBody = node.body_md;
     const askedAt = Date.now();
     const updated = await saveBody(ws.id, node.id, nextBody);
-    if (!updated) return;
+    if (!updated || how === "typed") return;
     pushHistory({
       label: `Edit "${node.title}"`,
       at: askedAt,
-      ...(how === "typed" ? { typed: node.id } : how === "placed" ? { pages: [node.id] } : {}),
-      undo: async () => {
-        await saveBody(ws.id, node.id, prevBody);
-      },
-      redo: async () => {
-        await saveBody(ws.id, node.id, nextBody);
-      },
+      undo: () => restoreText(node.id, nextBody, prevBody),
+      redo: () => restoreText(node.id, prevBody, nextBody),
     });
+  }
+
+  /**
+   * Takes page `nodeId`'s text from `from` to `to` (an undo or redo): at once
+   * when its text is still `from`; else the change is made on the text as it
+   * is now by a three-way merge on the server, and when the text changed
+   * there since, nothing changes (stale text is never put back).
+   */
+  async function restoreText(nodeId: number, from: string, to: string) {
+    const ws = workspace();
+    if (!ws) return;
+    const now = bodyOf(nodeId);
+    if (now === to) return;
+    if (now === from) {
+      await saveBody(ws.id, nodeId, to);
+      return;
+    }
+    await bodiesSettled([nodeId]);
+    try {
+      const merged = await client().textBack(ws.id, nodeId, from, to);
+      setNodes((prev) => prev.map((n) => (n.id === merged.id ? { ...n, body_md: merged.body_md, updated_at: merged.updated_at } : n)));
+    } catch {
+      const title = nodesById().get(nodeId)?.title ?? "the page";
+      throw new Error(`Couldn't undo in "${title}": its text has changed since`);
+    }
   }
 
   /** A page's newest text: unsaved text first, else the copy loaded. */
   function bodyOf(nodeId: number): string | undefined {
     const ws = workspace();
     return (ws ? bodySaves.latestBody(`${ws.id}:${nodeId}`) : undefined) ?? nodesById().get(nodeId)?.body_md;
-  }
-
-  /**
-   * Takes blocks deleted for good (a tile left stale by a move) out of their
-   * pages' text, so no row names a block that is gone (a row left with no
-   * block is its text again). Blocks that go to Trash leave their places on
-   * the server instead (core/trash.dyn), which puts them back on undo.
-   */
-  function unplaceBlocks(blocks: readonly { id: number; container_id: number }[]) {
-    const ws = workspace();
-    if (!ws) return;
-    const byPage = new Map<number, number[]>();
-    for (const b of blocks) byPage.set(b.container_id, [...(byPage.get(b.container_id) ?? []), b.id]);
-    for (const [nodeId, ids] of byPage) {
-      const before = bodyOf(nodeId);
-      if (before === undefined) continue;
-      const after = ids.reduce((body, id) => removeBlockFromBody(body, id), before);
-      if (after !== before) void saveBody(ws.id, nodeId, after);
-    }
   }
 
   /**
@@ -149,6 +148,6 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   }
 
   return {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty, bodyOf,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
   };
 }

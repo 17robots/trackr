@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap, undoDepth } from "@codemirror/commands";
+import { defaultKeymap, history, redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import {
@@ -12,6 +12,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  flush as flushSignals,
   For,
   onCleanup,
   onSettled,
@@ -54,6 +55,8 @@ import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 import { ensureVimExCommands } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
 import { canEdit } from "./app/access";
+import type { HistoryEntry } from "./app/modalState";
+import { undoHost, undoKeyOf, type TextFallback } from "./undoHost";
 
 export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 
@@ -300,14 +303,122 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     return !!props.onDropBlockAtLine && !!e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE);
   }
 
-  // When each undoable edit was made, by undo depth (editTimes[d - 1] is the
-  // edit undo would take back at depth d): the undo key weighs it against the
-  // app's own changes to this page (PageBody's onUndoKey).
-  let editTimes: number[] = [];
-  const newestEditAt = () => {
-    const d = cmView ? undoDepth(cmView.state) : 0;
-    return d > 0 ? (editTimes[d - 1] ?? 0) : 0;
-  };
+  // Undo: the app's one undo order (undoHost.ts). Each undo step CodeMirror's
+  // history makes here is an entry on the app's stack, pushed as it starts and
+  // grown while typing joins it; CodeMirror joins typing into a step only
+  // while that step is still the app's newest change. An entry is taken back
+  // here by CodeMirror's own undo while this editor still shows that text
+  // (so the cursor and text come back exactly, past changes made outside
+  // it); else in the page's text (undoTarget).
+  const historyCompartment = new Compartment();
+  // Each step's way back once this editor is gone (undoTarget).
+  const stepFallback = new WeakMap<HistoryEntry, TextFallback>();
+  // Bumped when the editor starts showing another page or goes: steps from
+  // before are no longer this editor's to take back.
+  let undoSession = 0;
+  let lastStep: HistoryEntry | null = null;
+  // The transaction CodeMirror just joined into the step before it.
+  let joinedTr: Transaction | null = null;
+  const historyExtension = () =>
+    history({
+      joinToEvent: (tr, adjacent) => {
+        const host = undoHost();
+        const join = adjacent && (!host || (lastStep !== null && host.isNewest(lastStep)));
+        if (join) joinedTr = tr;
+        return join;
+      },
+    });
+
+  /** Ends this editor's undo steps: CodeMirror's history starts afresh. */
+  function resetUndoSession(view: EditorView | undefined) {
+    undoSession += 1;
+    lastStep = null;
+    if (!view) return;
+    view.dispatch({ effects: historyCompartment.reconfigure([]) });
+    view.dispatch({ effects: historyCompartment.reconfigure(historyExtension()) });
+  }
+
+  /** The new text steps of an update go on the app's stack; typing that CodeMirror joined grows the last one. */
+  function recordTextSteps(view: EditorView, transactions: readonly Transaction[]) {
+    const host = undoHost();
+    if (!host) return;
+    const target = props.undoTarget;
+    for (const tr of transactions) {
+      if (!tr.docChanged || tr.isUserEvent("undo") || tr.isUserEvent("redo")) continue;
+      if (tr.annotation(Transaction.addToHistory) === false) continue;
+      const afterDoc = tr.state.doc.toString();
+      // CodeMirror joins a composition's later parts without asking (exactly "input.type.compose").
+      const joined = lastStep !== null &&
+        (tr === joinedTr || (tr.annotation(Transaction.userEvent) === "input.type.compose" && host.isNewest(lastStep)));
+      if (joined && lastStep) {
+        const fb = stepFallback.get(lastStep);
+        if (fb && target) fb.after = target.bodyFor(afterDoc);
+        continue;
+      }
+      const session = undoSession;
+      const alive = () => cmView === view && undoSession === session;
+      const entry: HistoryEntry = {
+        label: target?.label ?? "Edit text",
+        undo: async () => {
+          if (alive()) {
+            cmUndo(view);
+            settleVimAfterStep(view);
+            // The page's own fix of the text (rows put at the end for a row
+            // line an edit took, dropped again) lands before it is saved.
+            flushSignals();
+            flushSave();
+            return;
+          }
+          const fb = stepFallback.get(entry);
+          if (fb) await host.restoreText(fb.pageId, fb.after, fb.before);
+        },
+        redo: async () => {
+          if (alive()) {
+            cmRedo(view);
+            settleVimAfterStep(view);
+            // The page's own fix of the text (rows put at the end for a row
+            // line an edit took, dropped again) lands before it is saved.
+            flushSignals();
+            flushSave();
+            return;
+          }
+          const fb = stepFallback.get(entry);
+          if (fb) await host.restoreText(fb.pageId, fb.before, fb.after);
+        },
+      };
+      if (target) {
+        stepFallback.set(entry, {
+          pageId: target.pageId,
+          before: target.bodyFor(tr.startState.doc.toString()),
+          after: target.bodyFor(afterDoc),
+        });
+      }
+      lastStep = entry;
+      host.push(entry);
+    }
+    joinedTr = null;
+  }
+
+  /**
+   * After an undo or redo in Vim: the cursor at the change, no selection (as
+   * Vim's own u), so a selection the step restored doesn't leave Visual mode on.
+   */
+  function settleVimAfterStep(view: EditorView) {
+    if (!props.vimMode) return;
+    const sel = view.state.selection.main;
+    if (!sel.empty) view.dispatch({ selection: { anchor: sel.from } });
+    const cm = getCM(view);
+    if (cm?.state?.vim?.visualMode) Vim.exitVisualMode(cm as Parameters<typeof Vim.exitVisualMode>[0], false);
+  }
+
+  /** The undo keys in the text: the app's undo and redo, not CodeMirror's own. */
+  function takeUndoKeys(view: EditorView): boolean {
+    const host = undoHost();
+    if (!host) return false;
+    // Text typed and not saved yet goes in first, so the undo starts from it.
+    if (view.hasFocus) flushSave();
+    return true;
+  }
 
   function flushSave() {
     if (saveTimer !== undefined) {
@@ -401,7 +512,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const state = EditorState.create({
       doc: initialDoc,
       extensions: [
-        history(),
+        historyCompartment.of(historyExtension()),
         markdown(),
         drawSelection(),
         EditorView.lineWrapping,
@@ -420,17 +531,10 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         vimCompartment.of(props.vimMode ? Prec.high(vim({ status: false })) : []),
         readOnlyCompartment.of(readOnlyExtension()),
         customKeys,
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of(defaultKeymap),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            const edited = update.transactions.some(
-              (tr) => tr.docChanged && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") && tr.annotation(Transaction.addToHistory) !== false,
-            );
-            if (edited) {
-              const d = undoDepth(update.state);
-              editTimes.length = d;
-              if (d > 0) editTimes[d - 1] = Date.now();
-            }
+            recordTextSteps(update.view, update.transactions);
             if (!applyingExternalValue) {
               const next = update.state.doc.toString();
               lastEmittedValue = next;
@@ -611,6 +715,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   function destroyCodeMirror() {
     flushSave();
     setEmbedMounts([]);
+    undoSession += 1;
+    lastStep = null;
     if (cmView) {
       cmView.destroy();
       cmView = undefined;
@@ -717,12 +823,17 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       const mod = e.metaKey || e.ctrlKey;
       const isVimNormal = Boolean(props.vimMode && vimStatus() === "NORMAL");
 
-      // An undo key may be the app's to take (right after a delete: PageBody).
-      const undoKey = (mod && !e.shiftKey && e.key.toLowerCase() === "z") ||
-        (isVimNormal && !mod && !e.shiftKey && e.key === "u" && !vimCommandPending());
-      if (undoKey && props.onUndoKey?.(newestEditAt())) {
+      // The undo keys (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z, Ctrl/⌘+Y; u and Ctrl+R in
+      // Vim's Normal mode) are the app's: its newest change, whatever made it.
+      const vimKey = isVimNormal && !e.altKey && !e.metaKey && !vimCommandPending();
+      const key = undoKeyOf(e) ??
+        (vimKey && !e.ctrlKey && !e.shiftKey && e.key === "u" ? "undo" : null) ??
+        (vimKey && e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "r" ? "redo" : null);
+      if (key && takeUndoKeys(cmView)) {
         e.preventDefault();
         e.stopPropagation();
+        if (key === "undo") undoHost()?.undo();
+        else undoHost()?.redo();
         return;
       }
 
@@ -962,7 +1073,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         const samePage = valueNodeId === lastNodeId;
         if (!samePage) {
           dirty = false;
-          editTimes = [];
+          resetUndoSession(cmView);
         }
         applyingExternalValue = true;
         try {

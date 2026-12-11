@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { getCM, Vim } from "@replit/codemirror-vim";
 import { createSignal } from "solid-js";
 import { formatEmbedMarker } from "../docEmbeds";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
@@ -27,6 +28,17 @@ export function createEmbedSlots(
     const id = props.rowCell?.(leadId) ?? null;
     const cell = id !== null ? slotEl.querySelector(`[data-block-id="${id}"]`) : null;
     return cell instanceof HTMLElement ? cell : slotEl;
+  }
+  /** A selected block is Normal mode's: typing ends when the text hands the keys to one,
+   * so the text is back in the mode the user typed `i` from (Normal) when they return. */
+  function leaveVimInsert(view: EditorView) {
+    const cm = getCM(view);
+    if (!cm?.state?.vim?.insertMode) return;
+    try {
+      Vim.exitInsertMode(cm as Parameters<typeof Vim.exitInsertMode>[0]);
+    } catch {
+      // Vim not ready: nothing to end.
+    }
   }
   const embedDomCache = new Map<number, HTMLDivElement>();
   const [embedMounts, setEmbedMounts] = createSignal<{ blockId: number; el: HTMLDivElement }[]>([]);
@@ -304,7 +316,10 @@ export function createEmbedSlots(
     props.onRowSelect?.(blockId, edge, cellId);
     const cmView = getView();
     intentionalEmbedExit = false;
-    if (cmView) cmView.contentDOM.blur();
+    if (cmView) {
+      leaveVimInsert(cmView);
+      cmView.contentDOM.blur();
+    }
     const slotEl = getOrCreateEmbedHost(blockId);
     const focusMountedSlot = () => {
       if (!slotEl.isConnected) return false;

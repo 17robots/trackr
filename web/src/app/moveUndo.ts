@@ -2,11 +2,11 @@
 // the pages they were on: they go to Trash as one step (core/trash.dyn), so
 // they keep their ids, their looks and their places in their pages' text.
 // The move's one undo entry puts each page back under its parent with its
-// models and props, takes away the tiles the move made, and brings the old
-// tiles back where they were; redo makes the move again.
+// models and props, takes the tiles the move made to Trash, and brings the
+// old tiles back where they were; redo makes the move again.
 
-import type { Accessor, Setter } from "solid-js";
-import type { PageBlock, PropValue, TrackrClient, TrackrNode, TrashStep, Workspace } from "../api";
+import type { Accessor } from "solid-js";
+import type { PageBlock, PropValue, TrackrNode, TrashStep, Workspace } from "../api";
 import { pageTileTarget } from "../pageTile";
 import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
@@ -43,9 +43,7 @@ export function propsBack(was: Record<string, PropValue>, now: Record<string, Pr
 
 export interface MoveUndoDeps {
   workspace: Accessor<Workspace | null>;
-  client: () => TrackrClient;
   allBlocks: Accessor<PageBlock[]>;
-  setAllBlocks: Setter<PageBlock[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   setNodes: (next: NodesUpdate) => void;
   updateNodeClearProps: (
@@ -55,36 +53,30 @@ export interface MoveUndoDeps {
     clearedKeys: string[],
   ) => Promise<TrackrNode>;
   pushHistory: (entry: HistoryEntry) => void;
-  /** Blocks to Trash as one step with no undo entry of its own (app/deletion.ts). */
-  trashAlong: (blockIds: number[]) => Promise<TrashStep | null>;
+  /** Pages and blocks to Trash as one step with no undo entry of its own (app/deletion.ts). */
+  trashAlong: (items: { nodeIds?: number[]; blockIds?: number[] }) => Promise<TrashStep | null>;
   untrash: (step: TrashStep | null) => Promise<void>;
-  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
-  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
 }
 
 export function createMoveUndo(deps: MoveUndoDeps) {
   const {
-    workspace, client, allBlocks, setAllBlocks, nodesById, setNodes, updateNodeClearProps, pushHistory,
-    trashAlong, untrash, unplaceBlocks,
+    workspace, allBlocks, nodesById, setNodes, updateNodeClearProps, pushHistory,
+    trashAlong, untrash,
   } = deps;
 
   /** The tiles showing these pages (on pages `keep` doesn't spare) go to Trash as one step. */
   async function takeTiles(nodeIds: Iterable<number>, keep: (b: PageBlock) => boolean = () => false): Promise<TrashStep[]> {
     const ids = new Set(nodeIds);
     const tiles = allBlocks().filter((b) => ids.has(pageTileTarget(b)) && !keep(b));
-    const step = await trashAlong(tiles.map((b) => b.id));
+    const step = await trashAlong({ blockIds: tiles.map((b) => b.id) });
     return step ? [step] : [];
   }
 
   async function revert(rec: MoveRecord) {
     const ws = workspace();
     if (!ws) return;
-    if (rec.made.length > 0) {
-      for (const b of rec.made) await client().deleteBlock(ws.id, b.container_id, b.id).catch(() => undefined);
-      const made = new Set(rec.made.map((b) => b.id));
-      setAllBlocks((prev) => prev.filter((b) => !made.has(b.id)));
-      unplaceBlocks(rec.made);
-    }
+    // The tiles it made go to Trash (their places leave their pages' text there).
+    if (rec.made.length > 0) await trashAlong({ blockIds: rec.made.map((b) => b.id) });
     for (const p of rec.pages) {
       const now = nodesById().get(p.id);
       const props = propsBack(p.props, now?.props);
@@ -110,7 +102,6 @@ export function createMoveUndo(deps: MoveUndoDeps) {
     let cur = rec;
     pushHistory({
       label,
-      pages: [...new Set(rec.steps.flatMap((s) => s.hosts))],
       undo: () => revert(cur),
       redo: async () => {
         const next = await again();

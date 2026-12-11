@@ -1,7 +1,10 @@
-// The diagram's state: the document with undo/redo and a debounced save, the
-// pan/zoom transform, and the selection and editing signals the view shares.
+// The diagram's state: the document with a debounced save, the pan/zoom
+// transform, and the selection and editing signals the view shares. Each
+// gesture is one entry on the app's undo stack (undoHost.ts).
 
 import { createMemo, createSignal } from "solid-js";
+import type { HistoryEntry } from "../app/modalState";
+import { undoHost } from "../undoHost";
 import { getNodeTitleMap, getNodeTitleSet, isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import {
   computeCanvasBounds,
@@ -17,6 +20,10 @@ export interface DiagramDeps {
   bodyMd: () => string;
   allNodes: () => TrackrNode[];
   onSaveBody: (nextBodyMd: string) => void;
+  /** The page's title, for the undo entries' names. */
+  title?: () => string;
+  /** The page's whole text holding this diagram's JSON (default: the JSON is the text). */
+  bodyFor?: (json: string) => string;
 }
 
 export type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -44,7 +51,6 @@ export const MAX_ZOOM = 2.5;
 export const GRID_STEP = 20;
 export const MIN_CARD_W = 140;
 export const MIN_CARD_H = 72;
-const HISTORY_LIMIT = 49;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -90,9 +96,6 @@ export function createDiagramState(deps: DiagramDeps) {
   const [noteQuery, setNoteQuery] = createSignal("");
   const [linkPromptOpen, setLinkPromptOpen] = createSignal(false);
   const [linkUrlDraft, setLinkUrlDraft] = createSignal("");
-
-  const [undoStack, setUndoStack] = createSignal<CanvasDocument[]>([]);
-  const [redoStack, setRedoStack] = createSignal<CanvasDocument[]>([]);
 
   let lastSerialized = deps.bodyMd();
   let lastLoadedNodeId = deps.nodeId();
@@ -169,16 +172,54 @@ export function createDiagramState(deps: DiagramDeps) {
     }, 240);
   }
 
+  // A step: the diagram before and after one gesture, on the app's undo stack.
+  interface DiagramStep {
+    before: CanvasDocument;
+    after: CanvasDocument;
+  }
+  // Typing in one card grows its step while that step is the newest change.
+  let typing: { cardId: string; entry: HistoryEntry; step: DiagramStep } | null = null;
+
+  /**
+   * Takes the diagram's page from one side of a step to the other, through
+   * the page's text: at once when it still reads as the step left it, else
+   * merged with what changed since (never over it).
+   */
+  async function stepText(pageId: number, from: CanvasDocument, to: CanvasDocument) {
+    const host = undoHost();
+    if (!host) return;
+    if (lastLoadedNodeId === pageId) flushSaveNow();
+    const bodyFor = deps.bodyFor ?? ((json: string) => json);
+    await host.restoreText(pageId, bodyFor(serializeCanvasDocument(from)), bodyFor(serializeCanvasDocument(to)));
+  }
+
+  /** Records a gesture that took the diagram from `before` to `after` (signal writes are batched: not read back). */
+  function recordStep(before: CanvasDocument, after: CanvasDocument): { entry: HistoryEntry; step: DiagramStep } | null {
+    const host = undoHost();
+    if (!host) return null;
+    const step: DiagramStep = { before, after: cloneDoc(after) };
+    if (serializeCanvasDocument(step.before) === serializeCanvasDocument(step.after)) return null;
+    const pageId = lastLoadedNodeId;
+    const entry: HistoryEntry = {
+      label: `Edit diagram "${deps.title?.() ?? "page"}"`,
+      undo: () => stepText(pageId, step.after, step.before),
+      redo: () => stepText(pageId, step.before, step.after),
+    };
+    host.push(entry);
+    typing = null;
+    return { entry, step };
+  }
+
   /** Record a snapshot taken before a gesture, so one drag is one undo step. */
   function pushUndo(snapshot: CanvasDocument) {
-    setUndoStack((prev) => [...prev.slice(-HISTORY_LIMIT), snapshot]);
-    setRedoStack([]);
+    recordStep(snapshot, doc());
   }
 
   function commitDoc(nextDoc: CanvasDocument, pushHistory = true) {
-    if (pushHistory) pushUndo(cloneDoc(doc()));
+    const before = cloneDoc(doc());
     setDoc(nextDoc);
     scheduleSave(nextDoc);
+    if (pushHistory) recordStep(before, nextDoc);
   }
 
   function updateDocLive(nextDoc: CanvasDocument) {
@@ -186,33 +227,36 @@ export function createDiagramState(deps: DiagramDeps) {
     scheduleSave(nextDoc);
   }
 
-  /** Live edit of one card's fields while typing, without an undo step per key. */
+  /** Live edit of one card's fields while typing: one undo step per card typed in, not per key. */
   function patchNodeLive(nodeId: string, patch: Partial<CanvasNode>) {
-    updateDocLive({
+    const before = cloneDoc(doc());
+    const after: CanvasDocument = {
       nodes: doc().nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
       edges: doc().edges,
-    });
+    };
+    updateDocLive(after);
+    const host = undoHost();
+    if (typing && typing.cardId === nodeId && host?.isNewest(typing.entry)) {
+      typing.step.after = cloneDoc(after);
+      return;
+    }
+    const made = recordStep(before, after);
+    typing = made ? { cardId: nodeId, ...made } : null;
   }
 
+  /** The app's undo and redo (the diagram's unsaved moves saved first, so they're in the page's text). */
   function handleUndo() {
-    const stack = undoStack();
-    if (stack.length === 0) return;
-    const prev = stack[stack.length - 1];
-    setUndoStack(stack.slice(0, -1));
-    setRedoStack((r) => [...r.slice(-HISTORY_LIMIT), cloneDoc(doc())]);
-    setDoc(prev);
-    scheduleSave(prev);
+    flushSaveNow();
+    undoHost()?.undo();
   }
 
   function handleRedo() {
-    const stack = redoStack();
-    if (stack.length === 0) return;
-    const next = stack[stack.length - 1];
-    setRedoStack(stack.slice(0, -1));
-    setUndoStack((u) => [...u.slice(-HISTORY_LIMIT), cloneDoc(doc())]);
-    setDoc(next);
-    scheduleSave(next);
+    flushSaveNow();
+    undoHost()?.redo();
   }
+
+  const canUndo = () => undoHost()?.canUndo() ?? false;
+  const canRedo = () => undoHost()?.canRedo() ?? false;
 
   /** Follow page switches and outside edits, unless a local edit is pending. */
   function syncFromProps(nid: number, raw: string) {
@@ -225,8 +269,7 @@ export function createDiagramState(deps: DiagramDeps) {
       setSelectedEdgeId(null);
       setEditingNodeId(null);
       setEditingEdgeId(null);
-      setUndoStack([]);
-      setRedoStack([]);
+      typing = null;
       requestAnimationFrame(() => zoomToFit());
       return;
     }
@@ -310,7 +353,7 @@ export function createDiagramState(deps: DiagramDeps) {
     connectDrag, setConnectDrag, marquee, setMarquee,
     notePickerOpen, setNotePickerOpen, noteQuery, setNoteQuery,
     linkPromptOpen, setLinkPromptOpen, linkUrlDraft, setLinkUrlDraft,
-    undoStack, redoStack,
+    canUndo, canRedo,
     titleSet, titleMap, nodeById, orderedNodes, pickerNodes,
     attachViewport, viewport, focusViewport,
     flushSaveNow, pushUndo, commitDoc, updateDocLive, patchNodeLive,

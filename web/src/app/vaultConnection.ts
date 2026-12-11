@@ -25,7 +25,7 @@ import {
   VAULTS_STORAGE_KEY,
   type WorkspaceTab,
 } from "../workspacePrefs";
-import type { WorkspaceSettingsPatch } from "./workspaceSettings";
+import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 
 export interface VaultConnectionDeps {
@@ -237,11 +237,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         // the first vault opened without them, and the browser keys removed.
         const wsPrefs = parseFlatDcf(ws.settings_dcf || "");
         const nodeIds = new Set(nRes.nodes.map((n) => n.id));
-        const idList = (raw: string) =>
-          raw
-            .split(",")
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isFinite(n) && n > 0);
         const legacyPinned = takeLegacyIds("trackr.pinned.v1");
         const legacyOrder = takeLegacyIds("trackr.sidebarOrder.v1");
         const prefPatch: WorkspaceSettingsPatch = {};

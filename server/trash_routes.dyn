@@ -1,15 +1,25 @@
 // Trash routes: the one delete every client uses (the app, the MCP server,
-// any API caller), its undo, and emptying Trash. The rules live in
-// core/trash.dyn.
+// any API caller), its undo, and deleting for good, which only Trash does.
+// The rules live in core/trash.dyn.
 //
 //   POST /api/v1/workspaces/:ws/trash          {"node_ids":[..],"block_ids":[..]}
 //     -> {"stamp":"..","blocks":[ids],"hosts":[ids],"nodes":[pages trashed and pages whose text changed]}
-//   POST /api/v1/workspaces/:ws/trash/restore  {"stamp":".."} (a whole step) or {"node_id":n} (a page from Trash)
+//   DELETE /api/v1/workspaces/:ws/nodes/:id, POST .../nodes/batch-delete {"ids":[..]}
+//   and DELETE .../containers/:id/blocks/:bid are that same step (to Trash),
+//     -> the step as above, with "deleted": how many pages or blocks went
+//   GET  /api/v1/workspaces/:ws/trash          -> {"blocks":[blocks in Trash that come back on their own]}
+//   POST /api/v1/workspaces/:ws/trash/restore  {"stamp":".."} (a whole step), {"node_id":n} (a page
+//     from Trash) or {"block_id":n} (a block from Trash)
 //     -> {"blocks":[blocks back],"hosts":[ids],"nodes":[pages back and pages whose text changed]}
+//   POST /api/v1/workspaces/:ws/trash/purge    {"node_ids":[..],"block_ids":[..]} (in Trash) -> {"deleted":n}
 //   POST /api/v1/workspaces/:ws/trash/empty    -> {"deleted":n}
 //   POST /api/v1/workspaces/:ws/nodes/:id/place-back  {"before":"..","after":"..","block_id":n}
 //     -> the page: block n's place, taken out of its text (before -> after), put
 //        back in the text as it is now (core/places.dyn), as an undo does
+//   POST /api/v1/workspaces/:ws/nodes/:id/text-back  {"from":"..","to":".."}
+//     -> the page: a change of its text from `from` to `to` (an undo or a redo
+//        whose editor is gone) made on its text as it is now, by a three-way
+//        merge (core/merge3.dyn); 409 when the text changed there since
 
 use "core/bytes"
 use "core/io"
@@ -67,7 +77,134 @@ fn nodes_member(arena: *mem.Arena, eng: *const core.Engine, ws_id: i64, a: []con
   return whole[1..whole.len - 1]
 }
 
+// Puts pages `node_ids` and blocks `block_ids` in Trash as one step and
+// answers with it; `deleted` counts the pages (or else blocks) that went.
+fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerApp, arena: *mem.Arena, ws_id: i64, node_ids: []const i64, block_ids: []const i64) !io.IoErr {
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  step := core.trash_items(arena, app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
+    try send_json(res, 500, encode_error(arena, "failed to move to Trash"))
+    return
+  }
+  deleted := step.nodes.len
+  if deleted == 0 { deleted = step.blocks.len }
+  try send_json(res, 200, strings.format(
+    arena,
+    "{{\"stamp\":{},\"deleted\":{},\"blocks\":{},\"hosts\":{},{}}}",
+    json.write_string(arena, step.stamp),
+    deleted,
+    ids_json(arena, step.blocks),
+    ids_json(arena, step.hosts),
+    nodes_member(arena, app.engine, ws_id, step.nodes, step.hosts),
+  ))
+}
+
 fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  try send_trash_step(res, req, app, arena, ws_id, ids_field(arena, doc, "node_ids"), ids_field(arena, doc, "block_ids"))
+}
+
+// DELETE on a page: to Trash, as the app's delete.
+fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  _ = core.get_node(arena, app.engine, ws_id, node_id) catch {
+    try send_json(res, 404, encode_error(arena, "node not found"))
+    return
+  }
+  ids: [1]i64 = [node_id]
+  try send_trash_step(res, req, app, arena, ws_id, ids[..], [])
+}
+
+// Several pages at once: to Trash as one step.
+fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  if !json.is_array(json.object_get(doc, "ids")) {
+    try send_json(res, 400, encode_error(arena, "ids array is required"))
+    return
+  }
+  try send_trash_step(res, req, app, arena, ws_id, ids_field(arena, doc, "ids"), [])
+}
+
+// DELETE on a block: to Trash, as the app's delete.
+fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  bid := parse_id_param(req, "bid") catch {
+    try send_json(res, 400, encode_error(arena, "invalid block id"))
+    return
+  }
+  ids: [1]i64 = [bid]
+  try send_trash_step(res, req, app, arena, ws_id, [], ids[..])
+}
+
+// The blocks in Trash that come back on their own, each with its host page.
+fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  list := core.list_trashed_blocks(arena, app.engine, ws_id) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list Trash"))
+    return
+  }
+  b := strings.make_builder(arena, 64 + list.len * 128)
+  strings.push(&b, "{\"blocks\":[")
+  for i in 0..list.len {
+    t := list[i]
+    if i > 0 { strings.push(&b, ",") }
+    strings.push_format(
+      &b,
+      "{{\"id\":{},\"container_id\":{},\"kind\":{},\"config_dcf\":{},\"trashed_at\":{},\"host_title\":{},\"host_trashed\":{}}}",
+      t.id,
+      t.container_id,
+      json.write_string(arena, t.kind),
+      json.write_string(arena, t.config_dcf),
+      json.write_string(arena, t.trashed),
+      json.write_string(arena, t.host_title),
+      t.host_trashed,
+    )
+  }
+  strings.push(&b, "]}")
+  try send_json(res, 200, strings.bytes(&b))
+}
+
+// Deletes for good pages and blocks that are in Trash (nothing else).
+fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   ws_id := parse_id_param(req, "ws") catch {
@@ -80,18 +217,11 @@ fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) 
   }
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  step := core.trash_items(arena, app.engine, ws_id, ids_field(arena, doc, "node_ids"), ids_field(arena, doc, "block_ids"), request_actor(req)) catch {
-    try send_json(res, 500, encode_error(arena, "failed to move to Trash"))
+  deleted := core.purge_trash(arena, app.engine, ws_id, ids_field(arena, doc, "node_ids"), ids_field(arena, doc, "block_ids"), request_actor(req)) catch {
+    try send_json(res, 500, encode_error(arena, "failed to delete from Trash"))
     return
   }
-  try send_json(res, 200, strings.format(
-    arena,
-    "{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}",
-    json.write_string(arena, step.stamp),
-    ids_json(arena, step.blocks),
-    ids_json(arena, step.hosts),
-    nodes_member(arena, app.engine, ws_id, step.nodes, step.hosts),
-  ))
+  try send_json(res, 200, strings.format(arena, "{{\"deleted\":{}}}", deleted))
 }
 
 fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -107,8 +237,9 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
   }
   stamp := json.get<str>(doc, "stamp") catch ""
   node_id := json.get<i64>(doc, "node_id") catch 0
-  if stamp.len == 0 && node_id <= 0 {
-    try send_json(res, 400, encode_error(arena, "stamp or node_id is required"))
+  block_id := json.get<i64>(doc, "block_id") catch 0
+  if stamp.len == 0 && node_id <= 0 && block_id <= 0 {
+    try send_json(res, 400, encode_error(arena, "stamp, node_id or block_id is required"))
     return
   }
   sync.lock(&app.lock)
@@ -116,6 +247,11 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
   back := core.Restored{}
   if stamp.len > 0 {
     back = core.restore_trash(arena, app.engine, ws_id, stamp, 0, request_actor(req)) catch {
+      try send_json(res, 500, encode_error(arena, "failed to restore from Trash"))
+      return
+    }
+  } else if block_id > 0 {
+    back = core.restore_block(arena, app.engine, ws_id, block_id, request_actor(req)) catch {
       try send_json(res, 500, encode_error(arena, "failed to restore from Trash"))
       return
     }
@@ -190,6 +326,48 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
       update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
     }) catch {
       try send_json(res, 500, encode_error(arena, "failed to put the place back"))
+      return
+    }
+  }
+  try send_json(res, 200, encode_node(arena, app.engine, node))
+}
+
+// An undo (or redo) of a text change whose editor is gone: the change from
+// `from` to `to` made on the page's text as it is now, when that merges
+// cleanly; else nothing changes (409).
+fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  node_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  from := json.get<str>(doc, "from") catch ""
+  to := json.get<str>(doc, "to") catch ""
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  node := core.get_node(arena, app.engine, ws_id, node_id) catch {
+    try send_json(res, 404, encode_error(arena, "node not found"))
+    return
+  }
+  merged := core.merge_text(arena, from, node.body_md, to)
+  if !merged.clean {
+    try send_json(res, 409, encode_error(arena, "the text changed since"))
+    return
+  }
+  if !bytes.equal(merged.text, node.body_md) {
+    node = core.patch_node(arena, app.engine, core.PatchNode{
+      update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to change the text"))
       return
     }
   }

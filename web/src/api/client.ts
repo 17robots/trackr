@@ -24,6 +24,19 @@ export interface TrashStep {
 }
 
 /** What came back from Trash (restoreTrash). */
+/** A block in Trash that comes back on its own (listTrash), with its host page. */
+export interface TrashedBlock {
+  id: number;
+  container_id: number;
+  kind: string;
+  config_dcf: string;
+  /** The step it went in. */
+  trashed_at: string;
+  host_title: string;
+  /** Its host page is in Trash too. */
+  host_trashed: boolean;
+}
+
 export interface TrashRestored {
   blocks: PageBlock[];
   hosts: number[];
@@ -273,31 +286,6 @@ export class TrackrClient {
     });
   }
 
-  deleteNode(wsId: number, id: number) {
-    return this.request<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
-      method: "DELETE",
-    });
-  }
-
-  async batchDeleteNodes(wsId: number, ids: number[]): Promise<{ deleted: number }> {
-    if (ids.length === 0) return { deleted: 0 };
-    try {
-      return await this.request<{ deleted: number }>(
-        `/api/v1/workspaces/${wsId}/nodes/batch-delete`,
-        {
-          method: "POST",
-          body: JSON.stringify({ ids }),
-        },
-      );
-    } catch {
-      // Fallback for older server binaries without /batch-delete
-      for (const id of ids) {
-        await this.deleteNode(wsId, id).catch(() => {});
-      }
-      return { deleted: ids.length };
-    }
-  }
-
   /**
    * Moves pages (each with the pages under it) and blocks to Trash as one step
    * (core/trash.dyn): a section takes the blocks inside it, the tiles showing
@@ -317,10 +305,28 @@ export class TrackrClient {
    * the pages under it and the tiles showing them, with their ids and their
    * places in their pages' text.
    */
-  restoreTrash(wsId: number, what: { stamp: string } | { nodeId: number }) {
+  restoreTrash(wsId: number, what: { stamp: string } | { nodeId: number } | { blockId: number }) {
+    const body = "stamp" in what ? { stamp: what.stamp } : "nodeId" in what ? { node_id: what.nodeId } : { block_id: what.blockId };
     return this.request<TrashRestored>(`/api/v1/workspaces/${wsId}/trash/restore`, {
       method: "POST",
-      body: JSON.stringify("stamp" in what ? { stamp: what.stamp } : { node_id: what.nodeId }),
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** The blocks in Trash that come back on their own (a deleted automation or report, say). */
+  listTrash(wsId: number) {
+    return this.request<{ blocks: TrashedBlock[] }>(`/api/v1/workspaces/${wsId}/trash`);
+  }
+
+  /**
+   * Deletes pages and blocks in Trash for good (the only delete for good there
+   * is, with emptyTrash): a page with everything under it and the tiles showing
+   * it. Pages and blocks not in Trash are left alone.
+   */
+  purgeTrash(wsId: number, items: { nodeIds?: number[]; blockIds?: number[] }) {
+    return this.request<{ deleted: number }>(`/api/v1/workspaces/${wsId}/trash/purge`, {
+      method: "POST",
+      body: JSON.stringify({ node_ids: items.nodeIds ?? [], block_ids: items.blockIds ?? [] }),
     });
   }
 
@@ -333,6 +339,18 @@ export class TrackrClient {
     return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/place-back`, {
       method: "POST",
       body: JSON.stringify({ before: place.before, after: place.after, block_id: place.blockId }),
+    });
+  }
+
+  /**
+   * Changes page `nodeId`'s text from `from` to `to` on the text as it is now
+   * (an undo or redo whose editor is gone), by a three-way merge on the
+   * server; fails (409) when the text changed there since.
+   */
+  textBack(wsId: number, nodeId: number, from: string, to: string) {
+    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/text-back`, {
+      method: "POST",
+      body: JSON.stringify({ from, to }),
     });
   }
 
@@ -388,13 +406,6 @@ export class TrackrClient {
     return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/promote`, {
       method: "POST",
     });
-  }
-
-  deleteBlock(wsId: number, pageId: number, blockId: number) {
-    return this.request<{ deleted: boolean }>(
-      `/api/v1/workspaces/${wsId}/containers/${pageId}/blocks/${blockId}`,
-      { method: "DELETE" },
-    );
   }
 
   /** Runs an enabled automation now (Run button, palette, canvas button, form). `token`: for form / webhook automations that require one. */

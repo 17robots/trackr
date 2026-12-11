@@ -225,9 +225,13 @@ fn test_emptying_trash_and_deleting_for_good_purge_trashed_blocks_and_tiles() {
   _ = trash_items(arena, eng, ws.id, [], only_button[..], "test") catch { break TrashStep{} }
   testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, ":::trackr-embed {}:::", tile_b)), "both places went")
 
-  // B is deleted for good while live: its tile and its place go too.
-  delete_node(arena, eng, ws.id, b.id, "test") catch { testing.expect(false, "delete_node failed") }
-  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile_b), "<missing>"), "the live tile showing B is deleted")
+  // B goes to Trash and then for good: its tile and its place go too.
+  only_b: [1]i64 = [b.id]
+  _ = trash_items(arena, eng, ws.id, only_b[..], [], "test") catch { break TrashStep{} }
+  live_page: [1]i64 = [host.id]
+  testing.expect((purge_trash(arena, eng, ws.id, live_page[..], [], "test") catch -1) == 0, "a page not in Trash is not deleted for good")
+  testing.expect((purge_trash(arena, eng, ws.id, only_b[..], [], "test") catch -1) == 1, "B is deleted for good from Trash")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile_b), "<missing>"), "the tile showing B is deleted")
   testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), ""), "and its place")
 
   deleted := empty_trash(arena, eng, ws.id, "test") catch { break -1 }
@@ -236,6 +240,66 @@ fn test_emptying_trash_and_deleting_for_good_purge_trashed_blocks_and_tiles() {
   testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile_a), "<missing>"), "its trashed tile is gone")
   testing.expect(bytes.equal(raw_trash_stamp(arena, eng, button), "<missing>"), "a block deleted on its own is gone")
   testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), ""), "the host keeps its text")
+}
+
+// Trash lists the blocks that went on their own (an automation, a section
+// with a block inside), named by their page, but not a tile that comes back
+// with its page; each comes back on its own, or goes for good from Trash.
+fn test_trash_lists_blocks_that_went_alone_and_brings_them_back_or_deletes_them_for_good() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  shown := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+  auto := add_block(arena, eng, ws.id, host.id, "automation", "name = Nightly", 0, 0, 6, 2)
+  section := add_block(arena, eng, ws.id, host.id, "section", "title = Box", 6, 0, 6, 2)
+  inner := add_block(arena, eng, ws.id, host.id, "button", strings.format(arena, "label = Go\nsection_id = {}", section), 0, 0, 12, 1)
+  tile := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, shown.id), 0, 2, 12, 2)
+  body := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\nTail", auto, section, tile)
+  edit_body(arena, eng, ws.id, host.id, body)
+
+  only_auto: [1]i64 = [auto]
+  _ = trash_items(arena, eng, ws.id, [], only_auto[..], "test") catch { break TrashStep{} }
+  boxes: [2]i64 = [section, inner]
+  _ = trash_items(arena, eng, ws.id, [], boxes[..], "test") catch { break TrashStep{} }
+  only_shown: [1]i64 = [shown.id]
+  _ = trash_items(arena, eng, ws.id, only_shown[..], [], "test") catch { break TrashStep{} }
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), "Intro\n\nTail"), "every place went from the text")
+
+  listed := list_trashed_blocks(arena, eng, ws.id) catch []
+  testing.expect(listed.len == 2, strings.format(arena, "Trash lists the automation and the section, not the box's button or the page's tile: {}", listed.len))
+  found_auto := false
+  found_section := false
+  for b in listed {
+    testing.expect(bytes.equal(b.host_title, "Host") && !b.host_trashed, "each is named by its page, which is not in Trash")
+    if b.id == auto && bytes.equal(b.kind, "automation") { found_auto = true }
+    if b.id == section { found_section = true }
+    testing.expect(b.id != inner && b.id != tile, "the button comes back with its section, the tile with its page")
+  }
+  testing.expect(found_auto && found_section, "both are listed")
+
+  // The automation comes back on its own, with its id and its place.
+  back := restore_block(arena, eng, ws.id, auto, "test") catch { break Restored{} }
+  testing.expect(back.blocks.len == 1 && back.blocks[0] == auto && back.nodes.len == 0, "only the automation comes back")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, auto), ""), "it is out of Trash")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n\nTail", auto)), "in its row's place")
+  testing.expect(bytes.equal(trashed_prop(arena, eng, shown.id), "true"), "the page trashed after it stays in Trash")
+
+  // The section goes for good from Trash, its button with it.
+  not_trashed: [1]i64 = [auto]
+  testing.expect((purge_trash(arena, eng, ws.id, [], not_trashed[..], "test") catch -1) == 0, "a block not in Trash is not deleted for good")
+  only_section: [1]i64 = [section]
+  testing.expect((purge_trash(arena, eng, ws.id, [], only_section[..], "test") catch -1) == 2, "the section and its button go for good")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, section), "<missing>") && bytes.equal(raw_trash_stamp(arena, eng, inner), "<missing>"), "both rows are gone")
+  left := list_trashed_blocks(arena, eng, ws.id) catch []
+  testing.expect(left.len == 0, "Trash lists no block now")
+  tile_stamp := raw_trash_stamp(arena, eng, tile)
+  testing.expect(tile_stamp.len > 0 && !bytes.equal(tile_stamp, "<missing>"), "the page's tile waits in Trash with its page")
 }
 
 // A step taken on home reaches a device as rows; undone on the device, it

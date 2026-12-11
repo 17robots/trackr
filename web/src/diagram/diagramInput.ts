@@ -1,6 +1,7 @@
 // Input on the diagram. Pointer: wheel pan/zoom, background pan and marquee,
 // dragging and resizing cards, and dragging a connector off a port. Keys,
-// while the viewport has focus: undo/redo (Ctrl/⌘+Z, u), duplicate, select all, delete,
+// while the viewport has focus: the app's undo/redo (Ctrl/⌘+Z, u; Ctrl/⌘+Shift+Z,
+// Ctrl/⌘+Y, Ctrl+R), duplicate, select all, delete,
 // zoom, add cards and groups, Tab cycling, Enter to edit or open, and
 // arrows/hjkl to nudge the selection or pan.
 
@@ -14,6 +15,7 @@ import {
   type CanvasNode,
   type CanvasSide,
 } from "../canvasDiagram";
+import { undoKeyOf } from "../undoHost";
 import type { DiagramActions } from "./diagramActions";
 import {
   cloneDoc,
@@ -386,6 +388,16 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
   } = state;
 
   return function handleKeyDown(e: KeyboardEvent) {
+    // The app's one undo order (undoHost.ts): the newest change anywhere, a
+    // card's typing included (one step per card typed in).
+    const undoKey = undoKeyOf(e);
+    if (undoKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (undoKey === "redo") handleRedo();
+      else handleUndo();
+      return;
+    }
     if (isTextInput(e.target)) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -397,10 +409,11 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
     }
 
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "z") {
+    // Ctrl+R redoes, as Vim's redo in the page's text.
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") {
       e.preventDefault();
-      if (e.shiftKey) handleRedo();
-      else handleUndo();
+      e.stopPropagation();
+      handleRedo();
       return;
     }
     // u is undo too, as in the page's text (Vim).

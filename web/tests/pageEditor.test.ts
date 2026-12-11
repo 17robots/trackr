@@ -202,8 +202,8 @@ describe("Upload placeholders", () => {
   });
 });
 
-describe("Deleted blocks leave their pages' text", () => {
-  test("a block deleted for good leaves its page's text, and a page's text can be waited on until it is saved", async () => {
+describe("A page's text can be waited on", () => {
+  test("a page's text can be waited on until it is saved", async () => {
     const { createPageBodyActions } = await import("../src/app/pageBodies");
     const page = { id: 5, title: "P", body_md: "A\n\n:::trackr-row 6:1 6:2:::\n\nB" } as TrackrNode;
     let nodes = [page];
@@ -229,7 +229,7 @@ describe("Deleted blocks leave their pages' text", () => {
         }) as never,
       pushHistory: () => {},
     });
-    actions.unplaceBlocks([{ id: 2, container_id: 5 }]);
+    void actions.saveBody(1, 5, "A\n\n:::trackr-embed 1:::\n\nB");
     expect(nodes[0].body_md).toBe("A\n\n:::trackr-embed 1:::\n\nB");
     expect(actions.isBodyDirty(5)).toBe(true);
     // Waiting on the page's text ends once its save lands, not before.
@@ -244,8 +244,7 @@ describe("Deleted blocks leave their pages' text", () => {
     expect(settled).toBe(true);
     expect(saved).toEqual(["A\n\n:::trackr-embed 1:::\n\nB"]);
     expect(actions.isBodyDirty(5)).toBe(false);
-    // A page that doesn't name the block is left alone; a clean page is settled at once.
-    actions.unplaceBlocks([{ id: 9, container_id: 5 }]);
+    // A clean page is settled at once.
     expect(actions.isBodyDirty(5)).toBe(false);
     await actions.bodiesSettled([5, 6]);
   });

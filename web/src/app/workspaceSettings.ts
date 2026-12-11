@@ -28,6 +28,16 @@ export interface WorkspaceSettingsDeps {
 
 const RECENT_KEY = "trackr.recent.v1";
 
+/** A list of page ids as the vault's settings keep it ("3,1,2"). */
+export function idList(raw: string): number[] {
+  return raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+const sameIds = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
 export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const { workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, pageTemplates, showToast } = deps;
 
@@ -39,6 +49,11 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   // The vault's own setting (default_page_template), read as it loads.
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
   const [vimMode, setVimMode] = createSignal(loadSavedVimMode() ?? false);
+  // The settings keys with a save of ours still on its way to the server, and
+  // when each key's last save of ours landed: a copy pulled meanwhile, or
+  // asked for before that save landed, keeps our value for them.
+  const savingKeys = new Map<string, number>();
+  const savedAt = new Map<string, number>();
 
   // The one way to change the vault's settings: shows the change at once and
   // saves it. When the server doesn't take it (a view-only vault, say), the
@@ -65,8 +80,27 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     if (patch.dropVimMode) delete curMap.vim_mode;
     const nextDcf = encodeFlatDcf(curMap);
     setWorkspace({ ...ws, settings_dcf: nextDcf });
+    const keys = [
+      ...(patch.pinned !== undefined ? ["pinned"] : []),
+      ...(patch.sidebarOrder !== undefined ? ["sidebar_order"] : []),
+      ...(patch.defaultPageTemplate !== undefined ? ["default_page_template"] : []),
+      ...(patch.dropVimMode ? ["vim_mode"] : []),
+    ];
+    for (const k of keys) savingKeys.set(k, (savingKeys.get(k) ?? 0) + 1);
+    const saved = () => {
+      for (const k of keys) {
+        savedAt.set(k, Date.now());
+        const n = (savingKeys.get(k) ?? 1) - 1;
+        if (n > 0) savingKeys.set(k, n);
+        else savingKeys.delete(k);
+      }
+    };
     void client()
       .updateWorkspaceSettings(ws.id, nextDcf)
+      .then(saved, (e) => {
+        saved();
+        throw e;
+      })
       .catch(() => {
         const now = workspace();
         if (!now || now.id !== ws.id || now.settings_dcf !== nextDcf) return;
@@ -75,6 +109,34 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
         if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(before.order);
         if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(before.template);
       });
+  }
+
+  /**
+   * The vault's settings as the server has them now (pulled from another
+   * computer, say): pins, sidebar order and default template show at once.
+   * A key with a save of ours still on its way, or one that landed after the
+   * pull was asked for (`askedAt`), keeps our value.
+   */
+  function applyPulledSettings(fresh: Workspace, askedAt = Date.now()) {
+    const ws = workspace();
+    if (!ws || ws.id !== fresh.id) return;
+    const mine = parseFlatDcf(ws.settings_dcf || "");
+    const theirs = parseFlatDcf(fresh.settings_dcf || "");
+    const ours = new Set([...savingKeys.keys(), ...[...savedAt].filter(([, at]) => at >= askedAt).map(([k]) => k)]);
+    for (const k of ours) {
+      if (mine[k] !== undefined) theirs[k] = mine[k];
+      else delete theirs[k];
+    }
+    const nextDcf = encodeFlatDcf(theirs);
+    if (nextDcf !== encodeFlatDcf(mine) || fresh.name !== ws.name) {
+      setWorkspace({ ...ws, ...fresh, settings_dcf: nextDcf });
+    }
+    if (theirs.pinned !== undefined && !sameIds(idList(theirs.pinned), pinnedIds())) setPinnedIdsRaw(idList(theirs.pinned));
+    if (theirs.sidebar_order !== undefined && !sameIds(idList(theirs.sidebar_order), sidebarOrder())) {
+      setSidebarOrderRaw(idList(theirs.sidebar_order));
+    }
+    const tpl = (theirs.default_page_template ?? "").trim();
+    if (theirs.default_page_template !== undefined && tpl !== defaultPageTemplateId()) setDefaultPageTemplateIdRaw(tpl);
   }
 
   function setDefaultPageTemplate(tplId: string | null) {
@@ -138,7 +200,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
 
   return {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
-    vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
+    vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings, applyPulledSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
   };

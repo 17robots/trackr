@@ -1,7 +1,10 @@
 // Deleting and restoring: pages (with the pages under them), blocks (with a
 // section's blocks and the pages a collection owns), and the trash.
 //
-// Every delete is one step in Trash, taken on the server (core/trash.dyn) so
+// Every delete of a page or a block of any kind (a tile, a collection, an
+// automation, a report, ...) goes to Trash, and only Trash deletes for good
+// (Delete forever on an item there, Empty Trash). Each delete is one step in
+// Trash, taken on the server (core/trash.dyn) so
 // the app, the MCP server and any API caller share it: the pages go to Trash
 // with the pages under them, the tiles showing them go too, and each block's
 // place leaves its page's text. Blocks keep their ids in Trash, so undo (or a
@@ -9,7 +12,7 @@
 // whatever names a block (buttons, reports, automations, templates,
 // source_collections) still finds it.
 
-import type { Accessor, Setter } from "solid-js";
+import { createSignal, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   templateCollectionId,
@@ -20,6 +23,7 @@ import {
   type PageBlock,
   type TrackrClient,
   type TrackrNode,
+  type TrashedBlock,
   type TrashStep,
   type Workspace,
 } from "../api";
@@ -79,6 +83,13 @@ export function putBlocksBack(current: readonly PageBlock[], back: readonly Page
 /** Saves text not yet saved in every editor and page now (before the server changes pages' text). */
 export function flushText() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("trackr:flush-text"));
+}
+
+/** How Trash names a block it lists: its title, label or name, else its kind. */
+export function trashedBlockName(b: { kind: string; config_dcf: string }): string {
+  const cfg = parseFlatDcf(b.config_dcf);
+  const name = cfg.title || cfg.label || cfg.name || "";
+  return name ? `${b.kind} "${name}"` : `the ${b.kind}`;
 }
 
 /** What one delete asks the server to move to Trash. */
@@ -191,6 +202,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       takeServerNodes(step.nodes);
       const gone = new Set(step.blocks);
       if (gone.size > 0) setAllBlocks((prev) => prev.filter((b) => !gone.has(b.id)));
+      void refreshTrashedBlocks();
       return step;
     } catch (e) {
       rollback();
@@ -207,6 +219,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     const back = await client().restoreTrash(wsId, { stamp: step.stamp });
     if (back.blocks.length > 0) setAllBlocks((prev) => putBlocksBack(prev, back.blocks));
     takeServerNodes(back.nodes);
+    void refreshTrashedBlocks();
   }
 
   /**
@@ -224,7 +237,6 @@ export function createDeletionActions(deps: DeletionDeps) {
     let step = sendStep(ws.id, req, blocks, rollback);
     const entry: HistoryEntry = {
       label,
-      pages: [...new Set(blocks.map((b) => b.container_id))],
       undo: async () => {
         const s = await step;
         if (s) await restoreStep(ws.id, s);
@@ -247,10 +259,10 @@ export function createDeletionActions(deps: DeletionDeps) {
    * Trash as one step, with no undo entry of their own: the change's entry
    * brings them back with untrash. Null when nothing went (or it failed).
    */
-  async function trashAlong(blockIds: number[]): Promise<TrashStep | null> {
+  async function trashAlong(items: { nodeIds?: number[]; blockIds?: number[] }): Promise<TrashStep | null> {
     const ws = workspace();
-    if (!ws || blockIds.length === 0) return null;
-    const req: TrashRequest = { nodeIds: [], blockIds };
+    const req: TrashRequest = { nodeIds: items.nodeIds ?? [], blockIds: items.blockIds ?? [] };
+    if (!ws || req.nodeIds.length + req.blockIds.length === 0) return null;
     const { blocks, rollback } = hideLocally(req);
     const step = await sendStep(ws.id, req, blocks, rollback);
     return step?.stamp ? step : null;
@@ -322,36 +334,98 @@ export function createDeletionActions(deps: DeletionDeps) {
     }
   }
 
-  async function permanentlyDeleteNode(node: TrackrNode) {
+  /**
+   * Delete forever on pages in Trash (the one delete for good, with Empty
+   * Trash): each goes with everything under it and the tiles showing it. A
+   * page not in Trash yet (an unlinked template Trash lists) goes to Trash
+   * first.
+   */
+  async function permanentlyDeleteNodes(list: TrackrNode[]) {
     const ws = workspace();
-    if (!ws) return;
+    if (!ws || list.length === 0) return;
     const prevRaw = rawNodes();
     const prevBlocks = allBlocks();
-    // The server cascades the delete to children and their blocks, and takes
-    // the tiles showing them.
-    const gone = descendantIdSet(node.id, prevRaw);
+    const gone = new Set<number>();
+    for (const n of list) for (const id of descendantIdSet(n.id, prevRaw)) gone.add(id);
     setRawNodes((prev) => prev.filter((n) => !gone.has(n.id)));
     setAllBlocks((prev) => prev.filter((b) => !gone.has(b.container_id) && !gone.has(pageTileTarget(b))));
     pruneNodeIdsFromHistory(gone);
     try {
-      await client().deleteNode(ws.id, node.id);
-      showToast(`Permanently deleted "${node.title}"`);
+      const live = list.filter((n) => !isTrashedNode(n)).map((n) => n.id);
+      if (live.length > 0) await client().trashItems(ws.id, { nodeIds: live });
+      await client().purgeTrash(ws.id, { nodeIds: list.map((n) => n.id) });
+      showToast(list.length === 1 ? `Permanently deleted "${list[0].title}"` : `Permanently deleted ${list.length} pages`);
     } catch (e) {
       setRawNodes(prevRaw);
       setAllBlocks(prevBlocks);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+    void refreshTrashedBlocks();
+  }
+
+  async function permanentlyDeleteNode(node: TrackrNode) {
+    await permanentlyDeleteNodes([node]);
+  }
+
+  // The blocks Trash lists on their own (each with its host page), read when
+  // Trash opens and after each change to it.
+  const [trashedBlocks, setTrashedBlocks] = createSignal<TrashedBlock[]>([]);
+  async function refreshTrashedBlocks() {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      const res = await client().listTrash(ws.id);
+      if (workspace()?.id === ws.id) setTrashedBlocks(res.blocks);
+    } catch {
+      // An older server lists no blocks.
+    }
+  }
+
+  /** Restore on a block in Trash: it (and a section's blocks) back in its place, with the same id. */
+  async function restoreTrashedBlock(tb: TrashedBlock) {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      flushText();
+      await bodiesSettled([tb.container_id]);
+      const back = await client().restoreTrash(ws.id, { blockId: tb.id });
+      if (back.blocks.length > 0) setAllBlocks((prev) => putBlocksBack(prev, back.blocks));
+      takeServerNodes(back.nodes);
+      showToast(`Restored ${trashedBlockName(tb)}${tb.host_trashed ? ` (its page "${tb.host_title}" is in Trash)` : ""}`);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+    await refreshTrashedBlocks();
+  }
+
+  /** Delete forever on a block in Trash. */
+  async function purgeTrashedBlock(tb: TrashedBlock) {
+    const ws = workspace();
+    if (!ws) return;
+    setTrashedBlocks((prev) => prev.filter((b) => b.id !== tb.id));
+    try {
+      await client().purgeTrash(ws.id, { blockIds: [tb.id] });
+      showToast(`Permanently deleted ${trashedBlockName(tb)}`);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+    await refreshTrashedBlocks();
   }
 
   async function confirmAndEmptyTrash() {
     const list = trashedNodes();
-    if (list.length === 0) {
+    const blocks = trashedBlocks().length;
+    if (list.length === 0 && blocks === 0) {
       showToast("Trash is already empty");
       return;
     }
+    const what = [
+      ...(list.length > 0 ? [`${list.length} page${list.length === 1 ? "" : "s"}`] : []),
+      ...(blocks > 0 ? [`${blocks} block${blocks === 1 ? "" : "s"}`] : []),
+    ].join(" and ");
     const ok = await askConfirm({
       title: "Empty Trash?",
-      message: `Permanently delete ${list.length} page${list.length === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      message: `Permanently delete ${what} in Trash? This cannot be undone.`,
       confirmLabel: "Empty Trash",
       danger: true,
     });
@@ -363,10 +437,11 @@ export function createDeletionActions(deps: DeletionDeps) {
   async function emptyTrash() {
     const ws = workspace();
     const list = trashedNodes();
-    if (!ws || list.length === 0) return;
+    if (!ws || (list.length === 0 && trashedBlocks().length === 0)) return;
     const ids = new Set(list.map((n) => n.id));
     const prevRaw = rawNodes();
     setRawNodes((prev) => prev.filter((n) => !ids.has(n.id)));
+    setTrashedBlocks([]);
     pruneNodeIdsFromHistory(ids);
     try {
       await client().emptyTrash(ws.id);
@@ -375,6 +450,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       setRawNodes(prevRaw);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+    await refreshTrashedBlocks();
   }
 
   /**
@@ -510,8 +586,26 @@ export function createDeletionActions(deps: DeletionDeps) {
     );
   }
 
+  /**
+   * Blocks that just go (an automation, a report): to Trash as one undo step,
+   * as the Delete key takes a block.
+   */
+  async function deleteBlocks(blockIds: number[], label: string, toast: string): Promise<boolean> {
+    if (!canEdit()) {
+      showToast(VIEW_ONLY_MESSAGE);
+      return false;
+    }
+    return trashWithUndo({ nodeIds: [], blockIds }, label, toast);
+  }
+
+  /** Pages that just go (a template): to Trash as one undo step. */
+  async function deletePages(nodeIds: number[], label: string, toast: string): Promise<boolean> {
+    return trashWithUndo({ nodeIds, blockIds: [] }, label, toast);
+  }
+
   return {
     handleDeleteBlock, handleDeletePageNode, handleBulkDeleteNodes, restoreTrashedNode, permanentlyDeleteNode,
-    confirmAndEmptyTrash, emptyTrash, trashAlong, untrash,
+    permanentlyDeleteNodes, confirmAndEmptyTrash, emptyTrash, trashAlong, untrash, deleteBlocks, deletePages,
+    trashedBlocks, refreshTrashedBlocks, restoreTrashedBlock, purgeTrashedBlock,
   };
 }

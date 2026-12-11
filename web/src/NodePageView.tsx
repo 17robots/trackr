@@ -694,10 +694,14 @@ export function NodePageView(props: NodePageViewProps) {
   // A canvas page's diagram, without its text.
   const diagramJson = () => splitCanvasBody(displayBody()).diagram;
 
-  // The diagram saves its JSON; the page's stored text goes with it.
+  // The diagram saves its JSON; the page's stored text goes with it. The
+  // diagram pushes its own undo steps, so the save is "typed".
+  function diagramBody(json: string) {
+    return joinCanvasBody(splitCanvasBody(props.node.body_md).prose, json);
+  }
   function saveDiagram(json: string) {
-    const next = joinCanvasBody(splitCanvasBody(props.node.body_md).prose, json);
-    if (next !== props.node.body_md) props.onUpdateBody(props.node, next);
+    const next = diagramBody(json);
+    if (next !== props.node.body_md) props.onUpdateBody(props.node, next, "typed");
   }
 
   // The view this screen shows the page in.
@@ -1165,6 +1169,7 @@ export function NodePageView(props: NodePageViewProps) {
                   bodyMd={diagramJson()}
                   allNodes={props.allNodes}
                   onSaveBody={saveDiagram}
+                  bodyFor={diagramBody}
                   onExit={leaveDiagram}
                   onOpenNode={(target, inNewTab) => {
                     if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(target);

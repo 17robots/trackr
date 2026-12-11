@@ -26,6 +26,8 @@ export interface AutomationActionsDeps {
   afterRun: () => void;
   /** The full URL of a file a run stored (run log `file.url`). */
   fileUrl: (url: string) => string;
+  /** Blocks to Trash as one undo step (app/deletion.ts). */
+  deleteBlocks: (blockIds: number[], label: string, toast: string) => Promise<boolean>;
 }
 
 export function createAutomationActions(deps: AutomationActionsDeps) {
@@ -86,17 +88,10 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
+  // To Trash as one undo step, as any block.
   async function remove(a: Automation) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      markLocalMutation();
-      await client().deleteBlock(ws.id, a.containerId, a.id);
-      setAllBlocks((prev) => prev.filter((b) => b.id !== a.id));
-      showToast(`Deleted “${a.name}”`);
-    } catch (e) {
-      setGlobalError(`Could not delete the automation: ${errorText(e)}`);
-    }
+    markLocalMutation();
+    await deps.deleteBlocks([a.id], `Delete automation “${a.name}”`, `Deleted “${a.name}”`);
   }
 
   async function toggle(a: Automation) {

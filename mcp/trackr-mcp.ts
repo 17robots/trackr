@@ -32,8 +32,8 @@ const SERVER_INSTRUCTIONS = [
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
   "- Every page has a view: text, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
-  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`); a cell line that would read as one of these lines starts with a backslash (`\\:::`). Keep these lines when you rewrite a body.",
-  "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
+  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`); a cell line that would read as one of these lines starts with a backslash (`\\:::`), inside a code fence too. Keep these lines when you rewrite a body.",
+  "- trackr_delete_node moves a page to Trash (restorable, tiles and all). Nothing is deleted for good except from Trash in the app (Delete forever, Empty Trash).",
 ].join("\n");
 
 interface Workspace {
@@ -363,13 +363,12 @@ const TOOLS = [
   {
     name: "trackr_delete_node",
     description:
-      "Delete a page. By default it goes to Trash with the pages under it, as the app's delete does, and can be restored from Trash (tiles and all); set permanent=true to permanently delete it and everything under it. Either way, tiles showing those pages on other pages go, and their rows in those pages' text.",
+      "Delete a page: it goes to Trash with the pages under it, as the app's delete does, and the tiles showing those pages on other pages go too (their rows leave those pages' text). It can be restored from Trash, tiles and all. Deleting for good happens only from Trash in the app.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
         id: { type: "integer" },
-        permanent: { type: "boolean", default: false },
       },
       required: ["id"],
       additionalProperties: false,
@@ -698,13 +697,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
     case "trackr_delete_node": {
       const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
       const id = Number(args.id);
-      // The server's delete, the one the app uses: the tiles showing the page
-      // (or a page under it) go, and their places in those pages' text.
-      if (args.permanent === true) {
-        return await apiRequest<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
-          method: "DELETE",
-        });
-      }
+      // The server's delete, the one the app uses: to Trash, with the tiles
+      // showing the page (or a page under it) and their places in those pages' text.
       const step = await apiRequest<{ stamp: string; blocks: number[]; nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/trash`, {
         method: "POST",
         body: JSON.stringify({ node_ids: [id] }),

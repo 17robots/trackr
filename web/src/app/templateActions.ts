@@ -22,7 +22,6 @@ import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
 import { copiedProps, fillFromTemplate, insertTemplateContent, type FilledPage } from "./templateCloning";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { explicitView } from "../pageView";
 import { addRowsTable, bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
@@ -44,7 +43,6 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     allBlocks,
     setAllBlocks,
     formsByModel,
-    setTabs,
     openNode,
     openNodeFromCollection,
     commitBlock,
@@ -284,26 +282,13 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     if (existing) openNode(existing);
   }
 
-  async function handleDeleteCollectionTemplate(b: PageBlock, tpl: PageTemplate) {
-    const ws = workspace();
+  // The template page goes to Trash as one undo step, as any page (tabs on
+  // it move to its parent). A collection's default that names it reads as
+  // no default while it is in Trash, and as it again once it is back.
+  async function handleDeleteCollectionTemplate(_b: PageBlock, tpl: PageTemplate) {
     const tplNodeId = tpl.nodeId;
-    if (!ws || !tplNodeId) return;
-    try {
-      const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-      const cfg = parseFlatDcf(fresh.config_dcf);
-      const tplParentId = nodes().find((n) => n.id === tplNodeId)?.parent_id ?? null;
-      await client().deleteNode(ws.id, tplNodeId);
-      setNodes((prev) => prev.filter((n) => n.id !== tplNodeId));
-      setTabs((prev) => moveTabsOffPages(prev, new Set([tplNodeId]), (id) =>
-        id === tplNodeId ? tplParentId : nodes().find((n) => n.id === id)?.parent_id));
-      if (cfg.default_template_id === tpl.id) {
-        delete cfg.default_template_id;
-        await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
-      }
-      showToast(`Deleted template "${tpl.name}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    if (!workspace() || !tplNodeId) return;
+    await deps.deletePages([tplNodeId], `Delete template "${tpl.name}"`, `Deleted template "${tpl.name}"`);
   }
 
   /** Copies a template's blocks onto page and returns its text to insert there, or null. */
@@ -357,10 +342,11 @@ interface TemplateActionDeps {
   allBlocks: Accessor<PageBlock[]>;
   setAllBlocks: Setter<PageBlock[]>;
   formsByModel: Accessor<Record<string, ModelForm>>;
-  setTabs: Setter<WorkspaceTab[]>;
   openNode: (n: TrackrNode) => void;
   openNodeFromCollection: (node: TrackrNode, block: PageBlock, mode: OpenDisplayMode) => void;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
+  /** Pages to Trash as one undo step (app/deletion.ts). */
+  deletePages: (nodeIds: number[], label: string, toast: string) => Promise<boolean>;
   currentPage: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   defaultPageTemplateId: Accessor<string>;

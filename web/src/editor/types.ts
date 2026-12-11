@@ -54,12 +54,11 @@ export interface ObsidianEditorProps {
   /** Escape let go of the text (after onBlur): a text cell's editor hands the keys back to its row. */
   onEscape?: () => void;
   /**
-   * An undo key in the text: Ctrl/⌘+Z, or u in Vim's Normal mode with no
-   * command pending. `editAt` is when the newest edit the editor's own undo
-   * would take back was made (0: none). Return true when the app's undo took
-   * it; the editor then leaves it alone.
+   * The page whose text this editor edits, for its undo steps (undoHost.ts):
+   * the step's label, and the page's text for the editor's text, so a step
+   * can still be taken back once the editor is gone.
    */
-  onUndoKey?: (editAt: number) => boolean;
+  undoTarget?: { pageId: number; label: string; bodyFor: (doc: string) => string };
   /**
    * Alt+h / Alt+l with the cursor on body line `line` (0-based) of `text` (the
    * editor's text), `col` characters into it: its paragraph goes into the

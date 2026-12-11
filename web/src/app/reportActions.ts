@@ -30,6 +30,8 @@ export interface ReportDeps {
   nodes: Accessor<TrackrNode[]>;
   setRunReportModal: Setter<{ output: ReportDef; container: TrackrNode; } | null>;
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
+  /** Blocks to Trash as one undo step (app/deletion.ts). */
+  deleteBlocks: (blockIds: number[], label: string, toast: string) => Promise<boolean>;
 }
 
 export function createReportActions(deps: ReportDeps) {
@@ -102,12 +104,9 @@ export function createReportActions(deps: ReportDeps) {
     showToast(`Saved report "${def.name}"`);
   }
 
+  // To Trash as one undo step, as any block.
   async function deletePageReport(out: ReportDef) {
-    const ws = workspace();
-    if (!ws) return;
-    await client().deleteBlock(ws.id, out.containerId, out.id);
-    setAllBlocks((prev) => prev.filter((b) => b.id !== out.id));
-    showToast(`Deleted report "${out.name}"`);
+    await deps.deleteBlocks([out.id], `Delete report "${out.name}"`, `Deleted report "${out.name}"`);
   }
 
   async function handleRunReportById(reportId: number) {

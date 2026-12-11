@@ -692,18 +692,6 @@ fn prop_inputs_have(props: []const PropInput, key: str) bool {
   return false
 }
 
-pub fn delete_node(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, actor: str) !io.IoErr {
-  _ = try get_node(arena, eng, workspace_id, id)
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
-
-  // The tiles showing it or a page under it go, and their places (trash.dyn).
-  roots: [1]i64 = [id]
-  try drop_tiles_before_delete(arena, eng, workspace_id, roots[..], actor)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM nodes WHERE workspace_id = {} AND id = {}", workspace_id, id)
-  try emit_event(arena, eng, workspace_id, "node.deleted", orm.some<i64>(id), actor, "{}")
-  try orm.commit(arena, &tx)
-}
 
 // --- Properties (Model-typed + Ad-hoc Custom Fields) ---
 
@@ -885,7 +873,9 @@ pub fn list_workspace_node_models(arena: *mem.Arena, eng: *const Engine, workspa
   )
 }
 
-pub fn batch_delete_nodes(
+// Deletes pages for good (only Trash does: trash.dyn purge_trash and
+// empty_trash), with the tiles showing them or a page under them.
+fn batch_delete_nodes(
   arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
@@ -1185,17 +1175,3 @@ pub fn get_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block
   )
 }
 
-pub fn delete_block(arena: *mem.Arena, eng: *Engine, workspace_id: i64, container_id: i64, block_id: i64, actor: str) !io.IoErr {
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
-  _ = try orm.exec_sql(
-    arena,
-    &eng.db,
-    "DELETE FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND id = {}",
-    workspace_id,
-    container_id,
-    block_id,
-  )
-  try emit_event(arena, eng, workspace_id, "block.deleted", orm.some<i64>(container_id), actor, "{}")
-  try orm.commit(arena, &tx)
-}

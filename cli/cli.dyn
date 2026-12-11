@@ -53,7 +53,7 @@ fn print_help() i32 {
   console.println("  trackr node get [DB] --id ID [--workspace W] [--json]")
   console.println("  trackr node add [DB] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
   console.println("  trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
-  console.println("  trackr node delete [DB] --id ID [--workspace W] [--json]")
+  console.println("  trackr node delete [DB] --id ID [--workspace W] [--json]   (to Trash)")
   console.println("  trackr blueprint [DB] [--workspace W]        Export workspace.dcf blueprint to stdout")
   console.println("  trackr sync export DIR [DB] [--workspace W]  Export workspace to plain .md + .dcf folder")
   console.println("  trackr sync import DIR [DB] [--workspace W]  Import edits & new .md/.dcf files into DB")
@@ -691,15 +691,21 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       return 2
     }
     actor_f := flag_value(rest, "--actor", "cli")
-    core.delete_node(arena, eng, ws.id, id, actor_f) catch {
+    // To Trash, as every delete: Trash in the app deletes for good.
+    ids: [1]i64 = [id]
+    _ = core.get_node(arena, eng, ws.id, id) catch {
       console.eprintln("trackr: node #{} not found", id)
       return 1
     }
+    step := core.trash_items(arena, eng, ws.id, ids[..], [], actor_f) catch {
+      console.eprintln("trackr: failed to move node #{} to Trash", id)
+      return 1
+    }
     if as_json {
-      console.println("{}", "{\"deleted\":true}")
+      console.println("{{\"deleted\":true,\"trashed\":true,\"stamp\":\"{}\"}}", step.stamp)
       return 0
     }
-    console.println("deleted #{}", id)
+    console.println("moved #{} to Trash", id)
     return 0
   }
 

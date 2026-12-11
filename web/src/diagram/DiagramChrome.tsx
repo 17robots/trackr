@@ -318,7 +318,7 @@ export function DiagramControls(props: { state: DiagramState; title: string }) {
       <button
         type="button"
         class="cd-ctrl-btn"
-        disabled={s.undoStack().length === 0}
+        disabled={!s.canUndo()}
         title="Undo (⌘Z)"
         onClick={s.handleUndo}
       >
@@ -327,7 +327,7 @@ export function DiagramControls(props: { state: DiagramState; title: string }) {
       <button
         type="button"
         class="cd-ctrl-btn"
-        disabled={s.redoStack().length === 0}
+        disabled={!s.canRedo()}
         title="Redo (⌘⇧Z)"
         onClick={s.handleRedo}
       >

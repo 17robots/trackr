@@ -49,8 +49,9 @@ import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
 // is written with a backslash before it, `\:::`, which Markdown shows as `:::`.
 // A cell line that already has backslashes before such a line gets one more, so
 // readers take one backslash off every such line in a cell, fenced or not. Lines
-// inside a cell's own code fences need none (unless a cell of the row leaves a
-// fence open: then every such line in the row is escaped).
+// inside a cell's own code fences get one too (a lone `:::` there would end the
+// cell for a reader that doesn't count fences); bodies written before that,
+// with such a line bare inside a cell's fence, still read the same.
 //
 // core/rows.dyn reads and writes the same way; both run the vectors in
 // core/testdata/row_vectors.json.
@@ -108,12 +109,11 @@ export function formatBlockRow(row: BlockRow): string {
     .join(" ")}`;
   const texts = rowTexts(row);
   if (texts.every((t) => t.text.trim() === "")) return `${head}:::`;
-  const all = texts.some((t) => leavesFenceOpen(t.text));
   const out = [head];
   texts.forEach((t, i) => {
     if (i > 0) out.push(TEXT_SEPARATOR);
     out.push("");
-    if (t.text.trim() !== "") out.push(escapeCell(t.text, all), "");
+    if (t.text.trim() !== "") out.push(escapeCell(t.text), "");
   });
   out.push(ROW_CLOSE);
   return out.join("\n");
@@ -169,7 +169,9 @@ function isRowLine(text: string): boolean {
   return t === ROW_CLOSE || t === TEXT_SEPARATOR || parseHeader(text) !== null;
 }
 
-const ESCAPABLE_RE = /^(\s*)(\\*)(:::.*)$/;
+// `[\s\S]`, not `.`: a line ending in a carriage return (text pasted from
+// Windows) still reads as a row line once trimmed, so it is escaped too.
+const ESCAPABLE_RE = /^(\s*)(\\*)(:::[\s\S]*)$/;
 
 /**
  * A cell line that is a row line behind its leading spaces and `slashes`
@@ -188,37 +190,19 @@ function unescapeCellLine(text: string): string {
   return e.lead + text.slice(e.lead.length + 1);
 }
 
-/** Whether a cell's text leaves a code fence open. */
-function leavesFenceOpen(text: string): boolean {
-  let fence: Fence | null = null;
-  for (const line of text.split("\n")) {
-    if (fence) {
-      if (fenceCloses(fence, line)) fence = null;
-    } else {
-      fence = fenceOpens(line);
-    }
-  }
-  return fence !== null;
-}
-
 /**
- * A cell's text as written: a backslash before each row line, and before each
- * line that is backslashes before a row line; a bare row line inside the cell's
- * own code fence stays as it is, unless `all`.
+ * A cell's text as written: a backslash before each line that would read as a
+ * row line (a lone `:::` included), and before each line that is backslashes
+ * before a row line; inside the cell's code fences too, so no reader (one that
+ * doesn't count fences included) ends the cell early. Bodies written before,
+ * with a bare row line in a cell's fence, still read the same.
  */
-function escapeCell(text: string, all: boolean): string {
-  let fence: Fence | null = null;
+function escapeCell(text: string): string {
   return text
     .split("\n")
     .map((line) => {
-      const fenced = fence !== null;
-      if (fence) {
-        if (fenceCloses(fence, line)) fence = null;
-      } else {
-        fence = fenceOpens(line);
-      }
       const e = escapable(line);
-      if (!e || (e.slashes === 0 && fenced && !all)) return line;
+      if (!e) return line;
       return `${e.lead}\\${line.slice(e.lead.length)}`;
     })
     .join("\n");

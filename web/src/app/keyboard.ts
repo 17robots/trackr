@@ -492,7 +492,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       showToast(`Theme: ${next === "notion" ? "Notion Dark" : "Notion Light"}`);
       return;
     }
-    // A canvas page's diagram keeps its own undo (CanvasDiagramView).
+    // The diagram takes its undo keys itself (diagramInput.ts) and hands them to
+    // the same app stack: not here too, or one key would undo twice.
     const inDiagram = e.target instanceof HTMLElement && Boolean(e.target.closest(".cd-viewport"));
     if (mod && low === "z" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
