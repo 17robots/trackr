@@ -56,10 +56,12 @@ def main() -> int:
     if sys.platform == "win32":
         src = HERE / "webview_windows.c"
         implib = out.parent / "libtrackr_webview.dll.a"
+        win_cc = shlex.split(os.environ.get("CC", "gcc"))
         subprocess.run(
             [
-                *cc,
+                *win_cc,
                 "-shared",
+                "-static-libgcc",
                 "-std=c11",
                 "-O2",
                 "-Wall",

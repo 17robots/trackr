@@ -19,6 +19,8 @@ Copy-Item $ServerExe (Join-Path $Stage "Trackr\trackr.exe")
 Copy-Item (Join-Path $Root "desktop\assets\trackr.ico") (Join-Path $Stage "Trackr\trackr.ico")
 $BridgeDll = Join-Path $Root "build\trackr_webview.dll"
 if (Test-Path $BridgeDll) { Copy-Item $BridgeDll (Join-Path $Stage "Trackr\trackr_webview.dll") }
+$SqliteDll = Join-Path $Root "build\sqlite3.dll"
+if (Test-Path $SqliteDll) { Copy-Item $SqliteDll (Join-Path $Stage "Trackr\sqlite3.dll") }
 
 # Fetch Microsoft.Web.WebView2 loader DLL (x64) so native WebView2 works out of the box.
 $LoaderDll = Join-Path $Root "build\WebView2Loader.dll"
@@ -39,7 +41,11 @@ if (Test-Path $DesktopZip) { Remove-Item -Force $DesktopZip }
 Compress-Archive -Path (Join-Path $Stage "Trackr") -DestinationPath $DesktopZip
 Write-Host "wrote $DesktopZip"
 
+$ServerStage = Join-Path $Stage "trackr-server"
+New-Item -ItemType Directory -Force -Path $ServerStage | Out-Null
+Copy-Item $ServerExe (Join-Path $ServerStage "trackr.exe")
+if (Test-Path $SqliteDll) { Copy-Item $SqliteDll (Join-Path $ServerStage "sqlite3.dll") }
 $ServerZip = Join-Path $Dist "trackr-server-windows-x86_64.zip"
 if (Test-Path $ServerZip) { Remove-Item -Force $ServerZip }
-Compress-Archive -Path $ServerExe -DestinationPath $ServerZip
+Compress-Archive -Path (Join-Path $ServerStage "*") -DestinationPath $ServerZip
 Write-Host "wrote $ServerZip"

@@ -48,6 +48,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: jdx/mise-action@v2
+      - name: Install SQLite development library
+        run: brew install sqlite
       - name: Build web UI & pack embedded bundle
         run: |
           cd web && bun install --frozen-lockfile && bun run build
@@ -57,8 +59,9 @@ jobs:
       - name: Build release binaries
         run: |
           mkdir -p build
-          mise exec -- dyn build . --release --output build/trackr
-          mise exec -- dyn build desktop --release --link build/libtrackr_webview.dylib --output build/trackr-desktop
+          SQLITE_LIB="$(brew --prefix sqlite)/lib"
+          DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build . --release --output build/trackr
+          DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build desktop --release --link build/libtrackr_webview.dylib --output build/trackr-desktop
       - name: Package macOS DMG
         env:
           VERSION: ${{ github.ref_name }}
@@ -73,20 +76,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - uses: jdx/mise-action@v2
+      - name: Install Dyn SDK for Windows
+        shell: pwsh
+        run: |
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.72/dyn-0.1.0-preview.72-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
+          Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
+          $bin = (Get-ChildItem -Path dyn-sdk -Filter dyn.exe -Recurse | Select-Object -First 1).Directory.FullName
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          Write-Host "Installed dyn at $bin"
       - name: Build web UI & pack embedded bundle
         shell: bash
         run: |
           cd web && bun install --frozen-lockfile && bun run build
           cd .. && bun web/scripts/pack-ui.ts
+      - name: Build standalone SQLite3 DLL with FTS5
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
+          Expand-Archive -Path sqlite.zip -DestinationPath sqlite-src -Force
+          $src = (Get-ChildItem -Path sqlite-src -Filter sqlite3.c -Recurse | Select-Object -First 1).FullName
+          gcc -shared -static-libgcc -O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src -Wl,--out-implib,build/libsqlite3.dll.a -o build/sqlite3.dll
+          Get-Item build/sqlite3.dll, build/libsqlite3.dll.a
       - name: Build native Win32 + WebView2 bridge
+        shell: pwsh
         run: python desktop/native/build.py --output build/trackr_webview.dll
       - name: Build release binaries
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir -p build
-          mise exec -- dyn build . --release --output build/trackr.exe
-          mise exec -- dyn build desktop --release --link build/libtrackr_webview.dll.a --output build/trackr-desktop.exe
+          $env:DYN_LIBRARY_PATH = (Resolve-Path build).Path
+          dyn build . --release --output build/trackr.exe
+          dyn build desktop --release --link build/libtrackr_webview.dll.a --output build/trackr-desktop.exe
       - name: Package Windows ZIP
         shell: pwsh
         run: ./packaging/windows/build-zip.ps1

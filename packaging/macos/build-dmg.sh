@@ -19,6 +19,14 @@ install -m 755 "$ROOT/build/trackr-desktop" "$APP/Contents/MacOS/Trackr"
 if [ -f "$ROOT/build/libtrackr_webview.dylib" ]; then
   install -m 755 "$ROOT/build/libtrackr_webview.dylib" "$APP/Contents/MacOS/libtrackr_webview.dylib"
 fi
+# Bundle non-system libsqlite3 (e.g. Homebrew) inside Trackr.app so the app runs on any Mac.
+SQLITE_DEP="$(otool -L "$APP/Contents/MacOS/Trackr" | awk '/libsqlite3.*\.dylib/{print $1; exit}')"
+if [ -n "$SQLITE_DEP" ] && [[ "$SQLITE_DEP" != /usr/lib/* ]]; then
+  SQLITE_BASE="$(basename "$SQLITE_DEP")"
+  install -m 755 "$SQLITE_DEP" "$APP/Contents/MacOS/$SQLITE_BASE"
+  install_name_tool -id "@executable_path/$SQLITE_BASE" "$APP/Contents/MacOS/$SQLITE_BASE"
+  install_name_tool -change "$SQLITE_DEP" "@executable_path/$SQLITE_BASE" "$APP/Contents/MacOS/Trackr"
+fi
 
 # Build AppIcon.icns from bundled PNGs when iconutil + sips are available.
 if command -v iconutil >/dev/null && command -v sips >/dev/null; then
