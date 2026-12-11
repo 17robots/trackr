@@ -43,6 +43,11 @@ A vault server can have accounts, kept in `~/Trackr/.trackr-server.db`, apart fr
 - Admins manage accounts under `/api/v1/users`: who is an admin, who may create vaults, and who may make API keys for MCP (`/api/v1/auth/keys`, `tka_…`).
 - Owners and admins manage a vault's members at `/api/v1/vaults/NAME/members`. A vault keeps at least one owner, and the server keeps at least one active admin.
 - A vault's own access tokens (`trackr token new`) still open just that vault, so synced devices and existing tokens keep working.
+- A viewer reads a vault but can't change it; the app shows it as **View only**.
+
+#### Offline copies
+
+A vault server on this computer (`serve --vaults` on loopback) can keep offline copies of vaults that live on other servers. In the vault menu, sign in to the other server and pick **Keep offline copy** on one of its vaults: this computer joins that vault as a synced device (the same sync as `trackr sync join`, below) and lists the copy under **This computer** with ⇅, where it came from, and its sync state. Each copy syncs on its own. Its home checks the account that made it on every sync: a member removed or an account disabled stops the copy, and a viewer's copy receives changes but never sends any. **Remove offline copy…** syncs once more, asks again if changes haven't reached home, and moves the file into `~/Trackr/.removed/` (nothing is deleted). The routes are `POST /api/v1/copies` `{"url", "token", "title"}` and `DELETE /api/v1/copies/NAME` `{"force"}`, only from the server's own page.
 
 `trackr serve` serves the UI from `web/dist` by default. `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
 
@@ -117,6 +122,9 @@ repository built there):
 ./build/trackr serve laptop.trackr                    # open http://127.0.0.1:7331
 ```
 
+For a vault on a server with accounts, join `http://<home>/v/NAME` with a
+member's session token (or API key) instead of an access token.
+
 The home server only needs to be reachable by the device (`--host`, or an SSH
 tunnel to its loopback port). Edits made apart merge when they meet: a field
 changed on one side takes that change; changed on both, the newer wins. Page
@@ -125,9 +133,9 @@ two ways the newer text wins and the other is kept as a page titled
 "… (conflicted copy from …)" next to it. An edit beats a delete.
 
 Automations run only on home, so they never run twice; on a device, running one
-or managing secrets is passed on to home (secret values never leave it). The tab
-bar on a device shows `⇅ Synced`, the number of changes waiting, or
-`⇅ Home offline`. `trackr sync status` shows the same; on home,
+or managing secrets is passed on to home (secret values never leave it). The
+sidebar footer on a device shows `⇅ Synced`, the number of changes waiting,
+`⇅ Home offline`, or `⇅ Stopped` when home turned the copy away. `trackr sync status` shows the same; on home,
 `trackr sync devices` lists devices and `trackr sync remove --device N` cuts one
 off.
 

@@ -257,6 +257,112 @@
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
+.vault-mark.online,
+.vault-mark.shared {
+  border-color: transparent;
+  padding: 2px 2px;
+}
+
+.vault-mark.online {
+  color: var(--success, #3a9a5b);
+  font-size: 9px;
+}
+
+/* A vault row with an action line under it (offline copies). */
+.vault-row-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.vault-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.vault-row-text .tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-row-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-copy-state.tone-busy {
+  color: var(--accent);
+}
+
+.vault-copy-state.tone-error {
+  color: var(--danger, #d0544d);
+}
+
+.vault-row-actions {
+  display: flex;
+  gap: 10px;
+  padding: 0 10px 3px 20px;
+}
+
+.vault-row-actions .vault-link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.vault-row-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 6px 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-soft);
+}
+
+.vault-row-confirm-buttons {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* The open vault is view only: a badge by its name, and no create, delete
+   or move controls (they carry .edit-only). */
+.vault-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vault-view-only {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.shell.view-only .edit-only {
+  display: none !important;
+}
+
+.shell.view-only .cm-placeholder,
+.shell.view-only .page-desc-input:not(.has-desc) {
+  display: none;
+}
+
 .vault-group-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1425,4 +1531,8 @@
 .accounts-notice {
   font-size: 12px;
   margin-top: 6px;
+}
+
+.vault-name-row .vault-name {
+  min-width: 0;
 }

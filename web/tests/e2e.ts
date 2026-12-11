@@ -6330,6 +6330,135 @@ async function run() {
       assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("138. [Copies] Keep an offline copy of another server's vault on this computer, sync it both ways, a viewer's copy only reads, remove copies, and one server list in Settings", async () => {
+      const dirR = `/tmp/trackr-e2e-copies-remote-${process.pid}`;
+      const dirL = `/tmp/trackr-e2e-copies-local-${process.pid}`;
+      for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      const portR = serverPort + 1003;
+      const portL = serverPort + 1004;
+      // The remote server by another host name, so the two servers' cookies stay apart.
+      const urlR = `http://localhost:${portR}`;
+      const urlL = `http://127.0.0.1:${portL}`;
+      addAccount(dirR, "ann", "ann-password", ["--admin"]);
+      addAccount(dirR, "cy", "cy-password", []);
+      const remote = spawn(BINARY_PATH, ["serve", "--vaults", dirR, "--port", String(portR)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const local = spawn(BINARY_PATH, ["serve", "--vaults", dirL, "--port", String(portL)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const signIn = async (username: string) =>
+        ((await (await fetch(`${urlR}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password: `${username}-password` }) })).json()) as { token: string }).token;
+      const titles = async (base: string, token = "") =>
+        ((await (await fetch(`${base}/api/v1/workspaces/1/nodes`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })).json()) as { nodes: { title: string }[] }).nodes.map((n) => n.title);
+      const copyRows = () =>
+        safeEval(`Array.from(document.querySelectorAll('.vault-server-group[data-server=${JSON.stringify(urlL)}] .vault-row')).map((r) => r.dataset.vault + '|' + (r.querySelector('.vault-row-sub')?.textContent ?? ''))`, [] as string[]);
+      try {
+        await waitForHttp(`${urlR}/api/v1/meta`);
+        await waitForHttp(`${urlL}/api/v1/meta`);
+        const ann = await signIn("ann");
+        const asAnn = { Authorization: `Bearer ${ann}`, "Content-Type": "application/json" };
+        assert((await fetch(`${urlR}/api/v1/vaults`, { method: "POST", headers: asAnn, body: JSON.stringify({ name: "Team" }) })).ok, "ann makes Team");
+        assert((await fetch(`${urlR}/api/v1/vaults/team/members`, { method: "PUT", headers: asAnn, body: JSON.stringify({ username: "cy", role: "viewer" }) })).ok, "cy views Team");
+
+        // Only this computer's own page may make copies.
+        const foreign = await fetch(`${urlL}/api/v1/copies`, { method: "POST", headers: { Origin: "https://elsewhere.example", Authorization: "Bearer x", "Content-Type": "application/json" }, body: JSON.stringify({ url: `${urlR}/v/personal`, token: ann }) });
+        assert(foreign.status === 403 && !foreign.headers.get("access-control-allow-origin"), `another origin can't make a copy: ${foreign.status}`);
+
+        // From the local server's switcher: sign in to the remote one and keep a copy.
+        await cdp.navigate(`${urlL}/v/personal/`);
+        await until("the local vault opens", vaultShown, (s) => s.vault === "Personal");
+        await cdp.eval(`localStorage.setItem('trackr.vaults.v1', JSON.stringify([{ label: 'remote', url: ${JSON.stringify(urlR)} }]))`);
+        await cdp.navigate(`${urlL}/v/personal/`);
+        await until("the local vault opens again", vaultShown, (s) => s.vault === "Personal");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("the remote server asks to sign in", () => groupState(urlR), (g) => !!g && g.signIn);
+        await clickIn(urlR, ".vault-sign-in");
+        await Bun.sleep(150);
+        await fill([[".vault-sign-in-user", "ann"], [".vault-sign-in-password", "ann-password"]]);
+        await clickIn(urlR, ".vault-sign-in-form button[type=submit]");
+        await until("signed in, its vaults offer offline copies", () => safeEval(`document.querySelectorAll('.vault-server-group[data-server=${JSON.stringify(urlR)}] .vault-keep-copy').length`, 0), (n) => n === 2);
+        await shot("copies-1-keep-offline-copy");
+        await cdp.eval(`(() => { const g = document.querySelector('.vault-server-group[data-server=${JSON.stringify(urlR)}]'); const row = g.querySelector('.vault-row[data-vault=personal]').closest('.vault-row-wrap'); row.querySelector('.vault-keep-copy').click(); })()`);
+        const rows = await until("the copy is listed under This computer", copyRows, (r) => r.some((x) => x.startsWith("personal-2|") && x.includes(`from localhost:${portR}`)));
+        assert(rows.some((x) => x.startsWith("personal|")), `the local vault is still there: ${JSON.stringify(rows)}`);
+        await until("the copy syncs", copyRows, (r) => r.some((x) => x.startsWith("personal-2|") && x.endsWith("Synced")), 20000);
+        await until("the remote row shows the copy and offers no second one", () => groupState(urlR), (g) => !!g && g.vaults.some((v) => v.startsWith("personal") && v.includes(":offline")));
+        await shot("copies-2-copy-under-this-computer");
+
+        // Opening the remote vault opens the copy here.
+        await clickIn(urlR, ".vault-row[data-vault=personal]");
+        await until("the local copy opens", vaultShown, (s) => s.href === `${urlL}/v/personal-2/` && s.vault === "Personal");
+        await until("the footer says this computer and synced", () => safeEval(`document.querySelector('.vault-url')?.textContent ?? ''`, ""), (t) => t.includes("This computer") && t.includes("⇅ Synced"));
+
+        // Edit on the copy, see it on the remote; edit on the remote, see it on the copy.
+        const copyApi = `${urlL}/v/personal-2`;
+        assert((await fetch(`${copyApi}/api/v1/workspaces/1/nodes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "S138 from the copy" }) })).ok, "the copy takes an edit");
+        await until("the edit reaches the remote", () => titles(`${urlR}/v/personal`, ann), (t) => t.includes("S138 from the copy"), 20000);
+        assert((await fetch(`${urlR}/v/personal/api/v1/workspaces/1/nodes`, { method: "POST", headers: asAnn, body: JSON.stringify({ title: "S138 from the remote" }) })).ok, "the remote takes an edit");
+        await until("the remote edit reaches the copy", () => titles(copyApi), (t) => t.includes("S138 from the remote"), 20000);
+        await cdp.navigate(`${urlL}/v/personal-2/`);
+        await until("the copy's sidebar shows it", () => safeEval(`Array.from(document.querySelectorAll('.sidebar .tree-label')).map((e) => e.textContent)`, [] as string[]), (t) => t.includes("S138 from the remote"), 20000);
+
+        // A viewer's copy: receives, never sends, and the app is view only.
+        const cy = await signIn("cy");
+        const made = await fetch(`${urlL}/api/v1/copies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: `${urlR}/v/team`, token: cy, title: "Team" }) });
+        assert(made.status === 201, `cy keeps a copy of Team: ${made.status}`);
+        assert(((await made.json()) as { access: string }).access === "viewer", "the copy knows it only views");
+        const refused = await fetch(`${urlL}/v/team/api/v1/workspaces/1/nodes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "S138 nope" }) });
+        assert(refused.status === 403 && ((await refused.json()) as { view_only?: boolean }).view_only === true, `a viewer's copy refuses changes: ${refused.status}`);
+        assert((await fetch(`${urlR}/v/team/api/v1/workspaces/1/nodes`, { method: "POST", headers: asAnn, body: JSON.stringify({ title: "S138 team note" }) })).ok, "ann writes in Team");
+        await until("the viewer's copy still receives", () => titles(`${urlL}/v/team`), (t) => t.includes("S138 team note"), 20000);
+        await cdp.navigate(`${urlL}/v/team/`);
+        await until("the viewer copy opens view only", () => safeEval(`({ vault: document.querySelector('.vault-name')?.textContent ?? '', badge: document.querySelector('.vault-view-only')?.textContent ?? '', shell: document.querySelector('.shell')?.classList.contains('view-only') ?? false, newPage: !!document.querySelector('.sidebar-heading .icon-btn[title="New page"]')?.offsetParent })`, { vault: "", badge: "", shell: false, newPage: true }), (v) => v.vault === "Team" && v.badge === "View only" && v.shell && !v.newPage);
+        await until("its pages are listed", () => safeEval(`Array.from(document.querySelectorAll('.sidebar [data-sidebar-node-id]')).map((e) => e.textContent ?? '').join('|')`, ""), (t) => t.includes("S138 team note"));
+        await cdp.eval(`document.querySelector('.sidebar [data-sidebar-node-id]').click()`);
+        await until("the page's text is read only", () => safeEval(`document.querySelector('.cm-content')?.getAttribute('contenteditable') ?? ''`, ""), (v) => v === "false");
+        assert(await safeEval(`document.querySelector('.page-title-input')?.readOnly ?? false`, false), "the title is read only");
+        // Renaming doesn't start, and a write the API still refuses (pinning
+        // is a vault setting) is one toast, not a raw error.
+        const treeItem = `document.querySelector('.sidebar [data-sidebar-node-id][title^="Click to open"]')`;
+        await cdp.eval(`${treeItem}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+        await Bun.sleep(200);
+        assert(!(await safeEval(`!!document.querySelector('.tree-rename-input')`, true)), "a viewer can't rename in the sidebar");
+        await cdp.eval(`${treeItem}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 120 }))`);
+        await until("the page menu has no edit items", () => safeEval(`({ pin: !!document.querySelector('.page-ctx-pin'), del: !!document.querySelector('.page-ctx-delete'), move: !!document.querySelector('.page-ctx-move') })`, { pin: false, del: true, move: true }), (v) => v.pin && !v.del && !v.move);
+        await cdp.eval(`document.querySelector('.page-ctx-pin').click()`);
+        await until("the refusal is one view-only toast", () => safeEval(`({ toast: document.querySelector('.toast-pill')?.textContent ?? '', banner: document.querySelector('.error-banner')?.textContent ?? '' })`, { toast: "", banner: "" }), (v) => v.toast.includes("This vault is view only") && !v.banner);
+        await shot("copies-3-viewer-copy-view-only");
+
+        // The switcher lists both copies; remove the editor's copy (it moves to .removed).
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("both copies are listed", copyRows, (r) => r.some((x) => x.startsWith("personal-2|")) && r.some((x) => x.startsWith("team|")));
+        await until("the viewer's copy is marked view only", () => groupState(urlL), (g) => !!g && g.vaults.some((v) => v.startsWith("team*") && v.includes(":offline") && v.includes(":viewer")));
+        await cdp.eval(`(() => { const row = document.querySelector('.vault-row[data-vault="personal-2"]').closest('.vault-row-wrap'); row.querySelector('.vault-remove-copy').click(); })()`);
+        await until("removing asks first", () => safeEval(`!!document.querySelector('.vault-row-confirm[data-copy="personal-2"]')`, false), (v) => v);
+        await shot("copies-4-remove-offline-copy");
+        await cdp.eval(`document.querySelector('.vault-row-confirm[data-copy="personal-2"] .vault-remove-copy-confirm').click()`);
+        await until("the copy is gone from the list", copyRows, (r) => !r.some((x) => x.startsWith("personal-2|")) && r.some((x) => x.startsWith("team|")));
+        assert(existsSync(`${dirL}/.removed/personal-2.trackr`) && !existsSync(`${dirL}/personal-2.trackr`), "the copy's file moved to .removed");
+        assert((await titles(`${urlR}/v/personal`, ann)).includes("S138 from the copy"), "the remote keeps what the copy sent");
+        await shot("copies-5-after-removing");
+
+        // Settings: the same server list, remove one and add it back.
+        await cdp.eval(`document.querySelector('.vault-settings-link').click()`);
+        const settingsServers = () => safeEval(`Array.from(document.querySelectorAll('.settings-server-row')).map((r) => r.dataset.server)`, [] as string[]);
+        await until("settings lists this computer and the remote", settingsServers, (s) => s.join() === `${urlL},${urlR}`);
+        assert(!(await safeEval(`!!document.querySelector('form .field-grid')`, false)), "the old connect-in-place form is gone");
+        await cdp.eval(`document.querySelector('.settings-server-row[data-server=${JSON.stringify(urlR)}] .settings-remove-server').click()`);
+        await until("the remote is removed", settingsServers, (s) => s.join() === urlL);
+        const saved = await safeEval(`({ vaults: localStorage.getItem('trackr.vaults.v1') ?? '', tokens: localStorage.getItem('trackr.serverTokens.v1') ?? '' })`, { vaults: "", tokens: "" });
+        assert(!saved.vaults.includes(`localhost:${portR}`) && !saved.tokens.includes(`localhost:${portR}`), `removing forgets the server and its sign-in: ${JSON.stringify(saved)}`);
+        await cdp.eval(`document.querySelector('.settings-add-server').click()`);
+        await Bun.sleep(150);
+        await fill([[".vault-add-server-url", urlR]]);
+        await cdp.eval(`document.querySelector('.vault-add-server-form button[type=submit]').click()`);
+        await until("the remote is back in the list", settingsServers, (s) => s.join() === `${urlL},${urlR}`);
+        await shot("copies-6-settings-servers");
+      } finally {
+        remote.kill("SIGKILL");
+        local.kill("SIGKILL");
+        for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

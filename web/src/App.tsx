@@ -1,8 +1,9 @@
-import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, Loading, onSettled, Show, type Setter } from "solid-js";
 import {
   isTemplateNode,
   parseFlatDcf,
   resolveBlobUrl,
+  TrackrClient,
   type SavedBaseView,
   type TrackrNode,
   type VaultConnection,
@@ -30,6 +31,7 @@ import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
 import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
+import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync } from "./app/serverSync";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -96,12 +98,23 @@ export function App() {
   const [serverVersion, setServerVersion] = createSignal("");
   const [serverWorkspaces, setServerWorkspaces] = createSignal<Workspace[]>([]);
   const [workspace, setWorkspace] = createSignal<Workspace | null>(null);
-  const [globalError, setGlobalError] = createSignal("");
+  const [globalError, setGlobalErrorRaw] = createSignal("");
+  // A change refused because the vault is view only is one toast, never the
+  // error banner (see app/access.ts).
+  const setGlobalError = ((v: string | ((prev: string) => string)) => {
+    const next = typeof v === "function" ? v(globalError()) : v;
+    if (next === VIEW_ONLY_MESSAGE) {
+      showToast(next);
+      return globalError();
+    }
+    return setGlobalErrorRaw(next);
+  }) as Setter<string>;
 
   const {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
     setConfirmDialog, askConfirm, showToast, pushHistory, performUndo, performRedo,
   } = createFeedback({ setGlobalError });
+  TrackrClient.onViewOnly = () => showToast(VIEW_ONLY_MESSAGE);
 
   // Sidebar order & inline rename
   // The vault's setting (sidebar_order), read as it loads.
@@ -454,11 +467,11 @@ export function App() {
   });
 
   const {
-    addAndConnectVault, addServer, removeServer, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   } = createVaultConnectionActions({
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
-    setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
+    setConnected, setWorkspace, setServerWorkspaces, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
@@ -711,7 +724,7 @@ export function App() {
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
-    renameVault, removeVault, addAndConnectVault, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
@@ -736,6 +749,7 @@ export function App() {
         class={[
           "shell",
           sidebarCollapsed() ? "collapsed" : "",
+          canEdit() ? "" : "view-only",
         ]
           .filter(Boolean)
           .join(" ")}

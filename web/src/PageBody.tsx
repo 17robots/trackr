@@ -1158,7 +1158,7 @@ export function createPageBody(props: PageBodyProps) {
           (props.onAddDocCollection || props.onAddDocPageLink || props.onAddDocNode) && canEmbed() && !proseOnly()
         }
       >
-        <div class="popover-anchor embed-menu-anchor">
+        <div class="popover-anchor embed-menu-anchor edit-only">
           <button
             type="button"
             class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}

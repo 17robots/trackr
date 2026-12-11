@@ -14,7 +14,7 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../paletteHelpers";
-import { serverOrigin } from "../servers";
+import { saveServerToken, serverOrigin } from "../servers";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {
   loadSavedTabsState,
@@ -25,7 +25,6 @@ import {
   VAULTS_STORAGE_KEY,
   type WorkspaceTab,
 } from "../workspacePrefs";
-import { type NodesUpdate } from "./workspaceHelpers";
 import type { WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 
@@ -40,7 +39,6 @@ export interface VaultConnectionDeps {
   setConnected: Setter<boolean>;
   setWorkspace: Setter<Workspace | null>;
   setServerWorkspaces: Setter<Workspace[]>;
-  setNodes: (next: NodesUpdate) => void;
   setAllBlocks: Setter<PageBlock[]>;
   setModels: Setter<Model[]>;
   setFormsByModelId: Setter<Record<number, ModelForm>>;
@@ -81,7 +79,7 @@ export interface VaultConnectionDeps {
 export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   const {
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
-    setConnected, setWorkspace, setServerWorkspaces, setNodes, setAllBlocks, setModels,
+    setConnected, setWorkspace, setServerWorkspaces, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
     setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
@@ -99,22 +97,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  function addAndConnectVault(rawLabel: string, rawUrl: string, closePopover = true) {
-    const url = normalizeVaultUrl(rawUrl);
-    if (!url) return;
-    const label = rawLabel.trim() || url.replace(/^https?:\/\//i, "");
-    const next = [
-      ...vaults().filter((v) => normalizeVaultUrl(v.url) !== url),
-      { label, url },
-    ];
-    saveVaults(next);
-    if (closePopover) {
-      setVaultOpen(false);
-      setAppSettingsOpen(false);
-    }
-    void connectTo(url);
-  }
-
   /** Adds a server to the switcher's list without leaving the open vault. */
   function addServer(label: string, url: string) {
     const norm = normalizeVaultUrl(url);
@@ -122,46 +104,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     saveVaults([...vaults().filter((v) => normalizeVaultUrl(v.url) !== norm), { label: label.trim() || norm, url: norm }]);
   }
 
-  /** Drops every saved address on origin from the switcher's list. */
+  /** Drops every saved address on origin from the server list, and this browser's sign-in there. */
   function removeServer(origin: string) {
+    saveServerToken(origin, "");
     saveVaults(vaults().filter((v) => serverOrigin(v.url) !== origin));
-  }
-
-  function renameVault(url: string, nextLabel: string) {
-    const clean = nextLabel.trim();
-    if (!clean) return;
-    const norm = normalizeVaultUrl(url);
-    saveVaults(
-      vaults().map((v) =>
-        normalizeVaultUrl(v.url) === norm ? { ...v, label: clean } : v,
-      ),
-    );
-    showToast(`Renamed server to "${clean}"`);
-  }
-
-  function removeVault(url: string) {
-    const norm = normalizeVaultUrl(url);
-    const removed = vaults().find((v) => normalizeVaultUrl(v.url) === norm);
-    const next = vaults().filter((v) => normalizeVaultUrl(v.url) !== norm);
-    saveVaults(next);
-
-    if (normalizeVaultUrl(activeUrl()) === norm) {
-      if (next.length > 0) {
-        void connectTo(next[0].url);
-      } else {
-        setActiveUrl("");
-        setConnected(false);
-        setWorkspace(null);
-        setServerWorkspaces([]);
-        setNodes([]);
-        setAllBlocks([]);
-        setModels([]);
-        setFormsByModelId({});
-        setTabs([]);
-        setActiveTabId("");
-      }
-    }
-    showToast(`Removed "${removed?.label || url}"`);
   }
 
   async function handleCreateWorkspace(rawName: string) {
@@ -438,7 +384,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   }
 
   return {
-    addAndConnectVault, addServer, removeServer, renameVault, removeVault, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
   };
 }

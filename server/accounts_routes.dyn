@@ -79,8 +79,11 @@ fn make_setup_code(arena: *mem.Arena) str {
 // --- Vault access ---
 
 // Whether req may use vault name's API; answers 401 or 403 itself when not.
-// Called only for /v/NAME/api/... requests.
+// Called only for /v/NAME/api/... requests. Sets vault_account and
+// vault_access to the account behind the request and its role there.
 fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) bool !io.IoErr {
+  vault_account = 0
+  vault_access = ""
   if bytes.equal(req.method, "OPTIONS") { return true }
   // Webhooks carry their own secret.
   if is_hook_path(sub) { return true }
@@ -88,10 +91,18 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
   defer mem.arena_release(arena)
   name := slot.name
   // The vault's own access tokens (trackr token new) and synced devices.
-  if bearer_token(req).len > 0 && request_owner(arena, &slot.app, req).len > 0 { return true }
+  bearer := bearer_token(req)
+  if bearer.len > 0 {
+    owner := request_owner(arena, &slot.app, req)
+    if owner.len > 0 { return try check_device_account(res, req, slot, owner, sub) }
+  }
   if !accounts_active(arena) {
     if !exposed { return true }
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return false
+  }
+  if bytes.starts_with(bearer, core.TokenPrefix) {
+    try send_json(res, 401, "{\"error\":\"this device or token is not known here (it may have been removed)\"}")
     return false
   }
   user := request_user(arena, req)
@@ -99,18 +110,58 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     try send_json(res, 401, "{\"error\":\"sign in to use this vault\",\"login\":\"account\"}")
     return false
   }
-  if user.is_admin != 0 { return true }
   sync.lock(&accounts_lock)
   role := core.vault_role(arena, accounts, name, user.id)
   sync.unlock(&accounts_lock)
+  vault_account = user.id
+  vault_access = static_role(role)
+  if user.is_admin != 0 { return true }
   if role.len == 0 {
     try send_json(res, 403, "{\"error\":\"you are not a member of this vault\"}")
     return false
   }
   if !core.role_allows(role, req.method, sub) {
-    try send_json(res, 403, "{\"error\":\"viewers can read this vault but not change it\"}")
+    try send_json(res, 403, "{\"error\":\"viewers can read this vault but not change it\",\"view_only\":true}")
     return false
   }
+  return true
+}
+
+// A role as a string that outlives the request's arena.
+fn static_role(role: str) str {
+  if bytes.equal(role, "owner") { return "owner" }
+  if bytes.equal(role, "editor") { return "editor" }
+  if bytes.equal(role, "viewer") { return "viewer" }
+  return ""
+}
+
+// A synced device's call: a device an account joined with is checked
+// against that account now (core.check_copy_account). Removed members and
+// disabled accounts are turned away; a viewer's copy only receives.
+fn check_device_account(res: *http.Response, req: *const http.Request, slot: *VaultSlot, owner: str, sub: str) bool !io.IoErr {
+  device := owner_device(owner)
+  if device == 0 || accounts == nil { return true }
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  account: i64 = 0
+  {
+    sync.lock(&slot.app.lock)
+    defer sync.unlock(&slot.app.lock)
+    account = core.device_account(arena, slot.app.engine, device)
+  }
+  if account == 0 { return true }
+  check: core.CopyCheck
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    check = core.check_copy_account(arena, accounts, slot.name, account, req.method, sub)
+  }
+  if check.problem.len > 0 {
+    try send_json(res, 403, encode_error(arena, check.problem))
+    return false
+  }
+  vault_account = account
+  vault_access = static_role(check.role)
   return true
 }
 
@@ -198,7 +249,8 @@ fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   count: usize = 0
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    names[i] = vault_host.slots[i].name
+    if vault_host.slots[i].removed { continue }
+    names[count] = vault_host.slots[i].name
     count += 1
   }
   sync.unlock(&vault_host.lock)
@@ -307,6 +359,7 @@ fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr 
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]
+    if slot.removed { continue }
     sync.lock(&accounts_lock)
     role := core.vault_role(arena, accounts, slot.name, user.id)
     sync.unlock(&accounts_lock)

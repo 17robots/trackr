@@ -1,3 +1,5 @@
+import { Show } from "solid-js";
+import { canEdit } from "../app/access";
 import type { TrackrNode } from "../api";
 
 export interface PageContextMenuProps {
@@ -38,13 +40,15 @@ export function PageContextMenu(props: PageContextMenuProps) {
       {item("page-ctx-new-tab", "↗", "Open in new tab", props.onOpenNewTab)}
       {item("page-ctx-split", "◫", "Open in split view", props.onOpenSplitView)}
       {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
-      <div class="popover-divider" />
-      {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
-      {item("page-ctx-rename", "✎", "Rename", props.onRename)}
-      {item("page-ctx-settings", "≡", "Settings", props.onOpenSettings)}
-      {item("page-ctx-move", "⇄", "Move…", props.onMove)}
-      <div class="popover-divider" />
-      {item("page-ctx-delete danger-text", "×", "Delete…", props.onDelete)}
+      <Show when={canEdit()}>
+        <div class="popover-divider" />
+        {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
+        {item("page-ctx-rename", "✎", "Rename", props.onRename)}
+        {item("page-ctx-settings", "≡", "Settings", props.onOpenSettings)}
+        {item("page-ctx-move", "⇄", "Move…", props.onMove)}
+        <div class="popover-divider" />
+        {item("page-ctx-delete danger-text", "×", "Delete…", props.onDelete)}
+      </Show>
     </div>
   );
 }

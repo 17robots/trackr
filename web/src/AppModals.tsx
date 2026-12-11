@@ -266,9 +266,8 @@ export interface AppModalsCtx {
   serverWorkspaces: Accessor<Workspace[]>;
   setVimModeEnabled: (next: boolean) => void;
   connectTo: (url: string, preferredWsId?: number, preferredPageId?: number) => Promise<void>;
-  renameVault: (url: string, nextLabel: string) => void;
-  removeVault: (url: string) => void;
-  addAndConnectVault: (rawLabel: string, rawUrl: string, closePopover?: boolean) => void;
+  addServer: (label: string, url: string) => void;
+  removeServer: (origin: string) => void;
   handleCreateWorkspace: (rawName: string) => Promise<void>;
   handleRenameWorkspace: (ws: Workspace, rawName: string) => Promise<void>;
   handleDeleteWorkspace: (ws: Workspace) => Promise<void>;
@@ -328,7 +327,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
-    renameVault, removeVault, addAndConnectVault, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, pruneNodeIdsFromHistory, setGlobalError,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
@@ -970,9 +969,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectScale={(s) => selectScale(s)}
           onSetVimMode={setVimModeEnabled}
           onConnectTo={(url, wsId) => void connectTo(url, wsId)}
-          onRenameVault={(url, label) => renameVault(url, label)}
-          onRemoveVault={(url) => removeVault(url)}
-          onAddAndConnectVault={(label, url) => addAndConnectVault(label, url)}
+          onAddServer={(label, url) => addServer(label, url)}
+          onRemoveServer={(origin) => removeServer(origin)}
           onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
           onRenameWorkspace={(ws, name) => void handleRenameWorkspace(ws, name)}
           onDeleteWorkspace={(ws) => void handleDeleteWorkspace(ws)}

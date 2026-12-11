@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   blockedByMixedContent,
   canCreateVaults,
+  copiesByHome,
   handoffUrl,
+  keepsCopies,
+  newServerOrigin,
+  vaultAccessOf,
+  vaultAddress,
   isLoopbackOrigin,
   otherServers,
   serverLabel,
@@ -79,5 +84,33 @@ describe("switcher servers", () => {
     expect(vaultMarkers({ shared: true }, { thisComputer: false, offlineCopy: false })).toEqual({ offline: false, online: true, shared: true });
     expect(vaultMarkers({}, { thisComputer: true, offlineCopy: false })).toEqual({ offline: false, online: false, shared: false });
     expect(vaultMarkers({}, { thisComputer: true, offlineCopy: true })).toEqual({ offline: true, online: false, shared: false });
+  });
+
+  test("offline copies: where they can be kept, and finding a vault's copy", () => {
+    const open = { mode: "vaults", accounts: false, setup_needed: false };
+    expect(keepsCopies("http://127.0.0.1:7400", open)).toBe(true);
+    expect(keepsCopies("https://trackr.example.com", open)).toBe(false);
+    expect(keepsCopies("http://127.0.0.1:7400", { workspaces: [] })).toBe(false);
+    expect(keepsCopies("http://127.0.0.1:7400", { mode: "vaults", accounts: true, user: null })).toBe(false);
+    expect(vaultAddress("http://10.0.0.2:7400", "/v/work/")).toBe("http://10.0.0.2:7400/v/work");
+    const copies = copiesByHome([
+      { name: "personal", title: "Personal", path: "/v/personal" },
+      { name: "work", title: "Work", path: "/v/work", copy_of: "http://10.0.0.2:7400/v/work/" },
+    ]);
+    expect(Object.keys(copies)).toEqual(["http://10.0.0.2:7400/v/work"]);
+    expect(copies[vaultAddress("http://10.0.0.2:7400", "/v/work")]?.name).toBe("work");
+  });
+
+  test("a copy's access is its role on home", () => {
+    const sync = { pending: 0, last_ok: 0, last_try: 0, error: "", conflicts: 0, refused: false, access: "viewer" };
+    expect(vaultAccessOf({ role: "", copy_of: "http://h/v/x", sync })).toBe("viewer");
+    expect(vaultAccessOf({ role: "viewer" })).toBe("viewer");
+    expect(vaultAccessOf({ role: "owner" })).toBe("owner");
+  });
+
+  test("adding a server: one check for the switcher and settings", () => {
+    expect(newServerOrigin("trackr.example.com/v/x", [])).toEqual({ origin: "http://trackr.example.com" });
+    expect(newServerOrigin("https://a.example", ["https://a.example"])).toEqual({ error: "That server is already in the list." });
+    expect(newServerOrigin("", [])).toEqual({ error: "That isn't a server address." });
   });
 });

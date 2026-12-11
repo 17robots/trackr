@@ -110,3 +110,10 @@ fn test_viewers_only_read() {
   testing.expect(!role_allows("viewer", "POST", "/api/v1/sync/push"), "viewers don't push changes")
   testing.expect(!role_allows("", "GET", "/api/v1/workspaces"), "no role reads nothing")
 }
+
+fn test_viewers_may_join_a_copy() {
+  testing.expect(role_allows("viewer", "POST", "/api/v1/sync/join"), "a viewer may keep an offline copy")
+  testing.expect(role_allows("viewer", "GET", "/api/v1/sync/pull"), "and receive changes")
+  testing.expect(!role_allows("viewer", "PUT", "/api/v1/sync/blobs/abc"), "but not send files")
+  testing.expect(!role_allows("", "POST", "/api/v1/sync/join"), "no role joins nothing")
+}

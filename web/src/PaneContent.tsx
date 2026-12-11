@@ -187,7 +187,7 @@ export function PaneContent(props: PaneContentProps) {
                 : "Not connected to a Trackr server yet — start `trackr serve` or pick a vault in the bottom-left switcher."}
             </div>
             <Show when={ctx.connected()}>
-              <button class="btn primary" onClick={() => void ctx.createFirstPage()}>
+              <button class="btn primary edit-only" onClick={() => void ctx.createFirstPage()}>
                 + New page
               </button>
             </Show>

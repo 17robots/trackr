@@ -1,11 +1,8 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { formatFileSize, type BackupInfo, type VaultConnection, type Workspace } from "../api";
-import {
-  THEMES,
-  normalizeVaultUrl,
-  type ScaleId,
-  type ThemeId,
-} from "../workspacePrefs";
+import { loadServerTokens, otherServers, serverLabel, serverOrigin } from "../servers";
+import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
+import { AddServerForm } from "./AddServerForm";
 
 export interface AppSettingsModalProps {
   initialSection?: "general" | "vaults";
@@ -22,9 +19,9 @@ export interface AppSettingsModalProps {
   onSelectScale: (scale: ScaleId) => void;
   onSetVimMode: (enabled: boolean) => void;
   onConnectTo: (url: string, workspaceId?: number) => void;
-  onRenameVault: (url: string, nextLabel: string) => void;
-  onRemoveVault: (url: string) => void;
-  onAddAndConnectVault: (label: string, url: string) => void;
+  /** The same server list the vault switcher uses (servers.ts). */
+  onAddServer: (label: string, url: string) => void;
+  onRemoveServer: (origin: string) => void;
   onCreateWorkspace: (name: string) => Promise<void> | void;
   onRenameWorkspace: (ws: Workspace, name: string) => Promise<void> | void;
   onDeleteWorkspace: (ws: Workspace) => Promise<void> | void;
@@ -37,19 +34,19 @@ export interface AppSettingsModalProps {
 }
 
 export function AppSettingsModal(props: AppSettingsModalProps) {
-  const [editingVaultUrl, setEditingVaultUrl] = createSignal<string | null>(null);
-  const [editingVaultLabel, setEditingVaultLabel] = createSignal("");
+  const [addingServer, setAddingServer] = createSignal(false);
   const [editingWsId, setEditingWsId] = createSignal<number | null>(null);
   const [editingWsName, setEditingWsName] = createSignal("");
   const [confirmDeleteWsId, setConfirmDeleteWsId] = createSignal<number | null>(null);
   const [newWorkspaceName, setNewWorkspaceName] = createSignal("");
-  const [newVaultLabel, setNewVaultLabel] = createSignal("");
-  const [newVaultUrl, setNewVaultUrl] = createSignal("");
   const [highlightVaults, setHighlightVaults] = createSignal(props.initialSection === "vaults");
   const [backups, setBackups] = createSignal<BackupInfo[]>([]);
   const [backupDir, setBackupDir] = createSignal("");
   const [backingUp, setBackingUp] = createSignal(false);
   let vaultsSectionEl: HTMLDivElement | undefined;
+  const [tokens, setTokens] = createSignal(loadServerTokens());
+  const currentOrigin = () => serverOrigin(props.activeUrl);
+  const others = () => otherServers(props.vaults, currentOrigin());
 
   async function refreshBackups() {
     if (!props.connected || !props.onListBackups) return;
@@ -83,7 +80,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           <div>
             <h3>Trackr Settings</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
-              Appearance, editor, workspaces &amp; backups (Ctrl+Shift+,)
+              Appearance, editor, servers &amp; backups (Ctrl+Shift+,)
             </div>
           </div>
           <button
@@ -183,122 +180,65 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           class={highlightVaults() ? "field settings-section-highlight" : "field"}
         >
           <label>
-            <span>Workspaces &amp; Servers</span>
-            <span class="muted">{props.vaults.length} saved</span>
+            <span>Servers</span>
+            <span class="muted">{1 + others().length} in the vault menu</span>
           </label>
+          <div class="settings-server-list">
+            <Show when={currentOrigin()}>
+              {(origin) => (
+                <div class="vault-server-row settings-server-row" data-server={origin()}>
+                  <span class={props.connected ? "status-dot online" : "status-dot"} />
+                  <span class="tree-label">{serverLabel(origin())}</span>
+                  <span class="muted settings-server-origin">{origin().replace(/^https?:\/\//, "")} · this page's server</span>
+                </div>
+              )}
+            </Show>
+            <For each={others()}>
+              {(srv) => (
+                <div class="vault-server-row settings-server-row" data-server={srv.origin}>
+                  <span class="status-dot" />
+                  <span class="tree-label">{srv.label}</span>
+                  <span class="muted settings-server-origin">
+                    {srv.origin.replace(/^https?:\/\//, "")} · {tokens()[srv.origin] ? "signed in" : "not signed in"}
+                  </span>
+                  <button
+                    type="button"
+                    class="icon-btn danger-hover settings-remove-server"
+                    title={`Remove ${srv.label} (and sign out there)`}
+                    onClick={() => {
+                      props.onRemoveServer(srv.origin);
+                      setTokens(loadServerTokens());
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
           <Show
-            when={props.vaults.length > 0}
+            when={addingServer()}
             fallback={
-              <div class="muted" style="font-size: 12.5px; padding: 6px 0">
-                No saved servers yet. Add a server URL below to connect.
-              </div>
+              <button type="button" class="btn compact settings-add-server" style="margin-top: 6px" onClick={() => setAddingServer(true)}>
+                + Add server
+              </button>
             }
           >
-            <div style="display: flex; flex-direction: column; gap: 4px">
-              <For each={props.vaults}>
-                {(v) => {
-                  const isActive = () =>
-                    normalizeVaultUrl(props.activeUrl) === normalizeVaultUrl(v.url);
-                  const isEditing = () => editingVaultUrl() === v.url;
-                  return (
-                    <div class="vault-server-row">
-                      <Show
-                        when={!isEditing()}
-                        fallback={
-                          <form
-                            style="display: flex; gap: 6px; flex: 1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              props.onRenameVault(v.url, editingVaultLabel());
-                              setEditingVaultUrl(null);
-                            }}
-                          >
-                            <input
-                              class="input compact"
-                              style="flex: 1"
-                              autofocus
-                              value={editingVaultLabel()}
-                              onInput={(e) => setEditingVaultLabel(e.currentTarget.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setEditingVaultUrl(null);
-                                }
-                              }}
-                            />
-                            <button type="submit" class="btn compact primary">
-                              Save
-                            </button>
-                          </form>
-                        }
-                      >
-                        <button
-                          type="button"
-                          class={isActive() ? "tree-item active" : "tree-item"}
-                          style="flex: 1; min-width: 0"
-                          onClick={() => {
-                            props.onClose();
-                            props.onConnectTo(v.url);
-                          }}
-                        >
-                          <span
-                            class={
-                              isActive() && props.connected
-                                ? "status-dot online"
-                                : "status-dot"
-                            }
-                          />
-                          <span class="tree-label">{v.label}</span>
-                          <span class="muted" style="font-size: 11.5px; margin-left: auto">
-                            {v.url.replace(/^https?:\/\//, "")}
-                          </span>
-                        </button>
-                        <Show when={isActive()}>
-                          <button
-                            type="button"
-                            class="icon-btn"
-                            title="Reconnect to server"
-                            onClick={() => props.onConnectTo(v.url, props.workspace?.id)}
-                          >
-                            ↻
-                          </button>
-                        </Show>
-                        <button
-                          type="button"
-                          class="icon-btn"
-                          title={`Rename ${v.label}`}
-                          onClick={() => {
-                            setEditingVaultUrl(v.url);
-                            setEditingVaultLabel(v.label);
-                          }}
-                        >
-                          ✎
-                        </button>
-                        <button
-                          type="button"
-                          class="icon-btn danger-hover"
-                          title={`Remove ${v.label}`}
-                          onClick={() => {
-                            if (editingVaultUrl() === v.url) setEditingVaultUrl(null);
-                            props.onRemoveVault(v.url);
-                          }}
-                        >
-                          ×
-                        </button>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
+            <AddServerForm
+              known={[currentOrigin(), ...others().map((o) => o.origin)]}
+              onAdd={(label, origin) => props.onAddServer(label, origin)}
+              onDone={() => setAddingServer(false)}
+            />
           </Show>
+          <div class="muted" style="font-size: 12px; margin-top: 6px">
+            Sign in to a server and open or copy its vaults from the vault menu at the bottom of the sidebar.
+          </div>
         </div>
 
         <Show when={props.connected}>
           <div class="field">
             <label>
-              <span>Workspaces on Current Server</span>
+              <span>Workspaces in this vault</span>
               <span class="muted">{props.serverWorkspaces.length} total</span>
             </label>
             <div style="display: flex; flex-direction: column; gap: 4px">
@@ -361,7 +301,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                         </button>
                         <button
                           type="button"
-                          class="icon-btn"
+                          class="icon-btn edit-only"
                           title={`Rename ${w.name}`}
                           onClick={() => {
                             setConfirmDeleteWsId(null);
@@ -377,7 +317,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                             fallback={
                               <button
                                 type="button"
-                                class="icon-btn danger-hover"
+                                class="icon-btn danger-hover edit-only"
                                 title={`Delete ${w.name}`}
                                 onClick={() => setConfirmDeleteWsId(w.id)}
                               >
@@ -411,7 +351,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               </For>
             </div>
             <form
-              class="row"
+              class="row edit-only"
               style="gap: 6px; margin-top: 6px"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -438,40 +378,6 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
-        <form
-          class="field"
-          onSubmit={(e) => {
-            e.preventDefault();
-            props.onAddAndConnectVault(newVaultLabel(), newVaultUrl());
-            setNewVaultLabel("");
-            setNewVaultUrl("");
-          }}
-        >
-          <label><span>Add / Connect Server</span></label>
-          <div class="field-grid">
-            <input
-              class="input compact"
-              placeholder="Vault name (e.g. Homelab)"
-              value={newVaultLabel()}
-              onInput={(e) => setNewVaultLabel(e.currentTarget.value)}
-            />
-            <input
-              class="input compact"
-              placeholder="http://127.0.0.1:7331"
-              value={newVaultUrl()}
-              onInput={(e) => setNewVaultUrl(e.currentTarget.value)}
-            />
-          </div>
-          <div class="row" style="justify-content: flex-end; margin-top: 4px">
-            <button
-              type="submit"
-              class="btn compact primary"
-              disabled={!newVaultUrl().trim()}
-            >
-              Connect
-            </button>
-          </div>
-        </form>
 
         <Show when={props.connected && (props.onCreateBackup || props.onExportMarkdownVault)}>
           <div class="field" style="margin-top: 10px">

@@ -1,7 +1,10 @@
-// Sync state of the server this page talks to (GET /api/v1/sync/status).
-// Only a synced device shows it: home and unsynced vaults have nothing to say.
+// Sync state of the vault this page has open (GET /api/v1/sync/status), and
+// of offline copies listed by a local server (/api/v1/vaults "sync"). Only a
+// synced copy shows one: home and unsynced vaults have nothing to say. The
+// status also carries the page's access to the vault, which sets canEdit.
 
 import { createSignal, onCleanup } from "solid-js";
+import { setVaultAccess } from "./app/access";
 
 export interface SyncStatus {
   role: "home" | "device";
@@ -13,7 +16,22 @@ export interface SyncStatus {
   last_try: number;
   last_error: string;
   conflicts: number;
+  /** Home turned this copy away (member removed, account disabled). */
+  refused?: boolean;
+  /** "owner", "editor", "viewer", or "" (no accounts). */
+  access?: string;
   login_required: boolean;
+}
+
+/** An offline copy's sync state as a local server lists it. */
+export interface CopySync {
+  pending: number;
+  last_ok: number;
+  last_try: number;
+  error: string;
+  conflicts: number;
+  refused: boolean;
+  access: string;
 }
 
 export type SyncPillState = { label: string; title: string; tone: "quiet" | "busy" | "error" };
@@ -27,23 +45,58 @@ function ago(unixSeconds: number, nowMs: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-/** What the sidebar footer says for a device's sync state; null when there is none. */
-export function syncPillState(st: SyncStatus | null, nowMs: number = Date.now()): SyncPillState | null {
-  if (!st || st.role !== "device") return null;
+/** The host a copy's home address names ("http://10.0.0.2:7400/v/work" -> "10.0.0.2:7400"). */
+export function homeHost(remote: string): string {
+  try {
+    return new URL(remote).host;
+  } catch {
+    return remote.replace(/^https?:\/\//, "").split("/")[0] ?? remote;
+  }
+}
+
+/**
+ * One copy's sync state in a few words: the footer of an open copy and the
+ * switcher's rows of copies both say it this way.
+ */
+export function copyState(st: CopySync, home: string, nowMs: number = Date.now()): SyncPillState {
   const waiting = st.pending === 1 ? "1 change waiting" : `${st.pending} changes waiting`;
-  const where = `Synced with ${st.remote} as "${st.name}". Last sync ${ago(st.last_ok, nowMs)}.`;
-  if (st.last_error) {
+  const where = `Offline copy of ${home}. Last sync ${ago(st.last_ok, nowMs)}.`;
+  const viewOnly = st.access === "viewer" ? "\nYour account can only view this vault: changes come in, none go out." : "";
+  if (st.refused) {
+    return { label: "Stopped", title: `${where}\n${st.error}${viewOnly}`, tone: "error" };
+  }
+  if (st.error) {
     return {
-      label: st.pending > 0 ? `⇅ Home offline · ${st.pending}` : "⇅ Home offline",
-      title: `${where}\n${st.last_error}${st.pending > 0 ? `\n${waiting}; they sync when home is back.` : ""}`,
+      label: st.pending > 0 ? `Home offline · ${st.pending}` : "Home offline",
+      title: `${where}\n${st.error}${st.pending > 0 ? `\n${waiting}; they sync when home is back.` : ""}${viewOnly}`,
       tone: "error",
     };
   }
-  if (st.pending > 0) return { label: `⇅ ${st.pending}`, title: `${where}\n${waiting}.`, tone: "busy" };
-  return { label: "⇅ Synced", title: where, tone: "quiet" };
+  if (st.pending > 0) return { label: `${st.pending} waiting`, title: `${where}\n${waiting}.${viewOnly}`, tone: "busy" };
+  return { label: "Synced", title: `${where}${viewOnly}`, tone: "quiet" };
 }
 
-/** Polls the sync status of the server at baseUrl() every few seconds. */
+/** What the sidebar footer says for the open vault's sync state; null when it isn't a copy. */
+export function syncPillState(st: SyncStatus | null, nowMs: number = Date.now()): SyncPillState | null {
+  if (!st || st.role !== "device") return null;
+  const state = copyState(
+    {
+      pending: st.pending,
+      last_ok: st.last_ok,
+      last_try: st.last_try,
+      error: st.last_error,
+      conflicts: st.conflicts,
+      refused: !!st.refused,
+      access: st.access ?? "",
+    },
+    homeHost(st.remote),
+    nowMs,
+  );
+  const label = state.label === "Synced" ? "⇅ Synced" : state.label.endsWith("waiting") ? `⇅ ${st.pending}` : `⇅ ${state.label}`;
+  return { ...state, label, title: `Synced as "${st.name}". ${state.title}` };
+}
+
+/** Polls the sync status of the vault at baseUrl() every few seconds. */
 export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
   const [status, setStatus] = createSignal<SyncStatus | null>(null);
   let stopped = false;
@@ -54,6 +107,7 @@ export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
       const res = await fetch(`${baseUrl().replace(/\/+$/, "")}/api/v1/sync/status`, { cache: "no-store" });
       const next = res.ok ? ((await res.json()) as SyncStatus) : null;
       setStatus(next);
+      if (res.ok) setVaultAccess(next?.access ?? "");
       // A server without sync (404), or home, which never changes role while
       // running, has nothing more to say. (Solid 2 signal writes are not
       // visible synchronously, so this reads next, not status().)

@@ -10,6 +10,7 @@
 // session cookie.
 
 import type { VaultConnection, Workspace } from "./api";
+import type { CopySync } from "./syncStatus";
 import { normalizeVaultUrl } from "./workspacePrefs";
 
 export const SERVER_TOKENS_KEY = "trackr.serverTokens.v1";
@@ -33,6 +34,10 @@ export interface ServerVault {
   role?: string;
   /** More than one member. */
   shared?: boolean;
+  /** An offline copy kept by this (local) server: its home vault's address. */
+  copy_of?: string;
+  /** An offline copy's sync state. */
+  sync?: CopySync;
 }
 
 /** GET /api/v1/meta: a vault server (mode "vaults") or a single vault. */
@@ -170,10 +175,51 @@ export function vaultMarkers(
   return { offline: where.offlineCopy, online: !where.thisComputer && !where.offlineCopy, shared: !!v.shared };
 }
 
+/** What the account may do in a vault: a copy's role on its home, else its role here. */
+export function vaultAccessOf(v: Pick<ServerVault, "role" | "copy_of" | "sync">): string {
+  return v.copy_of ? (v.sync?.access ?? "") : (v.role ?? "");
+}
+
+/** A vault's address on origin, the way a copy's copy_of names its home. */
+export function vaultAddress(origin: string, vaultPath: string): string {
+  const path = vaultPath.replace(/\/+$/, "");
+  return `${origin}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+/** The copies a local server lists, by the address of the vault each copies. */
+export function copiesByHome(vaults: ServerVault[]): Record<string, ServerVault> {
+  const out: Record<string, ServerVault> = {};
+  for (const v of vaults) {
+    if (v.copy_of) out[v.copy_of.replace(/\/+$/, "")] = v;
+  }
+  return out;
+}
+
+/**
+ * Whether the page's own server can keep offline copies: a --vaults server
+ * on this computer, where this account may make vaults. Anywhere else there
+ * is no "This computer" to keep them in.
+ */
+export function keepsCopies(currentOrigin: string, meta: ServerMeta | null | undefined): boolean {
+  return isLoopbackOrigin(currentOrigin) && canCreateVaults(meta);
+}
+
+/**
+ * The origin a typed server address names, or why it can't be added: the
+ * one check the switcher's and the settings' Add server share.
+ */
+export function newServerOrigin(url: string, known: string[]): { origin: string } | { error: string } {
+  const origin = serverOrigin(url);
+  if (!origin) return { error: "That isn't a server address." };
+  if (known.includes(origin)) return { error: "That server is already in the list." };
+  return { origin };
+}
+
 export class ServerCallError extends Error {
   constructor(
     message: string,
     public status: number,
+    public body: unknown = null,
   ) {
     super(message);
   }
@@ -208,7 +254,7 @@ export async function serverCall<T>(
   }
   if (!res.ok) {
     const msg = (parsed as { error?: string } | null)?.error || `HTTP ${res.status}`;
-    throw new ServerCallError(msg, res.status);
+    throw new ServerCallError(msg, res.status, parsed);
   }
   return parsed as T;
 }

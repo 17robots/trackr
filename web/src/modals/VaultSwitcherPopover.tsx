@@ -2,26 +2,39 @@
 // group per other saved server, each with who is signed in there (or a
 // sign-in form), + New vault where the account may make one, + Add server and
 // settings. See servers.ts for how other servers are called and switched to.
+//
+// Offline copies: when this page's server is a local one ("This computer"),
+// each vault of another server offers "Keep offline copy", which asks this
+// computer's server to join it (POST /api/v1/copies). Copies are listed under
+// This computer with ⇅, where they came from and their sync state; a vault
+// that has a copy here opens the copy.
 
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { For, Show, createSignal, onSettled, type Accessor } from "solid-js";
 import type { VaultConnection, Workspace } from "../api";
 import {
   blockedByMixedContent,
   canCreateVaults,
+  copiesByHome,
   handoffUrl,
   isLoopbackOrigin,
+  keepsCopies,
   loadServerTokens,
   saveServerToken,
   serverCall,
+  ServerCallError,
   serverLabel,
   serverOrigin,
   otherServers,
+  vaultAccessOf,
+  vaultAddress,
   vaultMarkers,
   type ServerMeta,
   type ServerUser,
   type ServerVault,
 } from "../servers";
+import { copyState, homeHost } from "../syncStatus";
 import { pageVaultPrefix } from "../workspacePrefs";
+import { AddServerForm } from "./AddServerForm";
 
 export interface VaultSwitcherPopoverProps {
   vaults: VaultConnection[];
@@ -42,6 +55,23 @@ export interface VaultSwitcherPopoverProps {
 
 type GroupState = "loading" | "ready" | "unreachable" | "blocked";
 
+/** What the groups share: this computer's copies, and whether it keeps them. */
+interface CopiesHere {
+  origin: string;
+  copies: Accessor<Record<string, ServerVault>>;
+  canKeep: Accessor<boolean>;
+  set: (canKeep: boolean, copies: Record<string, ServerVault>) => void;
+  reload: () => void;
+  onReload: (fn: () => void) => void;
+}
+
+/** A copy being removed: asking first, then asking again when changes are unsent. */
+interface Removing {
+  name: string;
+  pending: number;
+  message: string;
+}
+
 function setInput(setter: (v: string) => void) {
   return (e: InputEvent & { currentTarget: HTMLInputElement }) => setter(e.currentTarget.value);
 }
@@ -56,6 +86,7 @@ interface ServerGroupProps {
   label: string;
   current: boolean;
   popover: VaultSwitcherPopoverProps;
+  here: CopiesHere;
 }
 
 function ServerGroup(props: ServerGroupProps) {
@@ -74,6 +105,8 @@ function ServerGroup(props: ServerGroupProps) {
   const [newName, setNewName] = createSignal("");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const [copying, setCopying] = createSignal("");
+  const [removing, setRemoving] = createSignal<Removing | null>(null);
 
   const thisComputer = () => isLoopbackOrigin(props.origin);
   const user = (): ServerUser | null => meta()?.user ?? null;
@@ -96,12 +129,14 @@ function ServerGroup(props: ServerGroupProps) {
       if (!props.current && token && next.accounts && !next.user) setToken("");
       setMeta(next);
       setState("ready");
+      if (props.current) props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []));
     } catch {
       setState("unreachable");
     }
   }
 
   onSettled(() => {
+    if (props.current) props.here.onReload(() => void load());
     void load();
   });
 
@@ -135,13 +170,61 @@ function ServerGroup(props: ServerGroupProps) {
     await load();
   }
 
+  // This computer's copy of a vault of this (other) server, if it keeps one.
+  const localCopy = (v: ServerVault): ServerVault | null =>
+    props.current ? null : (props.here.copies()[vaultAddress(props.origin, v.path)] ?? null);
+
   function open(v: ServerVault) {
     props.popover.onClose();
     if (props.current) {
       if (v.path !== currentPath()) go(handoffUrl(props.origin, v.path));
       return;
     }
+    const copy = localCopy(v);
+    if (copy) {
+      go(handoffUrl(props.here.origin, copy.path));
+      return;
+    }
     go(handoffUrl(props.origin, v.path, token));
+  }
+
+  async function keepCopy(v: ServerVault) {
+    if (copying()) return;
+    setCopying(v.name);
+    setError("");
+    try {
+      await serverCall<ServerVault>(props.here.origin, "POST", "/api/v1/copies", {
+        body: { url: vaultAddress(props.origin, v.path), token, title: v.title },
+      });
+      props.here.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setCopying("");
+  }
+
+  async function removeCopy(r: Removing) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await serverCall(props.origin, "DELETE", `/api/v1/copies/${encodeURIComponent(r.name)}`, { body: { force: r.pending > 0 } });
+      setRemoving(null);
+      if (`/v/${r.name}` === currentPath()) {
+        props.popover.onClose();
+        go(`${props.origin}/`);
+      } else {
+        await load();
+      }
+    } catch (err) {
+      const body = err instanceof ServerCallError ? (err.body as { pending?: number } | null) : null;
+      if (err instanceof ServerCallError && err.status === 409 && body?.pending) {
+        setRemoving({ name: r.name, pending: body.pending, message: err.message });
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+    setBusy(false);
   }
 
   async function createVault(e: Event) {
@@ -163,39 +246,87 @@ function ServerGroup(props: ServerGroupProps) {
     setBusy(false);
   }
 
-  const markers = (v: ServerVault) =>
-    vaultMarkers(v, { thisComputer: thisComputer(), offlineCopy: props.current && v.path === currentPath() && props.popover.offlineCopy });
-
   const VaultRow = (v: ServerVault) => {
     const isCur = () => props.current && v.path === currentPath();
-    const m = () => markers(v);
+    const copy = () => localCopy(v);
+    const m = () =>
+      vaultMarkers(v, {
+        thisComputer: thisComputer(),
+        offlineCopy: !!v.copy_of || !!copy() || (isCur() && props.popover.offlineCopy),
+      });
+    const state = () => (v.copy_of && v.sync ? copyState(v.sync, homeHost(v.copy_of)) : null);
+    const isRemoving = () => removing()?.name === v.name;
     return (
-      <button
-        type="button"
-        class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
-        data-vault={v.name}
-        title={`${v.title} · ${props.origin}${v.path}/`}
-        onClick={() => open(v)}
-      >
-        <span class="tree-label">{v.title}</span>
-        <span class="vault-marks">
-          <Show when={m().offline}>
-            <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
+      <div class="vault-row-wrap">
+        <button
+          type="button"
+          class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
+          data-vault={v.name}
+          title={copy() ? `${v.title} · offline copy on this computer` : `${v.title} · ${props.origin}${v.path}/`}
+          onClick={() => open(v)}
+        >
+          <span class="vault-row-text">
+            <span class="tree-label">{v.title}</span>
+            <Show when={v.copy_of}>
+              {(home) => (
+                <span class="vault-row-sub" title={state()?.title}>
+                  from {homeHost(home())} · <span class={`vault-copy-state tone-${state()?.tone ?? "quiet"}`}>{state()?.label}</span>
+                </span>
+              )}
+            </Show>
+          </span>
+          <span class="vault-marks">
+            <Show when={m().offline}>
+              <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
+            </Show>
+            <Show when={m().online}>
+              <span class="vault-mark online" title="Online: lives on this server">●</span>
+            </Show>
+            <Show when={m().shared}>
+              <span class="vault-mark shared" title="Shared with other accounts">👥</span>
+            </Show>
+            <Show when={vaultAccessOf(v) === "viewer"}>
+              <span class="vault-mark viewer" title="You can read this vault">view only</span>
+            </Show>
+          </span>
+          <Show when={isCur()}>
+            <span class="popover-check">✓</span>
           </Show>
-          <Show when={m().online}>
-            <span class="vault-mark online" title="Online: lives on this server">online</span>
-          </Show>
-          <Show when={m().shared}>
-            <span class="vault-mark shared" title="Shared with other accounts">shared</span>
-          </Show>
-          <Show when={v.role === "viewer"}>
-            <span class="vault-mark viewer" title="You can read this vault">view only</span>
-          </Show>
-        </span>
-        <Show when={isCur()}>
-          <span class="popover-check">✓</span>
+        </button>
+        <Show when={!props.current && !copy() && props.here.canKeep()}>
+          <div class="vault-row-actions">
+            <button type="button" class="vault-link vault-keep-copy" disabled={!!copying()} onClick={() => void keepCopy(v)}>
+              {copying() === v.name ? "Copying…" : "Keep offline copy"}
+            </button>
+          </div>
         </Show>
-      </button>
+        <Show when={props.current && v.copy_of && !isRemoving()}>
+          <div class="vault-row-actions">
+            <button type="button" class="vault-link vault-remove-copy" onClick={() => setRemoving({ name: v.name, pending: 0, message: "" })}>
+              Remove offline copy…
+            </button>
+          </div>
+        </Show>
+        <Show when={isRemoving() ? removing() : null}>
+          {(r) => (
+            <div class="vault-row-confirm" data-copy={v.name}>
+              <span>
+                {r().pending > 0
+                  ? `${r().message}. Remove anyway? Those changes stay only in the removed file.`
+                  : "Remove this offline copy? Its file moves to the .removed folder; the vault stays on its home."}
+              </span>
+              <span class="vault-row-confirm-buttons">
+                <button type="button" class="btn compact danger vault-remove-copy-confirm" disabled={busy()} onClick={() => void removeCopy(r())}>
+                  {r().pending > 0 ? "Remove anyway" : "Remove"}
+                </button>
+                <button type="button" class="btn compact" onClick={() => setRemoving(null)}>
+                  Keep
+                </button>
+              </span>
+            </div>
+          )}
+        </Show>
+      </div>
     );
   };
 
@@ -259,7 +390,7 @@ function ServerGroup(props: ServerGroupProps) {
                   <span class="tree-label">{(meta()?.workspaces ?? [])[0]?.name ?? props.origin}</span>
                   <span class="vault-marks">
                     <Show when={!thisComputer()}>
-                      <span class="vault-mark online">online</span>
+                      <span class="vault-mark online" title="Online: lives on this server">●</span>
                     </Show>
                   </span>
                 </button>
@@ -284,7 +415,7 @@ function ServerGroup(props: ServerGroupProps) {
                           <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
                         </Show>
                         <Show when={!thisComputer()}>
-                          <span class="vault-mark online">online</span>
+                          <span class="vault-mark online" title="Online: lives on this server">●</span>
                         </Show>
                       </span>
                       <Show when={isCur()}>
@@ -356,10 +487,7 @@ function ServerGroup(props: ServerGroupProps) {
               type="button"
               class="vault-link vault-remove-server"
               title="Remove this server from the list"
-              onClick={() => {
-                saveServerToken(props.origin, "");
-                props.popover.onRemoveServer(props.origin);
-              }}
+              onClick={() => props.popover.onRemoveServer(props.origin)}
             >
               Remove
             </button>
@@ -382,54 +510,45 @@ function ServerGroup(props: ServerGroupProps) {
 
 export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const [adding, setAdding] = createSignal(false);
-  const [newUrl, setNewUrl] = createSignal("");
-  const [addError, setAddError] = createSignal("");
+  const [copies, setCopies] = createSignal<Record<string, ServerVault>>({});
+  const [canKeep, setCanKeep] = createSignal(false);
+  let reloadHere = () => {};
 
   const currentOrigin = () => serverOrigin(props.activeUrl);
   const others = () => otherServers(props.vaults, currentOrigin());
-
-  function addServer(e: Event) {
-    e.preventDefault();
-    const origin = serverOrigin(newUrl());
-    if (!origin) {
-      setAddError("That isn't a server address.");
-      return;
-    }
-    if (origin === currentOrigin() || others().some((s) => s.origin === origin)) {
-      setAddError("That server is already in the list.");
-      return;
-    }
-    props.onAddServer(origin.replace(/^https?:\/\//, ""), origin);
-    setNewUrl("");
-    setAddError("");
-    setAdding(false);
-  }
+  const here: CopiesHere = {
+    get origin() {
+      return currentOrigin();
+    },
+    copies,
+    canKeep,
+    set: (keep, list) => {
+      setCanKeep(keep);
+      setCopies(list);
+    },
+    reload: () => reloadHere(),
+    onReload: (fn) => {
+      reloadHere = fn;
+    },
+  };
 
   return (
     <div class="vault-popover">
       <div class="vault-switcher-scroll">
         <Show when={currentOrigin()}>
-          {(origin) => <ServerGroup origin={origin()} label={serverLabel(origin())} current popover={props} />}
+          {(origin) => <ServerGroup origin={origin()} label={serverLabel(origin())} current popover={props} here={here} />}
         </Show>
         <For each={others()}>
-          {(s) => <ServerGroup origin={s.origin} label={s.label} current={false} popover={props} />}
+          {(s) => <ServerGroup origin={s.origin} label={s.label} current={false} popover={props} here={here} />}
         </For>
       </div>
 
       <Show when={adding()}>
-        <form class="vault-inline-form vault-add-server-form" onSubmit={addServer}>
-          <input
-            class="input compact vault-add-server-url"
-            placeholder="https://trackr.example.com"
-            value={newUrl()}
-            onInput={setInput(setNewUrl)}
-            autofocus
-          />
-          <button type="submit" class="btn compact primary">
-            Add
-          </button>
-        </form>
-        {addError() && <div class="vault-server-note login-error">{addError()}</div>}
+        <AddServerForm
+          known={[currentOrigin(), ...others().map((s) => s.origin)]}
+          onAdd={(label, origin) => props.onAddServer(label, origin)}
+          onDone={() => setAdding(false)}
+        />
       </Show>
 
       <div class="vault-popover-footer">

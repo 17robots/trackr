@@ -29,3 +29,10 @@ fn test_signed_out_switcher_routes() {
   testing.expect(!cors_allows_foreign("POST", "/api/v1/setup", false, "", true), "setup stays on the server's own page")
   testing.expect(!cors_allows_foreign("POST", "/api/v1/auth/logout", false, "", true), "signing out needs the token")
 }
+
+fn test_copies_stay_on_this_computers_page() {
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/copies", true, "", true), "another origin can't make a copy, even with a token")
+  testing.expect(!cors_allows_foreign("DELETE", "/api/v1/copies/work", true, "", true), "nor remove one")
+  testing.expect(!cors_allows_foreign("OPTIONS", "/api/v1/copies", false, "authorization", true), "its preflight fails too")
+  testing.expect(cors_allows_foreign("GET", "/api/v1/vaults", true, "", true), "other root routes keep the bearer rule")
+}

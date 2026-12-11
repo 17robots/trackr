@@ -80,7 +80,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
             </div>
           </Show>
           <Show when={elsewhere().length > 0}>
-            <div class="auto-group-label">Elsewhere in the workspace</div>
+            <div class="auto-group-label">Elsewhere in the vault</div>
             <div class="auto-list">
               <For each={elsewhere()}>{(a) => <AutomationRow a={a} {...props} showHome />}</For>
             </div>

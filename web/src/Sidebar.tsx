@@ -13,6 +13,7 @@ import type { ContainerTab } from "./workspacePrefs";
 import { pageIcon } from "./pageView";
 import { serverLabel, serverOrigin } from "./servers";
 import type { SyncPillState } from "./syncStatus";
+import { canEdit } from "./app/access";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -156,7 +157,7 @@ export function Sidebar(props: SidebarProps) {
           data-sidebar-node-id={page.id}
           role="button"
           tabindex={0}
-          draggable={isRenaming() ? "false" : "true"}
+          draggable={isRenaming() || !canEdit() ? "false" : "true"}
           style={{ "padding-left": `${6 + depth * 14}px` }}
           title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
           onDragStart={(e) => {
@@ -221,7 +222,7 @@ export function Sidebar(props: SidebarProps) {
           }}
           onDblClick={(e) => {
             e.stopPropagation();
-            props.onStartRename(page.id, page.title);
+            if (canEdit()) props.onStartRename(page.id, page.title);
           }}
           onAuxClick={(e) => {
             if (e.button === 1) {
@@ -296,7 +297,7 @@ export function Sidebar(props: SidebarProps) {
                 {props.isPinned(page.id) ? "★" : "☆"}
               </span>
               <span
-                class="tree-action"
+                class="tree-action edit-only"
                 title="New child page"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -306,7 +307,7 @@ export function Sidebar(props: SidebarProps) {
                 <IconPlus size={12} />
               </span>
               <span
-                class="tree-action danger-hover"
+                class="tree-action danger-hover edit-only"
                 title={`Delete "${page.title}"`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -487,7 +488,7 @@ export function Sidebar(props: SidebarProps) {
               <div class="sidebar-heading">
                 <span>Pages</span>
                 <div class="row" style="gap: 2px">
-                  <button class="icon-btn" title="New page" onClick={() => props.onNewPage(null)}>
+                  <button class="icon-btn edit-only" title="New page" onClick={() => props.onNewPage(null)}>
                     <IconPlus size={13} />
                   </button>
                 </div>
@@ -591,7 +592,12 @@ export function Sidebar(props: SidebarProps) {
         >
           <span class={props.connected ? "status-dot online" : "status-dot"} />
           <div class="vault-info">
-            <div class="vault-name">{props.workspace?.name ?? "Disconnected"}</div>
+            <div class="vault-name-row">
+              <div class="vault-name">{props.workspace?.name ?? "Disconnected"}</div>
+              <Show when={!canEdit()}>
+                <span class="vault-view-only" title="Your account can read this vault but not change it">View only</span>
+              </Show>
+            </div>
             {/* Server · sync state */}
             <div class="vault-url">
               <span class="vault-server-name">{serverLabel(serverOrigin(props.activeUrl))}</span>

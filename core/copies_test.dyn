@@ -1,0 +1,183 @@
+// Offline copies: joining with an account and home checking it again on
+// every sync call, each copy's own sync state, and the rules for making and
+// removing copies.
+
+use "core/bytes"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/testing"
+
+fn test_copy_account_is_checked_on_every_sync_call() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-copies-test-{}", random_token(arena) catch "x")
+  fs.make_directory_all(dir) catch {}
+  defer fs.remove_tree_in(arena, dir) catch {}
+  acc := open_accounts(arena, strings.format(arena, "{}/server.db", dir)) catch {
+    testing.expect(false, "open_accounts failed")
+    return
+  }
+  defer close_accounts(acc)
+  ana := create_user(arena, acc, "ana", "correct horse", true, true) catch { break User{} }
+  bo := create_user(arena, acc, "bo", "battery staple", false, false) catch { break User{} }
+  cy := create_user(arena, acc, "cy", "cy-password", false, false) catch { break User{} }
+  set_member(arena, acc, "work", bo.id, "editor") catch {}
+  set_member(arena, acc, "work", cy.id, "viewer") catch {}
+
+  // An editor's copy sends and receives.
+  ed := check_copy_account(arena, acc, "work", bo.id, "POST", "/api/v1/sync/push")
+  testing.expect(ed.problem.len == 0 && bytes.equal(ed.role, "editor"), "an editor's copy pushes")
+
+  // A viewer's copy receives but never sends.
+  pull := check_copy_account(arena, acc, "work", cy.id, "GET", "/api/v1/sync/pull")
+  testing.expect(pull.problem.len == 0 && bytes.equal(pull.role, "viewer"), "a viewer's copy pulls")
+  files := check_copy_account(arena, acc, "work", cy.id, "GET", "/api/v1/blobs/abc")
+  testing.expect(files.problem.len == 0, "and fetches files")
+  push := check_copy_account(arena, acc, "work", cy.id, "POST", "/api/v1/sync/push")
+  testing.expect(bytes.contains(push.problem, "only view"), "a viewer's push is refused with a clear message")
+  blob := check_copy_account(arena, acc, "work", cy.id, "PUT", "/api/v1/sync/blobs/abc")
+  testing.expect(blob.problem.len > 0, "and so is sending a file")
+
+  // An admin who isn't a member keeps access.
+  admin := check_copy_account(arena, acc, "work", ana.id, "POST", "/api/v1/sync/push")
+  testing.expect(admin.problem.len == 0, "an admin's copy pushes")
+
+  // Removed from the vault: the copy stops.
+  remove_member(arena, acc, "work", bo.id) catch {}
+  gone := check_copy_account(arena, acc, "work", bo.id, "GET", "/api/v1/sync/pull")
+  testing.expect(bytes.contains(gone.problem, "no longer a member"), "a removed member's copy is refused")
+
+  // A disabled account, and one that no longer exists.
+  set_member(arena, acc, "work", bo.id, "editor") catch {}
+  set_user_flags(arena, acc, bo.id, false, false, false, true) catch {}
+  off := check_copy_account(arena, acc, "work", bo.id, "GET", "/api/v1/sync/pull")
+  testing.expect(bytes.contains(off.problem, "disabled"), "a disabled account's copy is refused")
+  delete_user(arena, acc, cy.id) catch {}
+  none := check_copy_account(arena, acc, "work", cy.id, "GET", "/api/v1/sync/pull")
+  testing.expect(bytes.contains(none.problem, "no longer exists"), "a deleted account's copy is refused")
+}
+
+fn test_devices_remember_their_account() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-copies-dev-{}", random_token(arena) catch "x")
+  fs.make_directory_all(dir) catch {}
+  defer fs.remove_tree_in(arena, dir) catch {}
+  home := open_sqlite(arena, strings.format(arena, "{}/home.trackr", dir)) catch {
+    testing.expect(false, "open home failed")
+    return
+  }
+  defer close_engine(home)
+  _ = ensure_workspace(arena, home, "default", "Work") catch { break Workspace{} }
+  by_token := add_device(arena, home, "laptop", 0) catch { break JoinedDevice{} }
+  by_account := add_device(arena, home, "desk", 7) catch { break JoinedDevice{} }
+  testing.expect(device_account(arena, home, by_token.device) == 0, "a token's device has no account")
+  testing.expect(device_account(arena, home, by_account.device) == 7, "an account's device records it")
+  testing.expect(bytes.equal(token_owner(arena, home, by_account.token), strings.format(arena, "device:{}", by_account.device)), "its token names the device")
+
+  path := strings.format(arena, "{}/copy.trackr", dir)
+  write_snapshot(arena, home, path) catch {
+    testing.expect(false, "write_snapshot failed")
+    return
+  }
+  dev := open_sqlite(arena, path) catch {
+    testing.expect(false, "open copy failed")
+    return
+  }
+  defer close_engine(dev)
+  devices := list_devices(arena, dev) catch []
+  testing.expect(devices.len == 0, "a copy gets no device records")
+  become_device(arena, dev, by_account.device, "http://home/v/work", by_account.token, "desk", 0, "viewer") catch {
+    testing.expect(false, "become_device failed")
+    return
+  }
+  me := sync_self(arena, dev)
+  testing.expect(bytes.equal(me.access, "viewer") && bytes.equal(me.remote, "http://home/v/work"), "the copy keeps its home and role")
+  set_copy_access(arena, dev, "editor") catch {}
+  testing.expect(bytes.equal(sync_self(arena, dev).access, "editor"), "home's later answer replaces the role")
+}
+
+fn test_each_copy_keeps_its_own_sync_state() {
+  a := SyncState{}
+  b := SyncState{}
+  record_sync_round(&a, 100, "", false)
+  record_sync_round(&b, 100, "can't reach home (ConnectionRefused)", false)
+  testing.expect(a.last_ok == 100 && sync_error(&a).len == 0, "a went through")
+  testing.expect(b.last_ok == 0 && b.last_try == 100 && bytes.contains(sync_error(&b), "can't reach"), "b failed on its own")
+  testing.expect(sync_retry_seconds(&a) == 3 && sync_retry_seconds(&b) == 10, "a failing copy waits longer")
+
+  set_sync_access(&a, "viewer")
+  testing.expect(!sync_sends(&a) && sync_sends(&b), "a viewer's copy doesn't send")
+  record_sync_round(&b, 200, "your account is no longer a member of this vault", true)
+  testing.expect(b.refused && !sync_sends(&b) && sync_retry_seconds(&b) == 60, "a refused copy stops sending and checks rarely")
+  record_sync_round(&b, 300, "", false)
+  testing.expect(!b.refused && b.last_ok == 300 && sync_error(&b).len == 0, "let in again, it syncs")
+  long: [400]u8
+  for i in 0..long.len { long[i] = 'x' }
+  record_sync_round(&a, 400, long[..], false)
+  testing.expect(sync_error(&a).len == 300, "errors are cut to fit")
+  testing.expect(a.last_ok == 100, "a failure keeps the last good time")
+}
+
+fn test_who_may_make_copies() {
+  testing.expect(copies_refusal(true, false, false, false, false).len > 0, "never from another origin")
+  testing.expect(copies_refusal(true, true, false, true, true).len > 0, "not even for an account that may create vaults")
+  testing.expect(copies_refusal(false, false, false, false, false).len == 0, "an open local server's own page may")
+  testing.expect(copies_refusal(false, false, true, false, false).len > 0, "an exposed server needs its first account")
+  testing.expect(bytes.equal(copies_refusal(false, true, false, false, false), "sign in first"), "with accounts, sign in")
+  testing.expect(copies_refusal(false, true, false, true, false).len > 0, "an account that may not create vaults may not")
+  testing.expect(copies_refusal(false, true, false, true, true).len == 0, "one that may, may")
+}
+
+fn test_removing_a_copy_with_unsent_changes_waits() {
+  testing.expect(copy_removal_waits(2, false), "unsent changes: ask first")
+  testing.expect(!copy_removal_waits(2, true), "remove anyway when told")
+  testing.expect(!copy_removal_waits(0, false), "nothing unsent: remove")
+}
+
+fn test_copy_names_and_addresses() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  testing.expect(valid_vault_url("http://10.0.0.2:7400/v/work"), "a vault's base address")
+  testing.expect(valid_vault_url("https://trackr.example.com/v/team-notes"), "https too")
+  testing.expect(!valid_vault_url("http://10.0.0.2:7400"), "a server is not a vault")
+  testing.expect(!valid_vault_url("http://10.0.0.2:7400/v/work/api/v1"), "only the base")
+  testing.expect(!valid_vault_url("ftp://x/v/work"), "http or https only")
+  testing.expect(!valid_vault_url("http:///v/work"), "a host is needed")
+  testing.expect(bytes.equal(vault_url_name("http://x/v/work/"), "work"), "the vault's name")
+  taken: [3]str = ["work", "work-2", "notes"]
+  testing.expect(bytes.equal(free_vault_name(arena, taken[..], "work"), "work-3"), "the first free name")
+  testing.expect(bytes.equal(free_vault_name(arena, taken[..], "plans"), "plans"), "a free name stays")
+  testing.expect(bytes.equal(free_vault_name(arena, taken[..], ""), "copy"), "a name for nothing")
+}
+
+fn test_removed_copies_are_moved_not_deleted() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-copies-rm-{}", random_token(arena) catch "x")
+  defer fs.remove_tree_in(arena, dir) catch {}
+  fs.make_directory_all(strings.format(arena, "{}/work.trackr.blobs", dir)) catch {}
+  fs.write_all(strings.format(arena, "{}/work.trackr", dir), "one") catch {}
+  fs.write_all(strings.format(arena, "{}/work.trackr.blobs/abc", dir), "file") catch {}
+  first := move_to_removed(arena, dir, "work") catch {
+    testing.expect(false, "move_to_removed failed")
+    return
+  }
+  testing.expect(bytes.equal(first, strings.format(arena, "{}/.removed/work.trackr", dir)), "the copy goes to .removed")
+  testing.expect(!fs.exists(strings.format(arena, "{}/work.trackr", dir)), "and leaves the folder")
+  testing.expect(fs.exists(strings.format(arena, "{}/.removed/work.trackr.blobs/abc", dir)), "with its files")
+
+  // A second copy of the same name never replaces the first.
+  fs.write_all(strings.format(arena, "{}/work.trackr", dir), "two") catch {}
+  second := move_to_removed(arena, dir, "work") catch {
+    testing.expect(false, "the second move failed")
+    return
+  }
+  testing.expect(bytes.equal(second, strings.format(arena, "{}/.removed/work-2.trackr", dir)), "the next one gets a new name")
+  kept := fs.read_all(arena, first, 1024) catch {
+    testing.expect(false, "the first copy is readable")
+    return
+  }
+  testing.expect(bytes.equal(kept, "one"), "the first is kept as it was")
+}

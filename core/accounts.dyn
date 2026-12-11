@@ -291,11 +291,13 @@ pub fn valid_role(role: str) bool {
 }
 
 // Whether a member with role may make this call to a vault's API (path below
-// /v/NAME). Viewers read: GET and HEAD, and the query route, which only reads.
+// /v/NAME). Viewers read: GET and HEAD, the query route, which only reads,
+// and joining, which makes an offline copy that only receives.
 pub fn role_allows(role: str, method: str, path: str) bool {
   if bytes.equal(role, "owner") || bytes.equal(role, "editor") { return true }
   if !bytes.equal(role, "viewer") { return false }
   if bytes.equal(method, "GET") || bytes.equal(method, "HEAD") || bytes.equal(method, "OPTIONS") { return true }
+  if bytes.equal(method, "POST") && bytes.equal(path, "/api/v1/sync/join") { return true }
   return bytes.equal(method, "POST") && bytes.starts_with(path, "/api/v1/workspaces/") && bytes.ends_with(path, "/query")
 }
 

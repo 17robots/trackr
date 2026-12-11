@@ -271,7 +271,7 @@ export function ModelEditorModal(props: {
             <Show when={props.scopeNode || scopeNodeId() !== null}>
               <select
                 class="model-extends-select"
-                title="Scope: isolated to a single page subtree or shared workspace-wide"
+                title="Scope: isolated to a single page subtree or shared across the vault"
                 disabled={Boolean(props.initial)}
                 value={scopeNodeId() !== null ? String(scopeNodeId()) : ""}
                 onChange={(e) => {
@@ -279,7 +279,7 @@ export function ModelEditorModal(props: {
                   setScopeNodeId(v ? Number(v) : null);
                 }}
               >
-                <option value="">Global workspace</option>
+                <option value="">Whole vault</option>
                 <Show when={props.scopeNode}>
                   {(sn) => <option value={String(sn().id)}>Scoped: {sn().title}</option>}
                 </Show>

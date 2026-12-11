@@ -53,6 +53,7 @@ import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 import { ensureVimExCommands } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
+import { canEdit } from "./app/access";
 
 export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 
@@ -84,6 +85,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const liveCompartment = new Compartment();
   const embedCompartment = new Compartment();
   const vimCompartment = new Compartment();
+  // Read only while the open vault is view only (app/access.ts).
+  const readOnlyCompartment = new Compartment();
+  const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
 
   // In-page Find & Replace bar state (Ctrl+F / Ctrl+H)
@@ -398,6 +402,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         ),
         find.compartment.of([]),
         vimCompartment.of(props.vimMode ? Prec.high(vim({ status: false })) : []),
+        readOnlyCompartment.of(readOnlyExtension()),
         customKeys,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of((update) => {
@@ -833,6 +838,14 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   onCleanup(() => {
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
   });
+
+  createEffect(
+    () => canEdit(),
+    () => {
+      cmView?.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyExtension()) });
+    },
+    { defer: true },
+  );
 
   // React to mode transitions (live <-> source <-> preview) and embedded block list changes
   let lastEditorMode: ObsidianMode = props.mode;

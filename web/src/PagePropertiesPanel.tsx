@@ -830,8 +830,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             data-item-slot={slotAttr(footerSlot())}
             class={
               props.focusedSlot === footerSlot() && !footerOnToggle()
-                ? "page-add-prop-quiet item-row-focused"
-                : "page-add-prop-quiet"
+                ? "page-add-prop-quiet edit-only item-row-focused"
+                : "page-add-prop-quiet edit-only"
             }
             onClick={() => {
               props.onFocusSlot(footerSlot());

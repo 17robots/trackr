@@ -942,13 +942,6 @@ fn trim_slashes(url: str) str {
   return u
 }
 
-fn reply_message(arena: *mem.Arena, reply: *const http.ClientResponse) str {
-  doc := json.parse(arena, reply.body) catch &json.Nil
-  msg := json.get<str>(doc, "error") catch ""
-  if msg.len > 0 { return msg }
-  return strings.format(arena, "HTTP {}", reply.status)
-}
-
 fn cmd_sync_join(arena: *mem.Arena, args: [][]const u8) i32 {
   if args.len < 1 || args[0].len == 0 || args[0][0] == '-' {
     console.eprintln("usage: trackr sync join URL [DB] --token TOKEN [--name NAME]")
@@ -959,61 +952,20 @@ fn cmd_sync_join(arena: *mem.Arena, args: [][]const u8) i32 {
   token := flag_value(args, "--token", process.environment_or(arena, "TRACKR_TOKEN", ""))
   name := flag_value(args, "--name", "device")
   if token.len == 0 {
-    console.eprintln("trackr: give the home server's access token with --token (make one there with trackr token new)")
+    console.eprintln("trackr: give the home server's access token with --token (make one there with trackr token new),")
+    console.eprintln("  or, for a vault at URL/v/NAME on a server with accounts, a member's session token or API key")
     return 2
   }
-  if fs.exists(db_path) {
-    console.eprintln("trackr: {} already exists; join into a new file so nothing here is overwritten", db_path)
+  console.eprintln("Joining {} and copying the vault...", url)
+  joined := srv.join_home(arena, url, token, name, db_path)
+  if joined.error.len > 0 {
+    console.eprintln("trackr: {}", joined.error)
     return 1
   }
-  headers: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", token) },
-    http.Header{ name: "Content-Type", value: "application/json" },
-  ]
-  body := strings.format(arena, "{{\"name\":{}}}", json.write_string(arena, name))
-  reply := http.client_request(arena, strings.format(arena, "{}/api/v1/sync/join", url), "POST", headers[..], body) catch err {
-    console.eprintln("trackr: can't reach {}: {}", url, err)
-    return 1
+  console.println("{} is now device {} \"{}\" of {}.", db_path, joined.device, name, url)
+  if bytes.equal(joined.access, "viewer") {
+    console.println("Your account can only view this vault: the copy receives changes but doesn't send any.")
   }
-  if reply.status != 200 {
-    console.eprintln("trackr: home refused to add this device: {}", reply_message(arena, &reply))
-    return 1
-  }
-  doc := json.parse(arena, reply.body) catch &json.Nil
-  device := json.get<i64>(doc, "device") catch 0
-  device_token := json.get<str>(doc, "token") catch ""
-  seq := json.get<i64>(doc, "seq") catch 0
-  size := json.get<i64>(doc, "size") catch 0
-  if device == 0 || device_token.len == 0 || size <= 0 {
-    console.eprintln("trackr: home sent an answer this version does not understand")
-    return 1
-  }
-  console.eprintln("Joined as device {}; copying the vault ({} bytes)...", device, size)
-  dev_headers: [1]http.Header = [http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", device_token) }]
-  data := strings.make_builder(arena, #cast(usize, size))
-  for #cast(i64, strings.len(&data)) < size {
-    part := http.client_request(arena, strings.format(arena, "{}/api/v1/sync/snapshot?offset={}", url, strings.len(&data)), "GET", dev_headers[..], "") catch err {
-      console.eprintln("trackr: copying the vault failed: {}", err)
-      return 1
-    }
-    if part.status != 200 || part.body.len == 0 {
-      console.eprintln("trackr: copying the vault failed: {}", reply_message(arena, &part))
-      return 1
-    }
-    strings.push(&data, part.body)
-  }
-  fs.write_all(db_path, strings.bytes(&data)) catch err {
-    console.eprintln("trackr: writing {}: {}", db_path, err)
-    return 1
-  }
-  eng := open_or_report(arena, db_path)
-  if eng == nil { return 1 }
-  defer core.close_engine(eng)
-  core.become_device(arena, eng, device, url, device_token, name, seq) catch err {
-    console.eprintln("trackr: setting up {}: {}", db_path, err)
-    return 1
-  }
-  console.println("{} is now device {} \"{}\" of {}.", db_path, device, name, url)
   console.println("Start it with: trackr serve {}  (it syncs while it runs)", db_path)
   return 0
 }

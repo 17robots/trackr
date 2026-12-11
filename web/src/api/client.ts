@@ -10,6 +10,7 @@ import type {
   TrackrNode,
   Workspace,
 } from "./types";
+import { isViewOnlyRefusal, VIEW_ONLY_MESSAGE } from "../app/access";
 
 interface EventRecord {
   seq: number;
@@ -54,10 +55,16 @@ export function resolveBlobUrl(baseUrl: string | undefined, url: string): string
   return trimmed;
 }
 
-// The server's JSON `error`, else the raw body, else the status.
+// The server's JSON `error`, else the raw body, else the status. A change
+// refused because the vault is view only becomes VIEW_ONLY_MESSAGE, and
+// TrackrClient.onViewOnly hears of it (the app shows one toast).
 function throwHttpError(text: string, status: number): never {
   try {
-    const parsed = JSON.parse(text) as { error?: string };
+    const parsed = JSON.parse(text) as { error?: string; view_only?: boolean };
+    if (isViewOnlyRefusal(status, parsed)) {
+      TrackrClient.onViewOnly?.();
+      throw new Error(VIEW_ONLY_MESSAGE);
+    }
     throw new Error(parsed.error || text || `HTTP ${status}`);
   } catch (e) {
     if (e instanceof Error && e.message !== text) throw e;
@@ -72,7 +79,8 @@ function scopeQuery(scope_node_id?: number | null): string {
 }
 
 export class TrackrClient {
-  static onMutation: ((state: "start" | "ok" | "error") => void) | null = null;
+  static onMutation: ((state: "start" | "ok" | "error" | "refused") => void) | null = null;
+  static onViewOnly: (() => void) | null = null;
 
   constructor(public baseUrl: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -86,6 +94,7 @@ export class TrackrClient {
     if (init?.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
+    let answered = false;
     try {
       const res = await fetch(`${this.baseUrl}${path}`, {
         ...init,
@@ -95,14 +104,20 @@ export class TrackrClient {
         },
       });
       const text = await res.text();
+      answered = true;
       if (!res.ok) {
-        if (isMutation) TrackrClient.onMutation?.("error");
-        throwHttpError(text, res.status);
+        try {
+          throwHttpError(text, res.status);
+        } catch (err) {
+          // A view-only vault's refusal is a toast, not a failed save.
+          if (isMutation) TrackrClient.onMutation?.(err instanceof Error && err.message === VIEW_ONLY_MESSAGE ? "refused" : "error");
+          throw err;
+        }
       }
       if (isMutation) TrackrClient.onMutation?.("ok");
       return JSON.parse(text) as T;
     } catch (err) {
-      if (isMutation) TrackrClient.onMutation?.("error");
+      if (isMutation && !answered) TrackrClient.onMutation?.("error");
       throw err;
     }
   }

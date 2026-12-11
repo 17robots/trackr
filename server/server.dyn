@@ -33,6 +33,8 @@ struct ServerApp {
   lock: sync.Mutex,
   // UTC day (seconds / 86400) of the last daily-backup check, under lock.
   backup_day: i64,
+  // A synced copy's worker state, under lock (see core/copies.dyn).
+  sync: core.SyncState,
 }
 
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
@@ -52,6 +54,10 @@ thread_local cors_origin: []const u8
 // Whether that Origin was let in only by the foreign-origin bearer rule. Such
 // a request is never signed in by a cookie, only by its own bearer token.
 thread_local foreign_origin: bool
+// The account behind this request to a vault on a --vaults server, and its
+// role there ("owner", "editor", "viewer" or ""), set by check_vault_access.
+thread_local vault_account: i64
+thread_local vault_access: []const u8
 
 routes: [48]http.Route<ServerApp> = [
   http.get("/", handle_root),
@@ -1244,6 +1250,7 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
     return
   }
   if !(try check_login(res, req, table.state)) { return }
+  if !(try allow_copy_change(res, req, table.state, req.path)) { return }
   ensure_daily_backup_today(table.state)
   if bytes.equal(req.method, "OPTIONS") {
     try send_json(res, 204, "")

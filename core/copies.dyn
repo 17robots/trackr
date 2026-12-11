@@ -1,0 +1,203 @@
+// Offline copies: a vault on another computer's server, kept in this
+// computer's local server (trackr serve --vaults DIR) and synced with its
+// home by the device sync in replica.dyn.
+//
+// Each copy has its own sync worker and its own SyncState. Home checks the
+// account that made a copy again on every sync call (copy_access_problem):
+// a removed member or a disabled account stops the copy, a viewer's copy
+// only receives. Removing a copy moves its files into DIR/.removed/; nothing
+// is deleted.
+
+use "core/bytes"
+use "core/io"
+use "core/slice"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+
+const SyncErrorBytes: usize = 300
+const AccessBytes: usize = 16
+
+// What a copy's sync worker last did, kept per vault under its app lock.
+pub struct SyncState {
+  last_ok: i64,
+  last_try: i64,
+  error_buf: [300]u8,
+  error_len: usize,
+  conflicts: i64,
+  // The account's role on home: "owner", "editor", "viewer", or "" for a
+  // copy joined with an access token (full access).
+  access_buf: [16]u8,
+  access_len: usize,
+  // Home refused this copy (member removed, account disabled, device
+  // removed): it stops sending until home lets it in again.
+  refused: bool,
+  // The worker is asked to stop, and whether it still runs.
+  stop: bool,
+  running: bool,
+}
+
+pub fn sync_error(s: *const SyncState) str {
+  return s.error_buf[..s.error_len]
+}
+
+pub fn sync_access(s: *const SyncState) str {
+  return s.access_buf[..s.access_len]
+}
+
+pub fn set_sync_access(s: *SyncState, role: str) {
+  if role.len > AccessBytes { return }
+  s.access_len = slice.copy(s.access_buf[..], role)
+}
+
+// Records one sync round that ended at now: problem is "" when it went
+// through; refused when home turned this copy away.
+pub fn record_sync_round(s: *SyncState, now: i64, problem: str, refused: bool) {
+  s.last_try = now
+  s.refused = refused
+  if problem.len == 0 {
+    s.last_ok = now
+    s.error_len = 0
+    return
+  }
+  n := problem.len
+  if n > SyncErrorBytes { n = SyncErrorBytes }
+  s.error_len = slice.copy(s.error_buf[..], problem[..n])
+}
+
+// Seconds until the next round: soon after one that went through, later
+// after a failure, and rarely once home refused the copy (it keeps
+// checking, so a member added back starts syncing again).
+pub fn sync_retry_seconds(s: *const SyncState) i64 {
+  if s.refused { return 60 }
+  if s.error_len > 0 { return 10 }
+  return 3
+}
+
+// Whether this copy sends its changes to home: not once home refused it,
+// and not for a viewer, who only receives.
+pub fn sync_sends(s: *const SyncState) bool {
+  return !s.refused && !bytes.equal(sync_access(s), "viewer")
+}
+
+// Why home refuses a sync call from a copy an account made, or "" when it
+// may go on. found: the account still exists; role: its role on the vault
+// now ("" for none); path: the API path below /v/NAME.
+pub fn copy_access_problem(found: bool, disabled: bool, is_admin: bool, role: str, method: str, path: str) str {
+  if !found { return "the account that made this copy no longer exists on its server" }
+  if disabled { return "the account that made this copy is disabled on its server" }
+  if is_admin && role.len == 0 { return "" }
+  if role.len == 0 { return "your account is no longer a member of this vault" }
+  if role_allows(role, method, path) { return "" }
+  return "your account can only view this vault, so changes made in this copy are not sent"
+}
+
+// Who may make or remove copies on a local server: only its own page (never
+// another origin, even with a token), and, once it has accounts, a signed-in
+// account that may create vaults. Answers the refusal, or "" when allowed.
+pub fn copies_refusal(foreign: bool, accounts: bool, exposed: bool, signed_in: bool, can_create: bool) str {
+  if foreign { return "offline copies are kept from this computer's own page" }
+  if accounts {
+    if !signed_in { return "sign in first" }
+    if !can_create { return "this account may not create vaults; an admin can allow it" }
+    return ""
+  }
+  if exposed { return "this server needs its first account" }
+  return ""
+}
+
+// Whether removing a copy must wait: after its last sync, changes are still
+// unsent and the user hasn't said to remove it anyway.
+pub fn copy_removal_waits(pending: i64, force: bool) bool {
+  return pending > 0 && !force
+}
+
+// The last path segment of a vault URL (http://host/v/work -> "work"), or "".
+pub fn vault_url_name(url: str) str {
+  u := url
+  for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
+  end := u.len
+  start := end
+  for start > 0 && u[start - 1] != '/' { start -= 1 }
+  return u[start..end]
+}
+
+// Whether url looks like a vault's base address: http(s)://HOST/v/NAME.
+pub fn valid_vault_url(url: str) bool {
+  rest: str = ""
+  if bytes.starts_with(url, "http://") { rest = url[7..] }
+  if bytes.starts_with(url, "https://") { rest = url[8..] }
+  if rest.len == 0 || bytes.contains(url, "?") || bytes.contains(url, "#") || bytes.contains(url, " ") { return false }
+  slash: usize = 0
+  for slash < rest.len && rest[slash] != '/' { slash += 1 }
+  if slash == 0 { return false }
+  path := rest[slash..]
+  if !bytes.starts_with(path, "/v/") { return false }
+  name := path[3..]
+  return name.len > 0 && !bytes.contains(name, "/")
+}
+
+// base, or base-2, base-3, ... : the first that is not in taken.
+pub fn free_vault_name(arena: *mem.Arena, taken: []const str, base: str) str {
+  b := base
+  if b.len == 0 { b = "copy" }
+  if b.len > 40 { b = b[..40] }
+  for n in 1..1000 {
+    candidate := b
+    if n > 1 { candidate = strings.format(arena, "{}-{}", b, n) }
+    free := true
+    for t in taken {
+      if bytes.equal(t, candidate) {
+        free = false
+        break
+      }
+    }
+    if free { return candidate }
+  }
+  return strings.format(arena, "{}-{}", b, 1000)
+}
+
+// The files a vault called name has in dir, beside DIR/name.trackr itself.
+removed_suffixes: [6]str = [".trackr", ".trackr-wal", ".trackr-shm", ".trackr.blobs", ".trackr.backups", ".trackr.sync-snapshot"]
+
+// Moves DIR/name.trackr and its side files (-wal, -shm, .blobs, .backups)
+// into DIR/.removed/, as name.trackr or, when that is taken, name-2.trackr
+// and so on. Never deletes and never overwrites. Returns the new path.
+pub fn move_to_removed(arena: *mem.Arena, dir: str, name: str) str!io.IoErr {
+  into := strings.format(arena, "{}/.removed", dir)
+  try fs.make_directory_all(into)
+  target := name
+  for n in 1..1000 {
+    target = name
+    if n > 1 { target = strings.format(arena, "{}-{}", name, n) }
+    taken := false
+    for suffix in removed_suffixes {
+      if fs.exists(strings.format(arena, "{}/{}{}", into, target, suffix)) { taken = true }
+    }
+    if !taken { break }
+  }
+  for suffix in removed_suffixes {
+    from := strings.format(arena, "{}/{}{}", dir, name, suffix)
+    if !fs.exists(from) { continue }
+    try fs.rename_exclusive(from, strings.format(arena, "{}/{}{}", into, target, suffix))
+  }
+  return strings.format(arena, "{}/{}.trackr", into, target)
+}
+
+// Home's check of a copy's account on a sync call: the problem ("" when it
+// may go on) and the account's role on the vault now. Call with the
+// accounts lock held.
+pub struct CopyCheck {
+  problem: str,
+  role: str,
+}
+
+pub fn check_copy_account(arena: *mem.Arena, acc: *Accounts, vault: str, account: i64, method: str, path: str) CopyCheck {
+  user := user_by_id(arena, acc, account) catch { break User{} }
+  if user.id == 0 {
+    return CopyCheck{ problem: copy_access_problem(false, false, false, "", method, path), role: "" }
+  }
+  role := vault_role(arena, acc, vault, user.id)
+  problem := copy_access_problem(true, user.disabled != 0, user.is_admin != 0, role, method, path)
+  return CopyCheck{ problem: problem, role: role }
+}

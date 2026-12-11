@@ -890,7 +890,7 @@ export function NodePageView(props: NodePageViewProps) {
       <Show when={props.onMoveToCollection && !isEditingTemplate()}>
         <button
           type="button"
-          class="ghost-tool toolbar-truncate-btn"
+          class="ghost-tool toolbar-truncate-btn edit-only"
           title="Move or assign to a Collection / Base (Alt+M)"
           onClick={() => {
             flushDrafts();

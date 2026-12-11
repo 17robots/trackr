@@ -269,7 +269,7 @@ export function BlockSettingsModal(props: {
             <select class="input" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
               <option value="local">Local (this page)</option>
               <option value="subtree">Subtree (nested pages)</option>
-              <option value="global">Global (workspace-wide)</option>
+              <option value="global">Global (vault-wide)</option>
               <option value="custom">Custom (tie in collections / pages)</option>
             </select>
           </div>

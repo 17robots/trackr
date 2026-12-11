@@ -98,7 +98,7 @@ fn test_replica_device_syncs_with_home() {
     return
   }
 
-  joined := add_device(arena, home, "laptop") catch {
+  joined := add_device(arena, home, "laptop", 0) catch {
     testing.expect(false, "add_device failed")
     return
   }
@@ -114,7 +114,7 @@ fn test_replica_device_syncs_with_home() {
     return
   }
   defer close_engine(dev)
-  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home)) catch {
+  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home), "") catch {
     testing.expect(false, "become_device failed")
     return
   }

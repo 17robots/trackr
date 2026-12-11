@@ -75,6 +75,10 @@ export function createServerSync(deps: ServerSyncDeps) {
       } else if (state === "error") {
         inFlightMutations = Math.max(0, inFlightMutations - 1);
         setSaveStatusRaw("error");
+      } else if (state === "refused") {
+        // A view-only vault refused it: the toast says so; nothing failed to save.
+        inFlightMutations = Math.max(0, inFlightMutations - 1);
+        if (inFlightMutations === 0) setSaveStatusRaw("idle");
       }
     };
     return () => {

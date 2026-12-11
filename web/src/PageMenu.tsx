@@ -4,6 +4,7 @@ import { isTemplateNode, type PageBlock, type TrackrNode } from "./api";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
+import { canEdit } from "./app/access";
 
 export interface PageViewPickerProps {
   view: PageView;
@@ -293,7 +294,7 @@ export function PageMenu(props: PageMenuProps) {
               </div>
             </Show>
 
-            <Show when={props.onDelete}>
+            <Show when={props.onDelete && canEdit()}>
               <div class="popover-sep" />
               <div class="popover-list">
                 {item("page-menu-delete danger-text", "×", <>{isTemplate() ? "Delete template" : "Delete page"}</>, run(() => props.onDelete?.()))}

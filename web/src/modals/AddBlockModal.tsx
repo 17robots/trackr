@@ -478,7 +478,7 @@ export function AddBlockModal(props: {
               <select class="input" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
                 <option value="local">Local (this page — starts empty)</option>
                 <option value="subtree">Subtree (nested pages)</option>
-                <option value="global">Global (entire workspace)</option>
+                <option value="global">Global (whole vault)</option>
                 <option value="custom">Custom (tie in collections / pages)</option>
               </select>
             </div>

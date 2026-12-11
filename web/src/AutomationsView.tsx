@@ -145,7 +145,7 @@ export function AutomationFormView(props: {
     <div class="intake-shell">
       <div class="intake-topbar">
         <button type="button" class="ghost-tool" onClick={props.onBackToWorkspace}>
-          ← Back to {props.workspaceName || "workspace"}
+          ← Back to {props.workspaceName || "vault"}
         </button>
       </div>
       <div class="intake-card">

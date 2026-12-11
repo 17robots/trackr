@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Model, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
+import { canEdit } from "./app/access";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 
 /** The icons the icon picker offers. */
@@ -239,7 +240,7 @@ export function PageHeader(props: PageHeaderProps) {
         <div class="page-header-bar-right">
           {props.barRight}
           <Show when={props.onChangeView}>
-            <div class="popover-anchor page-view-anchor">
+            <div class="popover-anchor page-view-anchor edit-only">
               <button
                 type="button"
                 class={viewPickerOpen() ? "ghost-tool active page-view-btn" : "ghost-tool page-view-btn"}
@@ -353,6 +354,7 @@ export function PageHeader(props: PageHeaderProps) {
             <input
               ref={(el) => props.titleRef?.(el)}
               class="page-title-input"
+              readonly={!canEdit()}
               value={props.titleValue}
               placeholder={props.titlePlaceholder ?? "Untitled"}
               onInput={(e) => props.onTitleInput(e.currentTarget.value)}
@@ -363,6 +365,7 @@ export function PageHeader(props: PageHeaderProps) {
           </div>
           <input
             class={description() || descDraft() ? "page-desc-input has-desc" : "page-desc-input"}
+            readonly={!canEdit()}
             value={descDraft() !== null ? descDraft()! : description()}
             onInput={(e) => setDescDraft(e.currentTarget.value)}
             onBlur={() => {
