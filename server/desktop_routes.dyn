@@ -463,15 +463,43 @@ struct PickResult {
   path: str,
 }
 
+picker_env_names: [25]str = [
+  "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
+  "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
+  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+  "GTK_THEME", "QT_QPA_PLATFORM", "GDK_BACKEND",
+  "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "COMSPEC",
+]
+
+fn picker_environment(arena: *mem.Arena) [][]const u8 {
+  out := mem.push_array<[]const u8>(arena, picker_env_names.len)
+  n: usize = 0
+  for name in picker_env_names {
+    value := process.environment(arena, name) catch { continue }
+    out[n] = strings.format(arena, "{}={}", name, value)
+    n += 1
+  }
+  return out[..n]
+}
+
 fn pick_via_command(arena: *mem.Arena, bin: str, argv: [][]const u8) PickResult {
   exe: str = process.find_executable(arena, bin) catch ""
   if exe.len == 0 { return PickResult{} }
-  captured := process.capture(arena, exe, argv, process.Options{}, process.CaptureOptions{
+  captured := process.capture(arena, exe, argv, process.Options{
+    environment: picker_environment(arena),
+  }, process.CaptureOptions{
     timeout: 120 * time.Second,
     output_limit: 16 * mem.KiB,
     error_limit: 16 * mem.KiB,
   }) catch { return PickResult{} }
-  if captured.exit.code != 0 { return PickResult{ ran: true } }
+  if captured.exit.code != 0 {
+    err_txt := bytes.trim(captured.errors)
+    if err_txt.len > 0 {
+      console.eprintln("trackr: {} exited {}: {}", bin, captured.exit.code, err_txt)
+    }
+    return PickResult{ ran: true }
+  }
   return PickResult{ ran: true, path: bytes.trim(captured.output) }
 }
 

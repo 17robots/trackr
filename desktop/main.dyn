@@ -34,12 +34,14 @@ const PortSpan: u16 = 1000
 const PortTries: u16 = 40
 
 // Environment passed on to the local server: enough for backups, PDF reports,
-// native pickers, and time zones.
-forwarded_names: [16]str = [
+// native pickers (Wayland/X11/portal/macOS/Windows), and time zones.
+forwarded_names: [24]str = [
   "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
   "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-  "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
-  "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
+  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+  "GTK_THEME", "QT_QPA_PLATFORM", "GDK_BACKEND",
+  "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
 ]
 
 // Why the local server couldn't start, for the window to show; set by tell.
