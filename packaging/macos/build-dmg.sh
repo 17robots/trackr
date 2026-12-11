@@ -77,6 +77,30 @@ rm -f "$DMG"
 hdiutil create -volname "Trackr" -srcfolder "$APP" -ov -format UDZO "$DMG"
 echo "wrote $DMG"
 
+# mise-compatible tarball with both trackr and trackr-desktop under trackr/bin/
+STAGE="$ROOT/build/stage-macos"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/trackr/bin"
+install -m 755 "$APP/Contents/MacOS/Trackr" "$STAGE/trackr/bin/trackr-desktop"
+install -m 755 "$ROOT/build/trackr" "$STAGE/trackr/bin/trackr"
+if [ -f "$APP/Contents/MacOS/libtrackr_webview.dylib" ]; then
+  install -m 755 "$APP/Contents/MacOS/libtrackr_webview.dylib" "$STAGE/trackr/bin/libtrackr_webview.dylib"
+fi
+if [ -n "${SQLITE_BASE:-}" ] && [ -f "$APP/Contents/MacOS/$SQLITE_BASE" ]; then
+  install -m 755 "$APP/Contents/MacOS/$SQLITE_BASE" "$STAGE/trackr/bin/$SQLITE_BASE"
+  install_name_tool -change "$SQLITE_DEP" "@executable_path/$SQLITE_BASE" "$STAGE/trackr/bin/trackr"
+fi
+TARBALL="$DIST/Trackr-macos-${ARCH}.tar.gz"
+tar -C "$STAGE" -czf "$TARBALL" trackr
+echo "wrote $TARBALL"
+
+SERVER_STAGE="$ROOT/build/stage-macos-server"
+rm -rf "$SERVER_STAGE"
+mkdir -p "$SERVER_STAGE"
+install -m 755 "$STAGE/trackr/bin/trackr" "$SERVER_STAGE/trackr"
+if [ -n "${SQLITE_BASE:-}" ] && [ -f "$STAGE/trackr/bin/$SQLITE_BASE" ]; then
+  install -m 755 "$STAGE/trackr/bin/$SQLITE_BASE" "$SERVER_STAGE/$SQLITE_BASE"
+fi
 SERVER_TAR="$DIST/trackr-server-macos-${ARCH}.tar.gz"
-tar -C "$ROOT/build" -czf "$SERVER_TAR" trackr
+tar -C "$SERVER_STAGE" -czf "$SERVER_TAR" .
 echo "wrote $SERVER_TAR"

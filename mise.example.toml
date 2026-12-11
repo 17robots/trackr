@@ -1,0 +1,8 @@
+# Install both `trackr` (CLI/server) and `trackr-desktop` via mise:
+#   mise use -g github:17robots/trackr
+# Or pin a release in mise.toml:
+[tools."github:17robots/trackr"]
+version = "latest"
+strip_components = 1
+bin_path = "bin"
+asset_pattern = "Trackr-*"

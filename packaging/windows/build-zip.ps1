@@ -7,20 +7,21 @@ $Stage = Join-Path $Root "build\stage-win"
 
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
-New-Item -ItemType Directory -Force -Path (Join-Path $Stage "Trackr") | Out-Null
+$BinDir = Join-Path $Stage "trackr\bin"
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 $DesktopExe = Join-Path $Root "build\trackr-desktop.exe"
 $ServerExe = Join-Path $Root "build\trackr.exe"
 if (!(Test-Path $DesktopExe)) { throw "build\trackr-desktop.exe missing" }
 if (!(Test-Path $ServerExe)) { throw "build\trackr.exe missing" }
 
-Copy-Item $DesktopExe (Join-Path $Stage "Trackr\trackr-desktop.exe")
-Copy-Item $ServerExe (Join-Path $Stage "Trackr\trackr.exe")
-Copy-Item (Join-Path $Root "desktop\assets\trackr.ico") (Join-Path $Stage "Trackr\trackr.ico")
+Copy-Item $DesktopExe (Join-Path $BinDir "trackr-desktop.exe")
+Copy-Item $ServerExe (Join-Path $BinDir "trackr.exe")
+Copy-Item (Join-Path $Root "desktop\assets\trackr.ico") (Join-Path $Stage "trackr\trackr.ico")
 $BridgeDll = Join-Path $Root "build\trackr_webview.dll"
-if (Test-Path $BridgeDll) { Copy-Item $BridgeDll (Join-Path $Stage "Trackr\trackr_webview.dll") }
+if (Test-Path $BridgeDll) { Copy-Item $BridgeDll (Join-Path $BinDir "trackr_webview.dll") }
 $SqliteDll = Join-Path $Root "build\sqlite3.dll"
-if (Test-Path $SqliteDll) { Copy-Item $SqliteDll (Join-Path $Stage "Trackr\sqlite3.dll") }
+if (Test-Path $SqliteDll) { Copy-Item $SqliteDll (Join-Path $BinDir "sqlite3.dll") }
 
 # Fetch Microsoft.Web.WebView2 loader DLL (x64) so native WebView2 works out of the box.
 $LoaderDll = Join-Path $Root "build\WebView2Loader.dll"
@@ -33,12 +34,12 @@ if (!(Test-Path $LoaderDll)) {
   if (Test-Path $Found) { Copy-Item $Found $LoaderDll }
 }
 if (Test-Path $LoaderDll) {
-  Copy-Item $LoaderDll (Join-Path $Stage "Trackr\WebView2Loader.dll")
+  Copy-Item $LoaderDll (Join-Path $BinDir "WebView2Loader.dll")
 }
 
 $DesktopZip = Join-Path $Dist "Trackr-windows-x86_64.zip"
 if (Test-Path $DesktopZip) { Remove-Item -Force $DesktopZip }
-Compress-Archive -Path (Join-Path $Stage "Trackr") -DestinationPath $DesktopZip
+Compress-Archive -Path (Join-Path $Stage "trackr") -DestinationPath $DesktopZip
 Write-Host "wrote $DesktopZip"
 
 $ServerStage = Join-Path $Stage "trackr-server"

@@ -10,6 +10,16 @@ A fast, local-first, page-based workspace engine written in **Dyn** (`dyn-orm` +
 - **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.
 - **`desktop/`** — `trackr-desktop`, a single self-contained native app (GTK 3 + WebKitGTK 4.1 on Linux, Cocoa + WKWebView on macOS, Win32 + WebView2 on Windows) with the vault server and built web UI compiled right into the binary.
 
+## Install with mise
+
+Install both `trackr` (CLI/server) and `trackr-desktop` on Linux, macOS, or Windows with [mise](https://mise.jdx.dev):
+
+```sh
+mise use -g github:17robots/trackr
+```
+
+Or pin it in `mise.toml` (see [mise.example.toml](mise.example.toml)).
+
 ## Desktop app
 
 `trackr-desktop` embeds both the Trackr server and the built web UI, so it runs as a single self-contained executable with no external `web/dist` folder required. On Linux it needs GTK 3 and WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
