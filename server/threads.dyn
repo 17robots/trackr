@@ -1,0 +1,39 @@
+// Portable thread spawner for server workers across Linux, macOS, and Windows.
+// On Linux, std/thread automatically creates pthreads whenever libc is linked
+// (SQLite/GTK/WebKit), and on macOS/Windows uses native pthreads / Win32 threads.
+
+use "heap/mem"
+use "std/thread"
+
+struct WorkerBox {
+  entry: fn(rawptr) isize,
+  ctx: rawptr,
+}
+
+fn run_worker_box(box: *WorkerBox) {
+  _ = box.entry(box.ctx)
+}
+
+fn server_worker_spawn(data: rawptr, arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, ctx: rawptr) rawptr {
+  _ = data
+  box := mem.push<WorkerBox>(arena)
+  box.entry = entry
+  box.ctx = ctx
+  t := thread.spawn<WorkerBox>(arena, run_worker_box, box, thread.SpawnOptions{ stack_size: stack_size }) catch { return nil }
+  return #cast(rawptr, t)
+}
+
+fn server_worker_join(data: rawptr, handle: rawptr) bool {
+  _ = data
+  if handle == nil { return true }
+  thread.join(#cast(*thread.Thread, handle)) catch { return false }
+  return true
+}
+
+fn server_spawner() thread.Spawner {
+  return thread.Spawner{
+    data: nil,
+    spawn: server_worker_spawn,
+    join: server_worker_join,
+  }
+}

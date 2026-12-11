@@ -3,7 +3,7 @@
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
 import { For, Show, createSignal, onSettled } from "solid-js";
-import { serverCall, type ServerUser } from "../servers";
+import { foreignBearerFor, serverCall, type ServerUser } from "../servers";
 
 export type AccountsTab = "users" | "members";
 
@@ -47,7 +47,8 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [memberRole, setMemberRole] = createSignal<string>("editor");
   const [notice, setNotice] = createSignal("");
 
-  const call = <T,>(method: string, path: string, body?: unknown) => serverCall<T>(props.origin, method, path, { body });
+  const call = <T,>(method: string, path: string, body?: unknown) =>
+    serverCall<T>(props.origin, method, path, { token: foreignBearerFor(props.origin) || undefined, body });
   const membersPath = () => `/api/v1/vaults/${encodeURIComponent(props.vault.name)}/members`;
 
   /** Runs fn, showing its failure; true when it worked. */

@@ -10,6 +10,7 @@ build/
 *.sqlite3-shm
 web/node_modules/
 web/dist/
+server/ui_bundle.bin
 .DS_Store
 .desk/
 *.db

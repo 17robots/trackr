@@ -56,16 +56,24 @@ describe("switcher servers", () => {
     ]);
   });
 
-  test("the handoff puts the token in the fragment, never the query", () => {
+  test("the handoff puts the token and optional home origin in the fragment, never the query", () => {
     const url = handoffUrl("https://work.example.com", "/v/team", "trs_a/b");
     expect(url).toBe("https://work.example.com/v/team/#trackr-token=trs_a%2Fb");
     expect(new URL(url).search).toBe("");
     expect(handoffUrl("http://127.0.0.1:7400", "/v/work")).toBe("http://127.0.0.1:7400/v/work/");
+    expect(handoffUrl("https://work.example.com", "/v/team", "trs_x", "http://127.0.0.1:27400")).toBe(
+      "https://work.example.com/v/team/#trackr-token=trs_x&trackr-home=http%3A%2F%2F127.0.0.1%3A27400",
+    );
   });
 
-  test("the receiving page takes the token and keeps the rest of the fragment", () => {
-    expect(takeHandoff("#trackr-token=trs_a%2Fb")).toEqual({ token: "trs_a/b", rest: "" });
-    expect(takeHandoff("#node/12&trackr-token=trs_x")).toEqual({ token: "trs_x", rest: "#node/12" });
+  test("the receiving page takes the token and home origin and keeps the rest of the fragment", () => {
+    expect(takeHandoff("#trackr-token=trs_a%2Fb")).toEqual({ token: "trs_a/b", home: "", rest: "" });
+    expect(takeHandoff("#node/12&trackr-token=trs_x")).toEqual({ token: "trs_x", home: "", rest: "#node/12" });
+    expect(takeHandoff("#trackr-token=trs_x&trackr-home=http%3A%2F%2F127.0.0.1%3A27400")).toEqual({
+      token: "trs_x",
+      home: "http://127.0.0.1:27400",
+      rest: "",
+    });
     expect(takeHandoff("#node/12")).toBeNull();
     expect(takeHandoff("")).toBeNull();
   });

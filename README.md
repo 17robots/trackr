@@ -8,24 +8,26 @@ A fast, local-first, page-based workspace engine written in **Dyn** (`dyn-orm` +
 - **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` so any client (desktop, browser, mobile, CLI) can connect to a local or self-hosted vault.
 - **`cli/` + `main.dyn`** — Single native `trackr` binary talking directly to `core/` or launching `server/`.
 - **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.
-- **`desktop/`** — `trackr-desktop`, the app: a native window (GTK 3 + WebKitGTK 4.1 on Linux) showing the web UI. It runs a local `--vaults` server for this computer's vaults and offline copies.
+- **`desktop/`** — `trackr-desktop`, a single self-contained native app (GTK 3 + WebKitGTK 4.1 on Linux, Cocoa + WKWebView on macOS, Win32 + WebView2 on Windows) with the vault server and built web UI compiled right into the binary.
 
-## Desktop app (Linux)
+## Desktop app
 
-Needs GTK 3 and WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
+`trackr-desktop` embeds both the Trackr server and the built web UI, so it runs as a single self-contained executable with no external `web/dist` folder required. On Linux it needs GTK 3 and WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
 
 ```sh
-just desktop                          # build everything, open this computer's vaults
-just desktop vault=~/Notes            # open the vaults in another folder
+just desktop                            # build everything, open this computer's vaults
+just desktop vault=~/Notes              # open the vaults in another folder
 just desktop vault=~/Notes/work.trackr  # open one vault (its folder's others are listed too)
-just install-desktop                  # install to ~/.local (bin, share/trackr/web, app menu entry)
-just test-desktop                     # headless smoke test (private gamescope display)
+just install-desktop                    # install to ~/.local (binaries, icon, .trackr MIME, app menu)
+just package-linux                      # build downloadable Linux tar.gz (+ AppImage with appimagetool)
+just test-desktop                       # headless smoke test (private gamescope display)
 ```
 
-- `trackr-desktop` opens this computer's vaults: `~/Trackr` when it holds any `.trackr` file (where earlier versions kept `Personal.trackr`), else the folder `$XDG_DATA_HOME/trackr/vaults` (`~/.local/share/trackr/vaults` when unset), made on first run. It starts `trackr serve --vaults` for that folder on this computer only, as **This computer** in the vault menu, and stops it when the window closes. It also stops if the app crashes, because the server watches the app's process. On first run the folder gets an empty `Personal` vault; **+ New vault** in the vault menu adds more, and **Keep offline copy** keeps copies of other servers' vaults there (see Offline copies below).
-- `trackr-desktop FOLDER` serves that folder instead. `trackr-desktop FOLDER/NAME.trackr` serves its folder and opens that vault; the folder's other vaults are listed too. A file it can't open (a name that can't be a vault's, say) is explained in the window.
-- Each folder always gets the same port, from 27000–27999, so the UI's saved settings (tabs, recent pages), which are kept per address, survive restarts.
-- `trackr-desktop --url URL` opens a Trackr server's UI and runs nothing locally.
+- `trackr-desktop` opens this computer's vaults: `~/Trackr` when it holds any `.trackr` file, else `$XDG_DATA_HOME/trackr/vaults` (`~/.local/share/trackr/vaults` on Linux, `~/Library/Application Support/Trackr/vaults` on macOS, `%LOCALAPPDATA%\Trackr\vaults` on Windows). It spawns itself internally as a local `--vaults --desktop` server on `127.0.0.1` only (**This computer** in the vault menu) and stops it when the window closes.
+- **Local, remote, and offline copies in one window:** opening an online-only vault on another server keeps the desktop window on its local origin (`127.0.0.1`), so **This computer**, your saved servers, **Keep offline copy**, and **+ Open file…** stay available at all times.
+- **Open any `.trackr` file or folder:** use **+ Open file…** in the vault menu (with native file/folder picker or path entry) to mount any `.trackr` file or folder live without copying it; **Remove from list** unlinks it without deleting the file on disk.
+- `trackr-desktop FOLDER` or `trackr-desktop FOLDER/NAME.trackr` opens that folder/vault directly; `trackr-desktop --url URL` opens a remote server with no local process.
+- Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and publish Linux (`AppImage` + `.tar.gz`), macOS (`.dmg`), Windows (`.zip`), and standalone headless `trackr` server binaries with `SHA256SUMS.txt` on GitHub Releases.
 - Set `TRACKR_DEVTOOLS=1` to enable the web inspector.
 
 ### A server with several vaults

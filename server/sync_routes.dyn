@@ -25,7 +25,7 @@ use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
-use "std/thread/posix"
+use "std/thread"
 use "std/time"
 use core "../core"
 
@@ -588,7 +588,7 @@ pub fn start_sync_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
     app.sync.stop = false
     app.sync.running = true
   }
-  _ = posix.spawn<ServerApp>(arena, sync_worker, app, thread.SpawnOptions{ stack_size: 4 * mem.MiB }) catch err {
+  _ = thread.spawn<ServerApp>(arena, sync_worker, app, thread.SpawnOptions{ stack_size: 4 * mem.MiB }) catch err {
     sync.lock(&app.lock)
     app.sync.running = false
     sync.unlock(&app.lock)

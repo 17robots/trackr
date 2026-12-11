@@ -58,7 +58,7 @@ import {
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import { createSyncStatus, syncPillState } from "./syncStatus";
-import { serverCall, serverOrigin, type ServerMeta } from "./servers";
+import { foreignBearerFor, isForeignUrl, loadDesktopRemoteVault, registerRemoteProxy, serverCall, serverOrigin, type ServerMeta } from "./servers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
 import {
   defaultVaultUrl,
@@ -86,7 +86,9 @@ export function App() {
   if (pageVault && !initialVaults.some((v) => normalizeVaultUrl(v.url) === normalizeVaultUrl(pageVault))) {
     initialVaults.push({ label: pageVaultPrefix().slice(3), url: pageVault });
   }
+  const desktopRemote = loadDesktopRemoteVault();
   const initialUrl =
+    desktopRemote ||
     pageVault ||
     ((initialSession?.url &&
     initialVaults.some((v) => normalizeVaultUrl(v.url) === normalizeVaultUrl(initialSession.url))
@@ -175,7 +177,9 @@ export function App() {
   } | null>(null);
   async function openAccounts(tab: AccountsTab, vault: { name: string; title: string }) {
     const origin = serverOrigin(activeUrl());
-    const meta = await serverCall<ServerMeta>(origin, "GET", "/api/v1/meta").catch(() => null);
+    const meta = await serverCall<ServerMeta>(origin, "GET", "/api/v1/meta", {
+      token: foreignBearerFor(origin) || undefined,
+    }).catch(() => null);
     setAccountsModal({ origin, vault, isAdmin: !!meta?.user?.is_admin, tab });
   }
 
@@ -674,15 +678,22 @@ export function App() {
     window.addEventListener("storage", onStorageSync);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onDocPointerDown);
-    void connectTo(
-      activeUrl(),
-      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
-        ? initialSession.workspaceId
-        : undefined,
-      initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(activeUrl())
-        ? initialSession.containerId
-        : undefined,
-    );
+    const startUrl = activeUrl();
+    const startConnect = () =>
+      connectTo(
+        startUrl,
+        initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(startUrl)
+          ? initialSession.workspaceId
+          : undefined,
+        initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(startUrl)
+          ? initialSession.containerId
+          : undefined,
+      );
+    if (isForeignUrl(startUrl)) {
+      void registerRemoteProxy(serverOrigin(startUrl), foreignBearerFor(startUrl)).then(startConnect);
+    } else {
+      void startConnect();
+    }
     const stopPolling = startPolling();
     const stopRunPolling = autoActions.startRunPolling();
 

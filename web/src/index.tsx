@@ -2,8 +2,8 @@ import { render } from "@solidjs/web";
 import { App } from "./App";
 import { type LoginKind, LoginScreen } from "./LoginScreen";
 import "./styles.css";
-import { takeHandoff } from "./servers";
-import { pageVaultPrefix } from "./workspacePrefs";
+import { serverLabel, serverOrigin, takeHandoff } from "./servers";
+import { pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
 
 function markNoPasswordManager(el: Element) {
   const tag = el.tagName;
@@ -127,6 +127,18 @@ async function adoptHandoff() {
   const handoff = takeHandoff(window.location.hash);
   if (!handoff) return;
   window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${handoff.rest}`);
+  if (handoff.home && handoff.home !== window.location.origin) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VAULTS_STORAGE_KEY) ?? "[]") as { label?: string; url?: string }[];
+      const list = Array.isArray(raw) ? raw : [];
+      if (!list.some((v) => serverOrigin(v?.url ?? "") === handoff.home)) {
+        list.push({ label: serverLabel(handoff.home), url: handoff.home });
+        localStorage.setItem(VAULTS_STORAGE_KEY, JSON.stringify(list));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
   if (!handoff.token) return;
   try {
     const meta = (await (await fetch("/api/v1/meta", { cache: "no-store" })).json()) as { user?: unknown };

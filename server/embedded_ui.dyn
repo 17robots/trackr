@@ -1,0 +1,71 @@
+// Embedded web UI bundle compiled into the binary from server/ui_bundle.bin
+// (produced by web/scripts/pack-ui.ts during `just build-web`).
+//
+// Format (little-endian):
+//   "TKUI" (4 bytes)
+//   count: u32
+//   for each entry:
+//     path_len: u32, path UTF-8 bytes (starting with "/")
+//     body_len: u32, raw body bytes
+
+use "core/bytes"
+use "core/io"
+use "std/net/http"
+
+const EmbeddedUiBundle: []const u8 = #load("ui_bundle.bin")
+
+fn read_u32_le(buf: []const u8, off: usize) u32 {
+  b0 := #cast(u32, buf[off])
+  b1 := #cast(u32, buf[off + 1])
+  b2 := #cast(u32, buf[off + 2])
+  b3 := #cast(u32, buf[off + 3])
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn has_embedded_ui() bool {
+  if EmbeddedUiBundle.len < 8 { return false }
+  if !bytes.equal(EmbeddedUiBundle[0..4], "TKUI") { return false }
+  return read_u32_le(EmbeddedUiBundle, 4) > 0
+}
+
+fn find_embedded_ui(path: str) []const u8 {
+  if EmbeddedUiBundle.len < 8 { return [] }
+  if !bytes.equal(EmbeddedUiBundle[0..4], "TKUI") { return [] }
+  count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
+  off: usize = 8
+  for _ in 0..count {
+    if off + 4 > EmbeddedUiBundle.len { return [] }
+    plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+    off += 4
+    if off + plen + 4 > EmbeddedUiBundle.len { return [] }
+    epath := EmbeddedUiBundle[off..off + plen]
+    off += plen
+    blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+    off += 4
+    if off + blen > EmbeddedUiBundle.len { return [] }
+    ebody := EmbeddedUiBundle[off..off + blen]
+    off += blen
+    if bytes.equal(epath, path) {
+      return ebody
+    }
+  }
+  return []
+}
+
+fn try_serve_embedded_ui(res: *http.Response, path: str, immutable: bool) bool !io.IoErr {
+  data := find_embedded_ui(path)
+  if data.len == 0 { return false }
+  mime := static_mime_for_path(path)
+  cache: str = "no-cache"
+  if immutable { cache = "public, max-age=31536000, immutable" }
+  headers: [2]http.Header = [
+    http.Header{ name: "Cache-Control", value: cache },
+    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+  ]
+  try http.respond(res, data, http.ResponseOptions{
+    status: 200,
+    content_type: mime,
+    headers: headers[..],
+  })
+  return true
+}

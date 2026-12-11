@@ -104,7 +104,8 @@ until_js "the new vault opens" "$(vault_shown 'Smoke Notes' /v/smoke-notes/)"
 [ -f "$vaults/smoke-notes.trackr" ] || fail "the new vault is not in the vaults folder"
 echo "desktop smoke: fresh folder served on port $port; New vault made smoke-notes.trackr there"
 
-# 2. Another server's vault: the switcher offers to keep an offline copy.
+# 2. Another server's vault: open online in-place (staying on local desktop origin),
+#    keep an offline copy, and open an arbitrary external .trackr file via + Open file.
 remote_dir="$tmp/remote"
 TRACKR_PASSWORD=ann-password "${sandbox[@]}" "$trackr" user add "$remote_dir" ann --admin >/dev/null
 rport="$(free_port)" || fail "no free port for the remote server"
@@ -113,15 +114,41 @@ for _ in $(seq 1 100); do listening "$rport" && break; sleep 0.1; done
 remote="http://localhost:$rport"
 token="$(curl -s -X POST -H 'Content-Type: application/json' -d '{"username":"ann","password":"ann-password"}' "$remote/api/v1/auth/login" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 [ -n "$token" ] || fail "signing in to the remote server"
+curl -sf -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{"name":"Team Remote"}' "$remote/api/v1/vaults" >/dev/null
 act "localStorage.setItem('trackr.vaults.v1', JSON.stringify([{ label: 'remote', url: '$remote' }])); localStorage.setItem('trackr.serverTokens.v1', JSON.stringify({ '$remote': '$token' })); location.reload()"
 until_js "the window reloads" "$(vault_shown 'Smoke Notes' /v/smoke-notes/)"
 act "document.querySelector('.vault-trigger').click()"
 remote_group=".vault-server-group[data-server=\"$remote\"]"
-until_js "the remote vault offers Keep offline copy" "document.querySelectorAll('$remote_group .vault-keep-copy').length === 1"
-act "document.querySelector('$remote_group .vault-keep-copy').click()"
+until_js "the remote server lists both vaults" "document.querySelectorAll('$remote_group .vault-keep-copy').length === 2"
+
+# 2a. Open Team Remote online-only: desktop stays on 127.0.0.1:$port with This computer still at top.
+act "document.querySelector('$remote_group .vault-row[data-vault=\"team-remote\"]').click()"
+until_js "remote vault opens in-place on local origin" "document.querySelector('.vault-name')?.textContent === 'Team Remote' && location.origin === 'http://127.0.0.1:$port'"
+act "document.querySelector('.vault-trigger').click()"
+until_js "This computer stays available while viewing remote vault" "!!document.querySelector('.vault-server-group[data-server=\"http://127.0.0.1:$port\"]') && document.querySelectorAll('$remote_group .vault-keep-copy').length === 2"
+
+# 2b. Keep an offline copy of remote's personal vault while viewing remote.
+act "document.querySelector('$remote_group .vault-row[data-vault=\"personal\"]').parentElement.querySelector('.vault-keep-copy').click()"
 until_js "the copy is listed under This computer" "!!document.querySelector('.vault-server-group[data-server=\"http://127.0.0.1:$port\"] .vault-row[data-vault=\"personal-2\"]')"
 [ -f "$vaults/personal-2.trackr" ] || fail "the copy is not in the vaults folder"
-echo "desktop smoke: the switcher kept an offline copy of $remote/v/personal as personal-2"
+echo "desktop smoke: opened remote vault in-place on local origin and kept offline copy personal-2"
+
+# 2c. Open an arbitrary external .trackr file via + Open file and unlink it (keeping file on disk).
+ext_dir="$tmp/external"
+mkdir -p "$ext_dir"
+"${sandbox[@]}" "$trackr" init "$ext_dir/fieldnotes.trackr" --name "Field Notes" >/dev/null
+act "document.querySelector('.vault-open-file').click()"
+until_js "the open-file input shows" "!!document.querySelector('.vault-open-path')"
+set_input .vault-open-path "$ext_dir/fieldnotes.trackr"
+sleep 0.2
+act "document.querySelector('.vault-open-form button[type=submit]').click()"
+until_js "external vault opens" "$(vault_shown 'Field Notes' /v/fieldnotes/)"
+act "document.querySelector('.vault-trigger').click()"
+until_js "external vault offers Remove from list" "!!document.querySelector('.vault-unlink')"
+act "document.querySelector('.vault-unlink').click()"
+until_js "unlinking returns to local vault" "document.querySelector('.vault-name')?.textContent !== 'Field Notes'"
+[ -f "$ext_dir/fieldnotes.trackr" ] || fail "unlinking deleted the external .trackr file"
+echo "desktop smoke: opened external .trackr file in-app and unlinked cleanly without deleting it"
 
 # 3. Killing the app outright stops its server.
 pid="$(pgrep -f "^$app\$" | head -1)"
@@ -176,4 +203,15 @@ until_js "the window shows the earlier vault" "$(vault_shown Personal /v/persona
 pid="$(pgrep -f "^$app\$" | head -1)"
 [ -n "$pid" ] && kill "$pid"
 wait "$launched" 2>/dev/null || true
-echo "desktop smoke: PASS (~/Trackr/Personal.trackr opens with no vault given)"
+
+# 6. Single-file portability: copy ONLY trackr-desktop to an empty folder (no trackr binary, no web/dist).
+solo="$tmp/solo"
+mkdir -p "$solo"
+cp "$app" "$solo/trackr-desktop"
+app="$solo/trackr-desktop"
+launch solo "$tmp/solo-vaults"
+until_js "standalone single binary serves embedded UI" "$(vault_shown Personal /v/personal/)"
+pid="$(pgrep -f "^$app $tmp/solo-vaults\$" | head -1)"
+[ -n "$pid" ] && kill "$pid"
+wait "$launched" 2>/dev/null || true
+echo "desktop smoke: PASS (all checks including remote-in-place, + Open file, ~/Trackr, and single-file standalone)"

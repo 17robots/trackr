@@ -34,5 +34,10 @@ fn test_copies_stay_on_this_computers_page() {
   testing.expect(!cors_allows_foreign("POST", "/api/v1/copies", true, "", true), "another origin can't make a copy, even with a token")
   testing.expect(!cors_allows_foreign("DELETE", "/api/v1/copies/work", true, "", true), "nor remove one")
   testing.expect(!cors_allows_foreign("OPTIONS", "/api/v1/copies", false, "authorization", true), "its preflight fails too")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/remote/register", true, "", true), "foreign origins can't register remote proxy tokens")
+  testing.expect(!cors_allows_foreign("GET", "/api/v1/remote/blob", true, "", true), "foreign origins can't call local blob proxy")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/vaults/open", true, "", true), "foreign origins can't open local vault files")
+  testing.expect(!cors_allows_foreign("DELETE", "/api/v1/vaults/unlink/notes", true, "", true), "foreign origins can't unlink local vaults")
+  testing.expect(!cors_allows_foreign("POST", "/api/v1/desktop/pick", true, "", true), "foreign origins can't trigger local file picker")
   testing.expect(cors_allows_foreign("GET", "/api/v1/vaults", true, "", true), "other root routes keep the bearer rule")
 }

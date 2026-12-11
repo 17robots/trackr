@@ -1,0 +1,67 @@
+#!/usr/bin/env bun
+// Packs web/dist into server/ui_bundle.bin so trackr and trackr-desktop
+// embed the built web UI directly via Dyn's #load("ui_bundle.bin").
+//
+// Format (little-endian):
+//   "TKUI" (4 bytes)
+//   count: u32
+//   repeated `count` times:
+//     path_len: u32, path UTF-8 bytes (always starts with "/")
+//     body_len: u32, raw file bytes
+
+import { readdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+
+const repoRoot = resolve(import.meta.dir, "..", "..");
+const distDir = join(repoRoot, "web", "dist");
+const outPath = join(repoRoot, "server", "ui_bundle.bin");
+
+const emptyOnly = process.argv.includes("--empty-if-missing");
+if (emptyOnly && existsSync(outPath)) {
+  process.exit(0);
+}
+
+const files: { webPath: string; data: Buffer }[] = [];
+
+function walk(dir: string) {
+  for (const name of readdirSync(dir).sort()) {
+    const full = join(dir, name);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      walk(full);
+    } else if (st.isFile()) {
+      const rel = relative(distDir, full).replace(/\\/g, "/");
+      files.push({ webPath: `/${rel}`, data: readFileSync(full) });
+    }
+  }
+}
+
+if (!emptyOnly && existsSync(distDir)) {
+  walk(distDir);
+}
+
+let totalSize = 8;
+const encoded = files.map((f) => {
+  const pathBuf = Buffer.from(f.webPath, "utf8");
+  totalSize += 4 + pathBuf.length + 4 + f.data.length;
+  return { pathBuf, data: f.data };
+});
+
+const out = Buffer.allocUnsafe(totalSize);
+out.write("TKUI", 0, "ascii");
+out.writeUInt32LE(encoded.length, 4);
+
+let off = 8;
+for (const entry of encoded) {
+  out.writeUInt32LE(entry.pathBuf.length, off);
+  off += 4;
+  entry.pathBuf.copy(out, off);
+  off += entry.pathBuf.length;
+  out.writeUInt32LE(entry.data.length, off);
+  off += 4;
+  entry.data.copy(out, off);
+  off += entry.data.length;
+}
+
+writeFileSync(outPath, out);
+console.log(`pack-ui: wrote ${encoded.length} files (${(out.length / 1024).toFixed(1)} KiB) -> server/ui_bundle.bin`);

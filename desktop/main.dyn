@@ -1,27 +1,20 @@
-// trackr-desktop: the Trackr app for Linux, a native window (GTK 3 and
-// WebKitGTK 4.1) showing Trackr's web UI.
+// trackr-desktop: single self-contained Trackr desktop app (Linux GTK+WebKitGTK,
+// macOS Cocoa+WKWebView, Windows Win32+WebView2) with the Trackr vault server
+// and built web UI compiled right into the same binary.
 //
-//   trackr-desktop             open this computer's vaults: ~/Trackr when it
-//                              holds any .trackr file (where earlier versions
-//                              kept Personal.trackr), else the folder
-//                              $XDG_DATA_HOME/trackr/vaults (or
-//                              ~/.local/share/trackr/vaults), made when new.
-//   trackr-desktop FOLDER      open the vaults in FOLDER.
+//   trackr-desktop             open this computer's vaults
+//   trackr-desktop FOLDER      open the vaults in FOLDER
 //   trackr-desktop VAULT       open FOLDER/NAME.trackr in its folder; the
-//                              folder's other vaults are listed too.
+//                              folder's other vaults are listed too
 //   trackr-desktop --url URL   open a server's UI. Nothing runs locally.
 //
-// For a folder the app starts `trackr serve --vaults FOLDER` on this
-// computer only ("This computer" in the vault switcher, which also holds the
-// offline copies of other servers' vaults), and stops it when the window
-// closes. The app is only a window: the server stays a separate program.
-// When it can't start one (a file that is not a vault, say), the window says
-// why instead.
+// For a folder the app spawns itself with `--serve-internal --vaults FOLDER
+// --desktop` bound to 127.0.0.1 only ("This computer" in the vault switcher,
+// which also hosts remote vaults in-place and holds offline copies), and stops
+// it when the window closes.
 
 use "core/bytes"
 use "core/io"
-use "core/parse"
-use "heap/c"
 use "heap/mem"
 use "heap/strings"
 use "std/console"
@@ -29,30 +22,9 @@ use "std/fs"
 use "std/net/socket"
 use "std/process"
 use "std/time"
+use cli "../cli"
+use srv "../server"
 use vaultname "../core/vaultname"
-
-#link("gtk-3")
-#link("gobject-2.0")
-#link("glib-2.0")
-#link("webkit2gtk-4.1")
-
-extern fn set_program_name "g_set_prgname"(name: c.string)
-extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
-extern fn window_new "gtk_window_new"(kind: c.int) rawptr
-extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: c.string)
-extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
-extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
-extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
-extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
-extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
-extern fn object_ref "g_object_ref"(object: rawptr) rawptr
-extern fn object_unref "g_object_unref"(object: rawptr)
-extern fn web_view_new "webkit_web_view_new"() rawptr
-extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: c.string)
-extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: c.string, base_uri: c.string)
-extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
-extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
-extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
 
 // Local servers listen on a port picked from this range by the folder's
 // path, so the same folder gets the same address (and keeps the UI's saved
@@ -61,9 +33,14 @@ const PortBase: u16 = 27000
 const PortSpan: u16 = 1000
 const PortTries: u16 = 40
 
-// Environment passed on to the local server: enough for backups, PDF reports
-// and time zones, and nothing else.
-forwarded_names: [10]str = ["HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]
+// Environment passed on to the local server: enough for backups, PDF reports,
+// native pickers, and time zones.
+forwarded_names: [16]str = [
+  "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
+  "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+  "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+]
 
 // Why the local server couldn't start, for the window to show; set by tell.
 told: str = ""
@@ -96,6 +73,18 @@ fn main() i32 {
   defer mem.arena_release(arena)
   args := program.args[1..]
 
+  // Internal server mode: trackr-desktop spawns itself as the local vault server,
+  // so no separate `trackr` binary or external `web/dist` folder is required.
+  if args.len > 0 && bytes.equal(args[0], "--serve-internal") {
+    serve_args := mem.push_array<[]const u8>(arena, args.len + 1)
+    serve_args[0] = "trackr"
+    serve_args[1] = "serve"
+    for j in 1..args.len {
+      serve_args[j + 1] = args[j]
+    }
+    return cli.run(arena, serve_args)
+  }
+
   url: str = ""
   target: str = ""
   i: usize = 0
@@ -117,7 +106,9 @@ fn main() i32 {
   server: LocalServer
   problem: str = ""
   if url.len == 0 {
-    server = start_local_server(arena, target) catch err {
+    self_arg: str = ""
+    if program.args.len > 0 { self_arg = program.args[0] }
+    server = start_local_server(arena, self_arg, target) catch err {
       if told.len == 0 { tell(strings.format(arena, "could not start the local server: {}", err)) }
       problem = told
       break LocalServer{}
@@ -125,53 +116,12 @@ fn main() i32 {
     url = server.url
   }
 
-  code := run_window(arena, url, problem, &server)
+  code := platform_run_window(arena, url, problem, &server)
   if server.running {
     stop_local_server(&server)
   }
   if problem.len > 0 { return 1 }
   return code
-}
-
-// Shows url, or when problem is set, a page saying it.
-fn run_window(arena: *mem.Arena, url: str, problem: str, server: *LocalServer) i32 {
-  set_program_name(c.string_from_bytes(arena, "trackr") catch nil)
-  if gtk_start(nil, nil) == 0 {
-    console.eprintln("trackr-desktop: no display to open a window on")
-    return 1
-  }
-  window := window_new(0)
-  window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
-  window_set_default_size(window, 1280, 820)
-  view := web_view_new()
-  settings := web_view_settings(view)
-  settings_clipboard(settings, 1)
-  if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
-    settings_developer_extras(settings, 1)
-  }
-  container_add(window, view)
-  if problem.len > 0 {
-    web_view_load_html(view, c.string_from_bytes(arena, problem_page(arena, problem)) catch nil, nil)
-  } else {
-    web_view_load(view, c.string_from_bytes(arena, url) catch nil)
-  }
-  widget_show_all(window)
-  // Holding a reference keeps the window object valid after the user closes
-  // it, so the loop below can see it become hidden without a GTK callback.
-  _ = object_ref(window)
-  defer object_unref(window)
-
-  for widget_visible(window) != 0 {
-    _ = main_iteration(1)
-    if server.running {
-      status := process.wait(server.child, true) catch process.Exit{ finished: true }
-      if status.finished {
-        console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
-        return 1
-      }
-    }
-  }
-  return 0
 }
 
 fn problem_page(arena: *mem.Arena, problem: str) str {
@@ -201,28 +151,49 @@ struct Opening {
   page: str,
 }
 
-fn start_local_server(arena: *mem.Arena, target: str) LocalServer!io.IoErr {
+fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io.IoErr {
   opening := try resolve_opening(arena, target)
   try fs.make_directory_all(opening.folder)
 
-  exe_dir := directory_of(fs.read_link(arena, "/proc/self/exe") catch "")
-  trackr := strings.format(arena, "{}/trackr", exe_dir)
-  if exe_dir.len == 0 || !fs.exists(trackr) {
-    trackr = try process.find_executable(arena, "trackr")
+  self_exe := platform_self_exe(arena, argv0)
+  if self_exe.len == 0 {
+    tell("could not locate trackr-desktop executable")
+    fail .NotFound
   }
-  ui := try ui_directory(arena, exe_dir)
+  exe_dir := directory_of(self_exe)
+  ui := optional_ui_directory(arena, exe_dir)
   port := try free_port(opening.folder)
 
-  argv: [10][]const u8 = [
-    trackr, "serve",
-    "--vaults", opening.folder,
-    "--port", strings.format(arena, "{}", port),
-    "--ui", ui,
-    "--parent-pid", strings.format(arena, "{}", process.process_id()),
-  ]
+  argv: [12][]const u8
+  argc: usize = 0
+  argv[argc] = self_exe
+  argc += 1
+  argv[argc] = "--serve-internal"
+  argc += 1
+  argv[argc] = "--vaults"
+  argc += 1
+  argv[argc] = opening.folder
+  argc += 1
+  argv[argc] = "--port"
+  argc += 1
+  argv[argc] = strings.format(arena, "{}", port)
+  argc += 1
+  argv[argc] = "--desktop"
+  argc += 1
+  argv[argc] = "--parent-pid"
+  argc += 1
+  argv[argc] = strings.format(arena, "{}", process.process_id())
+  argc += 1
+  if ui.len > 0 {
+    argv[argc] = "--ui"
+    argc += 1
+    argv[argc] = ui
+    argc += 1
+  }
+
   env := forwarded_environment(arena)
   console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
-  child := try process.spawn(arena, trackr, argv[..], process.Options{ environment: env, group: true })
+  child := try process.spawn(arena, self_exe, argv[..argc], process.Options{ environment: env, group: true })
   try wait_until_listening(arena, child, port)
   return LocalServer{ running: true, child: child, url: strings.format(arena, "http://127.0.0.1:{}/{}", port, opening.page) }
 }
@@ -233,11 +204,21 @@ fn stop_local_server(server: *LocalServer) {
   process.close(server.child)
 }
 
+fn server_has_exited(server: *LocalServer) bool {
+  if !server.running { return false }
+  status := process.wait(server.child, true) catch process.Exit{ finished: true }
+  if status.finished {
+    console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
+    return true
+  }
+  return false
+}
+
 // The folder to serve: the default vaults folder when nothing is given,
 // FOLDER, or a vault file's folder (opening that vault).
 fn resolve_opening(arena: *mem.Arena, given: str) Opening!io.IoErr {
   if given.len == 0 {
-    return Opening{ folder: try default_folder(arena), page: "" }
+    return Opening{ folder: try platform_default_folder(arena), page: "" }
   }
   path := try absolute_path(arena, given)
   info := fs.metadata(path) catch fs.Metadata{}
@@ -277,23 +258,15 @@ fn resolve_opening(arena: *mem.Arena, given: str) Opening!io.IoErr {
   return Opening{ folder: folder, page: strings.format(arena, "v/{}/", name) }
 }
 
-// ~/Trackr when it holds any .trackr file (the folder earlier versions
-// opened), else $XDG_DATA_HOME/trackr/vaults or ~/.local/share/trackr/vaults.
-fn default_folder(arena: *mem.Arena) str!io.IoErr {
-  home := trimmed_slashes(try process.environment(arena, "HOME"))
-  earlier := strings.format(arena, "{}/Trackr", home)
-  for e in fs.list(arena, earlier) catch [] {
-    if bytes.ends_with(e.name, vaultname.Extension) { return earlier }
-  }
-  data := process.environment_or(arena, "XDG_DATA_HOME", "")
-  if data.len > 0 && data[0] == '/' {
-    return strings.format(arena, "{}/trackr/vaults", trimmed_slashes(data))
-  }
-  return strings.format(arena, "{}/.local/share/trackr/vaults", home)
+fn is_abs_path(p: str) bool {
+  if p.len == 0 { return false }
+  if p[0] == '/' || p[0] == '\\' { return true }
+  if p.len >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\') { return true }
+  return false
 }
 
 fn absolute_path(arena: *mem.Arena, given: str) str!io.IoErr {
-  if given[0] == '/' { return trimmed_slashes(given) }
+  if is_abs_path(given) { return trimmed_slashes(given) }
   cwd := try process.current_directory(arena)
   return trimmed_slashes(strings.format(arena, "{}/{}", trimmed_slashes(cwd), given))
 }
@@ -301,7 +274,7 @@ fn absolute_path(arena: *mem.Arena, given: str) str!io.IoErr {
 // path without trailing slashes ("/" stays).
 fn trimmed_slashes(path: str) str {
   n := path.len
-  for n > 1 && path[n - 1] == '/' { n -= 1 }
+  for n > 1 && (path[n - 1] == '/' || path[n - 1] == '\\') { n -= 1 }
   return path[..n]
 }
 
@@ -309,25 +282,29 @@ fn directory_of(path: str) str {
   i := path.len
   for i > 0 {
     i -= 1
-    if path[i] == '/' { return path[..i] }
+    if path[i] == '/' || path[i] == '\\' { return path[..i] }
   }
   return ""
 }
 
-// The built web UI: TRACKR_UI_DIR, an installed copy next to the binary
-// (../share/trackr/web), or the source tree's build (../web/dist).
-fn ui_directory(arena: *mem.Arena, exe_dir: str) str!io.IoErr {
+// Explicit TRACKR_UI_DIR override, or disk fallback only when no embedded UI was
+// compiled into the binary.
+fn optional_ui_directory(arena: *mem.Arena, exe_dir: str) str {
   env := process.environment_or(arena, "TRACKR_UI_DIR", "")
-  candidates: [3]str = [
-    env,
+  if env.len > 0 && fs.exists(strings.format(arena, "{}/index.html", env)) {
+    return env
+  }
+  if srv.has_embedded_ui() {
+    return ""
+  }
+  candidates: [2]str = [
     strings.format(arena, "{}/../share/trackr/web", exe_dir),
     strings.format(arena, "{}/../web/dist", exe_dir),
   ]
   for dir in candidates {
     if dir.len > 0 && fs.exists(strings.format(arena, "{}/index.html", dir)) { return dir }
   }
-  tell("can't find the web UI; build it (just build-web) or set TRACKR_UI_DIR")
-  fail .NotFound
+  return ""
 }
 
 // The first port in this folder's run of the range that nothing listens on.

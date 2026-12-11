@@ -11,6 +11,7 @@ import type {
   Workspace,
 } from "./types";
 import { isViewOnlyRefusal, VIEW_ONLY_MESSAGE } from "../app/access";
+import { foreignBearerFor, isForeignUrl, isLoopbackOrigin, serverOrigin } from "../servers";
 
 /** A step taken to Trash (trashItems). */
 export interface TrashStep {
@@ -150,6 +151,17 @@ export function resolveBlobUrl(baseUrl: string | undefined, url: string): string
   if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith("/api/v1/blobs/")) {
     const cleanBase = (baseUrl || "").replace(/\/+$/, "");
+    if (
+      cleanBase &&
+      foreignBearerFor(cleanBase) &&
+      typeof window !== "undefined" &&
+      !!window.location?.origin &&
+      isLoopbackOrigin(window.location.origin)
+    ) {
+      const origin = serverOrigin(cleanBase);
+      const vaultPath = cleanBase.slice(origin.length);
+      return `/api/v1/remote/blob?origin=${encodeURIComponent(origin)}&path=${encodeURIComponent(`${vaultPath}${trimmed}`)}`;
+    }
     return cleanBase ? `${cleanBase}${trimmed}` : trimmed;
   }
   return trimmed;
@@ -186,6 +198,16 @@ export class TrackrClient {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
+  private authOptions(extraHeaders?: Record<string, string>): { headers: Record<string, string>; credentials?: RequestCredentials } {
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
+    if (isForeignUrl(this.baseUrl)) {
+      const token = foreignBearerFor(this.baseUrl);
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return { headers, credentials: "omit" };
+    }
+    return { headers };
+  }
+
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? "GET").toUpperCase();
     const isMutation = method !== "GET" && method !== "HEAD";
@@ -194,14 +216,16 @@ export class TrackrClient {
     if (init?.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
+    const auth = this.authOptions({
+      ...headers,
+      ...(init?.headers as Record<string, string> | undefined),
+    });
     let answered = false;
     try {
       const res = await fetch(`${this.baseUrl}${path}`, {
         ...init,
-        headers: {
-          ...headers,
-          ...(init?.headers as Record<string, string> | undefined),
-        },
+        headers: auth.headers,
+        ...(auth.credentials ? { credentials: auth.credentials } : {}),
       });
       const text = await res.text();
       answered = true;
@@ -306,7 +330,11 @@ export class TrackrClient {
   }
 
   async getBlueprint(wsId: number): Promise<string> {
-    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${wsId}/blueprint.dcf`);
+    const auth = this.authOptions();
+    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${wsId}/blueprint.dcf`, {
+      headers: auth.headers,
+      ...(auth.credentials ? { credentials: auth.credentials } : {}),
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.text();
   }
@@ -573,13 +601,13 @@ export class TrackrClient {
       params.set("node_id", String(nodeId));
     }
     const contentType = file.type || "application/octet-stream";
+    const auth = this.authOptions({ "Content-Type": contentType });
     const res = await fetch(
       `${this.baseUrl}/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": contentType,
-        },
+        headers: auth.headers,
+        ...(auth.credentials ? { credentials: auth.credentials } : {}),
         body: file,
       },
     );

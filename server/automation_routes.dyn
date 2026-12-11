@@ -13,7 +13,6 @@ use "std/process"
 use "std/sync"
 use "std/time"
 use "std/thread"
-use posix "std/thread/posix"
 use core "../core"
 
 // --- Encoding ---
@@ -414,5 +413,5 @@ fn automation_worker(app: *ServerApp) {
 }
 
 pub fn start_automation_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
-  _ = try posix.spawn<ServerApp>(arena, automation_worker, app, thread.SpawnOptions{ stack_size: 1 * mem.MiB })
+  _ = try thread.spawn<ServerApp>(arena, automation_worker, app, thread.SpawnOptions{ stack_size: 1 * mem.MiB })
 }

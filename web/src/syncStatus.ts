@@ -3,8 +3,9 @@
 // synced copy shows one: home and unsynced vaults have nothing to say. The
 // status also carries the page's access to the vault, which sets canEdit.
 
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import { setVaultAccess } from "./app/access";
+import { foreignBearerFor, isForeignUrl } from "./servers";
 
 export interface SyncStatus {
   role: "home" | "device";
@@ -99,28 +100,43 @@ export function syncPillState(st: SyncStatus | null, nowMs: number = Date.now())
 /** Polls the sync status of the vault at baseUrl() every few seconds. */
 export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
   const [status, setStatus] = createSignal<SyncStatus | null>(null);
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  async function poll() {
-    let again = true;
-    try {
-      const res = await fetch(`${baseUrl().replace(/\/+$/, "")}/api/v1/sync/status`, { cache: "no-store" });
-      const next = res.ok ? ((await res.json()) as SyncStatus) : null;
-      setStatus(next);
-      if (res.ok) setVaultAccess(next?.access ?? "");
-      // A server without sync (404), or home, which never changes role while
-      // running, has nothing more to say. (Solid 2 signal writes are not
-      // visible synchronously, so this reads next, not status().)
-      if (res.status === 404 || next?.role === "home") again = false;
-    } catch {
+  createEffect(
+    () => baseUrl().replace(/\/+$/, ""),
+    (url) => {
+      let stopped = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       setStatus(null);
-    }
-    if (!stopped && again) timer = setTimeout(poll, everyMs);
-  }
-  void poll();
-  onCleanup(() => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-  });
+      if (!url) return;
+      async function poll() {
+        let again = true;
+        try {
+          const foreign = isForeignUrl(url);
+          const token = foreign ? foreignBearerFor(url) : "";
+          const headers: Record<string, string> = {};
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const res = await fetch(`${url}/api/v1/sync/status`, {
+            cache: "no-store",
+            headers,
+            ...(foreign ? { credentials: "omit" as RequestCredentials } : {}),
+          });
+          if (stopped) return;
+          const next = res.ok ? ((await res.json()) as SyncStatus) : null;
+          setStatus(next);
+          if (res.ok) setVaultAccess(next?.access ?? "");
+          // A server without sync (404), or home, which never changes role while
+          // running, has nothing more to say.
+          if (res.status === 404 || next?.role === "home") again = false;
+        } catch {
+          if (!stopped) setStatus(null);
+        }
+        if (!stopped && again) timer = setTimeout(poll, everyMs);
+      }
+      void poll();
+      return () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+      };
+    },
+  );
   return status;
 }

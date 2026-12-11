@@ -1,0 +1,95 @@
+// Linux desktop shell: GTK 3 + WebKitGTK 4.1.
+#target(kernel: linux)
+
+use "core/bytes"
+use "core/io"
+use "heap/c"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/fs"
+use "std/process"
+use vaultname "../core/vaultname"
+
+#link("gtk-3")
+#link("gobject-2.0")
+#link("glib-2.0")
+#link("webkit2gtk-4.1")
+
+extern fn set_program_name "g_set_prgname"(name: c.string)
+extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
+extern fn window_new "gtk_window_new"(kind: c.int) rawptr
+extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: c.string)
+extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: c.string)
+extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
+extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
+extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
+extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
+extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
+extern fn object_ref "g_object_ref"(object: rawptr) rawptr
+extern fn object_unref "g_object_unref"(object: rawptr)
+extern fn web_view_new "webkit_web_view_new"() rawptr
+extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: c.string)
+extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: c.string, base_uri: c.string)
+extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
+extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
+extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
+
+fn platform_self_exe(arena: *mem.Arena, argv0: str) str {
+  exe: str = fs.read_link(arena, "/proc/self/exe") catch ""
+  if exe.len > 0 { return exe }
+  if argv0.len > 0 && fs.exists(argv0) { return argv0 }
+  found: str = process.find_executable(arena, "trackr-desktop") catch ""
+  return found
+}
+
+// ~/Trackr when it holds any .trackr file (the folder earlier versions
+// opened), else $XDG_DATA_HOME/trackr/vaults or ~/.local/share/trackr/vaults.
+fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
+  home := trimmed_slashes(try process.environment(arena, "HOME"))
+  earlier := strings.format(arena, "{}/Trackr", home)
+  for e in fs.list(arena, earlier) catch [] {
+    if bytes.ends_with(e.name, vaultname.Extension) { return earlier }
+  }
+  data := process.environment_or(arena, "XDG_DATA_HOME", "")
+  if data.len > 0 && data[0] == '/' {
+    return strings.format(arena, "{}/trackr/vaults", trimmed_slashes(data))
+  }
+  return strings.format(arena, "{}/.local/share/trackr/vaults", home)
+}
+
+// Shows url, or when problem is set, a page saying it.
+fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *LocalServer) i32 {
+  set_program_name(c.string_from_bytes(arena, "trackr") catch nil)
+  if gtk_start(nil, nil) == 0 {
+    console.eprintln("trackr-desktop: no display to open a window on")
+    return 1
+  }
+  window := window_new(0)
+  window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
+  window_set_icon_name(window, c.string_from_bytes(arena, "trackr") catch nil)
+  window_set_default_size(window, 1280, 820)
+  view := web_view_new()
+  settings := web_view_settings(view)
+  settings_clipboard(settings, 1)
+  if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
+    settings_developer_extras(settings, 1)
+  }
+  container_add(window, view)
+  if problem.len > 0 {
+    web_view_load_html(view, c.string_from_bytes(arena, problem_page(arena, problem)) catch nil, nil)
+  } else {
+    web_view_load(view, c.string_from_bytes(arena, url) catch nil)
+  }
+  widget_show_all(window)
+  // Holding a reference keeps the window object valid after the user closes
+  // it, so the loop below can see it become hidden without a GTK callback.
+  _ = object_ref(window)
+  defer object_unref(window)
+
+  for widget_visible(window) != 0 {
+    _ = main_iteration(1)
+    if server_has_exited(server) { return 1 }
+  }
+  return 0
+}

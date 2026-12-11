@@ -20,7 +20,7 @@ use "std/net/http/evented"
 use "std/net/socket"
 use "std/process"
 use "std/sync"
-use "std/thread/posix"
+use "std/thread"
 use "std/time"
 use core "../core"
 use dcf "../deps/dcf"
@@ -40,13 +40,17 @@ struct ServerApp {
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
 // lowercase without a trailing slash. Set once before serving.
 allowed_origins: []const str
-// Folder the web UI's files are served from. Empty with --no-ui: the server
-// then answers the API only and the UI comes from somewhere else (the desktop
-// app, another web host).
-pub ui_root: str = "web/dist"
+// Whether to serve the web UI at all. False with --no-ui: API only.
+pub ui_enabled: bool = true
+// Optional folder the web UI's files are served from (--ui, TRACKR_UI_DIR).
+// Empty uses the UI embedded into the binary (falling back to web/dist on disk).
+pub ui_root: str = ""
 // The process to outlive no longer than (the desktop app that started this
 // server); 0 when there is none.
 pub parent_pid: isize = 0
+// True when started by trackr-desktop: tells the UI to keep this local server
+// as its home origin even when viewing remote vaults.
+pub desktop_mode: bool = false
 
 // The Origin of the request this worker is handling, when it is allowed;
 // send_json reflects it in Access-Control-Allow-Origin.
@@ -246,6 +250,24 @@ fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool 
   return true
 }
 
+fn try_serve_ui_path(res: *http.Response, arena: *mem.Arena, p: str, immutable: bool) bool !io.IoErr {
+  if !ui_enabled { return false }
+  if ui_root.len > 0 {
+    if try try_serve_static_file(res, strings.format(arena, "{}{}", ui_root, p), immutable) {
+      return true
+    }
+  }
+  if try try_serve_embedded_ui(res, p, immutable) {
+    return true
+  }
+  if ui_root.len == 0 {
+    if try try_serve_static_file(res, strings.format(arena, "web/dist{}", p), immutable) {
+      return true
+    }
+  }
+  return false
+}
+
 fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if bytes.equal(req.method, "OPTIONS") {
     try send_json(res, 204, "")
@@ -255,17 +277,16 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
   defer mem.arena_release(arena)
   _ = app
   // Serve the built web UI for non-API GET requests, unless started with --no-ui.
-  if ui_root.len > 0 && bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
+  if ui_enabled && bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
     p := req.path
     if !bytes.contains(p, "..") && !bytes.contains(p, "\\") && !bytes.contains(p, "\x00") {
-      fpath := strings.format(arena, "{}{}", ui_root, p)
       is_asset := bytes.starts_with(p, "/assets/")
-      if try try_serve_static_file(res, fpath, is_asset) {
+      if try try_serve_ui_path(res, arena, p, is_asset) {
         return
       }
       // SPA fallback to index.html for client-side routes without a file extension
       if !bytes.contains(p, ".") {
-        if try try_serve_static_file(res, strings.format(arena, "{}/index.html", ui_root), false) {
+        if try try_serve_ui_path(res, arena, "/index.html", false) {
           return
         }
       }
@@ -315,10 +336,10 @@ fn request_actor(req: *const http.Request) str {
 }
 
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  if ui_root.len > 0 {
+  if ui_enabled {
     arena := mem.arena_alloc(0)
     defer mem.arena_release(arena)
-    if try try_serve_static_file(res, strings.format(arena, "{}/index.html", ui_root), false) {
+    if try try_serve_ui_path(res, arena, "/index.html", false) {
       return
     }
   }
@@ -1379,9 +1400,9 @@ fn listen_address(arena: *mem.Arena, host: str, port: u16) socket.Ipv4Address!io
 
 fn start_parent_watch(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
   if parent_pid > 0 {
-    _ = try posix.spawn<ServerApp>(arena, parent_watch, app, thread.SpawnOptions{ stack_size: 256 * mem.KiB })
+    _ = try thread.spawn<ServerApp>(arena, parent_watch, app, thread.SpawnOptions{ stack_size: 256 * mem.KiB })
   }
-  if ui_root.len == 0 {
+  if !ui_enabled {
     console.println("trackr: serving the API only (--no-ui)")
   }
 }
@@ -1391,7 +1412,7 @@ fn start_parent_watch(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
 // a token.
 pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
-  spawner := posix.spawner()
+  spawner := server_spawner()
   router := http.router(routes[..], &app)
   router.fallback = handle_fallback
   config := server_config(&spawner)

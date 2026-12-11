@@ -28,7 +28,7 @@ use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
-use "std/thread/posix"
+use "std/thread"
 use core "../core"
 use vaultname "../core/vaultname"
 
@@ -40,8 +40,10 @@ const MaxVaults: usize = 64
 struct VaultSlot {
   // At /v/name/; always vaultname.valid.
   name: str,
-  // The file is DIR/file.trackr: name, or name with capitals in it.
+  // The file is DIR/file.trackr (or full_path when external is true).
   file: str,
+  full_path: str,
+  external: bool,
   title: str,
   // Lives as long as the server: the engine, names and worker threads.
   arena: *mem.Arena,
@@ -63,10 +65,27 @@ vault_host: VaultHost
 // workspace called title) and adds it to the table. Call with the host lock
 // held.
 fn open_vault_locked(name: str, file: str, title: str) *VaultSlot!io.IoErr {
-  if vault_host.count >= MaxVaults { fail .Capacity }
-  // Engines and names live as long as the server, in their own arena.
   arena := mem.arena_alloc(0)
   path := strings.format(arena, "{}/{}.trackr", vault_host.dir, file)
+  slot := open_vault_path_with_arena_locked(arena, name, file, path, title, false) catch err {
+    mem.arena_release(arena)
+    fail err
+  }
+  return slot
+}
+
+fn open_vault_path_locked(name: str, file: str, full_path: str, title: str, external: bool) *VaultSlot!io.IoErr {
+  arena := mem.arena_alloc(0)
+  path := strings.format(arena, "{}", full_path)
+  slot := open_vault_path_with_arena_locked(arena, name, file, path, title, external) catch err {
+    mem.arena_release(arena)
+    fail err
+  }
+  return slot
+}
+
+fn open_vault_path_with_arena_locked(arena: *mem.Arena, name: str, file: str, path: str, title: str, external: bool) *VaultSlot!io.IoErr {
+  if vault_host.count >= MaxVaults { fail .Capacity }
   eng := try core.open_sqlite(arena, path)
   ws_title := title
   if ws_title.len == 0 { ws_title = "Personal" }
@@ -84,6 +103,8 @@ fn open_vault_locked(name: str, file: str, title: str) *VaultSlot!io.IoErr {
   slot := &vault_host.slots[vault_host.count]
   slot.name = strings.format(arena, "{}", name)
   slot.file = strings.format(arena, "{}", file)
+  slot.full_path = path
+  slot.external = external
   slot.title = strings.format(arena, "{}", shown)
   slot.arena = arena
   slot.removed = false
@@ -126,7 +147,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
   defer sync.unlock(&vault_host.lock)
   size: usize = 1024 + 6 * user.username.len
   for i in 0..vault_host.count {
-    size += 2048 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len)
+    size += 2048 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len + vault_host.slots[i].full_path.len)
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.object_begin(&w)
@@ -135,6 +156,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
     json.field(&w, "version", Version)
     json.field(&w, "protocol", "v1")
     json.field(&w, "mode", "vaults")
+    json.field(&w, "desktop", desktop_mode)
     json.field(&w, "accounts", active)
     json.field(&w, "setup_needed", !active && exposed)
     json.key(&w, "user")
@@ -169,6 +191,12 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
     json.field(&w, "path", strings.format(arena, "/v/{}", slot.name))
     json.field(&w, "role", role)
     json.field(&w, "shared", shared)
+    if !exposed && !foreign_origin {
+      if slot.external {
+        json.field(&w, "external", true)
+        json.field(&w, "file_path", slot.full_path)
+      }
+    }
     write_copy_fields(arena, &w, slot)
     json.object_end(&w)
   }
@@ -564,6 +592,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     try handle_copies(res, req, arena)
     return
   }
+  if try desktop_routes(res, req, arena) { return }
   if try account_routes(res, req, arena) { return }
   if bytes.equal(path, "/") || bytes.equal(path, "/index.html") {
     first: str = ""
@@ -585,7 +614,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
 // Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
 // Loopback only for now: accounts for a shared server come next.
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
-  spawner := posix.spawner()
+  spawner := server_spawner()
   config := server_config(&spawner)
   workers: [2]evented.Worker
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
@@ -631,6 +660,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     }
   }
   sync.unlock(&vault_host.lock)
+  load_linked_vaults(arena)
 
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]

@@ -1,0 +1,572 @@
+// Local-only desktop routes for a --vaults server:
+//   POST   /api/v1/remote/register   register a remote server's bearer token for blob loading
+//   GET    /api/v1/remote/blob       proxy an authenticated /api/v1/blobs/... fetch from a registered origin
+//   POST   /api/v1/vaults/open       open any .trackr file (or all .trackr files in a folder) live
+//   DELETE /api/v1/vaults/unlink/:n  remove a linked external vault from the switcher (never deletes disk file)
+//   POST   /api/v1/desktop/pick      invoke the OS native file/folder picker when available
+//
+// All routes here are strictly local loopback & same-origin only (refused when
+// exposed or called from a foreign origin).
+
+use "core/bytes"
+use "core/io"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/fs"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/process"
+use "std/sync"
+use "std/time"
+use core "../core"
+use vaultname "../core/vaultname"
+
+const MaxRemoteOrigins: usize = 32
+const LinkedRegistryFile: str = ".trackr-linked.json"
+
+struct RemoteTokenEntry {
+  origin: str,
+  token: str,
+}
+
+remote_tokens_lock: sync.Mutex
+remote_tokens_arena: *mem.Arena
+remote_tokens_count: usize
+remote_tokens: [MaxRemoteOrigins]RemoteTokenEntry
+
+fn require_local_same_origin(res: *http.Response) bool !io.IoErr {
+  if exposed || foreign_origin {
+    try send_json(res, 403, "{\"error\":\"only available on this computer\"}")
+    return false
+  }
+  return true
+}
+
+fn valid_http_origin(origin: str) bool {
+  if origin.len < 8 || origin.len > 256 { return false }
+  if !bytes.starts_with(origin, "http://") && !bytes.starts_with(origin, "https://") { return false }
+  for ch in origin {
+    if ch <= ' ' || ch == 127 || ch == '@' || ch == '?' || ch == '#' { return false }
+  }
+  return true
+}
+
+fn strip_trailing_slashes(s: str) str {
+  n := s.len
+  for n > 1 && s[n - 1] == '/' { n -= 1 }
+  return s[..n]
+}
+
+fn register_remote_token(origin: str, token: str) {
+  sync.lock(&remote_tokens_lock)
+  defer sync.unlock(&remote_tokens_lock)
+  if remote_tokens_arena == nil {
+    remote_tokens_arena = mem.arena_alloc(0)
+  }
+  clean := strip_trailing_slashes(origin)
+  for i in 0..remote_tokens_count {
+    if bytes.equal(remote_tokens[i].origin, clean) {
+      remote_tokens[i].token = strings.format(remote_tokens_arena, "{}", token)
+      return
+    }
+  }
+  if remote_tokens_count < MaxRemoteOrigins {
+    remote_tokens[remote_tokens_count] = RemoteTokenEntry{
+      origin: strings.format(remote_tokens_arena, "{}", clean),
+      token: strings.format(remote_tokens_arena, "{}", token),
+    }
+    remote_tokens_count += 1
+  } else {
+    // Overwrite oldest slot if full.
+    remote_tokens[0] = RemoteTokenEntry{
+      origin: strings.format(remote_tokens_arena, "{}", clean),
+      token: strings.format(remote_tokens_arena, "{}", token),
+    }
+  }
+}
+
+fn lookup_remote_token(arena: *mem.Arena, origin: str) str {
+  sync.lock(&remote_tokens_lock)
+  defer sync.unlock(&remote_tokens_lock)
+  clean := strip_trailing_slashes(origin)
+  for i in 0..remote_tokens_count {
+    if bytes.equal(remote_tokens[i].origin, clean) {
+      return strings.format(arena, "{}", remote_tokens[i].token)
+    }
+  }
+  return ""
+}
+
+fn remote_origin_registered(origin: str) bool {
+  sync.lock(&remote_tokens_lock)
+  defer sync.unlock(&remote_tokens_lock)
+  clean := strip_trailing_slashes(origin)
+  for i in 0..remote_tokens_count {
+    if bytes.equal(remote_tokens[i].origin, clean) { return true }
+  }
+  return false
+}
+
+fn handle_remote_register(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if !bytes.equal(req.method, "POST") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  origin := strip_trailing_slashes(bytes.trim(json.get<str>(body, "origin") catch ""))
+  token := bytes.trim(json.get<str>(body, "token") catch "")
+  if !valid_http_origin(origin) {
+    try send_json(res, 400, "{\"error\":\"invalid server origin\"}")
+    return
+  }
+  register_remote_token(origin, token)
+  try send_json(res, 200, "{\"ok\":true}")
+}
+
+fn safe_remote_blob_path(path: str) bool {
+  if path.len == 0 || path[0] != '/' { return false }
+  if !bytes.contains(path, "/api/v1/blobs/") { return false }
+  if bytes.contains(path, "..") || bytes.contains(path, "\\") || bytes.contains(path, "\x00") { return false }
+  for ch in path {
+    if ch <= ' ' || ch == 127 { return false }
+  }
+  return true
+}
+
+fn handle_remote_blob(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  obuf := mem.push_bytes(arena, 512)
+  pbuf := mem.push_bytes(arena, 1024)
+  origin := strip_trailing_slashes(bytes.trim(http.query_or(req, "origin", obuf, "") catch ""))
+  rpath := bytes.trim(http.query_or(req, "path", pbuf, "") catch "")
+  if !valid_http_origin(origin) || !remote_origin_registered(origin) || !safe_remote_blob_path(rpath) {
+    try send_json(res, 403, "{\"error\":\"remote blob not allowed\"}")
+    return
+  }
+  token := lookup_remote_token(arena, origin)
+  url := strings.format(arena, "{}{}", origin, rpath)
+  fetch_arena := mem.arena_alloc(0)
+  defer mem.arena_release(fetch_arena)
+  hdrs: [1]http.Header
+  hdr_count: usize = 0
+  if token.len > 0 {
+    hdrs[0] = http.Header{ name: "Authorization", value: strings.format(fetch_arena, "Bearer {}", token) }
+    hdr_count = 1
+  }
+  reply := http.client_request(fetch_arena, url, "GET", hdrs[..hdr_count], "") catch {
+    try send_json(res, 502, "{\"error\":\"could not reach remote server\"}")
+    return
+  }
+  if reply.status != 200 {
+    try send_json(res, reply.status, "{\"error\":\"remote blob unavailable\"}")
+    return
+  }
+  ctype := bytes.trim(http.header(reply.raw, "Content-Type") catch "application/octet-stream")
+  if ctype.len == 0 { ctype = "application/octet-stream" }
+  out_hdrs: [2]http.Header = [
+    http.Header{ name: "Cache-Control", value: "private, max-age=3600" },
+    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+  ]
+  try http.respond(res, reply.body, http.ResponseOptions{
+    status: 200,
+    content_type: ctype,
+    headers: out_hdrs[..],
+  })
+}
+
+// --- External linked vaults (.trackr files outside vault_host.dir) ---
+
+fn expand_user_path(arena: *mem.Arena, raw: str) str {
+  s := bytes.trim(raw)
+  if s.len == 0 { return "" }
+  if bytes.equal(s, "~") {
+    return strip_trailing_slashes(process.environment_or(arena, "HOME", ""))
+  }
+  if bytes.starts_with(s, "~/") {
+    home := strip_trailing_slashes(process.environment_or(arena, "HOME", ""))
+    if home.len > 0 {
+      return strip_trailing_slashes(strings.format(arena, "{}{}", home, s[1..]))
+    }
+  }
+  return strip_trailing_slashes(s)
+}
+
+fn path_basename(path: str) str {
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' || path[i] == '\\' { return path[i + 1..] }
+  }
+  return path
+}
+
+fn linked_registry_path(arena: *mem.Arena) str {
+  return strings.format(arena, "{}/{}", vault_host.dir, LinkedRegistryFile)
+}
+
+// Writes all live external vault paths to DIR/.trackr-linked.json.
+// Call with vault_host.lock held.
+fn save_linked_vaults_locked(arena: *mem.Arena) {
+  size: usize = 128
+  for i in 0..vault_host.count {
+    s := &vault_host.slots[i]
+    if !s.removed && s.external { size += 16 + s.full_path.len * 6 }
+  }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.array_begin(&w)
+  for i in 0..vault_host.count {
+    s := &vault_host.slots[i]
+    if !s.removed && s.external && s.full_path.len > 0 {
+      json.text(&w, s.full_path)
+    }
+  }
+  json.array_end(&w)
+  data := json.finish(&w) catch { return }
+  reg := linked_registry_path(arena)
+  fs.write_all(reg, data) catch {}
+}
+
+// Picks a unique vault slug for an external file stem. Call with vault_host.lock held.
+fn unique_vault_slug_locked(arena: *mem.Arena, stem: str) str {
+  base := vaultname.from_title(arena, stem)
+  if base.len == 0 { base = "vault" }
+  taken := false
+  for i in 0..vault_host.count {
+    if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, base) {
+      taken = true
+      break
+    }
+  }
+  if !taken { return base }
+  for n in 2..99 {
+    cand := strings.format(arena, "{}-{}", base, n)
+    if cand.len > vaultname.MaxLength { cand = cand[..vaultname.MaxLength] }
+    exists := false
+    for i in 0..vault_host.count {
+      if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, cand) {
+        exists = true
+        break
+      }
+    }
+    if !exists { return cand }
+  }
+  return ""
+}
+
+// Finds a live slot already serving full_path, or nil. Call with vault_host.lock held.
+fn find_slot_by_path_locked(full_path: str) *VaultSlot {
+  for i in 0..vault_host.count {
+    s := &vault_host.slots[i]
+    if !s.removed && bytes.equal(s.full_path, full_path) { return s }
+  }
+  return nil
+}
+
+// Opens an external .trackr file (or returns its existing slot). Starts its workers if new.
+fn open_or_find_external_vault(arena: *mem.Arena, full_path: str, allow_create: bool) *VaultSlot!io.IoErr {
+  if !bytes.ends_with(full_path, vaultname.Extension) { fail .InvalidInput }
+  if !allow_create && !fs.exists(full_path) { fail .NotFound }
+  if fs.exists(full_path) {
+    info := fs.metadata(full_path) catch fs.Metadata{}
+    if fs.is_directory(info) { fail .InvalidInput }
+  }
+
+  sync.lock(&vault_host.lock)
+  existing := find_slot_by_path_locked(full_path)
+  if existing != nil {
+    sync.unlock(&vault_host.lock)
+    return existing
+  }
+  base_file := path_basename(full_path)
+  stem := vaultname.stem_of(base_file)
+  if stem.len == 0 {
+    sync.unlock(&vault_host.lock)
+    fail .InvalidInput
+  }
+  slug := unique_vault_slug_locked(arena, stem)
+  if slug.len == 0 {
+    sync.unlock(&vault_host.lock)
+    fail .Capacity
+  }
+  slot := open_vault_path_locked(slug, stem, full_path, stem, true) catch err {
+    sync.unlock(&vault_host.lock)
+    fail err
+  }
+  save_linked_vaults_locked(arena)
+  sync.unlock(&vault_host.lock)
+
+  ensure_daily_backup_today(&slot.app)
+  if core.runs_automations(slot.app.engine) {
+    start_automation_worker(slot.arena, &slot.app) catch {}
+  }
+  if core.is_device(slot.app.engine) {
+    start_sync_worker(slot.arena, &slot.app) catch {}
+  }
+  console.println("trackr: opened external vault {} at /v/{}/ ({})", slot.title, slot.name, full_path)
+  return slot
+}
+
+// Loads previously linked external vaults from DIR/.trackr-linked.json on startup.
+fn load_linked_vaults(arena: *mem.Arena) {
+  reg := linked_registry_path(arena)
+  if !fs.exists(reg) { return }
+  raw := fs.read_all(arena, reg, 256 * mem.KiB) catch { return }
+  arr := json.parse(arena, raw) catch { return }
+  if !json.is_array(arr) { return }
+  count := json.count(arr)
+  for i in 0..count {
+    item := json.at(arr, i)
+    if !json.is_string(item) { continue }
+    p := item.text
+    if p.len == 0 || !bytes.ends_with(p, vaultname.Extension) || !fs.exists(p) { continue }
+    sync.lock(&vault_host.lock)
+    already := find_slot_by_path_locked(p)
+    if already != nil {
+      sync.unlock(&vault_host.lock)
+      continue
+    }
+    stem := vaultname.stem_of(path_basename(p))
+    slug := unique_vault_slug_locked(arena, stem)
+    if slug.len > 0 {
+      _ = open_vault_path_locked(slug, stem, p, stem, true) catch err {
+        console.eprintln("trackr: skipping linked vault {}: {}", p, err)
+        sync.unlock(&vault_host.lock)
+        continue
+      }
+    }
+    sync.unlock(&vault_host.lock)
+  }
+}
+
+fn write_vault_summary_json(arena: *mem.Arena, w: *json.Writer, slot: *VaultSlot) {
+  json.object_begin(w)
+  json.field(w, "name", slot.name)
+  json.field(w, "title", slot.title)
+  json.field(w, "path", strings.format(arena, "/v/{}", slot.name))
+  json.field(w, "external", slot.external)
+  json.field(w, "file_path", slot.full_path)
+  json.object_end(w)
+}
+
+fn handle_open_vault_path(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if !bytes.equal(req.method, "POST") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  raw_path := bytes.trim(json.get<str>(body, "path") catch "")
+  allow_create := json.get<bool>(body, "create") catch false
+  full_path := expand_user_path(arena, raw_path)
+  if full_path.len == 0 {
+    try send_json(res, 400, "{\"error\":\"give a .trackr file or folder path\"}")
+    return
+  }
+  info := fs.metadata(full_path) catch fs.Metadata{}
+  if fs.exists(full_path) && fs.is_directory(info) {
+    entries := fs.list(arena, full_path) catch {
+      try send_json(res, 400, "{\"error\":\"could not read that folder\"}")
+      return
+    }
+    opened: [MaxVaults]*VaultSlot
+    opened_n: usize = 0
+    for e in entries {
+      if !bytes.ends_with(e.name, vaultname.Extension) { continue }
+      fpath := strings.format(arena, "{}/{}", full_path, e.name)
+      s := open_or_find_external_vault(arena, fpath, false) catch { continue }
+      if opened_n < MaxVaults {
+        opened[opened_n] = s
+        opened_n += 1
+      }
+    }
+    if opened_n == 0 {
+      try send_json(res, 404, "{\"error\":\"no .trackr vaults found in that folder\"}")
+      return
+    }
+    w := json.writer(mem.push_bytes(arena, 512 + opened_n * 512))
+    json.object_begin(&w)
+    json.key(&w, "vault")
+    write_vault_summary_json(arena, &w, opened[0])
+    json.key(&w, "vaults")
+    json.array_begin(&w)
+    for i in 0..opened_n {
+      write_vault_summary_json(arena, &w, opened[i])
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+    return
+  }
+
+  if !bytes.ends_with(full_path, vaultname.Extension) {
+    try send_json(res, 400, "{\"error\":\"pick a .trackr vault file or a folder containing vaults\"}")
+    return
+  }
+  slot := open_or_find_external_vault(arena, full_path, allow_create) catch err {
+    if err == .NotFound {
+      try send_json(res, 404, "{\"error\":\"that .trackr file doesn't exist\"}")
+      return
+    }
+    try send_json(res, 400, encode_error(arena, strings.format(arena, "could not open that vault: {}", err)))
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, 512 + slot.full_path.len * 6))
+  json.object_begin(&w)
+  json.key(&w, "vault")
+  write_vault_summary_json(arena, &w, slot)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_unlink_vault(res: *http.Response, req: *const http.Request, arena: *mem.Arena, name: str) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if !bytes.equal(req.method, "DELETE") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  sync.lock(&vault_host.lock)
+  found: *VaultSlot = nil
+  for i in 0..vault_host.count {
+    s := &vault_host.slots[i]
+    if !s.removed && bytes.equal(s.name, name) {
+      found = s
+      break
+    }
+  }
+  if found == nil {
+    sync.unlock(&vault_host.lock)
+    try send_json(res, 404, "{\"error\":\"no such vault\"}")
+    return
+  }
+  if !found.external {
+    sync.unlock(&vault_host.lock)
+    try send_json(res, 400, "{\"error\":\"only external vaults can be unlinked\"}")
+    return
+  }
+  found.removed = true
+  save_linked_vaults_locked(arena)
+  sync.unlock(&vault_host.lock)
+  try send_json(res, 200, "{\"ok\":true}")
+}
+
+// --- Native OS file/folder picker (optional convenience; path input always works) ---
+
+struct PickResult {
+  ran: bool,
+  path: str,
+}
+
+fn pick_via_command(arena: *mem.Arena, bin: str, argv: [][]const u8) PickResult {
+  exe: str = process.find_executable(arena, bin) catch ""
+  if exe.len == 0 { return PickResult{} }
+  captured := process.capture(arena, exe, argv, process.Options{}, process.CaptureOptions{
+    timeout: 120 * time.Second,
+    output_limit: 16 * mem.KiB,
+    error_limit: 16 * mem.KiB,
+  }) catch { return PickResult{} }
+  if captured.exit.code != 0 { return PickResult{ ran: true } }
+  return PickResult{ ran: true, path: bytes.trim(captured.output) }
+}
+
+fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if !bytes.equal(req.method, "POST") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  kind := bytes.trim(json.get<str>(body, "kind") catch "file")
+  want_folder := bytes.equal(kind, "folder")
+
+  pick := PickResult{}
+
+  // Linux: zenity or kdialog
+  if !pick.ran {
+    if want_folder {
+      a: [4][]const u8 = ["zenity", "--file-selection", "--directory", "--title=Open Trackr Vaults Folder"]
+      pick = pick_via_command(arena, "zenity", a[..])
+    } else {
+      a: [4][]const u8 = ["zenity", "--file-selection", "--file-filter=Trackr vaults (*.trackr) | *.trackr", "--title=Open Trackr Vault"]
+      pick = pick_via_command(arena, "zenity", a[..])
+    }
+  }
+  if !pick.ran {
+    if want_folder {
+      a: [4][]const u8 = ["kdialog", "--getexistingdirectory", ".", "--title=Open Trackr Vaults Folder"]
+      pick = pick_via_command(arena, "kdialog", a[..])
+    } else {
+      a: [4][]const u8 = ["kdialog", "--getopenfilename", ".", "*.trackr|Trackr vaults"]
+      pick = pick_via_command(arena, "kdialog", a[..])
+    }
+  }
+  // macOS: osascript
+  if !pick.ran {
+    if want_folder {
+      a: [3][]const u8 = ["osascript", "-e", "POSIX path of (choose folder with prompt \"Open Trackr Vaults Folder\")"]
+      pick = pick_via_command(arena, "osascript", a[..])
+    } else {
+      a: [3][]const u8 = ["osascript", "-e", "POSIX path of (choose file of type {\"trackr\"} with prompt \"Open Trackr Vault\")"]
+      pick = pick_via_command(arena, "osascript", a[..])
+    }
+  }
+  // Windows: PowerShell
+  if !pick.ran {
+    if want_folder {
+      script := "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+      a: [4][]const u8 = ["powershell", "-NoProfile", "-STA", script]
+      pick = pick_via_command(arena, "powershell", a[..])
+    } else {
+      script := "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Trackr vaults (*.trackr)|*.trackr'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"
+      a: [4][]const u8 = ["powershell", "-NoProfile", "-STA", script]
+      pick = pick_via_command(arena, "powershell", a[..])
+    }
+  }
+
+  if !pick.ran {
+    try send_json(res, 200, "{\"unsupported\":true}")
+    return
+  }
+  if pick.path.len == 0 {
+    try send_json(res, 200, "{\"cancelled\":true}")
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, 128 + pick.path.len * 6))
+  json.object_begin(&w)
+  json.field(&w, "path", pick.path)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+// Dispatches local desktop routes; returns true if handled.
+fn desktop_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
+  p := req.path
+  if bytes.equal(p, "/api/v1/remote/register") {
+    try handle_remote_register(res, req, arena)
+    return true
+  }
+  if bytes.equal(p, "/api/v1/remote/blob") {
+    try handle_remote_blob(res, req, arena)
+    return true
+  }
+  if bytes.equal(p, "/api/v1/vaults/open") {
+    try handle_open_vault_path(res, req, arena)
+    return true
+  }
+  if bytes.starts_with(p, "/api/v1/vaults/unlink/") {
+    name := p[22..]
+    try handle_unlink_vault(res, req, arena, name)
+    return true
+  }
+  if bytes.equal(p, "/api/v1/desktop/pick") {
+    try handle_desktop_pick(res, req, arena)
+    return true
+  }
+  return false
+}

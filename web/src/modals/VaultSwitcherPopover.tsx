@@ -11,6 +11,7 @@
 
 import { For, Show, createSignal, onSettled, type Accessor } from "solid-js";
 import type { VaultConnection, Workspace } from "../api";
+import { setVaultAccess } from "../app/access";
 import {
   blockedByMixedContent,
   canCreateVaults,
@@ -19,6 +20,8 @@ import {
   isLoopbackOrigin,
   keepsCopies,
   loadServerTokens,
+  registerRemoteProxy,
+  saveDesktopRemoteVault,
   saveServerToken,
   serverCall,
   ServerCallError,
@@ -33,7 +36,7 @@ import {
   type ServerVault,
 } from "../servers";
 import { copyState, homeHost } from "../syncStatus";
-import { pageVaultPrefix } from "../workspacePrefs";
+import { normalizeVaultUrl, pageVaultPrefix } from "../workspacePrefs";
 import { AddServerForm } from "./AddServerForm";
 
 export interface VaultSwitcherPopoverProps {
@@ -55,12 +58,13 @@ export interface VaultSwitcherPopoverProps {
 
 type GroupState = "loading" | "ready" | "unreachable" | "blocked";
 
-/** What the groups share: this computer's copies, and whether it keeps them. */
+/** What the groups share: this computer's copies, desktop mode, and whether it keeps them. */
 interface CopiesHere {
   origin: string;
   copies: Accessor<Record<string, ServerVault>>;
   canKeep: Accessor<boolean>;
-  set: (canKeep: boolean, copies: Record<string, ServerVault>) => void;
+  isDesktop: Accessor<boolean>;
+  set: (canKeep: boolean, copies: Record<string, ServerVault>, isDesktop: boolean) => void;
   reload: () => void;
   onReload: (fn: () => void) => void;
 }
@@ -103,6 +107,8 @@ function ServerGroup(props: ServerGroupProps) {
   const [password, setPassword] = createSignal("");
   const [creating, setCreating] = createSignal(false);
   const [newName, setNewName] = createSignal("");
+  const [openingFile, setOpeningFile] = createSignal(false);
+  const [openPath, setOpenPath] = createSignal("");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [copying, setCopying] = createSignal("");
@@ -112,8 +118,14 @@ function ServerGroup(props: ServerGroupProps) {
   const user = (): ServerUser | null => meta()?.user ?? null;
   const vaultsMode = () => meta()?.mode === "vaults";
   const needsSignIn = () => !props.current && vaultsMode() && !!meta()?.accounts && !user();
+  const activeVaultNorm = () => normalizeVaultUrl(props.popover.activeUrl);
   const currentPath = () => (props.current ? pageVaultPrefix() : "");
-  const currentVault = () => (meta()?.vaults ?? []).find((v) => v.path === currentPath()) ?? null;
+  const isVaultActive = (v: ServerVault) => {
+    const addr = normalizeVaultUrl(vaultAddress(props.origin, v.path));
+    if (activeVaultNorm()) return addr === activeVaultNorm();
+    return props.current && v.path === currentPath();
+  };
+  const currentVault = () => (meta()?.vaults ?? []).find((v) => isVaultActive(v)) ?? null;
 
   async function load() {
     if (!props.current && blockedByMixedContent(window.location.protocol, props.origin)) {
@@ -129,7 +141,7 @@ function ServerGroup(props: ServerGroupProps) {
       if (!props.current && token && next.accounts && !next.user) setToken("");
       setMeta(next);
       setState("ready");
-      if (props.current) props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []));
+      if (props.current) props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []), !!next.desktop);
     } catch {
       setState("unreachable");
     }
@@ -174,18 +186,112 @@ function ServerGroup(props: ServerGroupProps) {
   const localCopy = (v: ServerVault): ServerVault | null =>
     props.current ? null : (props.here.copies()[vaultAddress(props.origin, v.path)] ?? null);
 
+  function openLocalInPlaceOrNav(vaultPath: string) {
+    saveDesktopRemoteVault("");
+    const addr = vaultAddress(props.here.origin, vaultPath);
+    if (props.here.isDesktop() && serverOrigin(props.popover.activeUrl) !== props.here.origin) {
+      window.history.replaceState(null, "", `${vaultPath.replace(/\/+$/, "")}/`);
+      setVaultAccess("");
+      props.popover.onConnectTo(addr);
+      return;
+    }
+    if (vaultPath !== currentPath() || normalizeVaultUrl(addr) !== activeVaultNorm()) {
+      go(handoffUrl(props.here.origin, vaultPath));
+    }
+  }
+
+  function openRemoteInDesktop(vaultPath: string, role?: string) {
+    const addr = vaultAddress(props.origin, vaultPath);
+    saveDesktopRemoteVault(addr);
+    setVaultAccess(role ?? "");
+    void registerRemoteProxy(props.origin, token).then(() => {
+      props.popover.onConnectTo(addr);
+    });
+  }
+
   function open(v: ServerVault) {
     props.popover.onClose();
     if (props.current) {
-      if (v.path !== currentPath()) go(handoffUrl(props.origin, v.path));
+      openLocalInPlaceOrNav(v.path);
       return;
     }
     const copy = localCopy(v);
     if (copy) {
-      go(handoffUrl(props.here.origin, copy.path));
+      openLocalInPlaceOrNav(copy.path);
       return;
     }
-    go(handoffUrl(props.origin, v.path, token));
+    if (props.here.isDesktop()) {
+      openRemoteInDesktop(v.path, v.role);
+      return;
+    }
+    const home = isLoopbackOrigin(props.here.origin) ? props.here.origin : "";
+    go(handoffUrl(props.origin, v.path, token, home));
+  }
+
+  async function openExternalPath(pathStr: string) {
+    const clean = pathStr.trim();
+    if (busy() || !clean) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await serverCall<{ vault: ServerVault }>(props.origin, "POST", "/api/v1/vaults/open", {
+        body: { path: clean },
+      });
+      setOpenPath("");
+      setOpeningFile(false);
+      await load();
+      if (res.vault?.path) {
+        props.popover.onClose();
+        openLocalInPlaceOrNav(res.vault.path);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function pickExternal(kind: "file" | "folder") {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await serverCall<{ path?: string; cancelled?: boolean; unsupported?: boolean }>(
+        props.origin,
+        "POST",
+        "/api/v1/desktop/pick",
+        { body: { kind } },
+      );
+      if (res.path) {
+        setBusy(false);
+        await openExternalPath(res.path);
+        return;
+      }
+      if (res.unsupported) {
+        setError("No native picker found here — type a .trackr file or folder path below.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function unlinkExternal(v: ServerVault) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await serverCall(props.origin, "DELETE", `/api/v1/vaults/unlink/${encodeURIComponent(v.name)}`);
+      if (isVaultActive(v)) {
+        props.popover.onClose();
+        saveDesktopRemoteVault("");
+        go(`${props.origin}/`);
+      } else {
+        await load();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
   }
 
   async function keepCopy(v: ServerVault) {
@@ -239,7 +345,12 @@ function ServerGroup(props: ServerGroupProps) {
         body: { name },
       });
       props.popover.onClose();
-      go(handoffUrl(props.origin, made.path, props.current ? "" : token));
+      if (!props.current && props.here.isDesktop()) {
+        openRemoteInDesktop(made.path, "owner");
+      } else {
+        const home = !props.current && isLoopbackOrigin(props.here.origin) ? props.here.origin : "";
+        go(handoffUrl(props.origin, made.path, props.current ? "" : token, home));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -247,7 +358,7 @@ function ServerGroup(props: ServerGroupProps) {
   }
 
   const VaultRow = (v: ServerVault) => {
-    const isCur = () => props.current && v.path === currentPath();
+    const isCur = () => isVaultActive(v);
     const copy = () => localCopy(v);
     const m = () =>
       vaultMarkers(v, {
@@ -274,6 +385,13 @@ function ServerGroup(props: ServerGroupProps) {
                 </span>
               )}
             </Show>
+            <Show when={!v.copy_of && v.external && v.file_path}>
+              {(fp) => (
+                <span class="vault-row-sub" title={fp()}>
+                  {fp()}
+                </span>
+              )}
+            </Show>
           </span>
           <span class="vault-marks">
             <Show when={m().offline}>
@@ -297,6 +415,19 @@ function ServerGroup(props: ServerGroupProps) {
           <div class="vault-row-actions">
             <button type="button" class="vault-link vault-keep-copy" disabled={!!copying()} onClick={() => void keepCopy(v)}>
               {copying() === v.name ? "Copying…" : "Keep offline copy"}
+            </button>
+          </div>
+        </Show>
+        <Show when={props.current && v.external && !v.copy_of}>
+          <div class="vault-row-actions">
+            <button
+              type="button"
+              class="vault-link vault-unlink"
+              title="Remove from this list (keeps the .trackr file on disk)"
+              disabled={busy()}
+              onClick={() => void unlinkExternal(v)}
+            >
+              Remove from list
             </button>
           </div>
         </Show>
@@ -442,13 +573,50 @@ function ServerGroup(props: ServerGroupProps) {
           </form>
         </Show>
 
+        <Show when={openingFile()}>
+          <form
+            class="vault-inline-form vault-open-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void openExternalPath(openPath());
+            }}
+          >
+            <input
+              class="input compact vault-open-path"
+              placeholder="~/Notes/work.trackr or folder"
+              value={openPath()}
+              onInput={setInput(setOpenPath)}
+              autofocus
+            />
+            <button type="submit" class="btn compact primary" disabled={busy() || !openPath().trim()}>
+              Open
+            </button>
+          </form>
+          <div class="vault-group-actions">
+            <button type="button" class="vault-link vault-pick-file" disabled={busy()} onClick={() => void pickExternal("file")}>
+              Browse file…
+            </button>
+            <button type="button" class="vault-link vault-pick-folder" disabled={busy()} onClick={() => void pickExternal("folder")}>
+              Browse folder…
+            </button>
+            <button type="button" class="vault-link" onClick={() => setOpeningFile(false)}>
+              Cancel
+            </button>
+          </div>
+        </Show>
+
         <div class="vault-group-actions">
           <Show when={canCreateVaults(meta()) && !creating()}>
-            <button type="button" class="vault-link vault-new" onClick={() => setCreating(true)}>
+            <button type="button" class="vault-link vault-new" onClick={() => { setOpeningFile(false); setCreating(true); }}>
               + New vault
             </button>
           </Show>
-          <Show when={props.current && currentVault() && meta()?.accounts && (user()?.is_admin || currentVault()?.role === "owner")}>
+          <Show when={props.current && thisComputer() && vaultsMode() && !openingFile()}>
+            <button type="button" class="vault-link vault-open-file" onClick={() => { setCreating(false); setOpeningFile(true); }}>
+              + Open file…
+            </button>
+          </Show>
+          <Show when={currentVault() && meta()?.accounts && (user()?.is_admin || currentVault()?.role === "owner")}>
             <button
               type="button"
               class="vault-link vault-members"
@@ -462,7 +630,7 @@ function ServerGroup(props: ServerGroupProps) {
               Members…
             </button>
           </Show>
-          <Show when={props.current && user()?.is_admin}>
+          <Show when={(props.current || !!currentVault()) && user()?.is_admin}>
             <button
               type="button"
               class="vault-link vault-users"
@@ -512,19 +680,25 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const [adding, setAdding] = createSignal(false);
   const [copies, setCopies] = createSignal<Record<string, ServerVault>>({});
   const [canKeep, setCanKeep] = createSignal(false);
+  const [isDesktop, setIsDesktop] = createSignal(false);
   let reloadHere = () => {};
 
-  const currentOrigin = () => serverOrigin(props.activeUrl);
-  const others = () => otherServers(props.vaults, currentOrigin());
+  // Anchor on the host server serving this page so "This computer" stays at
+  // the top (with Keep offline copy + Open file) even when viewing a remote vault.
+  const hostOrigin = () =>
+    (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "") || serverOrigin(props.activeUrl);
+  const others = () => otherServers(props.vaults, hostOrigin());
   const here: CopiesHere = {
     get origin() {
-      return currentOrigin();
+      return hostOrigin();
     },
     copies,
     canKeep,
-    set: (keep, list) => {
+    isDesktop,
+    set: (keep, list, desktop) => {
       setCanKeep(keep);
       setCopies(list);
+      setIsDesktop(desktop);
     },
     reload: () => reloadHere(),
     onReload: (fn) => {
@@ -535,7 +709,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   return (
     <div class="vault-popover">
       <div class="vault-switcher-scroll">
-        <Show when={currentOrigin()}>
+        <Show when={hostOrigin()}>
           {(origin) => <ServerGroup origin={origin()} label={serverLabel(origin())} current popover={props} here={here} />}
         </Show>
         <For each={others()}>
@@ -545,7 +719,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
 
       <Show when={adding()}>
         <AddServerForm
-          known={[currentOrigin(), ...others().map((s) => s.origin)]}
+          known={[hostOrigin(), ...others().map((s) => s.origin)]}
           onAdd={(label, origin) => props.onAddServer(label, origin)}
           onDone={() => setAdding(false)}
         />

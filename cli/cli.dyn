@@ -270,10 +270,16 @@ fn cmd_serve(arena: *mem.Arena, args: [][]const u8) i32 {
   port_str := flag_value(args, "--port", "7331")
   port := parse.value<u16>(port_str) catch 7331
   host := flag_value(args, "--host", process.environment_or(arena, "TRACKR_HOST", "127.0.0.1"))
-  ui := flag_value(args, "--ui", process.environment_or(arena, "TRACKR_UI_DIR", "web/dist"))
-  if has_flag(args, "--no-ui") { ui = "" }
-  srv.ui_root = ui
+  ui := flag_value(args, "--ui", process.environment_or(arena, "TRACKR_UI_DIR", ""))
+  if has_flag(args, "--no-ui") {
+    srv.ui_enabled = false
+    srv.ui_root = ""
+  } else {
+    srv.ui_enabled = true
+    srv.ui_root = ui
+  }
   srv.parent_pid = parse.value<isize>(flag_value(args, "--parent-pid", "0")) catch 0
+  srv.desktop_mode = has_flag(args, "--desktop")
 
   vaults_dir := flag_value(args, "--vaults", "")
   if vaults_dir.len > 0 {

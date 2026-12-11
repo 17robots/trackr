@@ -1,8 +1,12 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 dyn := env('DYN', 'mise exec -- dyn')
 
+# Ensure server/ui_bundle.bin exists for #load("ui_bundle.bin")
+ensure-ui-bundle:
+    bun web/scripts/pack-ui.ts --empty-if-missing
+
 # Check all Dyn packages
-check:
+check: ensure-ui-bundle
     {{dyn}} check .
 
 # Run Dyn unit tests
@@ -10,14 +14,15 @@ test:
     {{dyn}} test core
 
 # Build the trackr binary (atomic swap so a running server isn't disrupted)
-build:
+build: ensure-ui-bundle
     mkdir -p build
     {{dyn}} build . --output build/trackr.new
     mv -f build/trackr.new build/trackr
 
-# Build frontend production bundle (served automatically by ./build/trackr at /)
+# Build frontend production bundle and pack it into server/ui_bundle.bin
 build-web:
     cd web && bun run build
+    bun web/scripts/pack-ui.ts
 
 # Build both backend binary and frontend static bundle
 build-all: build-web build
@@ -32,12 +37,12 @@ test-all: test
     just test-e2e
 
 # Build optimized release binary
-release:
+release: ensure-ui-bundle
     mkdir -p build
     {{dyn}} build . --release --output build/trackr
 
 # Build the desktop app (Linux: GTK 3 + WebKitGTK 4.1) next to build/trackr
-build-desktop:
+build-desktop: ensure-ui-bundle
     mkdir -p build
     {{dyn}} build desktop --output build/trackr-desktop.new
     mv -f build/trackr-desktop.new build/trackr-desktop
@@ -52,14 +57,23 @@ desktop vault="": build-all build-desktop
 test-desktop: build-all build-desktop
     ./desktop/smoke.sh
 
-# Install the desktop app for this user (PREFIX/bin, PREFIX/share/trackr/web, app menu entry)
+# Install the desktop app for this user (single-file binaries, icon, .trackr MIME, app menu entry)
 install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
-    mkdir -p "{{prefix}}/bin" "{{prefix}}/share/trackr" "{{prefix}}/share/applications"
+    mkdir -p "{{prefix}}/bin" "{{prefix}}/share/applications" "{{prefix}}/share/mime/packages" \
+      "{{prefix}}/share/icons/hicolor/scalable/apps" "{{prefix}}/share/icons/hicolor/256x256/apps"
     install -m 755 build/trackr build/trackr-desktop "{{prefix}}/bin/"
-    rm -rf "{{prefix}}/share/trackr/web.new" && cp -r web/dist "{{prefix}}/share/trackr/web.new"
-    rm -rf "{{prefix}}/share/trackr/web" && mv "{{prefix}}/share/trackr/web.new" "{{prefix}}/share/trackr/web"
     install -m 644 desktop/trackr.desktop "{{prefix}}/share/applications/trackr.desktop"
-    @echo "Installed. Launch Trackr from your app menu, or run trackr-desktop [FOLDER or VAULT]."
+    install -m 644 desktop/trackr-mime.xml "{{prefix}}/share/mime/packages/trackr.xml"
+    install -m 644 desktop/assets/trackr.svg "{{prefix}}/share/icons/hicolor/scalable/apps/trackr.svg"
+    install -m 644 desktop/assets/trackr-256.png "{{prefix}}/share/icons/hicolor/256x256/apps/trackr.png"
+    @command -v update-desktop-database >/dev/null && update-desktop-database "{{prefix}}/share/applications" 2>/dev/null || true
+    @command -v update-mime-database >/dev/null && update-mime-database "{{prefix}}/share/mime" 2>/dev/null || true
+    @command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "{{prefix}}/share/icons/hicolor" 2>/dev/null || true
+    @echo "Installed. Launch Trackr from your app menu, double-click any .trackr file, or run trackr-desktop."
+
+# Build downloadable Linux packages (tar.gz + AppImage when appimagetool is available) into build/dist/
+package-linux: build-all build-desktop
+    ./packaging/linux/build-package.sh
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).

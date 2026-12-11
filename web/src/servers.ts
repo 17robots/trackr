@@ -15,6 +15,8 @@ import { normalizeVaultUrl } from "./workspacePrefs";
 
 export const SERVER_TOKENS_KEY = "trackr.serverTokens.v1";
 export const HANDOFF_KEY = "trackr-token";
+export const HOME_HANDOFF_KEY = "trackr-home";
+export const DESKTOP_REMOTE_KEY = "trackr.desktopRemote.v1";
 
 export interface ServerUser {
   id: number;
@@ -38,12 +40,17 @@ export interface ServerVault {
   copy_of?: string;
   /** An offline copy's sync state. */
   sync?: CopySync;
+  /** A local vault opened from outside the default vaults folder. */
+  external?: boolean;
+  /** Absolute file path for an external local vault. */
+  file_path?: string;
 }
 
 /** GET /api/v1/meta: a vault server (mode "vaults") or a single vault. */
 export interface ServerMeta {
   mode?: string;
   version?: string;
+  desktop?: boolean;
   accounts?: boolean;
   setup_needed?: boolean;
   user?: ServerUser | null;
@@ -100,36 +107,52 @@ export function otherServers(saved: VaultConnection[], currentOrigin: string): {
   return out;
 }
 
-/** The page address of a vault on origin, carrying token in the fragment when given. */
-export function handoffUrl(origin: string, vaultPath: string, token = ""): string {
+/** The page address of a vault on origin, carrying token (and optional home origin) in the fragment. */
+export function handoffUrl(origin: string, vaultPath: string, token = "", homeOrigin = ""): string {
   const path = `${vaultPath.replace(/\/+$/, "")}/`;
   const base = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
-  return token ? `${base}#${HANDOFF_KEY}=${encodeURIComponent(token)}` : base;
+  const parts: string[] = [];
+  if (token) parts.push(`${HANDOFF_KEY}=${encodeURIComponent(token)}`);
+  if (homeOrigin && serverOrigin(homeOrigin) && serverOrigin(homeOrigin) !== serverOrigin(origin)) {
+    parts.push(`${HOME_HANDOFF_KEY}=${encodeURIComponent(serverOrigin(homeOrigin))}`);
+  }
+  return parts.length > 0 ? `${base}#${parts.join("&")}` : base;
 }
 
 /**
- * The handed-over token in a location hash, and the hash left once it is
- * removed (other fragment parts are kept); null when there is none.
+ * The handed-over token and optional home origin in a location hash, and the
+ * hash left once they are removed (other fragment parts are kept); null when
+ * neither is present.
  */
-export function takeHandoff(hash: string): { token: string; rest: string } | null {
+export function takeHandoff(hash: string): { token: string; home: string; rest: string } | null {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   if (!raw) return null;
   const parts = raw.split("&");
   let token = "";
+  let home = "";
+  let found = false;
   const kept: string[] = [];
   for (const p of parts) {
     if (p.startsWith(`${HANDOFF_KEY}=`)) {
+      found = true;
       try {
         token = decodeURIComponent(p.slice(HANDOFF_KEY.length + 1));
       } catch {
         token = "";
       }
+    } else if (p.startsWith(`${HOME_HANDOFF_KEY}=`)) {
+      found = true;
+      try {
+        home = serverOrigin(decodeURIComponent(p.slice(HOME_HANDOFF_KEY.length + 1)));
+      } catch {
+        home = "";
+      }
     } else if (p) {
       kept.push(p);
     }
   }
-  if (!parts.some((p) => p.startsWith(`${HANDOFF_KEY}=`))) return null;
-  return { token, rest: kept.length > 0 ? `#${kept.join("&")}` : "" };
+  if (!found) return null;
+  return { token, home, rest: kept.length > 0 ? `#${kept.join("&")}` : "" };
 }
 
 export function loadServerTokens(): Record<string, string> {
@@ -157,6 +180,53 @@ export function saveServerToken(origin: string, token: string) {
     localStorage.setItem(SERVER_TOKENS_KEY, JSON.stringify(all));
   } catch {
     // ignore storage errors
+  }
+}
+
+/** Whether url lives on a different origin than the page hosting this UI. */
+export function isForeignUrl(url: string): boolean {
+  if (typeof window === "undefined" || !window.location?.origin) return false;
+  const origin = serverOrigin(url);
+  return !!origin && origin !== window.location.origin;
+}
+
+/** Bearer token for a foreign-origin server URL, or "" when same-origin / unknown. */
+export function foreignBearerFor(url: string): string {
+  if (!isForeignUrl(url)) return "";
+  const origin = serverOrigin(url);
+  return origin ? (loadServerTokens()[origin] ?? "") : "";
+}
+
+/** Registers a remote server's bearer token with the local loopback server so remote <img> blobs load without leaking tokens into URLs. */
+export async function registerRemoteProxy(origin: string, token: string): Promise<void> {
+  if (typeof window === "undefined" || !window.location?.origin || !isLoopbackOrigin(window.location.origin)) return;
+  const clean = serverOrigin(origin);
+  if (!clean || clean === window.location.origin) return;
+  try {
+    await fetch("/api/v1/remote/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ origin: clean, token }),
+    });
+  } catch {
+    // non-fatal: API calls still work directly via Bearer header
+  }
+}
+
+export function loadDesktopRemoteVault(): string {
+  try {
+    return sessionStorage.getItem(DESKTOP_REMOTE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveDesktopRemoteVault(url: string) {
+  try {
+    if (url) sessionStorage.setItem(DESKTOP_REMOTE_KEY, normalizeVaultUrl(url));
+    else sessionStorage.removeItem(DESKTOP_REMOTE_KEY);
+  } catch {
+    // ignore
   }
 }
 
