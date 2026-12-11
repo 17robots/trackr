@@ -2,7 +2,8 @@
 //
 //   POST /api/v1/workspaces/:ws/move-pages
 //     {"ids":[..], "collection_block":n}                      into a collection
-//     {"ids":[..], "page":n, "section":n, "tile":bool}        out to a page (0: the top level)
+//     {"ids":[..], "page":n, "tile":bool}                     out to a page (0: the top level)
+//         with tile, optional "after_block":n or "at_offset":n place the first tile (core add_block)
 //     -> {"pages":[{"id":n,"parent_id":n|null,"models":[..],"props":{..}}],  each page before
 //         "steps":[{"stamp":"..","blocks":[ids],"hosts":[ids],"nodes":[..]}], the tiles taken to Trash
 //         "made":[blocks], the tiles made
@@ -65,8 +66,13 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
   to := core.MoveTarget{
     collection_block: json.get<i64>(doc, "collection_block") catch 0,
     page: json.get<i64>(doc, "page") catch 0,
-    section: json.get<i64>(doc, "section") catch 0,
     tile: json.get<bool>(doc, "tile") catch false,
+  }
+  offset := json.get<i64>(doc, "at_offset") catch -1
+  to.place = core.BlockPlace{
+    after_block: json.get<i64>(doc, "after_block") catch 0,
+    at_offset: offset >= 0,
+    offset: offset,
   }
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
@@ -89,12 +95,16 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
   }
   page_ids := array.make_borrowing<i64>(arena)
   for p in moved.pages { array.push(&page_ids, p.id) }
+  // The page the tiles went on: its text changed.
+  hosts := array.make_borrowing<i64>(arena)
+  for h in moved.step.hosts { array.push(&hosts, h) }
+  if moved.made.len > 0 { array.push(&hosts, to.page) }
   try send_json(res, 200, strings.format(
     arena,
     "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
     page_befores_json(arena, moved.pages),
     steps,
     member_array(encode_blocks(arena, moved.made)),
-    nodes_member(arena, app.engine, ws_id, page_ids.items, moved.step.hosts),
+    nodes_member(arena, app.engine, ws_id, page_ids.items, hosts.items),
   ))
 }

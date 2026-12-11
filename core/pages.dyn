@@ -1,10 +1,11 @@
-// Collection blocks shown as their own page become real pages.
+// A collection block becomes its own collection page.
 //
-// A collection block with `display = page` used to stand in for a page: its
-// host drew it as a link row and opened it full-page in place. Now every page
-// is a node, so such a block moves onto a new collection page under its host,
-// its rows move under that page, and a page tile takes its place in the
-// host's body. The block keeps its id, so reports that name it still find it.
+// The block moves onto a new collection page under its host, its rows move
+// under that page, and a page tile takes its place in the host's body. The
+// block keeps its id, so reports that name it still find it. Add-a-block's
+// "own page" does this right after adding the block, and the once-sweep in
+// unify.dyn did it for blocks older vaults showed as their own page
+// (`display = page`).
 
 use "core/bytes"
 use "core/io"
@@ -13,17 +14,6 @@ use "heap/mem"
 use "heap/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
-
-struct BlockIdRow {
-  id: i64,
-  workspace_id: i64,
-}
-
-// Whether a block's config asks to be shown as its own page.
-fn shows_as_page(arena: *mem.Arena, config_dcf: str) bool {
-  cfg := dcf.parse_value(arena, config_dcf) catch { return false }
-  return bytes.equal(dcf.text(dcf.get(cfg, "display")), "page")
-}
 
 // The config without its `display` line, one key per line as blocks store it.
 fn drop_display(arena: *mem.Arena, config_dcf: str) str {
@@ -124,7 +114,7 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   _ = try orm.exec_sql(
     arena,
     &eng.db,
-    "UPDATE container_blocks SET container_id = {}, config_dcf = {}, x = 0, y = 0, w = 12 WHERE workspace_id = {} AND id = {}",
+    "UPDATE container_blocks SET container_id = {}, config_dcf = {} WHERE workspace_id = {} AND id = {}",
     page_id,
     drop_display(arena, blk.config_dcf),
     workspace_id,
@@ -135,15 +125,11 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   _ = try orm.exec_sql(
     arena,
     &eng.db,
-    "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, {}, {}, {}, {})",
+    "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 4)",
     tile_id,
     workspace_id,
     host,
     tile_cfg,
-    blk.x,
-    blk.y,
-    blk.w,
-    blk.h,
   )
   // The tile takes the block's place in the host's body (a canvas keeps its
   // diagram there, so it is left alone).
@@ -164,21 +150,4 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   try orm.commit(arena, &tx)
 
   return try get_node(arena, eng, workspace_id, page_id)
-}
-
-// Promotes every `display = page` collection block that can be. Runs when a
-// vault opens on its home copy; a synced device gets the result by sync
-// rather than making its own, differently numbered pages.
-pub fn promote_page_collections(arena: *mem.Arena, eng: *Engine) !io.IoErr {
-  if eng.device != 0 { return }
-  rows := try orm.query_sql<BlockIdRow>(
-    arena,
-    &eng.db,
-    "SELECT id, workspace_id FROM container_blocks WHERE kind = 'collection' AND config_dcf LIKE '%display%page%' ORDER BY id",
-  )
-  for row in rows {
-    blk := get_block(arena, eng, row.workspace_id, row.id) catch { continue }
-    if !shows_as_page(arena, blk.config_dcf) { continue }
-    _ = promote_collection_block(arena, eng, row.workspace_id, row.id, "migration") catch { continue }
-  }
 }

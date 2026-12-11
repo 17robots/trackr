@@ -33,7 +33,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
   /** Collection blocks a trigger or step can pick pages from (value: the block id). */
   const automationCollectionBlocks = createMemo(() =>
     allBlocks()
-      .filter((b) => b.kind === "collection" || b.kind === "hoist")
+      .filter((b) => b.kind === "collection")
       .map((b) => {
         const cfg = parseFlatDcf(b.config_dcf);
         const host = nodesById().get(b.container_id);

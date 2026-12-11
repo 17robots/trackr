@@ -87,15 +87,11 @@ export function createReportActions(deps: ReportDeps) {
     const ws = workspace();
     const cur = settingsHostNode();
     if (!ws || !cur) return;
-    const saved = await client().upsertBlock(ws.id, cur.id, {
-      id: existingId,
-      kind: "report",
-      config_dcf: encodeReportConfig(def),
-      x: 0,
-      y: 0,
-      w: 0,
-      h: 0,
-    });
+    const block = { kind: "report", config_dcf: encodeReportConfig(def) };
+    // A new report is made by core add_block (no row: nothing is placed).
+    const saved = existingId
+      ? await client().saveBlock(ws.id, cur.id, { id: existingId, ...block })
+      : (await client().addBlock(ws.id, cur.id, block)).block;
     if (existingId) {
       setAllBlocks((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
     } else {

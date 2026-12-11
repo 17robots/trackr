@@ -81,7 +81,7 @@ export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
 }
 
 const KBD_FOCUSED_BLOCK =
-  ".notion-block.kbd-focused[data-block-id], .canvas-section-child.kbd-focused[data-block-id]";
+  ".notion-block.kbd-focused[data-block-id]";
 
 /**
  * The keyboard-focused canvas block in the active pane. With a split view both panes can

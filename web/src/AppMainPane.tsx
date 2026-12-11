@@ -27,7 +27,6 @@ const NO_TAB: WorkspaceTab = {
   containerTab: "page",
   expandedBlockId: null,
   openNodeId: null,
-  browseBaseModel: "",
 };
 
 export function AppMainPane(props: { ctx: AppMainPaneCtx }) {

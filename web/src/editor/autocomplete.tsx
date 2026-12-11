@@ -1,6 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import { createSignal, For, Show } from "solid-js";
-import { isTemplateNode, isTextTemplate, type PageTemplate, type TrackrNode } from "../api";
+import { isTemplateNode, isTextTemplate, type BlockPlace, type PageTemplate, type TrackrNode } from "../api";
+import { utf8Offset } from "../docEmbeds";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import type { ObsidianEditorProps } from "./types";
@@ -23,7 +24,6 @@ export function createEditorAutocomplete(
     | "onUploadFile"
     | "onEmbedCollection"
     | "onEmbedSubPage"
-    | "onEmbedSection"
     | "onEmbedButton"
     | "onEmbedCanvas"
     | "onOpenEmbedMenu"
@@ -31,10 +31,9 @@ export function createEditorAutocomplete(
   getView: () => EditorView | undefined,
   deps: {
     triggerFileUploadPicker: (accept: string, range?: { from: number; to: number }) => void;
-    insertEmbedMarkerAt: (blockId: number, range?: { from: number; to: number }) => void;
   },
 ) {
-  const { triggerFileUploadPicker, insertEmbedMarkerAt } = deps;
+  const { triggerFileUploadPicker } = deps;
   // Floating `[[wikilink]]` autocomplete state (anchored to cursor coordinates!)
   const [wikiSuggest, setWikiSuggest] = createSignal<{
     startIdx: number;
@@ -122,15 +121,15 @@ export function createEditorAutocomplete(
           },
         ]
       : [];
-    // Each embed item clears the typed `/query`, asks the parent to create the
-    // block, then inserts its marker where the query was.
+    // Each embed item clears the typed `/query` and asks the parent to add the
+    // block where the query was; the server puts its marker there.
     const embedItem = (
       id: string,
       label: string,
       hint: string,
       icon: string,
       keywords: string,
-      create: () => Promise<number | null> | void,
+      create: (place: BlockPlace) => Promise<number | null> | void,
     ): SlashCommandItem => ({
       id,
       category: "Blocks",
@@ -150,18 +149,10 @@ export function createEditorAutocomplete(
             selection: { anchor: range.from },
           });
         }
-        const res = create();
-        if (res && typeof (res as Promise<number | null>).then === "function") {
-          void (res as Promise<number | null>).then((blockId) => {
-            const cmView = getView();
-            if (blockId && cmView) {
-              const pos = range
-                ? Math.min(range.from, cmView.state.doc.length)
-                : cmView.state.selection.main.head;
-              insertEmbedMarkerAt(blockId, { from: pos, to: pos });
-            }
-          });
-        }
+        const view = getView();
+        if (!view) return;
+        const pos = range ? Math.min(range.from, view.state.doc.length) : view.state.selection.main.head;
+        void create({ at_offset: utf8Offset(view.state.doc.toString(), pos) });
       },
     });
     const embedItems: SlashCommandItem[] = [
@@ -173,7 +164,7 @@ export function createEditorAutocomplete(
               "Inline base",
               "⊞",
               "collection base database table board calendar embed",
-              () => props.onEmbedCollection?.("table"),
+              (place) => props.onEmbedCollection?.("table", place),
             ),
           ]
         : []),
@@ -185,19 +176,7 @@ export function createEditorAutocomplete(
               "New linked page",
               "¶",
               "page subpage doc link nested note separate",
-              () => props.onEmbedSubPage?.(),
-            ),
-          ]
-        : []),
-      ...(props.onEmbedSection
-        ? [
-            embedItem(
-              "embed_section",
-              "Section",
-              "Collapsible",
-              "▾",
-              "section toggle collapsible fold group",
-              () => props.onEmbedSection?.(),
+              (place) => props.onEmbedSubPage?.(place),
             ),
           ]
         : []),
@@ -209,7 +188,7 @@ export function createEditorAutocomplete(
               "Action / Automation",
               "▷",
               "button action trigger automation report run",
-              () => props.onEmbedButton?.(),
+              (place) => props.onEmbedButton?.(place),
             ),
           ]
         : []),
@@ -221,7 +200,7 @@ export function createEditorAutocomplete(
               "Spatial board",
               "◇",
               "canvas diagram whiteboard spatial flowchart mindmap graph",
-              () => props.onEmbedCanvas?.(),
+              (place) => props.onEmbedCanvas?.(place),
             ),
           ]
         : []),
@@ -274,10 +253,10 @@ export function createEditorAutocomplete(
   };
 
   /**
-   * Puts a template where `/` was typed: its blocks are copied onto the page,
-   * then its text (whose markers name the copies) goes in on lines of its own
-   * in the same step as the page takes the copies. Shown apart, the page would
-   * add a marker for each copy at the end and the text would name them twice.
+   * Puts a template where `/` was typed. A template page goes in on the
+   * server (core insert_template: its text, naming copies of its blocks, on
+   * lines of its own there). A built-in's text goes in here and its blocks
+   * on rows right after it (core add_block).
    */
   function insertTemplateHere(t: PageTemplate) {
     const cur = slashSuggest();
@@ -285,20 +264,17 @@ export function createEditorAutocomplete(
     const view = getView();
     if (!cur || !view || !props.onInsertTemplate) return;
     view.dispatch({ changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" }, selection: { anchor: cur.startIdx } });
-    const at = cur.startIdx;
-    void props.onInsertTemplate(t).then((made) => {
-      const v = getView();
-      if (!made || !v) return;
-      const { text } = made;
-      const pos = Math.min(at, v.state.doc.length);
-      const line = v.state.doc.lineAt(pos);
+    let pos = cur.startIdx;
+    if (!t.nodeId) {
+      const text = t.body_md.trimEnd();
+      const line = view.state.doc.lineAt(pos);
       const before = pos > line.from ? "\n" : "";
       const after = pos < line.to ? "\n" : "";
-      const insert = `${before}${text}${after}`;
-      v.dispatch({ changes: { from: pos, to: pos, insert }, selection: { anchor: pos + before.length + text.length } });
-      made.place();
-      v.focus();
-    });
+      view.dispatch({ changes: { from: pos, to: pos, insert: `${before}${text}${after}` }, selection: { anchor: pos + before.length + text.length } });
+      pos += before.length + text.length;
+    }
+    void props.onInsertTemplate(t, { at_offset: utf8Offset(view.state.doc.toString(), pos) });
+    view.focus();
   }
 
   function detectAutocompleteInView(view: EditorView) {

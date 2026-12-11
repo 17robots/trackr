@@ -21,7 +21,7 @@ import {
 import { Portal } from "@solidjs/web";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { BLOCK_DRAG_TYPE } from "./dragTransfer";
-import { bodyRows } from "./docEmbeds";
+import { bodyRows, utf8Offset } from "./docEmbeds";
 import {
   computeSelectionWrap,
   extractDocumentHeadings,
@@ -40,6 +40,7 @@ import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
 import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
 import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
+import { headingFolding } from "./editor/headingFold";
 import { createEditorKeymap } from "./editor/keymap";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
@@ -181,7 +182,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     enterEmbedSlot,
     focusAroundEmbed,
     focusAtBottomOfEditor,
-    insertEmbedMarkerAt,
   } = embeds;
 
   const [lightbox, setLightbox] = createSignal<{ src: string; alt: string } | null>(null);
@@ -274,7 +274,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   // Floating `[[wikilink]]` autocomplete, `/` slash menu and selection toolbar state
   const ac = createEditorAutocomplete(props, () => cmView, {
     triggerFileUploadPicker,
-    insertEmbedMarkerAt,
   });
   const {
     wikiSuggest,
@@ -514,6 +513,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       extensions: [
         historyCompartment.of(historyExtension()),
         markdown(),
+        props.foldHeadings ? headingFolding() : [],
         drawSelection(),
         EditorView.lineWrapping,
         cmPlaceholder(
@@ -675,16 +675,14 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                 e.preventDefault();
                 e.stopPropagation();
                 clearNodeDrag();
-                const pos =
-                  view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.doc.length;
-                void props.onDropNodesIntoEditor(ids).then((createdBlockIds) => {
-                  if (!cmView || createdBlockIds.length === 0) return;
-                  let insertPos = Math.min(pos, cmView.state.doc.length);
-                  for (const blkId of createdBlockIds) {
-                    insertEmbedMarkerAt(blkId, { from: insertPos, to: insertPos });
-                    insertPos = cmView.state.selection.main.head;
-                  }
-                });
+                // The tiles go on rows of their own between lines, as a dropped block does:
+                // before the line dropped on (its upper half) or after it (core add_block).
+                const at = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+                const line = view.state.doc.lineAt(at);
+                const box = view.lineBlockAt(at);
+                const lowerHalf = e.clientY - view.documentTop > box.top + box.height / 2;
+                const pos = lowerHalf ? line.to : line.from;
+                void props.onDropNodesIntoEditor(ids, { at_offset: utf8Offset(view.state.doc.toString(), pos) });
                 return true;
               }
             }
@@ -774,14 +772,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
       }
     };
-    const onInsertEmbed = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ blockId?: number; atCursor?: boolean }>).detail;
-      if (detail?.blockId && cmView) {
-        // Where the cursor is, or was when focus went to a modal; else at the end.
-        const atCursor = cmView.hasFocus || detail.atCursor === true;
-        const pos = atCursor ? cmView.state.selection.main.head : cmView.state.doc.length;
-        insertEmbedMarkerAt(detail.blockId, { from: pos, to: pos });
-      }
+    // Where a new block goes (app/blockAdd.ts): the cursor's UTF-8 offset in the
+    // text when it has focus, or had it when focus went to an overlay.
+    const onCursorAsk = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ atCursor?: boolean; offset: number | null }>).detail;
+      if (!detail || !cmView) return;
+      if (!cmView.hasFocus && detail.atCursor !== true) return;
+      detail.offset = utf8Offset(cmView.state.doc.toString(), cmView.state.selection.main.head);
     };
     // Selects the row holding an item, a block or a text cell by its item id (after a
     // move gave the row a new lead, or an item inside a row hands the keys back).
@@ -971,7 +968,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     window.addEventListener("pointerdown", onDocPointerDown, { capture: true });
     wrap?.addEventListener("keydown", onCaptureKeyDown, { capture: true });
     host?.addEventListener("trackr:editor-focus-edge", onFocusEdge);
-    host?.addEventListener("trackr:editor-insert-embed", onInsertEmbed);
+    host?.addEventListener("trackr:editor-cursor", onCursorAsk);
     host?.addEventListener("trackr:editor-select-block", onSelectBlock);
     host?.addEventListener("trackr:editor-focus-line", onFocusLine);
     return () => {
@@ -979,7 +976,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
       host?.removeEventListener("trackr:editor-focus-edge", onFocusEdge);
-      host?.removeEventListener("trackr:editor-insert-embed", onInsertEmbed);
+      host?.removeEventListener("trackr:editor-cursor", onCursorAsk);
       host?.removeEventListener("trackr:editor-select-block", onSelectBlock);
       destroyCodeMirror();
     };
@@ -1276,13 +1273,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                 e.preventDefault();
                 e.stopPropagation();
                 clearNodeDrag();
-                void props.onDropNodesIntoEditor(ids).then((createdBlockIds) => {
-                  if (!cmView || createdBlockIds.length === 0) return;
-                  for (const blkId of createdBlockIds) {
-                    const endPos = cmView.state.doc.length;
-                    insertEmbedMarkerAt(blkId, { from: endPos, to: endPos });
-                  }
-                });
+                void props.onDropNodesIntoEditor(ids, {});
               }
             }}
           >

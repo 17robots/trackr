@@ -25,8 +25,8 @@ export interface BlockContextMenuProps {
   onClose: () => void;
   onCommitBlock: (block: PageBlock) => void;
   onPromoteCollectionToModel?: (block: PageBlock) => void;
-  onToggleCollectionPageMode: (block: PageBlock, toPage: boolean) => void;
-  onTogglePageInlineMode: (block: PageBlock, toInline: boolean) => void;
+  /** Turns a collection block into its own collection page (core promote). */
+  onPromoteCollectionBlock?: (block: PageBlock) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenDocTile?: (block: PageBlock, inNewTab: boolean) => void;
   onOpenBlockNewTab?: (block: PageBlock) => void;
@@ -38,13 +38,17 @@ export interface BlockContextMenuProps {
 export function BlockContextMenu(props: BlockContextMenuProps) {
   const b = () => props.allBlocks.find((x) => x.id === props.block.id) ?? props.block;
   const cfg = () => props.cfgOf(b());
-  const isCol = () =>
-    b().kind === "collection" || b().kind === "hoist";
-  const isColPage = () => isCol() && cfg().display === "page";
+  const isCol = () => b().kind === "collection";
   const isTile = () => isPageTile(b());
   const linkedCont = () => (isTile() ? props.linkedPageForBlock(cfg()) : null);
   const isLinkedDb = () => isCollectionPage(linkedCont());
-  const isLinkedDbInline = () => isLinkedDb() && cfg().inline === "true";
+  // A tile of a collection page shown as a card shows the page's table.
+  const isLinkedDbInline = () => isLinkedDb() && pageTileDisplay(cfg()) !== "link";
+  const setTileDisplay = (display: TileDisplaySetting) => {
+    const target = b();
+    props.onClose();
+    props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(withTileDisplay(target, display)) });
+  };
 
   const colTargetBlock = (): PageBlock | null => {
     if (isCol()) return b();
@@ -225,19 +229,18 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         </button>
       </Show>
 
-      <Show when={isCol() && !props.isFullPageDb}>
+      <Show when={isCol() && !props.isFullPageDb && props.onPromoteCollectionBlock}>
         <button
           type="button"
           class="popover-item"
           onClick={() => {
             const target = b();
-            const toPage = !isColPage();
             props.onClose();
-            props.onToggleCollectionPageMode(target, toPage);
+            props.onPromoteCollectionBlock?.(target);
           }}
         >
-          <span>{isColPage() ? "⊟" : "⊞"}</span>
-          <span>{isColPage() ? "Turn into inline" : "Turn into full page"}</span>
+          <span>⊞</span>
+          <span>Turn into full page</span>
         </button>
       </Show>
 
@@ -245,32 +248,23 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         <button
           type="button"
           class="popover-item"
-          onClick={() => {
-            const target = b();
-            const toInline = !isLinkedDbInline();
-            props.onClose();
-            props.onTogglePageInlineMode(target, toInline);
-          }}
+          onClick={() => setTileDisplay(isLinkedDbInline() ? "" : "card")}
         >
-          <span>{isLinkedDbInline() ? "⊞" : "⊟"}</span>
-          <span>{isLinkedDbInline() ? "Turn into full page" : "Turn into inline"}</span>
+          <span>{isLinkedDbInline() ? "⊟" : "⊞"}</span>
+          <span>{isLinkedDbInline() ? "Show as a link" : "Show its table here"}</span>
         </button>
       </Show>
 
       <Show when={isTile() && !isLinkedDb() && !props.isFullPageDb}>
         {(() => {
           const shown = () => pageTileDisplay(cfg());
-          const setDisplay = (display: TileDisplaySetting) => {
-            const target = b();
-            props.onClose();
-            props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(withTileDisplay(target, display)) });
-          };
+          const setDisplay = setTileDisplay;
           return (
             <>
               <button
                 type="button"
                 class="popover-item"
-                onClick={() => setDisplay(shown() === "link" ? "inline" : "")}
+                onClick={() => setDisplay(shown() === "link" ? "card" : "")}
               >
                 <span>{shown() === "link" ? "¶" : "⊟"}</span>
                 <span>{shown() === "link" ? "Show page text inline" : "Show as a link"}</span>
@@ -279,7 +273,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                 <button
                   type="button"
                   class="popover-item"
-                  onClick={() => setDisplay(shown() === "seamless" ? "inline" : "seamless")}
+                  onClick={() => setDisplay(shown() === "seamless" ? "card" : "seamless")}
                 >
                   <span>{shown() === "seamless" ? "⊞" : "¶"}</span>
                   <span>{shown() === "seamless" ? "Show in a card" : "Blend into the text"}</span>
@@ -326,50 +320,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         </button>
       </Show>
 
-      <Show when={b().kind !== "section" && !props.isFullPageDb}>
-        {(() => {
-          const curSecId = () => Number(cfg().section_id || 0);
-          const availSections = () =>
-            props.blocks.filter((s) => s.kind === "section" && s.id !== curSecId());
-          return (
-            <>
-              <Show when={curSecId() > 0}>
-                <button
-                  type="button"
-                  class="popover-item"
-                  onClick={() => {
-                    const target = b();
-                    props.onClose();
-                    props.arrangement.moveToSection(target, null);
-                  }}
-                >
-                  <span>↑</span>
-                  <span>Move out of section</span>
-                  <span class="muted" style="margin-left: auto; font-size: 11px">Alt+←</span>
-                </button>
-              </Show>
-              <For each={availSections()}>
-                {(sec) => (
-                  <button
-                    type="button"
-                    class="popover-item"
-                    onClick={() => {
-                      const target = b();
-                      props.onClose();
-                      props.arrangement.moveToSection(target, sec.id);
-                    }}
-                  >
-                    <span>▾</span>
-                    <span>Move to: {props.cfgOf(sec).title || "Section"}</span>
-                  </button>
-                )}
-              </For>
-            </>
-          );
-        })()}
-      </Show>
-
-      <Show when={!props.isFullPageDb && !cfg().section_id}>
+      <Show when={!props.isFullPageDb}>
         {(() => {
           const pos = () => props.arrangement.place(b().id);
           const rowLen = () => pos()?.colCount ?? 1;
@@ -525,26 +476,24 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         </button>
       </Show>
 
-      <Show when={b().kind !== "section"}>
-        <button
-          type="button"
-          class="popover-item"
-          onClick={() => {
-            const target = b();
-            const cont = linkedCont();
-            props.onClose();
-            if (isLinkedDbInline() && cont) {
-              const inner = props.collectionBlockForPage(cont.id);
-              props.onEditBlock(inner ?? target);
-            } else {
-              props.onEditBlock(target);
-            }
-          }}
-        >
-          <span>≡</span>
-          <span>Settings</span>
-        </button>
-      </Show>
+      <button
+        type="button"
+        class="popover-item"
+        onClick={() => {
+          const target = b();
+          const cont = linkedCont();
+          props.onClose();
+          if (isLinkedDbInline() && cont) {
+            const inner = props.collectionBlockForPage(cont.id);
+            props.onEditBlock(inner ?? target);
+          } else {
+            props.onEditBlock(target);
+          }
+        }}
+      >
+        <span>≡</span>
+        <span>Settings</span>
+      </button>
 
       <Show when={!props.isFullPageDb}>
         <div class="popover-divider" />

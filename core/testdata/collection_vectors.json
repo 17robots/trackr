@@ -1,0 +1,43 @@
+{
+  "about": "Which pages a collection block lists. core/matches.dyn collection_members and web/src/api/graph.ts resolveCollectionNodes both run these; each case lists the rows by id.",
+  "nodes": [
+    { "id": 1, "title": "Home", "view_mode": "", "models": [], "props": {} },
+    { "id": 2, "title": "Task A", "parent_id": 1, "view_mode": "", "models": ["task"], "props": { "_collection": "col_t" } },
+    { "id": 3, "title": "Task B", "parent_id": 1, "view_mode": "", "models": ["task"], "props": { "_collection": "col_t" } },
+    { "id": 4, "title": "Loose note", "parent_id": 1, "view_mode": "", "models": [], "props": {} },
+    { "id": 5, "title": "Sub collection", "parent_id": 1, "view_mode": "collection", "models": [], "props": {} },
+    { "id": 6, "title": "Deep task", "parent_id": 5, "view_mode": "", "models": ["task"], "props": {} },
+    { "id": 7, "title": "Trashed task", "parent_id": 1, "view_mode": "", "models": ["task"], "props": { "_collection": "col_t", "_trashed": "true" } },
+    { "id": 8, "title": "Template", "parent_id": 1, "view_mode": "", "models": ["task"], "props": { "_collection": "col_t", "_page_template": "true" } },
+    { "id": 9, "title": "Tiled page", "parent_id": 1, "view_mode": "", "models": [], "props": {} },
+    { "id": 10, "title": "Elsewhere", "view_mode": "", "models": [], "props": {} },
+    { "id": 11, "title": "Other task", "parent_id": 10, "view_mode": "", "models": ["task", "bug"], "props": {} },
+    { "id": 12, "title": "Tagged elsewhere", "parent_id": 10, "view_mode": "", "models": ["task"], "props": { "_collection": "col_t" } },
+    { "id": 13, "title": "Bug", "parent_id": 10, "view_mode": "", "models": ["bug"], "props": {} }
+  ],
+  "blocks": [
+    { "id": 100, "container_id": 1, "kind": "collection", "config_dcf": "title = \"Tasks\"\nscope = local\ncollection_tag = col_t" },
+    { "id": 101, "container_id": 1, "kind": "collection", "config_dcf": "title = Children" },
+    { "id": 102, "container_id": 1, "kind": "collection", "config_dcf": "title = \"All tasks\"\nscope = global\nmodels = task" },
+    { "id": 103, "container_id": 1, "kind": "collection", "config_dcf": "title = \"Rolled up\"\nscope = subtree\nmodels = task" },
+    { "id": 104, "container_id": 1, "kind": "page", "config_dcf": "title = \"Tiled page\"\nnode_id = 9" },
+    { "id": 105, "container_id": 10, "kind": "collection", "config_dcf": "title = \"Union\"\nscope = none\nsource_collections = \"100,106\"" },
+    { "id": 106, "container_id": 10, "kind": "collection", "config_dcf": "title = \"Bugs here\"\nscope = local\nmodel = bug" },
+    { "id": 107, "container_id": 1, "kind": "collection", "config_dcf": "title = \"Named pages\"\nsource_containers = 10" },
+    { "id": 108, "container_id": 1, "kind": "collection", "config_dcf": "title = \"Named subtrees\"\nsource_containers = 1\ninclude_subtrees = true\nmodels = task" },
+    { "id": 109, "container_id": 1, "kind": "collection", "config_dcf": "title = \"Collections too\"\nitem_surface = collection" },
+    { "id": 110, "container_id": 10, "kind": "collection", "config_dcf": "title = \"Loop\"\nsource_collections = \"110,106\"\ninclude_own = false" }
+  ],
+  "cases": [
+    { "name": "a tagged local collection lists its tagged rows, never Trash or templates", "block": 100, "rows": [2, 3] },
+    { "name": "an untagged local collection lists the children that are not collections or tiles", "block": 101, "rows": [2, 3, 4] },
+    { "name": "a global collection lists every page with its models", "block": 102, "rows": [2, 3, 6, 11, 12] },
+    { "name": "a subtree collection lists pages anywhere under its page", "block": 103, "rows": [2, 3, 6] },
+    { "name": "a union lists its linked collections' rows", "block": 105, "rows": [2, 3, 11, 13] },
+    { "name": "a model collection lists the children with that model", "block": 106, "rows": [11, 13] },
+    { "name": "named pages list their children", "block": 107, "rows": [11, 12, 13] },
+    { "name": "named subtrees list pages under them", "block": 108, "rows": [2, 3, 6] },
+    { "name": "a collection whose rows are collections lists child collections", "block": 109, "rows": [2, 3, 4, 5] },
+    { "name": "a link to itself is read once", "block": 110, "rows": [11, 13] }
+  ]
+}

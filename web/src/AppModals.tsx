@@ -22,6 +22,7 @@ import type { createAutomationActions } from "./app/automationActions";
 import { exLine } from "./app/keyboard";
 import type {
   AddBlockKind,
+  AddBlockScope,
   AutoModalState,
   NewPageModalState,
   CreateModalState,
@@ -131,14 +132,14 @@ export interface AppModalsCtx {
   submitCreateNodeModal: (cm: Accessor<CreateModalState>, data: { title: string; model: string; props: Record<string, PropValue>; body_md: string; template?: PageTemplate | null; view?: PageView | null; }, opts?: { keepOpen?: boolean; } | undefined) => Promise<void>;
   addBlockKind: Accessor<AddBlockKind | null>;
   addBlockHostId: Accessor<number | null>;
+  addBlockScope: Accessor<AddBlockScope | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   treePages: Accessor<TrackrNode[]>;
   workspaceCollections: (excludeBlockId?: number) => { block: PageBlock; containerTitle: string; title: string; }[];
   automations: Accessor<Automation[]>;
   hostReports: Accessor<ReportDef[]>;
-  setAddBlockTargetSectionId: Setter<number | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
-  handleAddBlock: (input: { kind: string; title: string; config_dcf: string; w: number; h: number; existingPageId?: number; }) => Promise<void>;
+  handleAddBlock: (input: { kind: string; title: string; config_dcf: string; existingPageId?: number; starter?: string; ownPage?: boolean }) => Promise<void>;
   editBlockModal: Accessor<PageBlock | null>;
   currentPageId: () => number | null;
   setEditBlockModal: Setter<PageBlock | null>;
@@ -197,7 +198,7 @@ export interface AppModalsCtx {
   openCollectionInNewTab: (blk: PageBlock) => void;
   openCollectionInSplit: (blk: PageBlock, replaceCurrentSplit?: boolean) => void;
   setModalError: Setter<string>;
-  setBrowseBaseModel: (next: string) => void;
+  openModelCollection: (name: string) => Promise<void>;
   setContainerTab: (next: ContainerTab) => void;
   triggerAutomationById: (id: number) => void;
   openIntakeForm: (a: Automation) => void;
@@ -208,7 +209,7 @@ export interface AppModalsCtx {
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
   setStudioRequest: Setter<number | "new" | null>;
-  openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
+  openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; scope?: AddBlockScope }) => void;
   setSidebarCollapsed: (next: boolean) => void;
   setShortcutsOpen: Setter<boolean>;
   setAppSettingsSection: Setter<"general" | "vaults">;
@@ -247,7 +248,7 @@ export interface AppModalsCtx {
   pageMenu: Accessor<{ page: TrackrNode; left: number; top: number; } | null>;
   isPinned: (id: number) => boolean;
   setPageMenu: Setter<{ page: TrackrNode; left: number; top: number; } | null>;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; }) => void;
   setTabs: Setter<WorkspaceTab[]>;
   setSplitTabId: Setter<string | null>;
   togglePin: (id: number, label?: string) => void;
@@ -296,7 +297,7 @@ export interface AppModalsCtx {
   extractDockHover: Accessor<string | null>;
   setExtractDockHover: Setter<string | null>;
   handleDropNodesToHostPage: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
-  handleDropNodesOnPage: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number; }) => Promise<void>;
+  handleDropNodesOnPage: (nodeIds: number[], targetPageId: number) => Promise<void>;
 }
 
 export function AppModals(props: { ctx: AppModalsCtx }) {
@@ -306,8 +307,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
     models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
-    addBlockKind, addBlockHostId, nodesById, treePages,
-    workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
+    addBlockKind, addBlockHostId, addBlockScope, nodesById, treePages,
+    workspaceCollections, automations, hostReports,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
@@ -320,7 +321,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
-    setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
+    openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
@@ -514,6 +515,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(bk) => (
           <AddBlockModal
             initialKind={bk()}
+            initialScope={addBlockScope() ?? undefined}
             models={models()}
             subPages={(() => {
               const hostId = addBlockHostId();
@@ -525,10 +527,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             automations={automations()}
             reports={hostReports()}
             starters={BUILTIN_TEMPLATES.filter((b) => b.view === "collection" && b.collection)}
-            onClose={() => {
-              setAddBlockTargetSectionId(null);
-              setAddBlockKind(null);
-            }}
+            onClose={() => setAddBlockKind(null)}
             onAdd={handleAddBlock}
           />
         )}
@@ -694,10 +693,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             setModalError("");
             setModelModal({ open: true, initial: m });
           }}
-          onOpenModelBase={(mName) => {
-            setBrowseBaseModel(mName);
-            setContainerTab("base");
-          }}
+          onOpenModelBase={(mName) => void openModelCollection(mName)}
           onGoToModels={() => openCurrentPageSettings("models")}
           onOpenAutomations={() => setContainerTab("automations")}
           onRunAutomation={(a) => triggerAutomationById(a.id)}
@@ -736,11 +732,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             setStudioRequest("new");
             openCurrentPageSettings("reports");
           }}
-          onAddBlockKind={(k) => {
+          onAddBlockKind={(k, scope) => {
             setContainerTab("page");
-            // The page on screen takes the block; a canvas page has no text or grid for one.
+            // The page on screen takes the block; a canvas page has no text for one.
             const cur = currentPage();
-            openAddBlock(k, cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {});
+            openAddBlock(k, { ...(cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {}), ...(scope ? { scope } : {}) });
           }}
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -879,7 +875,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 containerTab: "page",
                 expandedBlockId: null,
                 openNodeId: null,
-                browseBaseModel: "",
               };
               setTabs((prev) => [...prev, next]);
               setSplitTabId(id);

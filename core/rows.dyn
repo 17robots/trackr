@@ -22,10 +22,10 @@
 // web/src/docEmbeds.ts), so a body written here is the body the editor shows;
 // both run the vectors in core/testdata/row_vectors.json.
 //
-// Layout pages drew their blocks in a grid instead. The sweep at open
-// (fold_layout_pages) writes each one's grid into its body as rows and makes
-// it a text page. Text columns kept in one "columns" block become a row of
-// sections the same way (split_columns_blocks).
+// Layout pages drew their blocks in a grid instead. The once-sweep
+// fold_layout_pages (run by unify.dyn) writes each one's grid into its body
+// as rows and makes it a text page. Text columns kept in one "columns" block
+// become text where the block stood (split_columns_blocks).
 
 use "core/bytes"
 use "core/io"
@@ -638,7 +638,30 @@ fn describe_body(arena: *mem.Arena, parts: []const BodyPart) str {
   return strings.bytes(&b)
 }
 
-fn grid_less(a: ContainerBlock, b: ContainerBlock) bool {
+// A block with its old grid place, which only the sweeps below read.
+struct GridBlock {
+  id: i64,
+  workspace_id: i64,
+  container_id: i64,
+  kind: str,
+  config_dcf: str,
+  x: i64,
+  y: i64,
+  w: i64,
+  h: i64,
+}
+
+fn list_grid_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) []GridBlock!io.IoErr {
+  return try orm.query_sql<GridBlock>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY y, x, id",
+    workspace_id,
+    page_id,
+  )
+}
+
+fn grid_less(a: GridBlock, b: GridBlock) bool {
   if a.y != b.y { return a.y < b.y }
   if a.x != b.x { return a.x < b.x }
   if a.h != b.h { return a.h < b.h }
@@ -647,8 +670,8 @@ fn grid_less(a: ContainerBlock, b: ContainerBlock) bool {
 
 // Rows for blocks the body doesn't name: their old grid rows (by y, columns by
 // x, each column's stack by h then id, widths from its first block's w).
-fn rows_from_grid(arena: *mem.Arena, blocks: []const ContainerBlock) [][]RowColumn {
-  sorted := mem.push_array<ContainerBlock>(arena, blocks.len)
+fn rows_from_grid(arena: *mem.Arena, blocks: []const GridBlock) [][]RowColumn {
+  sorted := mem.push_array<GridBlock>(arena, blocks.len)
   for i in 0..blocks.len { sorted[i] = blocks[i] }
   sorting.sort_by(sorted, grid_less)
   all := map.make_in<i64, bool>(arena)
@@ -676,16 +699,17 @@ fn rows_from_grid(arena: *mem.Arena, blocks: []const ContainerBlock) [][]RowColu
   return rows.items
 }
 
-// The blocks a page's body places: every kind a page draws in its rows, less
-// the blocks inside one of its sections, which the section draws.
-fn body_blocks(arena: *mem.Arena, blocks: []const ContainerBlock) []ContainerBlock {
+// The blocks a page's body placed when the sweeps below ran: every kind a
+// page drew in its rows, less the blocks inside one of its sections, which
+// the section drew.
+fn body_blocks(arena: *mem.Arena, blocks: []const GridBlock) []GridBlock {
   sections := map.make_in<i64, bool>(arena)
   for b in blocks {
     if bytes.equal(b.kind, "section") { map.insert(&sections, b.id, true) }
   }
-  out := array.make_borrowing<ContainerBlock>(arena)
+  out := array.make_borrowing<GridBlock>(arena)
   for b in blocks {
-    if !is_body_block_kind(b.kind) { continue }
+    if !was_body_block_kind(b.kind) { continue }
     if !bytes.equal(b.kind, "section") {
       sid := config_int(b.config_dcf, "section_id")
       if sid > 0 && map.contains(&sections, sid) { continue }
@@ -695,8 +719,8 @@ fn body_blocks(arena: *mem.Arena, blocks: []const ContainerBlock) []ContainerBlo
   return out.items
 }
 
-fn is_body_block_kind(kind: str) bool {
-  kinds: [6]str = ["collection", "hoist", "page", "embed", "section", "button"]
+fn was_body_block_kind(kind: str) bool {
+  kinds: [7]str = ["collection", "hoist", "page", "embed", "section", "button", "columns"]
   for k in kinds {
     if bytes.equal(kind, k) { return true }
   }
@@ -772,7 +796,7 @@ struct NormalizedBody {
 // doesn't name appended as rows from their old grid. A trailing row gets a
 // blank line below it, so there is always somewhere to type after the last
 // block.
-fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const ContainerBlock) NormalizedBody {
+fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const GridBlock) NormalizedBody {
   valid := map.make_in<i64, bool>(arena)
   for b in blocks { map.insert(&valid, b.id, true) }
   parts := read_body(arena, body, &valid, true)
@@ -786,7 +810,7 @@ fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const ContainerBl
     }
   }
   out := write_body(arena, parts)
-  missing := array.make_borrowing<ContainerBlock>(arena)
+  missing := array.make_borrowing<GridBlock>(arena)
   for b in blocks {
     if !map.contains(&seen, b.id) { array.push(&missing, b) }
   }
@@ -995,8 +1019,8 @@ struct FoldPage {
 // makes it a text page; a text page whose body doesn't name all its blocks
 // gets the rest appended the same way. The text of a layout page is what it
 // showed: its body without the markers left from when it was a text page.
-// Runs when a vault opens on its home copy; a synced device gets the result
-// by sync.
+// Runs once (unify.dyn), on the vault's home copy; a synced device gets the
+// result by sync.
 pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   if eng.device != 0 { return }
   pages := try orm.query_sql<FoldPage>(
@@ -1009,7 +1033,7 @@ pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   defer orm.rollback_if_open(arena, &tx)
   for p in pages {
     layout := bytes.equal(p.view_mode, "layout")
-    blocks := body_blocks(arena, try list_blocks(arena, eng, p.workspace_id, p.id))
+    blocks := body_blocks(arena, try list_grid_blocks(arena, eng, p.workspace_id, p.id))
     source := p.body_md
     if layout {
       has_row := false
@@ -1071,66 +1095,12 @@ fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
   return out.items
 }
 
-// The body with block `from` replaced by the row `cols`: a row that holds
-// only `from` becomes the row; where `from` shares a row, the new row's items
-// stack in its column instead, since rows don't nest. Without a row naming
-// `from`, the row goes after the row that places `after` (its section), else
-// at the end.
-fn replace_block_with_row(arena: *mem.Arena, body: str, from: i64, after: i64, cols: []RowColumn) str {
-  parts := parse_body(arena, body)
-  changed := map.make_in<usize, bool>(arena)
-  for pi in 0..parts.len {
-    if !parts[pi].is_row { continue }
-    pc := parts[pi].cols
-    if pc.len == 1 && pc[0].items.len == 1 && !pc[0].items[0].is_text && pc[0].items[0].block == from {
-      parts[pi].cols = cols
-      map.insert(&changed, pi, true)
-      return rewrite_parts(arena, parts, &changed)
-    }
-    hit := false
-    for ci in 0..pc.len {
-      items := array.make_borrowing<RowItem>(arena)
-      for x in pc[ci].items {
-        if x.is_text || x.block != from {
-          array.push(&items, x)
-          continue
-        }
-        hit = true
-        for c in cols {
-          for nx in c.items { array.push(&items, nx) }
-        }
-      }
-      pc[ci].items = items.items
-    }
-    if hit {
-      map.insert(&changed, pi, true)
-      return rewrite_parts(arena, parts, &changed)
-    }
-  }
-  row := format_block_row(arena, cols)
-  if after > 0 {
-    for pi in 0..parts.len {
-      if !parts[pi].is_row { continue }
-      for c in parts[pi].cols {
-        for x in c.items {
-          if !x.is_text && x.block == after {
-            parts[pi].text = strings.format(arena, "{}\n\n{}", parts[pi].text, row)
-            return rewrite_parts(arena, parts, &changed)
-          }
-        }
-      }
-    }
-  }
-  trimmed := trim_trailing_newlines(body)
-  if trimmed.len == 0 { return strings.format(arena, "{}\n", row) }
-  return strings.format(arena, "{}\n\n{}\n", trimmed, row)
-}
-
-// Turns every "columns" block (text columns kept in one block) into a row of
-// section blocks, one per column holding its title and notes, in the columns
-// block's place in its page's body. A columns block inside a section becomes
-// a row right after that section. Runs when a vault opens on its
-// home copy, before the layout fold; a synced device gets the result by sync.
+// Turns every "columns" block (text columns kept in one block) into text
+// where it stood, each column a heading (its title) with its notes, as a
+// section folds (unify.dyn): alone on its row the columns are text lines,
+// sharing a row they are text cells stacked in its column. Runs when a vault
+// opens on its home copy, after the sections fold; a synced device gets the
+// result by sync.
 pub fn split_columns_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   if eng.device != 0 { return }
   found := try orm.query_sql<ColumnsBlock>(
@@ -1143,42 +1113,19 @@ pub fn split_columns_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   defer orm.rollback_if_open(arena, &tx)
   for blk in found {
     texts := columns_of(arena, blk.config_dcf)
-    section := config_int(blk.config_dcf, "section_id")
-    width := even_width(texts.len)
-    if texts.len > MaxRowColumns { width = 0 }
-    raw := array.make_borrowing<RowColumn>(arena)
-    for i in 0..texts.len {
-      cfg := strings.format(arena, "title = {}\nbody = {}\ncollapsed = false", dcf_str_lit(arena, texts[i].title), dcf_str_lit(arena, texts[i].body))
-      id := try next_id(arena, eng, "container_blocks")
-      _ = try orm.exec_sql(
-        arena,
-        &eng.db,
-        "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'section', {}, 0, 0, 12, 4)",
-        id,
-        blk.workspace_id,
-        blk.container_id,
-        cfg,
-      )
-      items := mem.push_array<RowItem>(arena, 1)
-      items[0] = block_item(id)
-      array.push(&raw, RowColumn{ w: width, items: items })
-    }
-    // Five or more columns stack into the fourth, as any row does.
-    cols := raw.items
-    if cols.len > MaxRowColumns {
-      all := map.make_in<i64, bool>(arena)
-      seen := map.make_in<i64, bool>(arena)
-      cols = sanitize_row(arena, cols, &all, false, &seen)
-    }
+    pieces := mem.push_array<Folded>(arena, texts.len)
+    for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }
     host := try get_node(arena, eng, blk.workspace_id, blk.container_id)
-    if !bytes.equal(host.view_mode, "canvas") {
+    if is_text_view(host.view_mode) {
       _ = try orm.exec_sql(
         arena,
         &eng.db,
         "UPDATE nodes SET body_md = {} WHERE id = {}",
-        replace_block_with_row(arena, host.body_md, blk.id, section, cols),
+        fold_block_into_body(arena, host.body_md, blk.id, pieces),
         host.id,
       )
+    } else {
+      for p in pieces { try notes_page(arena, eng, blk.workspace_id, host.id, p) }
     }
     _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
   }

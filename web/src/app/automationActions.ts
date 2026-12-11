@@ -68,18 +68,13 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   async function save(draft: AutomationDraft, existing: Automation | null, containerId: number): Promise<Automation | null> {
     const ws = workspace();
     if (!ws) return null;
-    const prev = existing ? allBlocks().find((b) => b.id === existing.id) : undefined;
     try {
       markLocalMutation();
-      const saved = await client().upsertBlock(ws.id, existing?.containerId ?? containerId, {
-        id: existing?.id,
-        kind: "automation",
-        config_dcf: encodeAutomationConfig(draft),
-        x: prev?.x ?? 0,
-        y: prev?.y ?? 0,
-        w: prev?.w ?? 1,
-        h: prev?.h ?? 1,
-      });
+      const block = { kind: "automation", config_dcf: encodeAutomationConfig(draft) };
+      // A new automation is made by core add_block (no row: nothing is placed).
+      const saved = existing
+        ? await client().saveBlock(ws.id, existing.containerId, { id: existing.id, ...block })
+        : (await client().addBlock(ws.id, containerId, block)).block;
       upsertLocalBlock(saved);
       return parseAutomationBlock(saved);
     } catch (e) {

@@ -11,6 +11,7 @@ import type { PageSettingsTab } from "../PageSettingsView";
 import type { ReportDef } from "../reports";
 import type {
   AddBlockKind,
+  AddBlockScope,
   AutoModalState,
   CreateModalState,
   ModelModalState,
@@ -93,15 +94,16 @@ export function createOverlayState(deps: OverlayStateDeps) {
 
   const [editBlockModal, setEditBlockModal] = createSignal<PageBlock | null>(null);
   const [addBlockKind, setAddBlockKind] = createSignal<AddBlockKind | null>(null);
-  const [addBlockTargetSectionId, setAddBlockTargetSectionId] = createSignal<number | null>(null);
   // The node the Add Block modal adds to; null means the current page.
   const [addBlockHostId, setAddBlockHostId] = createSignal<number | null>(null);
+  // A new collection's starting scope (Shift+H: subtree).
+  const [addBlockScope, setAddBlockScope] = createSignal<AddBlockScope | null>(null);
   function openAddBlock(
     kind: AddBlockKind,
-    opts: { hostId?: number; sectionId?: number | null } = {},
+    opts: { hostId?: number; scope?: AddBlockScope } = {},
   ) {
     setAddBlockHostId(opts.hostId ?? null);
-    setAddBlockTargetSectionId(opts.sectionId ?? null);
+    setAddBlockScope(opts.scope ?? null);
     setAddBlockKind(kind);
   }
   const [newPageModal, setNewPageModal] = createSignal<NewPageModalState | null>(null);
@@ -202,8 +204,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
     globalSearchOpen, setGlobalSearchOpen, shortcutsOpen, setShortcutsOpen, editBlockModal,
-    setEditBlockModal, addBlockKind, setAddBlockKind, addBlockTargetSectionId,
-    setAddBlockTargetSectionId, addBlockHostId, openAddBlock, newPageModal, setNewPageModal,
+    setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
     blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,
     setPageMenu, modalError, setModalError, extractDockHover, setExtractDockHover, hasOpenModal,

@@ -892,7 +892,7 @@ fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 {
   rows := orm.query_sql<ContainerBlock>(
     r.arena,
     &r.eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' ORDER BY id",
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' ORDER BY id",
     r.req.workspace_id,
   ) catch []
   for b in rows {

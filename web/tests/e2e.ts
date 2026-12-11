@@ -46,10 +46,6 @@ async function seedFixture(baseUrl: string) {
   const colBlock = (await post(`/api/v1/workspaces/${wsId}/containers/${page.id}/blocks`, {
     kind: "collection",
     config_dcf: 'title = "Articles"\nscope = "local"\ncollection_tag = "e2e_col"\nview = "table"\n',
-    x: 0,
-    y: 0,
-    w: 12,
-    h: 6,
   })) as { id: number };
 
   await fetch(`${baseUrl}/api/v1/workspaces/${wsId}/nodes/${page.id}`, {
@@ -64,10 +60,6 @@ async function seedFixture(baseUrl: string) {
   await post(`/api/v1/workspaces/${wsId}/containers/${space.id}/blocks`, {
     kind: "page",
     config_dcf: `title = "E2E World"\nnode_id = "${page.id}"\n`,
-    x: 0,
-    y: 0,
-    w: 12,
-    h: 2,
   });
 
   for (const name of ["Alpha", "Beta", "Gamma"]) {
@@ -313,10 +305,6 @@ async function run() {
       const peoplesBlk = (await api("POST", `${wsPath}/containers/${worldHub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Peoples"\nscope = "local"\ncollection_tag = "tpl_peoples"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 6,
-        h: 6,
       })) as { id: number };
       await api("POST", `${wsPath}/containers/${worldHub.id}/blocks`, {
         kind: "collection",
@@ -324,10 +312,6 @@ async function run() {
           'title = "World Overview"\nscope = "local"\nview = "table"\nsource_collections = "' +
           String(peoplesBlk.id) +
           '"\n',
-        x: 6,
-        y: 0,
-        w: 6,
-        h: 6,
       });
       const characterSheet = (await api("POST", `${wsPath}/nodes`, {
         title: "Character Sheet",
@@ -1660,10 +1644,6 @@ async function run() {
       await post(`/api/v1/workspaces/${fixture.wsId}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "nprobe"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       });
       await post(`/api/v1/workspaces/${fixture.wsId}/nodes`, {
         title: "Probe One",
@@ -1680,10 +1660,6 @@ async function run() {
       const docCol = (await post(`/api/v1/workspaces/${fixture.wsId}/containers/${probeDoc.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Notes"\nscope = "local"\ncollection_tag = "nprobe_doc"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       })) as { id: number };
       await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes/${probeDoc.id}`, {
         method: "PATCH",
@@ -1899,10 +1875,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Clips"\nscope = "local"\ncollection_tag = "clips"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       });
       await post(`${wsPath}/nodes`, {
         title: "Clip Source",
@@ -1965,10 +1937,6 @@ async function run() {
       const cardsBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Cards"\nscope = "local"\ncollection_tag = "cards"\nview = "board"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       })) as { id: number };
       const boardView = { id: "v_cards", name: "Board", type: "board", filters: [], sortField: "title", sortDir: "asc", groupBy: "stage" };
       await patchBlockConfig(hub.id, cardsBlk.id, { views_json: JSON.stringify([boardView]), active_view: boardView.id });
@@ -2174,10 +2142,6 @@ async function run() {
       const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "automation",
         config_dcf: encodeFlatDcf({ title: def.name, automation_json: JSON.stringify(def) }),
-        x: 0,
-        y: 0,
-        w: 1,
-        h: 1,
       })) as { id: number };
 
       await resetBrowserState();
@@ -2223,10 +2187,6 @@ async function run() {
       const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "report",
         config_dcf: encodeFlatDcf({ title: stored.name, report_json: JSON.stringify(stored) }),
-        x: 0,
-        y: 0,
-        w: 0,
-        h: 0,
       })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
@@ -2270,10 +2230,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "exp_tasks"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       });
       await post(`${wsPath}/nodes`, { title: "Write spec", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Done" }, body_md: "First draft." });
       await post(`${wsPath}/nodes`, { title: "Review, then ship", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Todo" } });
@@ -2443,7 +2399,6 @@ async function run() {
       const embedded = (await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "D41 Embedded"\nscope = "local"\nview = "table"\n',
-        x: 0, y: 0, w: 12, h: 4,
       })) as any;
       await openPage(page.id);
       const moveTo = (label: string, hint: string) =>
@@ -2493,7 +2448,6 @@ async function run() {
       const tile = (await post(`${wsPath}/containers/${parent.id}/blocks`, {
         kind: "page",
         config_dcf: encodeFlatDcf({ title: "D42 Child", node_id: String(child.id) }),
-        x: 0, y: 0, w: 12, h: 2,
       })) as any;
       await openPage(parent.id);
       const picked = await blockMenuPick(tile.id, "Remove from page");
@@ -2524,7 +2478,6 @@ async function run() {
       const blk = (await post(`${wsPath}/containers/${host.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "D43 Everything"\nscope = "global"\nview = "table"\n',
-        x: 0, y: 0, w: 12, h: 6,
       })) as any;
       await openPage(host.id);
       const picked = await blockMenuPick(blk.id, "Remove from page");
@@ -2542,7 +2495,6 @@ async function run() {
       await post(`${wsPath}/containers/${fixture.spaceId}/blocks`, {
         kind: "page",
         config_dcf: encodeFlatDcf({ title: "D44 Page", node_id: String(page.id) }),
-        x: 0, y: 40, w: 12, h: 2,
       });
       const sub = (await post(`${wsPath}/nodes`, { title: "D44 Sub", parent_id: page.id })) as any;
       const subsub = (await post(`${wsPath}/nodes`, { title: "D44 Subsub", parent_id: sub.id })) as any;
@@ -2574,7 +2526,7 @@ async function run() {
       const right = (await post(`${wsPath}/nodes`, { title: "D45 Right", parent_id: fixture.spaceId, view_mode: "text" })) as any;
       await resetBrowserState();
       const tab = (id: string, openNodeId: number) => ({
-        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
+        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId,
       });
       const saved = {
         url: baseUrl, workspaceId: fixture.wsId,
@@ -2620,10 +2572,6 @@ async function run() {
     const automationBlock = (def: Record<string, unknown>) => ({
       kind: "automation",
       config_dcf: encodeFlatDcf({ title: String(def.name ?? "auto"), automation_json: JSON.stringify({ version: 2, enabled: true, inputs: [], ...def }) }),
-      x: 0,
-      y: 0,
-      w: 1,
-      h: 1,
     });
     const rawCall = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
       fetch(`${baseUrl}${path}`, { method, headers: { "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -2894,10 +2842,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "C52 Tasks"\nscope = "local"\ncollection_tag = "c52_tasks"\nview = "table"\n',
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 6,
       });
       await post(`${wsPath}/nodes`, { title: "C52 Existing", parent_id: hub.id, props: { _collection: "c52_tasks", Zip: "02134" } });
       await openPage(hub.id);
@@ -2960,7 +2904,7 @@ async function run() {
       await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', JSON.stringify({
         url: ${JSON.stringify(baseUrl)},
         workspaceId: ${fixture.wsId},
-        tabs: ${JSON.stringify(nodeIds)}.map((id, i) => ({ id: 'e2e-tab-' + i, containerId: ${fixture.spaceId}, containerTab: 'layout', expandedBlockId: null, openNodeId: id, browseBaseModel: '', graphFocusNodeId: null })),
+        tabs: ${JSON.stringify(nodeIds)}.map((id, i) => ({ id: 'e2e-tab-' + i, containerId: ${fixture.spaceId}, containerTab: 'layout', expandedBlockId: null, openNodeId: id, graphFocusNodeId: null })),
         activeTabId: 'e2e-tab-0',
         splitTabId: null,
         splitRatio: 50,
@@ -3029,7 +2973,7 @@ async function run() {
       // Title typed in the split pane, then the pane closed (Alt+W) without leaving the field.
       await resetBrowserState();
       const tab = (id: string, openNodeId: number) => ({
-        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId, browseBaseModel: "",
+        id, containerId: fixture.spaceId, containerTab: "layout", expandedBlockId: null, openNodeId,
       });
       const saved = {
         url: baseUrl, workspaceId: fixture.wsId,
@@ -3188,10 +3132,6 @@ async function run() {
       const report = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "report",
         config_dcf: encodeReportConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
-        x: 0,
-        y: 0,
-        w: 1,
-        h: 1,
       })) as { id: number };
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
@@ -3430,7 +3370,6 @@ async function run() {
       const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "V75 Tasks", scope: "local", collection_tag: "v75", view: "table", views_json: JSON.stringify(views), active_view: "v75_all" }),
-        x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "V75 Row", parent_id: hub.id, props: { _collection: "v75", status: "open" } });
       await openPage(hub.id);
@@ -3565,7 +3504,6 @@ async function run() {
       const blk = (await post(`${wsPath}/containers/${doc.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "J77 Rows", scope: "local", collection_tag: "j77", view: "table" }),
-        x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "J77 Row", parent_id: doc.id, props: { _collection: "j77" } });
       const body = `L1 text\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nL7 text\n\n$$\nx^2\n$$\n\nL13 text\n\n![[J77 Target]]\n\nL17 text\n\n:::trackr-embed ${blk.id}:::\n\nL21 text\nL22 last`;
@@ -3605,7 +3543,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "J78 Rows", scope: "local", collection_tag: "j78", view: "table" }),
-        x: 0, y: 0, w: 12, h: 6,
       });
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot .base-wrap'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
@@ -3634,15 +3571,16 @@ async function run() {
 
     await test("79. [J] j past a collection's last row goes to the next block; k past its first row goes back up", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "J79 Hub", view_mode: "text", body_md: "Intro" })) as { id: number };
+      const stack: number[] = [];
       for (const tag of ["J79 First", "J79 Second"]) {
         const slug = tag.toLowerCase().replace(" ", "_");
-        await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        stack.push(((await post(`${wsPath}/containers/${hub.id}/blocks`, {
           kind: "collection",
           config_dcf: encodeFlatDcf({ title: tag, scope: "local", collection_tag: slug, view: "table", sort_field: "title", sort_dir: "asc" }),
-          x: 0, y: 0, w: 12, h: 6,
-        });
+        })) as { id: number }).id);
         for (const n of [1, 2]) await post(`${wsPath}/nodes`, { title: `${tag} ${n}`, parent_id: hub.id, props: { _collection: slug } });
       }
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `Intro\n\n:::trackr-row 12:${stack.join(",")}:::\n` });
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('.base-wrap tbody tr').length < 4; i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const trail = await walkKeys(["j", "j", "j", "j", "j", "Enter", "j", "j", "Enter", "j", "j", "k", "k", "Enter", "k", "k", "k"]);
@@ -3725,7 +3663,6 @@ async function run() {
       const b = (await post(`${wsPath}/containers/${host}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: slug, view: "table" }),
-        x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
       for (let n = 1; n <= rows; n++) await post(`${wsPath}/nodes`, { title: `${title} ${n}`, parent_id: parent, props: { _collection: slug, status: "open" } });
       return b.id;
@@ -3783,20 +3720,21 @@ async function run() {
 
     await test("82. [Esc] Timeline, tracker and chart stop at their ends, hand j/k on, and drop their highlight on Escape", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "E82 Hub", view_mode: "text" })) as { id: number };
-      await tableBlock(hub.id, "E82 Above", hub.id, 1);
+      const above = await tableBlock(hub.id, "E82 Above", hub.id, 1);
+      const stack: number[] = [];
       for (const type of ["timeline", "tracker", "chart"]) {
         const tag = `e82_${type}`;
         const views = [{ id: `${tag}_v`, name: type, type, filters: [], sortField: "title", sortDir: "asc", dateField: "date" }];
         const b = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
           kind: "collection",
           config_dcf: encodeFlatDcf({ title: `E82 ${type}`, scope: "local", collection_tag: tag, view: type, views_json: JSON.stringify(views), active_view: `${tag}_v` }),
-          x: 0, y: 10, w: 12, h: 8,
         })) as { id: number };
-        void b;
+        stack.push(b.id);
         for (const [n, date] of [[1, "2026-12-08"], [2, "2026-12-10"]] as const) {
           await post(`${wsPath}/nodes`, { title: `E82 ${type} ${n}`, parent_id: hub.id, props: { _collection: tag, date, done: n === 1 } });
         }
       }
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-embed ${above}:::\n\n:::trackr-row 12:${stack.join(",")}:::\n` });
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && document.querySelectorAll('[data-block-id]').length < 4; i++) await new Promise(r => setTimeout(r, 100)); await new Promise(r => setTimeout(r, 400)); document.activeElement?.blur?.(); })()`);
       const order = String(await cdp.eval(`[...document.querySelectorAll('[data-block-id]')].map(b => (b.textContent || '').match(/E82 \\w+/)?.[0]).join(',')`));
@@ -3963,7 +3901,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "K86 Docs", scope: "local", collection_tag: "k86_docs", view: "list" }),
-        x: 0, y: 10, w: 12, h: 6,
       });
       const doc = (await post(`${wsPath}/nodes`, { title: "K86 Doc", parent_id: hub.id, body_md: "Text", props: { _collection: "k86_docs" } })) as { id: number };
       for (const [k, title] of [["O", "▣Add Page Tile"], ["C", "⊞Add Collection"]] as const) {
@@ -4044,14 +3981,14 @@ async function run() {
     await test("89. [L] l and → at the end of a row move on but never expand a collapsed block; z a still does", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "L89 Hub", view_mode: "text" })) as { id: number };
       const ids: number[] = [];
-      for (const [title, x] of [["L89 Left", 0], ["L89 Right", 6]] as const) {
+      for (const title of ["L89 Left", "L89 Right"]) {
         const b = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
           kind: "collection",
           config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: title.toLowerCase().replace(" ", "_"), view: "table", collapsed: "true" }),
-          x, y: 0, w: 6, h: 6,
         })) as { id: number };
         ids.push(b.id);
       }
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-row 6:${ids[0]} 6:${ids[1]}:::\n` });
       await openPage(hub.id);
       await cdp.eval(`(async () => { for (let i = 0; i < 40 && !document.querySelector('.cm-embed-slot [data-block-id]'); i++) await new Promise(r => setTimeout(r, 100)); document.activeElement?.blur?.(); })()`);
       const press = async (key: string) => {
@@ -4266,7 +4203,6 @@ async function run() {
       await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "report",
         config_dcf: encodeReportConfig({ name: "X96 Digest", kind: "markdown", docSpec: r71Spec as any }),
-        x: 0, y: 0, w: 1, h: 1,
       });
       await openPage(hub.id);
       const res = await cdp.eval(`(async () => {
@@ -4453,7 +4389,7 @@ async function run() {
 
       // A tab saved before one-page tabs kept the page over its hub; it reopens on the page.
       await resetBrowserState();
-      const oldTab = { id: "t_u98_old", containerId: board.id, containerTab: "layout", expandedBlockId: null, openNodeId: note.id, browseBaseModel: "" };
+      const oldTab = { id: "t_u98_old", containerId: board.id, containerTab: "layout", expandedBlockId: null, openNodeId: note.id };
       const oldState = { url: baseUrl, workspaceId: fixture.wsId, tabs: [oldTab], activeTabId: "t_u98_old", splitTabId: null, splitRatio: 50 };
       await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', ${JSON.stringify(JSON.stringify(oldState))})`);
       await cdp.navigate(baseUrl);
@@ -4836,10 +4772,10 @@ async function run() {
       const board = (await post(`${wsPath}/nodes`, { title: "T107 Board", parent_id: host.id })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "T107 Inside", parent_id: board.id });
       const noteTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
-        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Note", node_id: String(note.id) }), x: 0, y: 0, w: 12, h: 2,
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Note", node_id: String(note.id) }),
       })) as { id: number };
       const boardTile = (await post(`${wsPath}/containers/${host.id}/blocks`, {
-        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Board", node_id: String(board.id) }), x: 0, y: 1, w: 12, h: 2,
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T107 Board", node_id: String(board.id) }),
       })) as { id: number };
       await openPage(host.id);
       const tiles = await readTiles();
@@ -4858,7 +4794,7 @@ async function run() {
       assert((await blockMenuPick(noteTile.id, "Show page text inline")) === "ok", "Show page text inline");
       const inlineCfg = parseFlatDcf((await blocksOf(host.id)).find((b) => b.id === noteTile.id).config_dcf);
       const inlineTiles = await readTiles();
-      assert(inlineCfg.display === "inline" && inlineTiles.find((t) => t.id === noteTile.id)?.inline, `the note's text shows inline: ${JSON.stringify({ inlineCfg, inlineTiles })}`);
+      assert(inlineCfg.display === "card" && inlineTiles.find((t) => t.id === noteTile.id)?.inline, `the note's text shows inline: ${JSON.stringify({ inlineCfg, inlineTiles })}`);
       assert((await blockMenuPick(noteTile.id, "Show as a link")) === "ok", "Show as a link");
       const linkCfg = parseFlatDcf((await blocksOf(host.id)).find((b) => b.id === noteTile.id).config_dcf);
       assert(!linkCfg.display, `the tile is a link row again: ${JSON.stringify(linkCfg)}`);
@@ -5054,11 +4990,10 @@ async function run() {
       const res = (await api("GET", `${wsPath}/containers/${id}/blocks`)) as any;
       return ((Array.isArray(res) ? res : res.blocks) as { id: number; kind: string }[]).filter((b) => b.kind === "collection").map((b) => b.id);
     };
-    const collectionBlock = async (host: number, title: string, y: number) =>
+    const collectionBlock = async (host: number, title: string) =>
       ((await post(`${wsPath}/containers/${host}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title, scope: "local", collection_tag: title.toLowerCase().replace(/\W+/g, "_"), view: "table" }),
-        x: 0, y, w: 12, h: 6,
       })) as { id: number }).id;
     const pressShift = async (k: string) => {
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: "Key" + k, windowsVirtualKeyCode: k.charCodeAt(0), text: k, modifiers: 8 });
@@ -5125,11 +5060,13 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("114. [Body] A block the text doesn't name shows after the text", async () => {
+    await test("114. [Body] A block added with no place goes after the text (core add_block); a placed one stays where the text names it", async () => {
       const page = (await post(`${wsPath}/nodes`, { title: "B114 Page", body_md: "", view_mode: "text" })) as { id: number };
-      const marked = await collectionBlock(page.id, "B114 Marked", 0);
-      await collectionBlock(page.id, "B114 Loose", 6);
+      const marked = await collectionBlock(page.id, "B114 Marked");
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: `B114 top\n\n:::trackr-embed ${marked}:::\n\nB114 bottom` });
+      const loose = await collectionBlock(page.id, "B114 Loose");
+      const stored = await nodeBody(page.id);
+      assert(stored.trimEnd().endsWith(`B114 bottom\n\n:::trackr-embed ${loose}:::`), `the new block's row is stored after the text: ${stored}`);
       const textState = `(async () => {
         for (let i = 0; i < 40 && document.querySelectorAll('.page-editor-wrap .cm-embed-slot .base-wrap').length < 2; i++) await new Promise(r => setTimeout(r, 100));
         const content = document.querySelector('.page-editor-wrap .cm-content');
@@ -5141,7 +5078,7 @@ async function run() {
       const first = (await cdp.eval(textState)) as { text: boolean; blocks: number; lines: string[] };
       assert(
         first.text && first.blocks === 2 && JSON.stringify(first.lines) === JSON.stringify(["B114 top", "block", "B114 bottom", "block"]),
-        `the text page draws the marked block in place and the loose one after the text: ${JSON.stringify(first)}`,
+        `the text page draws the placed block where it is and the new one after the text: ${JSON.stringify(first)}`,
       );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -5201,7 +5138,7 @@ async function run() {
 
     await test("116. [Collections] A collection's default row view is a view: Text reads as Text and Collection saves as collection", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "C116 Host" })) as { id: number };
-      const blk = await collectionBlock(host.id, "C116 Rows", 0);
+      const blk = await collectionBlock(host.id, "C116 Rows");
       await patchBlockConfig(host.id, blk, { item_surface: "text" });
       await openPage(host.id);
       const res = await cdp.eval(`(async () => {
@@ -5351,7 +5288,7 @@ async function run() {
 
     await test("119. [Collections] The default row view offers all three views, and a new row opens in a canvas or collection default", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "C119 Host" })) as { id: number };
-      const blk = await collectionBlock(host.id, "C119 Rows", 0);
+      const blk = await collectionBlock(host.id, "C119 Rows");
       await openPage(host.id);
       const res = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5405,7 +5342,6 @@ async function run() {
       await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "C119 Page", scope: "local", view: "table", item_surface: "collection" }),
-        x: 0, y: 0, w: 12, h: 8,
       });
       await openPage(page.id);
       const inner = await addRow("C119 Inner");
@@ -5469,7 +5405,7 @@ async function run() {
     const rowPage = async (title: string, body: (ids: number[]) => string, count = 2) => {
       const page = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
       const ids: number[] = [];
-      for (let i = 0; i < count; i++) ids.push(await collectionBlock(page.id, `${title} ${"ABC"[i]}`, i));
+      for (let i = 0; i < count; i++) ids.push(await collectionBlock(page.id, `${title} ${"ABC"[i]}`));
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: body(ids) });
       await openPage(page.id);
       await cdp.eval(`(async () => {
@@ -5830,12 +5766,11 @@ async function run() {
 
     await test("129. [Templates] The palette and the ⋯ menu save a page as the same kind of template", async () => {
       const plan = (await post(`${wsPath}/nodes`, { title: "T129 Plan", body_md: "T129 text" })) as { id: number };
-      const section = (await post(`${wsPath}/containers/${plan.id}/blocks`, {
-        kind: "section",
-        config_dcf: encodeFlatDcf({ title: "T129 Section" }),
-        x: 0, y: 0, w: 12, h: 2,
+      const go = (await post(`${wsPath}/containers/${plan.id}/blocks`, {
+        kind: "button",
+        config_dcf: encodeFlatDcf({ label: "T129 Go", action: "none" }),
       })) as { id: number };
-      await api("PATCH", `${wsPath}/nodes/${plan.id}`, { body_md: `T129 text\n\n:::trackr-embed ${section.id}:::\n` });
+      await api("PATCH", `${wsPath}/nodes/${plan.id}`, { body_md: `T129 text\n\n:::trackr-embed ${go.id}:::\n` });
       await openPage(plan.id);
       const menu = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -5859,7 +5794,7 @@ async function run() {
         return { view: t.view_mode, text: t.body_md.includes("T129 text"), blocks: blocks.map((b) => b.kind), marked: blocks.every((b) => t.body_md.includes(`${b.id}`)) };
       }));
       assert(JSON.stringify(shapes[0]) === JSON.stringify(shapes[1]), `the two templates are the same kind: ${JSON.stringify(shapes)}`);
-      assert(shapes[0].text && JSON.stringify(shapes[0].blocks) === JSON.stringify(["section"]), `each keeps the text and the block: ${JSON.stringify(shapes)}`);
+      assert(shapes[0].text && JSON.stringify(shapes[0].blocks) === JSON.stringify(["button"]), `each keeps the text and the block: ${JSON.stringify(shapes)}`);
       assert(!(await api("GET", `${wsPath}/blocks`) as any).blocks.some((b: any) => b.kind === "template"), "no block template is made");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
@@ -5964,7 +5899,7 @@ async function run() {
       const towns = await tableBlock(region.id, "T132 Towns", region.id, 1);
       await api("PATCH", `${wsPath}/nodes/${region.id}`, { body_md: `T132 region text\n\n:::trackr-embed ${towns}:::\n` });
       const tile = (await post(`${wsPath}/containers/${kit.id}/blocks`, {
-        kind: "page", config_dcf: encodeFlatDcf({ title: "T132 Region", node_id: String(region.id) }), x: 0, y: 0, w: 12, h: 2,
+        kind: "page", config_dcf: encodeFlatDcf({ title: "T132 Region", node_id: String(region.id) }),
       })) as { id: number };
       await api("PATCH", `${wsPath}/nodes/${kit.id}`, { body_md: `T132 kit text\n\n:::trackr-embed ${tile.id}:::\n` });
 
@@ -5990,7 +5925,7 @@ async function run() {
 
     await test("133. [Templates] Typing / and a template's name puts the template's text and its own copies of its blocks at the cursor", async () => {
       const kit = (await post(`${wsPath}/nodes`, { title: "T133 Kit", body_md: "", props: { _page_template: "true" } })) as { id: number };
-      const tasks = await collectionBlock(kit.id, "T133 Tasks", 0);
+      const tasks = await collectionBlock(kit.id, "T133 Tasks");
       await api("PATCH", `${wsPath}/nodes/${kit.id}`, { body_md: `T133 kit text\n\n:::trackr-embed ${tasks}:::\n` });
       const doc = (await post(`${wsPath}/nodes`, { title: "T133 Doc", body_md: "T133 first\n\nT133 last", view_mode: "text" })) as { id: number };
       await openPage(doc.id);
@@ -6903,7 +6838,7 @@ async function run() {
         const block = (await (await fetch(`${ws}/containers/${page.id}/blocks`, {
           method: "POST",
           headers: asAnn,
-          body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf({ title: "G141 Things", scope: "local", collection_tag: "g141_things", view: "table" }), x: 0, y: 0, w: 12, h: 6 }),
+          body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf({ title: "G141 Things", scope: "local", collection_tag: "g141_things", view: "table" }) }),
         })).json()) as { id: number };
         const shared = `Above\n\n:::trackr-row 6:${block.id} 6:text\n\nShared **note** for viewers\n\n:::\n\nBelow`;
         assert((await fetch(`${ws}/nodes/${page.id}`, { method: "PATCH", headers: asAnn, body: JSON.stringify({ body_md: shared }) })).ok, "ann writes the page");
@@ -6980,18 +6915,16 @@ async function run() {
     };
     const confirmShown = () => safeEval(`document.querySelector('.modal-backdrop .modal')?.textContent ?? ''`, "");
 
-    await test("142. [Rows] Delete in a row: a block, a text cell, a collection that owns a page and a section with a block inside (both ask first); the selection moves on and one undo step brings each back", async () => {
+    await test("142. [Rows] Delete in a row: a block, a text cell, and a collection that owns a page (it asks first); the selection moves on and one undo step brings each back", async () => {
       const page = (await post(`${wsPath}/nodes`, { title: "G142", body_md: "" })) as { id: number };
       const id = page.id;
-      const [a, b, c] = [await collectionBlock(id, "G142 A", 0), await collectionBlock(id, "G142 B", 1), await collectionBlock(id, "G142 C", 2)];
-      const sec = ((await post(`${wsPath}/containers/${id}/blocks`, { kind: "section", config_dcf: encodeFlatDcf({ title: "G142 S" }), x: 0, y: 3, w: 12, h: 2 })) as { id: number }).id;
-      const inner = ((await post(`${wsPath}/containers/${id}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label: "G142 Go", section_id: String(sec) }), x: 0, y: 0, w: 12, h: 1 })) as { id: number }).id;
+      const [a, b, c] = [await collectionBlock(id, "G142 A"), await collectionBlock(id, "G142 B"), await collectionBlock(id, "G142 C")];
       const owned = (await post(`${wsPath}/nodes`, { title: "G142 Owned", parent_id: id, props: { _collection: "g142_a" } })) as { id: number };
-      await api("PATCH", `${wsPath}/nodes/${id}`, { body_md: `G142 intro\n\n:::trackr-row 4:${a} 4:${b},${c} 4:text\n\nSide note\n\n:::\n\nG142 tail\n\n:::trackr-embed ${sec}:::` });
+      await api("PATCH", `${wsPath}/nodes/${id}`, { body_md: `G142 intro\n\n:::trackr-row 4:${a} 4:${b},${c} 4:text\n\nSide note\n\n:::\n\nG142 tail` });
       await openPage(id);
-      await until("the row draws", () => safeEval(`document.querySelectorAll('.cm-embed-slot [data-block-id]').length`, 0), (n) => n >= 5);
+      await until("the row draws", () => safeEval(`document.querySelectorAll('.cm-embed-slot [data-block-id]').length`, 0), (n) => n >= 3);
       await until("collection A lists its page", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${a}"]')?.textContent ?? ''`, ""), (t) => t.includes("G142 Owned"));
-      const names: Record<number, string> = { [a]: "A", [b]: "B", [c]: "C", [sec]: "S" };
+      const names: Record<number, string> = { [a]: "A", [b]: "B", [c]: "C" };
       const shape = async () => rowShape(await nodeBody(id), names, "G142 ");
       const expectShape = async (what: string, want: string) => {
         const got = await until(what, shape, (v) => v === want);
@@ -7001,18 +6934,18 @@ async function run() {
         const got = await until(what, rowSelected, (v) => v === want, 5000);
         assert(got === want, `${what}: ${got}`);
       };
-      await expectShape("the page starts as written", "intro / [A|B,C|T] / Side note / tail / S");
+      await expectShape("the page starts as written", "intro / [A|B,C|T] / Side note / tail");
 
       // A block that owns nothing: Delete takes it and its place in the row; the one below it is selected.
       await selectInRow(b);
       await expectSelected("B is selected", String(b));
       await pressDelete();
-      await expectShape("Delete takes B out of the row", "intro / [A|C|T] / Side note / tail / S");
+      await expectShape("Delete takes B out of the row", "intro / [A|C|T] / Side note / tail");
       assert(!(await blocksOf(id)).some((x) => x.id === b), "block B is deleted");
       await expectSelected("C, below B in its column, is selected", String(c));
       // One undo step: B is back, the same block (same id), where it was.
       await pressUndo();
-      await expectShape("undo puts B back in its place", "intro / [A|B,C|T] / Side note / tail / S");
+      await expectShape("undo puts B back in its place", "intro / [A|B,C|T] / Side note / tail");
       const b2 = b;
       assert((await blocksOf(id)).some((x) => x.id === b && parseFlatDcf(x.config_dcf).title === "G142 B"), "B comes back with its id");
 
@@ -7020,10 +6953,10 @@ async function run() {
       await selectInRow(-1);
       await expectSelected("the text cell is selected", "-1");
       await pressDelete();
-      await expectShape("Delete takes the text cell", "intro / [A|B,C] / tail / S");
+      await expectShape("Delete takes the text cell", "intro / [A|B,C] / tail");
       await expectSelected("B, in the column beside, is selected", String(b2));
       await pressUndo();
-      await expectShape("undo puts the text back", "intro / [A|B,C|T] / Side note / tail / S");
+      await expectShape("undo puts the text back", "intro / [A|B,C|T] / Side note / tail");
 
       // A collection that owns a page asks first; Cancel keeps it all and the selection.
       await selectInRow(a);
@@ -7033,49 +6966,32 @@ async function run() {
       await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn:not(.danger)').click()`);
       await until("the question closes", confirmShown, (t) => t === "");
       await expectSelected("A is still selected", String(a));
-      assert((await shape()) === "intro / [A|B,C|T] / Side note / tail / S", `Cancel keeps the row: ${await shape()}`);
+      assert((await shape()) === "intro / [A|B,C|T] / Side note / tail", `Cancel keeps the row: ${await shape()}`);
       assert(!isTrashed(await getNode(owned.id)), "Cancel keeps A's page");
       // Confirmed, A goes, its page goes to Trash, and the column to its right is selected.
       await pressDelete();
       await until("Delete asks again", confirmShown, (t) => t.includes("G142 A"));
       await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
-      await expectShape("A goes from the row", "intro / [B,C|T] / Side note / tail / S");
+      await expectShape("A goes from the row", "intro / [B,C|T] / Side note / tail");
       await until("A's page goes to Trash", () => getNode(owned.id), (n) => isTrashed(n));
       await expectSelected("B, to A's right, is selected", String(b2));
       await pressUndo();
-      await expectShape("undo puts A back first in the row", "intro / [A|B,C|T] / Side note / tail / S");
+      await expectShape("undo puts A back first in the row", "intro / [A|B,C|T] / Side note / tail");
       await until("undo brings A's page back", () => getNode(owned.id), (n) => !isTrashed(n));
       const a2 = a;
       assert((await blocksOf(id)).some((x) => x.id === a), "A comes back with its id");
       await until("A lists its page again", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${a2}"]')?.textContent ?? ''`, ""), (t) => t.includes("G142 Owned"));
 
-      // A section with a block inside asks too; undo brings both back, the block still inside it.
-      await selectInRow(sec);
-      await pressDelete();
-      const askedSec = await until("Delete on a section asks first", confirmShown, (t) => t.includes("G142 S"));
-      assert(askedSec.includes("1 block"), `the question counts the block inside: ${askedSec}`);
-      await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
-      await expectShape("the section goes", "intro / [A|B,C|T] / Side note / tail");
-      const left = await blocksOf(id);
-      assert(!left.some((x) => x.id === sec || x.id === inner), "the section and the block inside it are deleted");
-      await until("the keys go to the text above", rowSelected, (v) => v === "none");
-      assert(String(await cdp.eval(FOCUS_DESC)).startsWith("page:"), `the cursor is in the text: ${await cdp.eval(FOCUS_DESC)}`);
-      await pressUndo();
-      await until("undo brings the section back", shape, (v) => v === "intro / [A|B,C|T] / Side note / tail / S");
-      const back = await blocksOf(id);
-      const inner2 = back.find((x) => x.kind === "button");
-      assert(back.some((x) => x.id === sec) && inner2?.id === inner && parseFlatDcf(inner2.config_dcf).section_id === String(sec), `the section and the block inside it come back as they were: ${JSON.stringify(inner2)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     await test("143. [Rows] Deleting a page whose tile sits in a row takes the tile out of the row; undo puts the same tile back", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "G143 Host", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
       const shown = (await post(`${wsPath}/nodes`, { title: "G143 Shown", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
-      const a = await collectionBlock(host.id, "G143 A", 0);
+      const a = await collectionBlock(host.id, "G143 A");
       const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, {
         kind: "page",
         config_dcf: encodeFlatDcf({ title: "G143 Shown", node_id: String(shown.id) }),
-        x: 0, y: 1, w: 12, h: 2,
       })) as { id: number }).id;
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G143 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG143 tail` });
       // Deleted from the sidebar while the page itself is open: the host's text is fixed all the same.
@@ -7138,14 +7054,14 @@ async function run() {
 
     await test("145. [Trash] Selected rows' Delete puts the pages, the pages under them and a tile showing one of those in Trash as one step; one undo brings it all back, the tile in its row", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "G145 Host", body_md: "" })) as { id: number };
-      const list = await collectionBlock(host.id, "G145 List", 0);
+      const list = await collectionBlock(host.id, "G145 List");
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G145 intro\n\n:::trackr-embed ${list}:::` });
       const r1 = (await post(`${wsPath}/nodes`, { title: "G145 One", parent_id: host.id, props: { _collection: "g145_list" } })) as { id: number };
       const r2 = (await post(`${wsPath}/nodes`, { title: "G145 Two", parent_id: host.id, props: { _collection: "g145_list" } })) as { id: number };
       const under = (await post(`${wsPath}/nodes`, { title: "G145 Under Two", parent_id: r2.id })) as { id: number };
       const other = (await post(`${wsPath}/nodes`, { title: "G145 Other", body_md: "" })) as { id: number };
-      const side = await collectionBlock(other.id, "G145 Side", 0);
-      const tile = ((await post(`${wsPath}/containers/${other.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G145 Under Two", node_id: String(under.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
+      const side = await collectionBlock(other.id, "G145 Side");
+      const tile = ((await post(`${wsPath}/containers/${other.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G145 Under Two", node_id: String(under.id) }) })) as { id: number }).id;
       const otherBody = `G145 other\n\n:::trackr-row 6:${side} 6:${tile}:::\n\nG145 end`;
       await api("PATCH", `${wsPath}/nodes/${other.id}`, { body_md: otherBody });
       await openPage(host.id);
@@ -7181,8 +7097,8 @@ async function run() {
       const host = (await post(`${wsPath}/nodes`, { title: "G146 Host", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
       const shown = (await post(`${wsPath}/nodes`, { title: "G146 Shown", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
       const child = (await post(`${wsPath}/nodes`, { title: "G146 Child", parent_id: shown.id })) as { id: number };
-      const a = await collectionBlock(host.id, "G146 A", 0);
-      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G146 Shown", node_id: String(shown.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
+      const a = await collectionBlock(host.id, "G146 A");
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G146 Shown", node_id: String(shown.id) }) })) as { id: number }).id;
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G146 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG146 tail` });
       await openPage(shown.id);
       const del = await sidebarDelete(shown.id);
@@ -7213,12 +7129,11 @@ async function run() {
 
     await test("147. [Trash] A collection named by another collection's sources and by a report a button runs comes back with its id after undo; they still find it", async () => {
       const page = (await post(`${wsPath}/nodes`, { title: "G147", body_md: "" })) as { id: number };
-      const col = await collectionBlock(page.id, "G147 Tasks", 0);
+      const col = await collectionBlock(page.id, "G147 Tasks");
       const row = (await post(`${wsPath}/nodes`, { title: "G147 Row", parent_id: page.id, props: { _collection: "g147_tasks" } })) as { id: number };
       const overview = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "G147 Overview", scope: "local", view: "table", source_collections: String(col) }),
-        x: 0, y: 1, w: 12, h: 6,
       })) as { id: number }).id;
       const spec = {
         version: 2,
@@ -7230,7 +7145,6 @@ async function run() {
       const report = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "report",
         config_dcf: encodeReportConfig({ name: "G147 Report", kind: "markdown", docSpec: spec as any }),
-        x: 0, y: 0, w: 1, h: 1,
       })) as { id: number }).id;
       const auto = ((await post(`${wsPath}/containers/${page.id}/blocks`, automationBlock({
         name: "G147 Run",
@@ -7243,7 +7157,6 @@ async function run() {
       const button = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "button",
         config_dcf: encodeFlatDcf({ label: "G147 Go", action: "automation", automation_id: String(auto) }),
-        x: 0, y: 2, w: 12, h: 1,
       })) as { id: number }).id;
       const body = `G147 intro\n\n:::trackr-row 6:${col} 6:${overview}:::\n\n:::trackr-embed ${button}:::`;
       await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: body });
@@ -7331,9 +7244,9 @@ async function run() {
       const shown = (await post(`${wsPath}/nodes`, { title: "G150 Shown" })) as { id: number };
       const child = (await post(`${wsPath}/nodes`, { title: "G150 Child", parent_id: shown.id })) as { id: number };
       const gone = (await post(`${wsPath}/nodes`, { title: "G150 Gone" })) as { id: number };
-      const a = await collectionBlock(host.id, "G150 A", 0);
-      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Shown", node_id: String(shown.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
-      const goneTile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Gone", node_id: String(gone.id) }), x: 0, y: 2, w: 12, h: 2 })) as { id: number }).id;
+      const a = await collectionBlock(host.id, "G150 A");
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Shown", node_id: String(shown.id) }) })) as { id: number }).id;
+      const goneTile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Gone", node_id: String(gone.id) }) })) as { id: number }).id;
       const body = `G150 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\n:::trackr-embed ${goneTile}:::\n\nG150 tail`;
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: body });
       const mcp = async (calls: { name: string; arguments: Record<string, unknown> }[]) => {
@@ -7401,7 +7314,7 @@ async function run() {
     // A page's blocks as rows (id, kind, config_dcf, x, y, w, h), by id.
     const tileRows = async (host: number) =>
       JSON.stringify((await blocksOf(host))
-        .map((b) => ({ id: b.id, kind: b.kind, config_dcf: b.config_dcf, x: b.x, y: b.y, w: b.w, h: b.h }))
+        .map((b) => ({ id: b.id, kind: b.kind, config_dcf: b.config_dcf }))
         .sort((a, b) => a.id - b.id));
     // The open page's rows as drawn: each column's width and its items (id, classes, size, text).
     const tileDomOf = (c: CdpClient) => c.eval(`(() => {
@@ -7475,10 +7388,10 @@ async function run() {
       await focusLine(1);
       await Bun.sleep(150);
     };
-    const button = async (host: number, label: string, at: { x: number; y: number; w: number; h: number }) =>
-      ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label, action: "none" }), ...at })) as { id: number }).id;
-    const pageTile = async (host: number, shown: { id: number; title: string }, cfg: Record<string, string>, at: { x: number; y: number; w: number; h: number }) =>
-      ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: shown.title, node_id: String(shown.id), ...cfg }), ...at })) as { id: number }).id;
+    const button = async (host: number, label: string) =>
+      ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label, action: "none" }) })) as { id: number }).id;
+    const pageTile = async (host: number, shown: { id: number; title: string }, cfg: Record<string, string>) =>
+      ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: shown.title, node_id: String(shown.id), ...cfg }) })) as { id: number }).id;
     // Opens `host` and waits until its blocks are drawn.
     // A fresh load straight onto `host` (as openPage, without its fixed waits), once its blocks are drawn.
     const openHost = async (host: number, count: number) => {
@@ -7555,26 +7468,26 @@ async function run() {
     await test("151. [Undo] Delete key, Remove from page and deleting the page a tile shows: u and Ctrl+Z put each tile back with its id, its place in its row and its look", async () => {
       await g8Case("Delete key on the middle of a 3-column row (3/6/3)", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U151 Three", body_md: "" })) as { id: number };
-        const a = await button(host.id, "U151 A", { x: 1, y: 2, w: 3, h: 1 });
-        const b = await collectionBlock(host.id, "U151 B", 0);
-        const c = await button(host.id, "U151 C", { x: 9, y: 2, w: 3, h: 2 });
+        const a = await button(host.id, "U151 A");
+        const b = await collectionBlock(host.id, "U151 B");
+        const c = await button(host.id, "U151 C");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U151 intro\n\n:::trackr-row 3:${a} 6:${b} 3:${c}:::\n\nU151 tail` });
         await openHost(host.id, 3);
         return { host: host.id, remove: async () => { await selectInRow(b); await pressDelete(); }, gone: blockGone(host.id, b) };
       });
       await g8Case("Remove from page on the middle of a stacked column", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U151 Stack", body_md: "" })) as { id: number };
-        const a = await collectionBlock(host.id, "U151 SA", 0);
-        const b = await button(host.id, "U151 SB", { x: 0, y: 1, w: 12, h: 1 });
-        const c = await button(host.id, "U151 SC", { x: 0, y: 2, w: 12, h: 1 });
-        const d = await button(host.id, "U151 SD", { x: 0, y: 3, w: 12, h: 1 });
+        const a = await collectionBlock(host.id, "U151 SA");
+        const b = await button(host.id, "U151 SB");
+        const c = await button(host.id, "U151 SC");
+        const d = await button(host.id, "U151 SD");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U151 stack intro\n\n:::trackr-row 4:${a} 8:${b},${c},${d}:::\n\nU151 stack tail` });
         await openHost(host.id, 4);
         return { host: host.id, remove: async () => { await blockMenuPick(c, "Remove from page"); }, gone: blockGone(host.id, c), beforeU: cursorInText };
       });
       await g8Case("Delete key on a block alone in a row with a text cell", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U151 Text", body_md: "" })) as { id: number };
-        const a = await collectionBlock(host.id, "U151 TA", 0);
+        const a = await collectionBlock(host.id, "U151 TA");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U151 text intro\n\n:::trackr-row 8:${a} 4:text\n\nU151 notes beside\n\n:::\n\nU151 text tail` });
         await openHost(host.id, 2);
         return { host: host.id, remove: async () => { await selectInRow(a); await pressDelete(); }, gone: blockGone(host.id, a) };
@@ -7583,8 +7496,8 @@ async function run() {
       const tilePage = async (title: string) => {
         const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
         const shown = (await post(`${wsPath}/nodes`, { title: `${title} Shown`, body_md: `${title} shown text` })) as { id: number };
-        const a = await collectionBlock(host.id, `${title} A`, 0);
-        const t = await pageTile(host.id, { id: shown.id, title: `${title} Shown` }, { display: "inline", color: "blue", collapsed: "false" }, { x: 5, y: 7, w: 7, h: 3 });
+        const a = await collectionBlock(host.id, `${title} A`);
+        const t = await pageTile(host.id, { id: shown.id, title: `${title} Shown` }, { display: "card", color: "blue", collapsed: "false" });
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${t}:::\n\n${title} tail` });
         await openHost(host.id, 2);
         return { host: host.id, shown: shown.id, t };
@@ -7627,29 +7540,20 @@ async function run() {
     await test("152. [Undo] A collection that owns a page, a section with a block in it, selected rows' Delete, typing first, and a second tab: one undo puts every tile back as it was", async () => {
       await g8Case("Delete key on a collection that owns a page (confirmed)", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U152 Owner", body_md: "" })) as { id: number };
-        const a = await button(host.id, "U152 A", { x: 0, y: 0, w: 4, h: 1 });
-        const l = await collectionBlock(host.id, "U152 L", 1);
+        const a = await button(host.id, "U152 A");
+        const l = await collectionBlock(host.id, "U152 L");
         await post(`${wsPath}/nodes`, { title: "U152 Row", parent_id: host.id, props: { _collection: "u152_l" } });
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U152 intro\n\n:::trackr-row 7:${a} 5:${l}:::\n\nU152 tail` });
         await openHost(host.id, 2);
         return { host: host.id, remove: async () => { await selectInRow(l); await pressDelete(); await confirmDanger("U152 L"); }, gone: blockGone(host.id, l) };
       });
-      await g8Case("Delete key on a section with a block inside (confirmed)", async () => {
-        const host = (await post(`${wsPath}/nodes`, { title: "U152 Sec", body_md: "" })) as { id: number };
-        const a = await collectionBlock(host.id, "U152 SA", 0);
-        const sec = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "section", config_dcf: encodeFlatDcf({ title: "U152 S", color: "green" }), x: 0, y: 3, w: 12, h: 2 })) as { id: number }).id;
-        await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label: "U152 Inner", section_id: String(sec) }), x: 0, y: 0, w: 12, h: 1 });
-        await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U152 sec intro\n\n:::trackr-row 8:${a} 4:${sec}:::\n\nU152 sec tail` });
-        await openHost(host.id, 2);
-        return { host: host.id, remove: async () => { await selectInRow(sec); await pressDelete(); await confirmDanger("U152 S"); }, gone: blockGone(host.id, sec) };
-      });
       await g8Case("Selected rows' Delete taking a page a tile shows", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U152 Bulk", body_md: "" })) as { id: number };
-        const list = await collectionBlock(host.id, "U152 List", 0);
+        const list = await collectionBlock(host.id, "U152 List");
         await post(`${wsPath}/nodes`, { title: "U152 One", parent_id: host.id, props: { _collection: "u152_list" } });
         const two = (await post(`${wsPath}/nodes`, { title: "U152 Two", parent_id: host.id, props: { _collection: "u152_list" } })) as { id: number };
         const under = (await post(`${wsPath}/nodes`, { title: "U152 Under", parent_id: two.id, body_md: "U152 under text" })) as { id: number };
-        const t = await pageTile(host.id, { id: under.id, title: "U152 Under" }, { display: "inline" }, { x: 6, y: 0, w: 6, h: 4 });
+        const t = await pageTile(host.id, { id: under.id, title: "U152 Under" }, { display: "card" });
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U152 bulk intro\n\n:::trackr-row 7:${list} 5:${t}:::\n\nU152 bulk tail` });
         await openHost(host.id, 2);
         await settle(() => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${list}"]')?.textContent ?? ''`, ""), (x) => x.includes("U152 One") && x.includes("U152 Two"), 6000);
@@ -7669,9 +7573,9 @@ async function run() {
       });
       await g8Case("Delete key, then typing elsewhere in the page", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U152 Typed", body_md: "" })) as { id: number };
-        const a = await button(host.id, "U152 TA", { x: 0, y: 0, w: 4, h: 1 });
-        const b = await collectionBlock(host.id, "U152 TB", 0);
-        const c = await button(host.id, "U152 TC", { x: 8, y: 0, w: 4, h: 1 });
+        const a = await button(host.id, "U152 TA");
+        const b = await collectionBlock(host.id, "U152 TB");
+        const c = await button(host.id, "U152 TC");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U152 typed intro\n\n:::trackr-row 2:${a} 7:${b} 3:${c}:::\n\nU152 typed tail` });
         await openHost(host.id, 3);
         const typeInTail = async () => {
@@ -7686,9 +7590,9 @@ async function run() {
       // A second tab shows the host page while the first deletes a tile and undoes it.
       {
         const host = (await post(`${wsPath}/nodes`, { title: "U152 Tabs", body_md: "" })) as { id: number };
-        const a = await collectionBlock(host.id, "U152 WA", 0);
-        const b = await button(host.id, "U152 WB", { x: 0, y: 1, w: 12, h: 1 });
-        const c = await button(host.id, "U152 WC", { x: 0, y: 2, w: 12, h: 1 });
+        const a = await collectionBlock(host.id, "U152 WA");
+        const b = await button(host.id, "U152 WB");
+        const c = await button(host.id, "U152 WC");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U152 tabs intro\n\n:::trackr-row 4:${a} 8:${b},${c}:::\n\nU152 tabs tail` });
         await openHost(host.id, 3);
         const made = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent("about:blank")}`, { method: "PUT" })).json()) as { id: string; webSocketDebuggerUrl: string };
@@ -7737,8 +7641,8 @@ async function run() {
         const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
         const target = (await post(`${wsPath}/nodes`, { title: `${title} Target`, body_md: "" })) as { id: number };
         const shown = (await post(`${wsPath}/nodes`, { title: `${title} Shown`, parent_id: host.id, body_md: "" })) as { id: number };
-        const a = await collectionBlock(host.id, `${title} A`, 0);
-        const t = await pageTile(host.id, { id: shown.id, title: `${title} Shown` }, { display: "inline" }, { x: 4, y: 2, w: 8, h: 3 });
+        const a = await collectionBlock(host.id, `${title} A`);
+        const t = await pageTile(host.id, { id: shown.id, title: `${title} Shown` }, { display: "card" });
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 4:${a} 8:${t}:::\n\n${title} tail` });
         await openHost(host.id, 2);
         return { host: host.id, target: target.id, shown: shown.id, t };
@@ -7778,9 +7682,9 @@ async function run() {
       await g8Case("Move to another parent… on a collection block", async () => {
         const host = (await post(`${wsPath}/nodes`, { title: "U153 Block", body_md: "" })) as { id: number };
         await post(`${wsPath}/nodes`, { title: "U153 Block Target", body_md: "" });
-        const a = await button(host.id, "U153 BA", { x: 0, y: 0, w: 3, h: 1 });
-        const l = await collectionBlock(host.id, "U153 BL", 1);
-        const c = await button(host.id, "U153 BC", { x: 0, y: 2, w: 3, h: 1 });
+        const a = await button(host.id, "U153 BA");
+        const l = await collectionBlock(host.id, "U153 BL");
+        const c = await button(host.id, "U153 BC");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U153 block intro\n\n:::trackr-row 3:${a} 6:${l} 3:${c}:::\n\nU153 block tail` });
         await openHost(host.id, 3);
         return {
@@ -7808,8 +7712,8 @@ async function run() {
       // Text edits over a row's line: the blocks stay; the editor's undo puts the line back.
       const textPage = async (title: string) => {
         const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
-        const a = await button(host.id, `${title} A`, { x: 0, y: 0, w: 4, h: 1 });
-        const b = await collectionBlock(host.id, `${title} B`, 1);
+        const a = await button(host.id, `${title} A`);
+        const b = await collectionBlock(host.id, `${title} B`);
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${b}:::\n\n${title} tail` });
         await openHost(host.id, 2);
         const row = `5:${a} 7:${b}`;
@@ -7954,9 +7858,9 @@ async function run() {
       const { host, shown: gone, t } = await (async () => {
         const h = (await post(`${wsPath}/nodes`, { title: "U154 Host", body_md: "" })) as { id: number };
         const g = (await post(`${wsPath}/nodes`, { title: "U154 Gone", body_md: "U154 gone text" })) as { id: number };
-        const a = await collectionBlock(h.id, "U154 A", 0);
-        const b = await button(h.id, "U154 B", { x: 3, y: 1, w: 3, h: 1 });
-        const tile = await pageTile(h.id, { id: g.id, title: "U154 Gone" }, { display: "inline", color: "green" }, { x: 6, y: 4, w: 6, h: 5 });
+        const a = await collectionBlock(h.id, "U154 A");
+        const b = await button(h.id, "U154 B");
+        const tile = await pageTile(h.id, { id: g.id, title: "U154 Gone" }, { display: "card", color: "green" });
         await api("PATCH", `${wsPath}/nodes/${h.id}`, { body_md: `U154 intro\n\n:::trackr-row 3:${a} 4:${b},${tile} 5:text\n\nU154 beside\n\n:::\n\nU154 tail` });
         await openHost(h.id, 3);
         return { host: h, shown: g, t: tile };
@@ -8168,21 +8072,21 @@ async function run() {
     // A host: intro, a row of collection A (listing page P) and `other`, a row of a page tile with its own look and a button, tail.
     const dropPage = async (title: string, other: (host: number) => Promise<number>) => {
       const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
-      const a = await collectionBlock(host.id, `${title} A`, 0);
+      const a = await collectionBlock(host.id, `${title} A`);
       const tagA = `${title} A`.toLowerCase().replace(/\W+/g, "_");
       const shown = (await post(`${wsPath}/nodes`, { title: `${title} P`, parent_id: host.id, body_md: `${title} P text`, props: { _collection: tagA } })) as { id: number };
       const seen = (await post(`${wsPath}/nodes`, { title: `${title} Seen`, body_md: `${title} seen text` })) as { id: number };
-      const tile = await pageTile(host.id, { id: seen.id, title: `${title} Seen` }, { display: "inline", color: "blue" }, { x: 0, y: 3, w: 7, h: 4 });
-      const btn = await button(host.id, `${title} Go`, { x: 7, y: 3, w: 5, h: 1 });
+      const tile = await pageTile(host.id, { id: seen.id, title: `${title} Seen` }, { display: "card", color: "blue" });
+      const btn = await button(host.id, `${title} Go`);
       const b = await other(host.id);
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${b}:::\n\n:::trackr-row 7:${tile} 5:${btn}:::\n\n${title} tail` });
       await openHost(host.id, 4);
       return { host: host.id, a, b, shown: shown.id };
     };
 
-    await test("157. [Undo] A page dropped on a collection or in a section: u and Ctrl+Z put the page, the text, the block rows and the tiles back as they were", async () => {
+    await test("157. [Undo] A page dropped on a collection or into the text: u and Ctrl+Z put the page, the text, the block rows and the tiles back as they were", async () => {
       await g8Case("A page dragged from one collection onto another", async () => {
-        const t = await dropPage("U157 Col", (host) => collectionBlock(host, "U157 Col B", 1));
+        const t = await dropPage("U157 Col", (host) => collectionBlock(host, "U157 Col B"));
         return {
           host: t.host,
           remove: async () => {
@@ -8193,17 +8097,15 @@ async function run() {
           beforeU: cursorInText,
         };
       });
-      await g8Case("A page dragged into a section (a tile for it made there)", async () => {
-        const t = await dropPage("U157 Sec", async (host) =>
-          ((await post(`${wsPath}/containers/${host}/blocks`, { kind: "section", config_dcf: encodeFlatDcf({ title: "U157 Box" }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id,
-        );
+      await g8Case("A page dragged into the page's text (a tile for it made there)", async () => {
+        const t = await dropPage("U157 Txt", (host) => button(host, "U157 Txt B"));
         return {
           host: t.host,
           remove: async () => {
-            const r = await dragRowOnto(t.a, t.shown, `.page-editor-wrap [data-block-id="${t.b}"] .canvas-section-card`);
-            if (r !== "ok") g8Fails.push(`drop in a section: ${r}`);
+            const r = await dragRowOnto(t.a, t.shown, `.page-editor-wrap .cm-content`);
+            if (r !== "ok") g8Fails.push(`drop in the text: ${r}`);
           },
-          // The page leaves collection A for a tile in the section.
+          // The page leaves collection A for a tile in the text.
           gone: async () => {
             const p = await getNode(t.shown);
             const tiles = (await blocksOf(t.host)).filter((x) => x.kind === "page" && parseFlatDcf(String(x.config_dcf)).node_id === String(t.shown));
@@ -8244,24 +8146,29 @@ async function run() {
         return 'ok';
       })()`);
       const clickTab = (k: number) => cdp.eval(`(() => { const t = document.querySelectorAll('.ws-tab')[${k}]; if (!t) return 'no tab'; t.click(); return 'ok'; })()`);
-      // A page a tile shows is in no collection's rows; its model's table (a second tab) lists it.
-      await g8Case("Cut a page a tile shows, paste it under another page", async () => {
+      // A page's model's table (a global collection page in a second tab) lists it, and the other page's table (a third tab) takes the paste.
+      await g8Case("Cut a page in its model's collection page, paste it under another page", async () => {
         await api("POST", `${wsPath}/models`, { name: "u158m", schema_dcf: "priority: low | high = low" }).catch(() => null);
         const host = (await post(`${wsPath}/nodes`, { title: "U158 Cut", body_md: "" })) as { id: number };
-        const other = (await post(`${wsPath}/nodes`, { title: "U158 Cut Other", body_md: "" })) as { id: number };
+        const other = (await post(`${wsPath}/nodes`, { title: "U158 Cut Other", view_mode: "collection" })) as { id: number };
+        // Every page with the model: a global collection page (the model's own table).
+        const all = (await post(`${wsPath}/nodes`, { title: "U158 Cut All", view_mode: "collection", table: { model: "u158m", scope: "global" } })) as { id: number };
         const shown = (await post(`${wsPath}/nodes`, { title: "U158 Cut P", parent_id: host.id, models: ["u158m"], body_md: "U158 Cut P text" })) as { id: number };
         const q = (await post(`${wsPath}/nodes`, { title: "U158 Cut Q", parent_id: other.id, models: ["u158m"] })) as { id: number };
-        const a = await collectionBlock(host.id, "U158 Cut A", 0);
-        const tile = await pageTile(host.id, { id: shown.id, title: "U158 Cut P" }, { display: "inline", color: "blue" }, { x: 0, y: 3, w: 7, h: 4 });
-        const btn = await button(host.id, "U158 Cut Go", { x: 7, y: 3, w: 5, h: 1 });
+        const a = await collectionBlock(host.id, "U158 Cut A");
+        // A tile shows another page (a page a tile shows is in no collection's rows).
+        const seen = (await post(`${wsPath}/nodes`, { title: "U158 Cut Seen", body_md: "U158 seen text" })) as { id: number };
+        const tile = await pageTile(host.id, { id: seen.id, title: "U158 Cut Seen" }, { display: "card", color: "blue" });
+        const btn = await button(host.id, "U158 Cut Go");
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U158 Cut intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-row 7:${tile} 5:${btn}:::\n\nU158 Cut tail` });
         await resetBrowserState();
         await cdp.eval(`Object.keys(localStorage).filter((k) => k.startsWith('trackr.tabs.v1@')).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('trackr.tabs.v1', JSON.stringify({
           url: ${JSON.stringify(baseUrl)},
           workspaceId: ${fixture.wsId},
           tabs: [
-            { id: 'u158-host', containerId: ${host.id}, containerTab: 'layout', expandedBlockId: null, openNodeId: ${host.id}, browseBaseModel: '', graphFocusNodeId: null },
-            { id: 'u158-base', containerId: ${other.id}, containerTab: 'base', expandedBlockId: null, openNodeId: null, browseBaseModel: 'u158m', graphFocusNodeId: null },
+            { id: 'u158-host', containerId: ${host.id}, containerTab: 'layout', expandedBlockId: null, openNodeId: ${host.id}, graphFocusNodeId: null },
+            { id: 'u158-all', containerId: ${all.id}, containerTab: 'page', expandedBlockId: null, openNodeId: ${all.id}, graphFocusNodeId: null },
+            { id: 'u158-other', containerId: ${other.id}, containerTab: 'page', expandedBlockId: null, openNodeId: ${other.id}, graphFocusNodeId: null },
           ],
           activeTabId: 'u158-host',
           splitTabId: null,
@@ -8275,24 +8182,25 @@ async function run() {
           host: host.id,
           remove: async () => {
             if ((await clickTab(1)) !== "ok") g8Fails.push("no second tab");
-            const cut = await rowMenuPick(".global-base-card", shown.id, "Cut");
+            const cut = await rowMenuPick(".notion-db-block.fullpage", shown.id, "Cut");
             if (cut !== "ok") g8Fails.push(`cut: ${cut}`);
-            const paste = await rowMenuPick(".global-base-card", q.id, "Paste");
+            if ((await clickTab(2)) !== "ok") g8Fails.push("no third tab");
+            const paste = await rowMenuPick(".notion-db-block.fullpage", q.id, "Paste");
             if (paste !== "ok") g8Fails.push(`paste: ${paste}`);
             await settle(async () => (await getNode(shown.id)).parent_id, (p) => p === other.id, 6000);
             await clickTab(0);
             await settle(drawn, (n) => n >= 2, 8000);
             await Bun.sleep(300);
           },
-          gone: async () => (await getNode(shown.id)).parent_id === other.id && !(await blocksOf(host.id)).some((x) => x.id === tile),
+          gone: async () => (await getNode(shown.id)).parent_id === other.id && (await blocksOf(host.id)).some((x) => x.id === tile),
           beforeU: cursorInText,
         };
       });
       // The text page: intro, a row of a button and a collection, tail.
       const rowText = async (title: string) => {
         const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };
-        const a = await button(host.id, `${title} A`, { x: 0, y: 0, w: 4, h: 1 });
-        const b = await collectionBlock(host.id, `${title} B`, 1);
+        const a = await button(host.id, `${title} A`);
+        const b = await collectionBlock(host.id, `${title} B`);
         await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `${title} intro\n\n:::trackr-row 5:${a} 7:${b}:::\n\n${title} tail` });
         await openHost(host.id, 2);
         return { host: host.id, a, row: `5:${a} 7:${b}`, original: await nodeBody(host.id) };
@@ -8351,8 +8259,8 @@ async function run() {
 
     await test("159. [Undo] One order for the whole app: text typed, a block deleted, more text typed; Ctrl+Z outside the editor and u in it take them back newest first, and redo puts them back in order", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "U159", body_md: "" })) as { id: number };
-      const a = await button(host.id, "U159 A", { x: 0, y: 0, w: 6, h: 1 });
-      const b = await button(host.id, "U159 B", { x: 6, y: 0, w: 6, h: 1 });
+      const a = await button(host.id, "U159 A");
+      const b = await button(host.id, "U159 B");
       await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `U159 one\n\n:::trackr-row 6:${a} 6:${b}:::\n\nU159 two` });
       await openHost(host.id, 2);
       const cm = (code: string) => cdp.eval(`(() => {
@@ -8450,7 +8358,6 @@ async function run() {
       const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
         kind: "collection",
         config_dcf: 'title = "E160 Events"\nscope = "local"\ncollection_tag = "e160_events"\nview = "table"\n',
-        x: 0, y: 0, w: 12, h: 6,
       })) as { id: number };
       // Rows made through the one create_page get the collection's tag and page.
       const before = (await post(`${wsPath}/nodes`, { title: "E160 Launch", collection_block: blk.id, props: { Date: localDay(60) } })) as { id: number; parent_id: number; props: Record<string, unknown> };
@@ -8566,10 +8473,10 @@ async function run() {
       const projectsPage = (await post(`${wsPath}/nodes`, { title: "E162 Projects", view_mode: "text" })) as { id: number };
       const tasksPage = (await post(`${wsPath}/nodes`, { title: "E162 Tasks", view_mode: "text" })) as { id: number };
       const projects = (await post(`${wsPath}/containers/${projectsPage.id}/blocks`, {
-        kind: "collection", config_dcf: 'title = "Projects"\nscope = "local"\ncollection_tag = "e162_projects"\n', x: 0, y: 0, w: 12, h: 6,
+        kind: "collection", config_dcf: 'title = "Projects"\nscope = "local"\ncollection_tag = "e162_projects"\n',
       })) as { id: number };
       const tasks = (await post(`${wsPath}/containers/${tasksPage.id}/blocks`, {
-        kind: "collection", config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "e162_tasks"\n', x: 0, y: 0, w: 12, h: 6,
+        kind: "collection", config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "e162_tasks"\n',
       })) as { id: number };
       const alpha = (await post(`${wsPath}/nodes`, { title: "E162 Alpha", collection_block: projects.id })) as { id: number };
       const beta = (await post(`${wsPath}/nodes`, { title: "E162 Beta", collection_block: projects.id })) as { id: number };
@@ -8612,6 +8519,217 @@ async function run() {
         res.summary === "When Status changes to “Done” in collection “e162_projects”: set Status to Done, Closed to today on every page in Tasks · E162 Tasks where Project is “{{item.id}}” and Status is not “Done”.",
         `Rule summary: ${JSON.stringify(res.summary)}`,
       );
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("163. [Shape] An older vault opens in one shape, twice: a section is a heading, its notes and its rows (searchable), a hoist a subtree collection, an inline tile a card, a collection page has its table", async () => {
+      const db = `/tmp/trackr-e2e-shape-${process.pid}.trackr`;
+      removeVault(db);
+      const port = extraPort(5);
+      const url = `http://127.0.0.1:${port}`;
+      const call = async (method: string, path: string, body?: unknown) => {
+        const r = await fetch(`${url}${path}`, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+        return r.json() as Promise<any>;
+      };
+      const start = async () => {
+        const proc = extraServer(db, port);
+        await waitForHttp(`${url}/api/v1/meta`);
+        return proc;
+      };
+      const stop = async (proc: ChildProcess) => {
+        const gone = new Promise((r) => proc.once("exit", r));
+        proc.kill("SIGKILL");
+        await gone;
+      };
+      let server = await start();
+      try {
+        const wsId = ((await call("GET", "/api/v1/workspaces")).workspaces ?? [])[0]?.id ?? 1;
+        const ws = `/api/v1/workspaces/${wsId}`;
+        // Made the way the app makes them now, then put back in the older shapes below.
+        const trip = await call("POST", `${ws}/nodes`, { title: "S163 Trip", body_md: "S163 intro" });
+        const go = await call("POST", `${ws}/containers/${trip.id}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label: "S163 Go", action: "none" }) });
+        const under = await call("POST", `${ws}/nodes`, { title: "S163 Under", parent_id: trip.id, body_md: "S163 under text" });
+        await call("POST", `${ws}/nodes`, { title: "S163 Deep", parent_id: under.id });
+        const rolled = await call("POST", `${ws}/containers/${trip.id}/blocks`, { kind: "collection", config_dcf: encodeFlatDcf({ title: "S163 Rolled" }) });
+        const tile = await call("POST", `${ws}/containers/${trip.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "S163 Under", node_id: String(under.id) }) });
+        const shelf = await call("POST", `${ws}/nodes`, { title: "S163 Shelf", view_mode: "collection" });
+        await stop(server);
+
+        const sql = new Database(db);
+        sql.exec("PRAGMA busy_timeout = 5000");
+        const sec = Number((sql.query("SELECT MAX(id) AS m FROM container_blocks").get() as { m: number }).m) + 1;
+        sql.query("INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES (?, ?, ?, 'section', ?, 0, 0, 12, 4)")
+          .run(sec, wsId, trip.id, 'title = "S163 Plan"\nbody = "Pack the S163 zephyrine tent"');
+        sql.query("UPDATE container_blocks SET config_dcf = ? WHERE id = ?").run(`${go.config_dcf}\nsection_id = ${sec}`, go.id);
+        sql.query("UPDATE container_blocks SET kind = 'hoist' WHERE id = ?").run(rolled.id);
+        sql.query("UPDATE container_blocks SET config_dcf = ? WHERE id = ?").run(`${tile.config_dcf}\ninline = true`, tile.id);
+        sql.query("UPDATE nodes SET body_md = ? WHERE id = ?").run(`S163 intro\n\n:::trackr-embed ${sec}:::\n\n:::trackr-embed ${rolled.id}:::\n\n:::trackr-embed ${tile.id}:::\n\nS163 end`, trip.id);
+        sql.query("DELETE FROM container_blocks WHERE container_id = ?").run(shelf.id);
+        for (const name of ["hoists", "tile_display", "layout_pages", "sections", "collection_pages"]) sql.query("INSERT OR IGNORE INTO pending_sweeps (name) VALUES (?)").run(name);
+        sql.close();
+
+        let firstBody = "";
+        for (const round of [1, 2]) {
+          server = await start();
+          const page = await call("GET", `${ws}/nodes/${trip.id}`);
+          const blocks = ((await call("GET", `${ws}/containers/${trip.id}/blocks`)).blocks ?? []) as any[];
+          const body = String(page.body_md);
+          const at = (s: string) => body.indexOf(s);
+          assert(at("## S163 Plan") > at("S163 intro") && at("Pack the S163 zephyrine tent") > at("## S163 Plan") && at(`:::trackr-embed ${go.id}:::`) > at("zephyrine") && at(`:::trackr-embed ${go.id}:::`) < at(`:::trackr-embed ${rolled.id}:::`), `round ${round}: the section is a heading, its notes and its rows where it stood: ${body}`);
+          assert(!blocks.some((b) => b.kind === "section" || b.kind === "hoist"), `round ${round}: no section or hoist is left: ${JSON.stringify(blocks.map((b) => b.kind))}`);
+          const g = blocks.find((b) => b.id === go.id);
+          assert(g && !parseFlatDcf(g.config_dcf).section_id, `round ${round}: the block keeps its id, without section_id`);
+          const r = blocks.find((b) => b.id === rolled.id);
+          assert(r?.kind === "collection" && parseFlatDcf(r.config_dcf).scope === "subtree", `round ${round}: the hoist is a subtree collection: ${JSON.stringify(r)}`);
+          const t = parseFlatDcf(blocks.find((b) => b.id === tile.id)?.config_dcf ?? "");
+          assert(t.display === "card" && t.inline === undefined, `round ${round}: the inline tile is a card: ${JSON.stringify(t)}`);
+          const shelfBlocks = ((await call("GET", `${ws}/containers/${shelf.id}/blocks`)).blocks ?? []) as any[];
+          assert(shelfBlocks.length === 1 && shelfBlocks[0].kind === "collection", `round ${round}: the collection page has its table`);
+          const hits = ((await call("GET", `${ws}/search?q=zephyrine`)).nodes ?? []) as any[];
+          assert(hits.some((n) => n.id === trip.id), `round ${round}: search finds the section's notes: ${JSON.stringify(hits.map((n) => n.title))}`);
+          if (round === 1) firstBody = body;
+          else assert(body === firstBody, `the second open changes nothing: ${body}`);
+          if (round === 1) {
+            await cdp.navigate(`${url}/#node/${trip.id}`);
+            const shown = await until(
+              "the page opens as heading, notes and rows",
+              () => safeEval(`(() => {
+                const c = document.querySelector('.page-editor-wrap .cm-content');
+                return { text: c?.textContent ?? '', go: !!document.querySelector('.page-editor-wrap .cm-embed-slot [data-block-id="${go.id}"]'), rolled: document.querySelector('.page-editor-wrap .cm-embed-slot [data-block-id="${rolled.id}"]')?.textContent ?? '' };
+              })()`, { text: "", go: false, rolled: "" }),
+              (v) => v.text.includes("S163 Plan") && v.text.includes("zephyrine") && v.go && v.rolled.includes("S163 Deep"),
+            );
+            assert(!shown.text.includes(":::"), `no row markup shows: ${shown.text}`);
+          }
+          await stop(server);
+        }
+      } finally {
+        try { server.kill("SIGKILL"); } catch {}
+        removeVault(db);
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("164. [Blocks] Shift+H's command adds a collection of the pages under this one (scope subtree) in the page's text", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "H164 Host", body_md: "H164 intro" })) as { id: number };
+      const child = (await post(`${wsPath}/nodes`, { title: "H164 Child", parent_id: host.id })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "H164 Grand", parent_id: child.id });
+      await openPage(host.id);
+      assert((await runPaletteCommand("Add a collection of the pages under this one")) === "ran", "the command opens the form");
+      assert((await submitAddBlock("H164 All")) === "ok", "the form is submitted");
+      const made = await until("a subtree collection is made", async () => (await blocksOf(host.id)).filter((b) => b.kind === "collection"), (l) => l.length === 1);
+      const cfg = parseFlatDcf(made[0].config_dcf);
+      assert(cfg.scope === "subtree", `its scope is subtree: ${JSON.stringify(cfg)}`);
+      const body = await nodeBody(host.id);
+      assert(body.indexOf("H164 intro") < body.indexOf(`:::trackr-embed ${made[0].id}:::`), `it is placed in the text: ${body}`);
+      await until("it lists the pages under the page, nested ones too", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${made[0].id}"]')?.textContent ?? ''`, ""), (t) => t.includes("H164 Child") && t.includes("H164 Grand"));
+      assert(!(await blocksOf(host.id)).some((b) => b.kind === "hoist"), "no hoist block is made");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("165. [Models] Browse All opens a model as a global collection page; the second time opens the same page", async () => {
+      await api("POST", `${wsPath}/models`, { name: "m165", schema_dcf: "priority: low | high = low" }).catch(() => null);
+      const host = (await post(`${wsPath}/nodes`, { title: "M165 Host", body_md: "" })) as { id: number };
+      const elsewhere = (await post(`${wsPath}/nodes`, { title: "M165 Elsewhere", body_md: "" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "M165 One", parent_id: host.id, models: ["m165"] });
+      await post(`${wsPath}/nodes`, { title: "M165 Two", parent_id: elsewhere.id, models: ["m165"] });
+      const browse = async () => {
+        await openPage(host.id);
+        assert((await runPaletteCommand("Page settings")) === "ran", "the palette opens the page's settings");
+        return cdp.eval(`(async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          let tab = null;
+          for (let i = 0; i < 30 && !tab; i++) { await sleep(100); tab = Array.from(document.querySelectorAll('.csettings-tab')).find((t) => t.textContent.includes('Models')); }
+          if (!tab) return 'no models tab';
+          tab.click();
+          let btn = null;
+          for (let i = 0; i < 30 && !btn; i++) {
+            await sleep(100);
+            const card = Array.from(document.querySelectorAll('.model-card')).find((c) => c.querySelector('strong')?.textContent?.trim() === 'm165');
+            btn = card ? Array.from(card.querySelectorAll('button')).find((b) => b.textContent.includes('Browse All')) : null;
+          }
+          if (!btn) return 'no browse button';
+          btn.click();
+          return 'ok';
+        })()`);
+      };
+      const pagesTitled = async () => (await listNodes()).filter((n: any) => n.title === "m165" && n.view_mode === "collection" && !isTrashed(n));
+      assert((await browse()) === "ok", "Browse All is offered");
+      const made = await until("a collection page for the model is made", pagesTitled, (l) => l.length === 1);
+      const blocks = await blocksOf(made[0].id);
+      const cfg = parseFlatDcf(blocks.find((b) => b.kind === "collection")?.config_dcf ?? "");
+      assert(cfg.scope === "global" && cfg.model === "m165", `its table is global, filtered to the model: ${JSON.stringify(cfg)}`);
+      await until("it opens, listing the model's pages from anywhere", () => safeEval(`document.querySelector('.notion-db-block.fullpage')?.textContent ?? ''`, ""), (t) => t.includes("M165 One") && t.includes("M165 Two"));
+      assert((await browse()) === "ok", "Browse All again");
+      await until("the same page opens", () => safeEval(`location.hash`, ""), (h) => h === `#node/${made[0].id}`);
+      assert((await pagesTitled()).length === 1, "no second page is made");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("166. [Tiles] A tile's look is one key: display is card, seamless or none", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "D166 Host", body_md: "D166 intro" })) as { id: number };
+      const shown = (await post(`${wsPath}/nodes`, { title: "D166 Shown", parent_id: host.id, body_md: "D166 shown text" })) as { id: number };
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "D166 Shown", node_id: String(shown.id) }) })) as { id: number }).id;
+      await openPage(host.id);
+      const cfgOf = async () => parseFlatDcf((await blocksOf(host.id)).find((b) => b.id === tile)?.config_dcf ?? "");
+      assert((await blockMenuPick(tile, "Show page text inline")) === "ok", "Show page text inline");
+      let cfg = await until("it is a card", cfgOf, (c) => c.display === "card");
+      assert(cfg.inline === undefined, `no second key: ${JSON.stringify(cfg)}`);
+      await until("the card shows the page's text", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${tile}"]')?.textContent ?? ''`, ""), (t) => t.includes("D166 shown text"));
+      assert((await blockMenuPick(tile, "Blend into the text")) === "ok", "Blend into the text");
+      cfg = await until("it blends in", cfgOf, (c) => c.display === "seamless");
+      assert((await blockMenuPick(tile, "Show as a link")) === "ok", "Show as a link");
+      cfg = await until("it is a link row", cfgOf, (c) => !c.display);
+      assert(cfg.inline === undefined, `still one key: ${JSON.stringify(cfg)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("167. [Blocks] A block added from the app lands at the cursor, and one from MCP after the block it names", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "P167 Host", body_md: "P167 one\nP167 two\nP167 three" })) as { id: number };
+      // Focus moves as in a focused window: the page keeps the cursor while the palette and the form are open.
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await openPage(host.id);
+      await until("the editor shows the text", () => safeEval(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`, ""), (t) => t.includes("P167 three"));
+      assert(await focusLine(1), "the cursor goes to the end of the first line");
+      assert((await runPaletteCommand("Add a button block")) === "ran", "the command opens the form");
+      assert((await submitAddBlock("")) === "ok", "the form is submitted");
+      const btn = await until("the button is made", async () => (await blocksOf(host.id)).filter((b) => b.kind === "button"), (l) => l.length === 1);
+      const marker = `:::trackr-embed ${btn[0].id}:::`;
+      let body = await until("the button is placed", () => nodeBody(host.id), (b) => b.includes(marker));
+      assert(body.indexOf("P167 one") < body.indexOf(marker) && body.indexOf(marker) < body.indexOf("P167 two"), `it lands at the cursor: ${body}`);
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+
+      const mcp = spawn(process.execPath, [join(TRACKR_ROOT, "mcp", "trackr-mcp.ts")], { cwd: TRACKR_ROOT, env: { ...process.env, TRACKR_URL: baseUrl }, stdio: ["pipe", "pipe", "ignore"] });
+      try {
+        let out = "";
+        mcp.stdout?.on("data", (c: Buffer) => { out += c.toString(); });
+        const reply = async (id: number) => {
+          for (let i = 0; i < 100; i++) {
+            const line = out.split("\n").find((l) => l.includes(`"id":${id},`) || l.includes(`"id":${id}}`));
+            if (line) return JSON.parse(line);
+            await Bun.sleep(50);
+          }
+          throw new Error(`no MCP reply ${id}: ${out}`);
+        };
+        const send = (msg: unknown) => mcp.stdin?.write(`${JSON.stringify(msg)}\n`);
+        send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "1" } } });
+        await reply(1);
+        send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "trackr_embed_collection", arguments: { workspace_id: fixture.wsId, host_node_id: host.id, title: "P167 MCP", after_block: btn[0].id } } });
+        const made = await reply(2);
+        assert(!made.result?.isError, `MCP embeds the collection: ${JSON.stringify(made)}`);
+        const res = JSON.parse(made.result.content[0].text) as { block: { id: number; kind: string }; collection_tag: string };
+        assert(res.block.kind === "collection", `a collection block: ${JSON.stringify(res)}`);
+        const mcpMarker = `:::trackr-embed ${res.block.id}:::`;
+        body = await nodeBody(host.id);
+        assert(body.indexOf(marker) < body.indexOf(mcpMarker) && body.indexOf(mcpMarker) < body.indexOf("P167 two"), `it lands right after the block it names: ${body}`);
+        await post(`${wsPath}/nodes`, { title: "P167 Row", parent_id: host.id, props: { _collection: res.collection_tag } });
+        send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "trackr_query_collection", arguments: { workspace_id: fixture.wsId, collection_block: res.block.id } } });
+        const rows = JSON.parse((await reply(3)).result.content[0].text) as { nodes: { title: string }[] };
+        assert(rows.nodes.length === 1 && rows.nodes[0].title === "P167 Row", `MCP lists the block's rows as the app does: ${JSON.stringify(rows)}`);
+      } finally {
+        mcp.kill("SIGKILL");
+      }
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

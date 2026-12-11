@@ -15,6 +15,8 @@ import { focusInput } from "./dcfFields";
 
 export function AddBlockModal(props: {
   initialKind: AddBlockKind;
+  /** A collection's starting scope (Shift+H: subtree). */
+  initialScope?: "local" | "subtree" | "global";
   models: Model[];
   subPages: TrackrNode[];
   /** Pages a collection can gather rows from. */
@@ -29,9 +31,9 @@ export function AddBlockModal(props: {
     kind: string;
     title: string;
     config_dcf: string;
-    w: number;
-    h: number;
     existingPageId?: number;
+    /** A collection made its own page at once (core promote). */
+    ownPage?: boolean;
     /** The built-in template a collection started from, whose row templates it gets. */
     starter?: string;
   }) => Promise<void>;
@@ -59,20 +61,14 @@ export function AddBlockModal(props: {
       subtitle: "Create a page or fire an Automation workflow in 1 click",
       submitLabel: "Add Button",
     },
-    hoist: {
-      icon: "⇪",
-      heading: "Add Hoist",
-      subtitle: "Roll up collection rows from nested pages",
-      submitLabel: "Add Hoist",
-    },
   };
   const [title, setTitle] = createSignal("");
   const [starterId, setStarterId] = createSignal("");
   const starter = () => props.starters.find((b) => b.id === starterId()) ?? null;
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
   const [colDisplay, setColDisplay] = createSignal<"inline" | "page">("inline");
-  const [advancedOpen, setAdvancedOpen] = createSignal(false);
-  const [scope, setScope] = createSignal("local");
+  const [advancedOpen, setAdvancedOpen] = createSignal(props.initialScope !== undefined && props.initialScope !== "local");
+  const [scope, setScope] = createSignal<string>(props.initialScope ?? "local");
   const [selectedModels, setSelectedModels] = createSignal<string[]>([]);
   const [sourceContainers, setSourceContainers] = createSignal<number[]>([]);
   const [includeSubtrees, setIncludeSubtrees] = createSignal(false);
@@ -108,8 +104,6 @@ export function AddBlockModal(props: {
     const k = kind();
     let cfg: Record<string, string> = {};
     let blockTitle = title().trim();
-    let w = 6;
-    let h = 5;
     if (k === "collection") {
       const mList = selectedModels();
       blockTitle =
@@ -147,7 +141,6 @@ export function AddBlockModal(props: {
         view: starterViews[0].type,
         active_view: starterViews[0].id,
         open_in: openIn(),
-        display: colDisplay() === "page" ? "page" : "",
         views_json: JSON.stringify(starterViews),
         extra_fields: extraFields().trim(),
       };
@@ -157,32 +150,6 @@ export function AddBlockModal(props: {
         const { view, active_view, views_json, fields_json } = builtinCollectionConfig(blockTitle, from);
         cfg = { ...cfg, view, active_view, views_json, fields_json: fields_json ?? "" };
       }
-      w = 12;
-      h = 6;
-    } else if (k === "hoist") {
-      blockTitle = blockTitle || "Hoisted";
-      const starterViews = [
-        {
-          id: "default",
-          name: "Table",
-          type: "table",
-          filters: [],
-          sortField: "title",
-          sortDir: "asc",
-        },
-      ];
-      cfg = {
-        title: blockTitle,
-        scope: "subtree",
-        model: selectedModels()[0] ?? "",
-        models: selectedModels().join(","),
-        view: "table",
-        active_view: "default",
-        views_json: JSON.stringify(starterViews),
-        extra_fields: extraFields().trim(),
-      };
-      w = 6;
-      h = 5;
     } else if (k === "page") {
       const picked = Number(existingPageId() || 0);
       if (picked > 0) {
@@ -197,8 +164,6 @@ export function AddBlockModal(props: {
         kind: PAGE_TILE,
         title: blockTitle,
         config_dcf: encodeFlatDcf(cfg),
-        w: 12,
-        h: 2,
         existingPageId: picked > 0 ? picked : undefined,
       });
       return;
@@ -228,16 +193,13 @@ export function AddBlockModal(props: {
         blockTitle = label().trim() || "+ New Page";
         cfg = { label: blockTitle, action: "create", model: selectedModels()[0] ?? "" };
       }
-      w = 3;
-      h = 1;
     }
     await props.onAdd({
       kind: k,
       title: blockTitle,
       config_dcf: encodeFlatDcf(cfg),
-      w,
-      h,
       ...(k === "collection" && starter() ? { starter: starterId() } : {}),
+      ...(k === "collection" && colDisplay() === "page" ? { ownPage: true } : {}),
     });
   }
 
@@ -442,7 +404,7 @@ export function AddBlockModal(props: {
           <div class="field">
             <label>
               <span>Placement</span>
-              <span>inline on canvas or its own section</span>
+              <span>in this page, or its own page (a link stays here)</span>
             </label>
             <div class="segmented" style="width: 100%">
               <button
@@ -459,7 +421,7 @@ export function AddBlockModal(props: {
                 class={colDisplay() === "page" ? "active" : ""}
                 onClick={() => setColDisplay("page")}
               >
-                ⊞ Own Section
+                ⊞ Own page
               </button>
             </div>
           </div>
@@ -545,9 +507,7 @@ export function AddBlockModal(props: {
         {/* Multi-Model Picker */}
         <Show
           when={
-            ((kind() === "collection" && advancedOpen()) ||
-              kind() === "hoist" ||
-              kind() === "button") &&
+            ((kind() === "collection" && advancedOpen()) || kind() === "button") &&
             props.models.length > 0
           }
         >
@@ -579,7 +539,7 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() === "collection" || kind() === "hoist"}>
+        <Show when={kind() === "collection"}>
           <div class="field">
             <label><span>Extra Collection Fields (comma-separated, optional)</span></label>
             <input

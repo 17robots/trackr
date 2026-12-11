@@ -13,7 +13,6 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { removeBlockFromBody } from "../docEmbeds";
 import { flushText } from "./deletion";
 import type { HistoryEntry } from "./modalState";
 import { pageBefore, type MoveRecord, type MoveUndo, type PageBefore } from "./moveUndo";
@@ -70,7 +69,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     workspace, allBlocks, client, setAllBlocks, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, persistWorkspaceSettings, moveUndo, pushHistory, bodyOf, saveBody, bodiesSettled,
+    sortBySidebarOrder, persistWorkspaceSettings, moveUndo, pushHistory, bodyOf, bodiesSettled,
   } = deps;
 
   /** Makes a move and records its one undo step (redo makes it again). */
@@ -167,9 +166,10 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
 
   /**
    * Moves a collection block (and the pages it owns) to another page: its
-   * place leaves the old page's text. One undo puts the block back with its
-   * config and box, its pages back, and its place back in the old page's text
-   * where it stood (the server's place-back, core/places.dyn).
+   * place leaves the old page's text for the end of the new page's (core
+   * upsert_block). One undo puts the block back with its config, its pages
+   * back, and its place back in the old page's text where it stood (the
+   * server's place-back, core/places.dyn).
    */
   async function handleMoveCollectionBlock(block: PageBlock, targetParentId: number) {
     let rec = await moveBlockTo(block.id, targetParentId);
@@ -205,8 +205,8 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
 
     try {
+      const updatedItemsById = new Map<number, TrackrNode>();
       const nextCfg: Record<string, string> = { ...cfg };
-      delete nextCfg.section_id;
 
       // Ensure collection_tag isolation if target already has other blocks or children
       let tagToApply = (nextCfg.collection_tag || "").trim();
@@ -222,25 +222,24 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         }
       }
 
-      // The old page's text as typed, with nothing waiting to save.
+      // Both pages' text as typed, with nothing waiting to save.
       flushText();
-      await bodiesSettled([liveBlock.container_id]);
+      await bodiesSettled([liveBlock.container_id, targetParentId]);
+      const hostBefore = bodyOf(liveBlock.container_id);
 
-      const targetBlks = allBlocks().filter((b) => b.container_id === targetParentId);
-      const nextY = targetBlks.reduce((m, b) => Math.max(m, b.y + 1), 0);
-
-      const movedBlock = await client().upsertBlock(ws.id, targetParentId, {
+      // The server takes its place along: out of the old page's text, onto
+      // the end of the new page's (core upsert_block).
+      const movedBlock = await client().saveBlock(ws.id, targetParentId, {
         id: liveBlock.id,
         kind: liveBlock.kind,
         config_dcf: encodeFlatDcf(nextCfg),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: Math.max(liveBlock.h, 5),
       });
+      for (const id of [liveBlock.container_id, targetParentId]) {
+        const host = await client().getNode(ws.id, id);
+        updatedItemsById.set(host.id, host);
+      }
 
       // Reparent owned local items in parallel batches so large collections move quickly
-      const updatedItemsById = new Map<number, TrackrNode>();
       const BATCH_SIZE = 16;
       for (let i = 0; i < ownedItems.length; i += BATCH_SIZE) {
         const chunk = ownedItems.slice(i, i + BATCH_SIZE);
@@ -257,19 +256,12 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
 
       setAllBlocks((prev) => prev.map((b) => (b.id === movedBlock.id ? movedBlock : b)));
 
-      // Its place leaves the old page's text.
+      // Its place left the old page's text: the undo puts it back where it stood.
       const rec: BlockMove = { block: liveBlock, to: targetParentId, items: ownedItems.map(pageBefore), addedTag: addedNewTag };
-      const hostBefore = bodyOf(liveBlock.container_id);
-      if (hostBefore !== undefined) {
-        const cleaned = removeBlockFromBody(hostBefore, liveBlock.id);
-        if (cleaned !== hostBefore) {
-          const updatedOldHost = await client().updateNode(ws.id, liveBlock.container_id, {
-            body_md: cleaned,
-          });
-          updatedItemsById.set(updatedOldHost.id, updatedOldHost);
-          rec.hostBefore = hostBefore;
-          rec.hostAfter = cleaned;
-        }
+      const hostAfter = updatedItemsById.get(liveBlock.container_id)?.body_md;
+      if (hostBefore !== undefined && hostAfter !== undefined && hostAfter !== hostBefore) {
+        rec.hostBefore = hostBefore;
+        rec.hostAfter = hostAfter;
       }
 
       if (updatedItemsById.size > 0) {
@@ -296,24 +288,33 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     }
   }
 
-  /** Takes a collection block's move back: the block, its pages and its place in the old page's text. */
+  /**
+   * Takes a collection block's move back: its place goes back where it stood
+   * in the old page's text first (the server's place-back), then the block
+   * moves back (core upsert_block takes its row off the other page's text,
+   * and the old page names it already). Then its pages go back.
+   */
   async function moveBlockBack(m: BlockMove) {
     const ws = workspace();
     if (!ws) return;
     const from = m.block.container_id;
     flushText();
     await bodiesSettled([from, m.to]);
-    const back = await client().upsertBlock(ws.id, from, {
+    const updated = new Map<number, TrackrNode>();
+    if (m.hostBefore !== undefined && m.hostAfter !== undefined) {
+      const host = await client().placeBack(ws.id, from, { before: m.hostBefore, after: m.hostAfter, blockId: m.block.id });
+      updated.set(host.id, host);
+    }
+    const back = await client().saveBlock(ws.id, from, {
       id: m.block.id,
       kind: m.block.kind,
       config_dcf: m.block.config_dcf,
-      x: m.block.x,
-      y: m.block.y,
-      w: m.block.w,
-      h: m.block.h,
     });
     setAllBlocks((prev) => prev.map((b) => (b.id === back.id ? back : b)));
-    const updated = new Map<number, TrackrNode>();
+    for (const id of [from, m.to]) {
+      const host = await client().getNode(ws.id, id);
+      updated.set(host.id, host);
+    }
     for (const p of m.items) {
       const n = await updateNodeClearProps(
         ws.id,
@@ -325,16 +326,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         m.addedTag && p.props._collection === undefined ? ["_collection"] : [],
       );
       updated.set(n.id, n);
-    }
-    // The page it went to names it no longer.
-    const there = bodyOf(m.to);
-    if (there !== undefined) {
-      const cleaned = removeBlockFromBody(there, m.block.id);
-      if (cleaned !== there) await saveBody(ws.id, m.to, cleaned);
-    }
-    if (m.hostBefore !== undefined && m.hostAfter !== undefined) {
-      const host = await client().placeBack(ws.id, from, { before: m.hostBefore, after: m.hostAfter, blockId: m.block.id });
-      updated.set(host.id, host);
     }
     if (updated.size > 0) setRawNodes((prev) => prev.map((n) => updated.get(n.id) ?? n));
     setTabs((prev) => prev.map((t) => (t.expandedBlockId === m.block.id ? { ...t, containerId: from } : t)));

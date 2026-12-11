@@ -62,12 +62,12 @@ export interface DeletionDeps {
 
 /**
  * Blocks back from Trash put among the blocks where the server lists them (by
- * page, then y, x and id), so a page draws them in the order it did before.
+ * page, then id), so the list reads as it did before.
  */
 export function putBlocksBack(current: readonly PageBlock[], back: readonly PageBlock[]): PageBlock[] {
   const ids = new Set(back.map((b) => b.id));
   const out = current.filter((b) => !ids.has(b.id));
-  const after = (a: PageBlock, b: PageBlock) => a.y - b.y || a.x - b.x || a.id - b.id;
+  const after = (a: PageBlock, b: PageBlock) => a.id - b.id;
   for (const b of back) {
     let at = -1;
     let lastSame = -1;
@@ -133,14 +133,6 @@ export function createDeletionActions(deps: DeletionDeps) {
     return allBlocks().filter((b) => !ids.has(b.container_id) && ids.has(pageTileTarget(b)));
   }
 
-  // The blocks inside a section (on its page, naming it in section_id).
-  function blocksInSection(section: PageBlock): PageBlock[] {
-    if (section.kind !== "section") return [];
-    return allBlocks().filter(
-      (b) => b.container_id === section.container_id && Number(parseFlatDcf(b.config_dcf).section_id || 0) === section.id,
-    );
-  }
-
   /** Pages as the server has them now; a page whose text still has a save pending keeps its text. */
   function takeServerNodes(fresh: readonly TrackrNode[]) {
     if (fresh.length === 0) return;
@@ -157,8 +149,7 @@ export function createDeletionActions(deps: DeletionDeps) {
   /**
    * Shows a delete at once, before the server has it: the pages (with their
    * live subpages) are in Trash and tabs on them move to a page that stays;
-   * the blocks, the blocks inside a section among them and the tiles showing
-   * a page that goes leave their pages (the editor stops drawing a row item
+   * the blocks and the tiles showing a page that goes leave their pages (the editor stops drawing a row item
    * whose block is gone). Returns the blocks hidden and how to put it back.
    */
   function hideLocally(req: TrashRequest): { blocks: PageBlock[]; rollback: () => void } {
@@ -168,7 +159,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     const ids = new Set<number>();
     for (const id of req.nodeIds) for (const x of liveSubtreeIds(id)) ids.add(x);
     const asked = prevBlocks.filter((b) => req.blockIds.includes(b.id));
-    const hidden = [...asked, ...asked.flatMap(blocksInSection), ...tilesPointingAt(ids)];
+    const hidden = [...asked, ...tilesPointingAt(ids)];
     const hiddenIds = new Set(hidden.map((b) => b.id));
     const nowIso = new Date().toISOString();
     if (ids.size > 0) {
@@ -505,9 +496,7 @@ export function createDeletionActions(deps: DeletionDeps) {
       return;
     }
 
-    // A section takes the blocks inside it.
-    const sectionChildBlocks = blocksInSection(deleted);
-    const blocksToDelete: PageBlock[] = [deleted, ...sectionChildBlocks];
+    const blocksToDelete: PageBlock[] = [deleted];
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
     // Collect every underlying item / collection owned by any deleted block.
@@ -575,17 +564,13 @@ export function createDeletionActions(deps: DeletionDeps) {
 
     const cfg = parseFlatDcf(deleted.config_dcf);
     const name = cfg.title || cfg.label || "";
-    // Asks first when pages or other blocks would go with it, as a page delete does.
-    if (sectionChildBlocks.length > 0 || pagesGoing > 0) {
-      const parts: string[] = [];
-      const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-      if (sectionChildBlocks.length > 0) parts.push(count(sectionChildBlocks.length, "block", "blocks"));
-      if (pagesGoing > 0) parts.push(count(pagesGoing, "page", "pages"));
-      const what = deleted.kind === "section" ? `section "${name || "Section"}"` : `${deleted.kind} "${name || deleted.kind}"`;
+    // Asks first when pages would go with it, as a page delete does.
+    if (pagesGoing > 0) {
+      const count = `${pagesGoing} ${pagesGoing === 1 ? "page" : "pages"}`;
       const ok = await askConfirm({
-        title: deleted.kind === "section" ? "Delete section" : `Remove ${deleted.kind}`,
-        message: `Remove ${what} and everything inside it (${parts.join(", ")})?${pagesGoing > 0 ? " Its pages go to Trash." : ""}`,
-        confirmLabel: pagesGoing > 0 ? "Move to Trash" : "Delete section",
+        title: `Remove ${deleted.kind}`,
+        message: `Remove ${deleted.kind} "${name || deleted.kind}" and everything inside it (${count})? Its pages go to Trash.`,
+        confirmLabel: "Move to Trash",
         danger: true,
       });
       if (!ok || !allBlocks().some((b) => b.id === blockId)) {
@@ -596,9 +581,7 @@ export function createDeletionActions(deps: DeletionDeps) {
 
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
     let toast: string;
-    if (deleted.kind === "section" && sectionChildBlocks.length > 0) {
-      toast = `Deleted section & ${plural(sectionChildBlocks.length, "nested block")}`;
-    } else if (pagesGoing > 0) {
+    if (pagesGoing > 0) {
       toast = `Removed ${deleted.kind} & moved ${plural(pagesGoing, "page")} to Trash`;
     } else if (isPageTile(deleted)) {
       const linked = nodes().find((n) => n.id === pageTileTarget(deleted));

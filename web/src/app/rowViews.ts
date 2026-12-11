@@ -3,7 +3,7 @@
 // canvas needs its diagram and a collection its table of rows, so a new row of a
 // collection with those defaults is made with its view, its data and its table.
 
-import { encodeFlatDcf, type PageBlock, type TrackrClient, type TrackrNode } from "../api";
+import { type PageBlock, type TrackrNode } from "../api";
 import { emptyCanvasJson } from "../canvasDiagram";
 import type { PageView } from "../pageView";
 import { collectionRowViewForNode } from "./nodeInheritance";
@@ -39,16 +39,4 @@ export function newRowView(
 /** A new page's body for its view: a canvas starts with an empty diagram. */
 export function bodyForView(view: PageView | null | undefined, body: string): string {
   return view === "canvas" && !body.trim() ? emptyCanvasJson() : body;
-}
-
-/** Gives a new collection page its table of rows. */
-export function addRowsTable(client: TrackrClient, workspaceId: number, page: TrackrNode): Promise<PageBlock> {
-  return client.upsertBlock(workspaceId, page.id, {
-    kind: "collection",
-    config_dcf: encodeFlatDcf(fullPageCollectionConfig(page.title)),
-    x: 0,
-    y: 0,
-    w: 12,
-    h: 8,
-  });
 }

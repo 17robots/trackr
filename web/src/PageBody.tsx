@@ -9,16 +9,15 @@ import { createEffect, createMemo, createSignal, flush as flushSignals, For, laz
 import type { JSX } from "@solidjs/web";
 import {
   computeBacklinks,
-  encodeFlatDcf,
   formatFileSize,
   isImageMime,
   isTemplateNode,
   isTrashedNode,
-  parseFlatDcf,
   resolveBlobUrl,
   TrackrClient,
   type Attachment,
   type BaseViewStyle,
+  type BlockPlace,
   type PageBlock,
   type Model,
   type ModelForm,
@@ -33,8 +32,6 @@ import {
   dropBlockAtLine,
   dropBlockOnBlock,
   equalizeRow,
-  formatEmbedMarker,
-  insertBlockRowAfter,
   landingAfterDelete,
   makeBlockFullWidth,
   mergeProseWithPreservedEmbeds,
@@ -42,10 +39,8 @@ import {
   moveItemHorizontally,
   moveItemVertically,
   moveTextIntoRow,
+  normalizeBlockMarkers,
   pairRowColumns,
-  normalizeWithAppend,
-  dropPlacedAppend,
-  type AppendedRows,
   proseOutsideRows,
   removeBlockFromBody,
   resizeRowColumns,
@@ -71,6 +66,7 @@ import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
+import { BLOCK_PLACE_REQUEST, type BlockPlaceRequest } from "./app/blockAdd";
 
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
@@ -80,8 +76,6 @@ const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
 /** Where the cursor goes in a text cell's editor: ready to type (Vim: Insert mode), or a spot in its text. */
 type CellCursor = "insert" | { line: number; col: number };
 
-/** Fired on window after a block is added to a page from outside its body (Add block, Shift+C/D/B/O/H). */
-export const PAGE_BLOCK_ADDED = "trackr:page-block-added";
 
 export function checklistStatsOf(md: string): { done: number; total: number } {
   let done = 0;
@@ -103,7 +97,6 @@ type BodyBlockHandlers = Partial<Pick<
   | "onAddDocPageLink"
   | "onAddDocNode"
   | "onCreateSubPage"
-  | "onAddDocSection"
   | "onAddDocButton"
   | "onAddDocCanvas"
   | "onInsertTemplate"
@@ -221,15 +214,10 @@ export function createPageBody(props: PageBodyProps) {
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
   let bodyEl: HTMLDivElement | undefined;
   let attachInputEl: HTMLInputElement | undefined;
-  // Where a block added from outside the text goes: below the row last selected, at
+  // Where a new block goes (app/blockAdd.ts): below the row last selected, at
   // the text cursor, or (null) at the end. Kept while focus is away in an overlay (a
   // modal or the palette).
   let addAt: { row: number } | "cursor" | null = null;
-  // The rows last put at the end of the text for blocks it had lost (an edit
-  // over a row's line), and the text before that edit: an undo that brings
-  // the line back takes them away again, so the text is exactly as before.
-  let appended: { rows: AppendedRows; before: string } | null = null;
-  let shownText = "";
 
   const loaded = createDraftOwner(
     () => props.node,
@@ -237,7 +225,6 @@ export function createPageBody(props: PageBodyProps) {
     () => flush(),
     (nodeId) => {
       setDraft(null);
-      appended = null;
       setEmbedMenuOpen(false);
       setNoteModeMenuOpen(false);
       setAttLightbox(null);
@@ -253,8 +240,8 @@ export function createPageBody(props: PageBodyProps) {
     get allBlocks() { return props.allBlocks ?? []; },
     get allNodes() { return props.allNodes; },
   });
-  // The blocks the text places in rows; a section's blocks show inside it.
-  const docBlockIds = createMemo(() => model.topLevelBlocks().map((b) => b.id), { equals: shallowArrayEqual });
+  // The blocks the text places in rows.
+  const docBlockIds = createMemo(() => docBlocks().map((b) => b.id), { equals: shallowArrayEqual });
 
   // The stored text without a canvas page's diagram.
   const storedProse = (body: string) => (canvas() ? splitCanvasBody(body).prose : body);
@@ -278,21 +265,16 @@ export function createPageBody(props: PageBodyProps) {
     const d = draft();
     return d === null ? props.node.body_md : toBody(d, props.node.body_md);
   };
-  /** What the editor shows. */
+  /**
+   * What the editor shows: a text page's body (core places every block in
+   * it) with its rows written the clean way: a block that is gone (deleted
+   * here, before the server has it) leaves its row at once, and a last row
+   * gets a line after it to type on.
+   */
   const editorText = createMemo(() => {
     const d = draft();
     if (proseOnly()) return d ?? proseOutsideRows(storedProse(props.node.body_md));
-    const blocks = model.topLevelBlocks();
-    const base = d !== null && appended
-      ? dropPlacedAppend(d, appended.rows, new Set(blocks.map((b) => b.id)), appended.before)
-      : (d ?? props.node.body_md);
-    const out = normalizeWithAppend(base, blocks);
-    if (out.appended) {
-      const same = appended !== null && appended.rows.suffix === out.appended.suffix;
-      appended = { rows: out.appended, before: same ? appended!.before : shownText };
-    }
-    shownText = out.text;
-    return out.text;
+    return normalizeBlockMarkers(d ?? props.node.body_md, docBlocks());
   });
   const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
 
@@ -317,14 +299,20 @@ export function createPageBody(props: PageBodyProps) {
   // Unsaved edits are saved when the page closes or the window unloads, not just on blur,
   // and before a delete or a restore changes pages' text on the server (trackr:flush-text).
   const flushOnUnload = () => flush();
+  // Before the server changes this page's text: the draft as last typed (writes
+  // made in this tick, such as a slash command's query taken out, included).
+  const flushNow = () => {
+    flushSignals();
+    flush();
+  };
   window.addEventListener("beforeunload", flushOnUnload);
-  window.addEventListener("trackr:flush-text", flushOnUnload);
+  window.addEventListener("trackr:flush-text", flushNow);
   // Read once: an upload can finish after this view is gone, when props can't be read.
   const finishUploadInApp = props.onFinishUploadInNode;
   let disposed = false;
   onCleanup(() => {
     window.removeEventListener("beforeunload", flushOnUnload);
-    window.removeEventListener("trackr:flush-text", flushOnUnload);
+    window.removeEventListener("trackr:flush-text", flushNow);
     flush(loaded.last());
     disposed = true;
   });
@@ -446,90 +434,62 @@ export function createPageBody(props: PageBodyProps) {
     if (props.node.body_md !== next) props.onUpdateBody(props.node, next);
   }
 
-  // A block added from outside the body goes on a new row below the selected row, or
-  // at the cursor, else at the end of the text.
-  function placeBlockMarker(blockId: number) {
-    if (proseOnly()) return;
+  /**
+   * Where a new block goes on this page (app/blockAdd.ts): after the selected
+   * row, at the text cursor (or where it was when focus went to an overlay),
+   * else the end. A page with prose only has no rows: the end.
+   */
+  function blockPlace(): BlockPlace {
+    if (proseOnly()) return {};
     const at = addAt;
-    if (at !== null && at !== "cursor") {
-      save(insertBlockRowAfter(removeBlockFromBody(editorText(), blockId), at.row, blockId));
-      return;
-    }
+    if (at !== null && at !== "cursor") return { after_block: at.row };
     const host = editorHost();
-    if (host && noteMode() !== "preview") {
-      host.dispatchEvent(
-        new CustomEvent("trackr:editor-insert-embed", { detail: { blockId, atCursor: at === "cursor" } }),
-      );
-      return;
-    }
-    const cur = editorText();
-    if (cur.split("\n").some((l) => l.trim() === formatEmbedMarker(blockId))) {
-      save(cur);
-      return;
-    }
-    appendBlock(formatEmbedMarker(blockId));
-  }
-
-  function insertNewEmbed(created: PageBlock | null, intoEditor: boolean): number | null {
-    if (!created) return null;
-    // A page with prose only has no rows to put the block in.
-    if (proseOnly()) return null;
-    if (intoEditor) {
-      queueMicrotask(() => {
-        editorHost()?.dispatchEvent(
-          new CustomEvent("trackr:editor-insert-embed", { detail: { blockId: created.id } }),
-        );
-      });
-    }
-    return created.id;
+    if (!host || noteMode() === "preview") return {};
+    const detail: { atCursor: boolean; offset: number | null } = { atCursor: at === "cursor", offset: null };
+    host.dispatchEvent(new CustomEvent("trackr:editor-cursor", { detail }));
+    return detail.offset === null ? {} : { at_offset: detail.offset };
   }
 
   async function embedCollection(
-    opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global" },
-    intoEditor = true,
+    opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global" | "subtree" },
+    place?: BlockPlace,
   ): Promise<number | null> {
     setEmbedMenuOpen(false);
     if (!props.onAddDocCollection) return null;
-    return insertNewEmbed(await props.onAddDocCollection(props.node, opts), intoEditor);
+    return (await props.onAddDocCollection(props.node, opts, place))?.id ?? null;
   }
 
-  async function embedPage(opts?: { containerId?: number; title?: string }, intoEditor = true) {
+  async function embedPage(opts?: { containerId?: number; title?: string }) {
     setEmbedMenuOpen(false);
     setEmbedPageFilter("");
     if (!props.onAddDocPageLink) return null;
-    return insertNewEmbed(await props.onAddDocPageLink(props.node, opts), intoEditor);
+    return (await props.onAddDocPageLink(props.node, opts))?.id ?? null;
   }
 
-  async function embedNode(targetNode: TrackrNode, intoEditor = true) {
+  async function embedNode(targetNode: TrackrNode) {
     setEmbedMenuOpen(false);
     setEmbedNodeFilter("");
     if (!props.onAddDocNode) return null;
-    return insertNewEmbed(await props.onAddDocNode(props.node, targetNode), intoEditor);
+    return (await props.onAddDocNode(props.node, targetNode))?.id ?? null;
   }
 
-  async function embedNewSubPage(title?: string, intoEditor = true) {
+  async function embedNewSubPage(title?: string, place?: BlockPlace) {
     setEmbedMenuOpen(false);
     setEmbedNodeFilter("");
     if (!props.onCreateSubPage) return null;
-    return insertNewEmbed(await props.onCreateSubPage(props.node, title), intoEditor);
+    return (await props.onCreateSubPage(props.node, title, place))?.id ?? null;
   }
 
-  async function embedSection(title?: string, intoEditor = true) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocSection) return null;
-    return insertNewEmbed(await props.onAddDocSection(props.node, title), intoEditor);
-  }
-
-  async function embedButton(intoEditor = true) {
+  async function embedButton(place?: BlockPlace) {
     setEmbedMenuOpen(false);
     if (!props.onAddDocButton) return null;
-    return insertNewEmbed(await props.onAddDocButton(props.node), intoEditor);
+    return (await props.onAddDocButton(props.node, place))?.id ?? null;
   }
 
-  async function embedCanvas(intoEditor = true) {
+  async function embedCanvas(place?: BlockPlace) {
     setEmbedMenuOpen(false);
     if (!props.onAddDocCanvas) return null;
-    return insertNewEmbed(await props.onAddDocCanvas(props.node), intoEditor);
+    return (await props.onAddDocCanvas(props.node, place))?.id ?? null;
   }
 
   /**
@@ -610,7 +570,7 @@ export function createPageBody(props: PageBodyProps) {
     }
     const before = editorText();
     const known = new Set(docBlockIds());
-    // A block inside a section isn't in a row: the keys stay where they are.
+    // A block no row names: the keys stay where they are.
     const inRow = rowOfBlock(id) !== null;
     const land = () => {
       flushSignals();
@@ -791,24 +751,6 @@ export function createPageBody(props: PageBodyProps) {
       const r = rowOfBlock(b.id);
       if (r) save(equalizeRow(editorText(), r.lead));
     },
-    moveToSection: (b, sectionId) => {
-      const handlers = props.blockHandlers;
-      if (!handlers || b.kind === "section") return;
-      const cfg = parseFlatDcf(b.config_dcf);
-      if (sectionId === null) {
-        // Out of a section: its own row below the section's row.
-        const prev = Number(cfg.section_id || 0);
-        delete cfg.section_id;
-        handlers.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
-        const secRow = prev > 0 ? rowOfBlock(prev) : null;
-        if (secRow) save(insertBlockRowAfter(removeBlockFromBody(editorText(), b.id), secRow.lead, b.id));
-        return;
-      }
-      cfg.section_id = String(sectionId);
-      const nextY = model.blocksInSection(sectionId).reduce((m, x) => Math.max(m, x.y + 1), 0);
-      save(removeBlockFromBody(editorText(), b.id));
-      handlers.onCommitBlock({ ...b, y: nextY, config_dcf: encodeFlatDcf(cfg) });
-    },
     remove: deleteItem,
     mergeTile: (b, target) => flattenEmbeddedNodeBlock(b.id, target),
   };
@@ -905,14 +847,12 @@ export function createPageBody(props: PageBodyProps) {
       });
   };
 
-  function onAddedFromOutside(e: Event) {
-    const detail = (e as CustomEvent<{ hostId?: number; blockId?: number }>).detail;
-    if (!detail?.blockId || detail.hostId !== props.node.id) return;
-    if (props.paneActive === false || isCanvasPageNode(props.node)) return;
-    e.preventDefault();
-    // Right away, before the editor is given the text with the new block's marker
-    // appended for display, so the marker lands at the cursor only.
-    placeBlockMarker(detail.blockId);
+  // The app asks where a block it adds to this page goes (app/blockAdd.ts).
+  function onPlaceRequest(e: Event) {
+    const detail = (e as CustomEvent<BlockPlaceRequest>).detail;
+    if (!detail || detail.place !== null || detail.hostId !== props.node.id) return;
+    if (props.paneActive === false) return;
+    detail.place = blockPlace();
   }
 
   // Focus or a click somewhere else on the page means the cursor is no longer where a
@@ -936,12 +876,12 @@ export function createPageBody(props: PageBodyProps) {
       if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots"))) setTextMenu(null);
     };
     window.addEventListener("pointerdown", onOutsidePointer);
-    window.addEventListener(PAGE_BLOCK_ADDED, onAddedFromOutside);
+    window.addEventListener(BLOCK_PLACE_REQUEST, onPlaceRequest);
     window.addEventListener("focusin", onWindowFocusMove);
     window.addEventListener("pointerdown", onWindowFocusMove);
     return () => {
       window.removeEventListener("pointerdown", onOutsidePointer);
-      window.removeEventListener(PAGE_BLOCK_ADDED, onAddedFromOutside);
+      window.removeEventListener(BLOCK_PLACE_REQUEST, onPlaceRequest);
       window.removeEventListener("focusin", onWindowFocusMove);
       window.removeEventListener("pointerdown", onWindowFocusMove);
     };
@@ -1283,6 +1223,7 @@ export function createPageBody(props: PageBodyProps) {
               value={editorText()}
               mode={noteMode()}
               expanded={true}
+              foldHeadings={true}
               tailPad={!proseOnly()}
               scrollToHeading={props.scrollToHeading}
               onClickTag={props.onClickTag}
@@ -1298,7 +1239,7 @@ export function createPageBody(props: PageBodyProps) {
               pageTemplates={props.pageTemplates}
               onInsertTemplate={
                 props.onInsertTemplate && canEmbed() && !proseOnly()
-                  ? (tpl) => props.onInsertTemplate!(tpl, props.node)
+                  ? (tpl, place) => props.onInsertTemplate!(tpl, props.node, place)
                   : undefined
               }
               blobBaseUrl={props.blobBaseUrl}
@@ -1314,16 +1255,13 @@ export function createPageBody(props: PageBodyProps) {
               onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
               onFinishUploadInNode={finishUploadInNode}
               onEmbedCollection={
-                props.onAddDocCollection && canEmbed() ? (viewType) => embedCollection({ viewType }, false) : undefined
+                props.onAddDocCollection && canEmbed() ? (viewType, place) => embedCollection({ viewType }, place) : undefined
               }
               onEmbedSubPage={
-                props.onCreateSubPage && canEmbed() ? () => embedNewSubPage("Untitled Page", false) : undefined
+                props.onCreateSubPage && canEmbed() ? (place) => embedNewSubPage("Untitled Page", place) : undefined
               }
-              onEmbedSection={
-                props.onAddDocSection && canEmbed() && !proseOnly() ? () => embedSection("Section", false) : undefined
-              }
-              onEmbedButton={props.onAddDocButton && canEmbed() ? () => embedButton(false) : undefined}
-              onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? () => embedCanvas(false) : undefined}
+              onEmbedButton={props.onAddDocButton && canEmbed() ? (place) => embedButton(place) : undefined}
+              onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? (place) => embedCanvas(place) : undefined}
               onOpenEmbedMenu={
                 (props.onAddDocNode || props.onAddDocPageLink || props.onAddDocCollection) && canEmbed() && !proseOnly()
                   ? () => setEmbedMenuOpen(true)
@@ -1331,7 +1269,7 @@ export function createPageBody(props: PageBodyProps) {
               }
               onDropNodesIntoEditor={
                 props.onDropNodesToHostPage && canEmbed() && !proseOnly()
-                  ? (ids) => props.onDropNodesToHostPage!(ids, props.node)
+                  ? (ids, place) => props.onDropNodesToHostPage!(ids, props.node, place)
                   : undefined
               }
               onExitUp={props.onExitUp}
@@ -1596,16 +1534,10 @@ export function createPageBody(props: PageBodyProps) {
                   </div>
                 </Show>
               </Show>
-              <Show when={props.onAddDocSection || props.onAddDocButton || props.onAddDocCanvas}>
+              <Show when={props.onAddDocButton || props.onAddDocCanvas}>
                 <div class="popover-divider" />
                 <div class="popover-label">Blocks</div>
                 <div class="popover-list">
-                  <Show when={props.onAddDocSection}>
-                    <button type="button" class="popover-item" onClick={() => void embedSection("Section")}>
-                      <span class="base-view-icon">▾</span>
-                      <span class="popover-item-label">Collapsible section</span>
-                    </button>
-                  </Show>
                   <Show when={props.onAddDocButton}>
                     <button type="button" class="popover-item" onClick={() => void embedButton()}>
                       <span class="base-view-icon">▷</span>

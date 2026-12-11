@@ -1,11 +1,12 @@
-// Saving layout blocks: per-block ordered saves that drop stale server
-// replies, single and batch commits with undo, and doc tile body saves.
+// Saving blocks' settings: per-block ordered saves that drop stale server
+// replies, single and batch commits with undo, and a page tile's text,
+// saved through its page's one text save queue.
 
 import type { Accessor, Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { PAGE_TILE, pageTileTargetId } from "../pageTile";
+import { pageTileTargetId } from "../pageTile";
 
 export interface BlockCommitDeps {
   client: () => TrackrClient;
@@ -25,7 +26,7 @@ export interface BlockCommitDeps {
 export function createBlockCommitActions(deps: BlockCommitDeps) {
   const {
     client, setAllBlocks, allBlocks, workspace, currentPage, pushHistory,
-    setGlobalError, refreshPageBlocks, nodes, setNodes, saveBody,
+    setGlobalError, refreshPageBlocks, nodes, saveBody,
   } = deps;
 
   // Block saves go out one at a time per block, and a server response is only
@@ -41,14 +42,10 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     const done = before
       .catch(() => undefined)
       .then(() =>
-        client().upsertBlock(wsId, b.container_id || containerId, {
+        client().saveBlock(wsId, b.container_id || containerId, {
           id: b.id,
           kind: b.kind,
           config_dcf: b.config_dcf,
-          x: b.x,
-          y: b.y,
-          w: b.w,
-          h: b.h,
         }),
       );
     blockSaveChain.set(b.id, done);
@@ -62,10 +59,6 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     return (
       !cur ||
       cur.container_id !== saved.container_id ||
-      cur.x !== saved.x ||
-      cur.y !== saved.y ||
-      cur.w !== saved.w ||
-      cur.h !== saved.h ||
       cur.config_dcf !== saved.config_dcf ||
       cur.kind !== saved.kind
     );
@@ -137,11 +130,8 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
       if (recordHistory && before) {
         const prevSnap = { ...before };
         const nextSnap = { ...b };
-        const moved = prevSnap.x !== nextSnap.x || prevSnap.y !== nextSnap.y;
-        const resized = prevSnap.w !== nextSnap.w || prevSnap.h !== nextSnap.h;
-        const label = moved ? "Move block" : resized ? "Resize block" : "Update block";
         pushHistory({
-          label,
+          label: "Update block",
           undo: () => applyBlockState(ws.id, hostId, prevSnap),
           redo: () => applyBlockState(ws.id, hostId, nextSnap),
         });
@@ -152,29 +142,18 @@ export function createBlockCommitActions(deps: BlockCommitDeps) {
     }
   }
 
+  /**
+   * Text typed in a page tile's editor: saved through its page's one ordered
+   * save queue (pageBodies.ts), as the page's own editor saves it. That
+   * editor pushes its own undo steps (undoHost.ts), so this is a save only.
+   */
   async function handleSaveDocBlock(b: PageBlock, body: string) {
     const ws = workspace();
-    const hostId = b.container_id || currentPage()?.id || 0;
-    if (!ws || !hostId) return;
-    const cfg = parseFlatDcf(b.config_dcf);
-    const nodeId = pageTileTargetId(cfg);
+    const nodeId = pageTileTargetId(parseFlatDcf(b.config_dcf));
+    if (!ws || nodeId <= 0) return;
+    if ((nodes().find((n) => n.id === nodeId)?.body_md ?? "") === body) return;
     try {
-      if (nodeId > 0) {
-        // Typed in the tile's editor: that editor pushes its own undo steps
-        // (undoHost.ts), so this is a save only.
-        const existing = nodes().find((n) => n.id === nodeId);
-        if ((existing?.body_md ?? "") === body) return;
-        await saveBody(ws.id, nodeId, body);
-      } else {
-        const created = await client().createNode(ws.id, {
-          title: cfg.title || "Notes",
-          parent_id: hostId,
-          body_md: body,
-        });
-        setNodes((prev) => [...prev, created]);
-        cfg.node_id = String(created.id);
-        await commitBlock({ ...b, kind: PAGE_TILE, config_dcf: encodeFlatDcf(cfg) }, false);
-      }
+      await saveBody(ws.id, nodeId, body);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }

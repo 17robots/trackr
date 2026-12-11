@@ -29,11 +29,9 @@ export interface PeekBlockItem {
   title: string;
   /** Row count, a page's view, and the like. */
   meta: string;
-  /** 1 for a block inside a section. */
-  depth: 0 | 1;
 }
 
-const COLLECTION_KINDS = new Set(["collection", "hoist"]);
+const COLLECTION_KINDS = new Set(["collection"]);
 
 function countLabel(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -44,14 +42,10 @@ export function peekBlockItem(
   block: PageBlock,
   allNodes: TrackrNode[],
   allBlocks: PageBlock[],
-  depth: 0 | 1 = 0,
 ): PeekBlockItem {
   const cfg = parseFlatDcf(block.config_dcf);
   const nodeById = (id: number) => (id > 0 ? (allNodes.find((n) => n.id === id) ?? null) : null);
-  const base = { blockId: block.id, depth };
-  if (block.kind === "section") {
-    return { ...base, icon: "▾", title: cfg.title || "Section", meta: "" };
-  }
+  const base = { blockId: block.id };
   if (COLLECTION_KINDS.has(block.kind)) {
     const rows = resolveCollectionNodes(block, allNodes, allBlocks).length;
     return { ...base, icon: "⊞", title: cfg.title || "Collection", meta: countLabel(rows, "row", "rows") };

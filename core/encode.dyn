@@ -110,7 +110,7 @@ pub fn write_node_preloaded(
 }
 
 pub fn block_json_size(b: ContainerBlock) usize {
-  return 10 * JsonMemberSize + json_text_size(b.kind) + json_text_size(b.config_dcf)
+  return 6 * JsonMemberSize + json_text_size(b.kind) + json_text_size(b.config_dcf)
 }
 
 pub fn write_block(w: *json.Writer, b: ContainerBlock) {
@@ -120,10 +120,6 @@ pub fn write_block(w: *json.Writer, b: ContainerBlock) {
   json.field(w, "container_id", b.container_id)
   json.field(w, "kind", b.kind)
   json.field(w, "config_dcf", b.config_dcf)
-  json.field(w, "x", b.x)
-  json.field(w, "y", b.y)
-  json.field(w, "w", b.w)
-  json.field(w, "h", b.h)
   json.object_end(w)
 }
 

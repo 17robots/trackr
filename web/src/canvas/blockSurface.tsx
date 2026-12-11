@@ -117,22 +117,20 @@ export interface BlockSurfaceProps {
     view?: PageView;
     model?: string;
     collectionTag?: string;
+    collectionBlock?: number;
     defaultProps?: Record<string, PropValue>;
     overrideProps?: Record<string, PropValue>;
   }) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
-  onQuickInsertBlock?: (
-    preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily" | "section",
-    sectionId?: number,
-  ) => void;
+  onQuickInsertBlock?: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily") => void;
   onPromoteCollectionToModel?: (block: PageBlock) => void;
   onMoveCollectionBlock?: (block: PageBlock) => void;
   /** Turns a collection block into its own collection page. */
   onPromoteCollectionBlock?: (block: PageBlock) => void;
   onMovePageNode?: (container: TrackrNode) => void;
-  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number, opts?: { sectionId?: number }) => void;
+  onDropNodesOnPage?: (nodeIds: number[], targetPageId: number) => void;
   onDropNodesToCollectionBlock?: (nodeIds: number[], targetBlock: PageBlock) => void;
   onUploadFile?: (file: File, nodeId?: number) => Promise<Attachment | null>;
 }
@@ -164,7 +162,6 @@ export interface BlockArrangement {
   moveHorizontal: (b: PageBlock, dir: -1 | 1) => void;
   makeFullWidth: (b: PageBlock) => void;
   equalizeRow: (b: PageBlock) => void;
-  moveToSection: (b: PageBlock, sectionId: number | null) => void;
   /** Deletes a block from the page (the menu's Remove from page, the Delete key). */
   remove: (blockId: number) => void;
   /** Puts a page tile's text into the page in its place (text pages). */
@@ -175,7 +172,7 @@ export interface BlockArrangement {
 
 export function createBlockSurface(deps: BlockSurfaceDeps) {
   const { props, model, arrangement, setFocusedBlockId, isFullPageDb } = deps;
-  const { nodesByIdMap, blocksByIdMap, resolvedCollectionNodesMap, cfgOf, blocksInSection } = model;
+  const { nodesByIdMap, blocksByIdMap, resolvedCollectionNodesMap, cfgOf } = model;
 
   const collections = createCollectionBlockActions({ props, cfgOf, nodesByIdMap });
 
@@ -241,20 +238,12 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     props,
     blocksByIdMap,
     nodesByIdMap,
-    resolvedCollectionNodesMap,
     cfgOf,
-    blocksInSection,
-    isBlockFocused: (id) => deps.isBlockFocused(id),
-    setFocusedBlockId,
     expandedBlock: deps.expandedBlock,
     openBlockMenuFromButton,
     openBlockMenuFromContext,
     renderCollectionBase,
     collections,
-    arrangement,
-    draggingBlockId: rows.draggingBlockId,
-    clearDragState: rows.clearDragState,
-    renderGutterGrip: rows.renderGutterGrip,
   });
 
   /** The open block menu. */
@@ -276,8 +265,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
             onClose={() => setBlockMenu(null)}
             onCommitBlock={props.onCommitBlock}
             onPromoteCollectionToModel={props.onPromoteCollectionToModel}
-            onToggleCollectionPageMode={collections.toggleCollectionPageMode}
-            onTogglePageInlineMode={collections.togglePageInlineMode}
+            onPromoteCollectionBlock={props.onPromoteCollectionBlock}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onOpenDocTile={props.onOpenDocTile}
             onOpenBlockNewTab={props.onOpenBlockNewTab}

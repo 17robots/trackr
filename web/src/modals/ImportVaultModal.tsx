@@ -138,7 +138,6 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
     const createCollectionBlockAndItems = async (
       hostNodeId: number,
       col: PlannedCollection,
-      yOffset: number,
     ) => {
       const colTag = `imp_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
       const cfg: Record<string, string> = {
@@ -152,13 +151,10 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         cfg.fields_json = JSON.stringify(col.fields);
       }
       step(`Creating collection "${col.title}"`);
-      const colBlock = await props.client.upsertBlock(props.workspaceId, hostNodeId, {
+      // At the end of the page's text (core add_block).
+      const { block: colBlock } = await props.client.addBlock(props.workspaceId, hostNodeId, {
         kind: "collection",
         config_dcf: encodeFlatDcf(cfg),
-        x: 0,
-        y: yOffset,
-        w: 12,
-        h: 6,
       });
 
       for (const item of col.items) {
@@ -175,10 +171,8 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
           // A row of the new collection (its tag, as the app's rows get it).
           collection_block: colBlock.id,
         });
-        let nestedY = 0;
         for (const emb of item.embeddedCollections ?? []) {
-          await createCollectionBlockAndItems(createdItem.id, emb, nestedY);
-          nestedY += 7;
+          await createCollectionBlockAndItems(createdItem.id, emb);
         }
       }
     };
@@ -198,12 +192,9 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         createdPageId = created.id;
       }
 
-      let nextBlockY = 0;
-
       // 1. Standalone collections (Notion CSV databases or flat Obsidian article folders)
       for (const col of p.standaloneCollections) {
-        await createCollectionBlockAndItems(targetPageId, col, nextBlockY);
-        nextBlockY += 7;
+        await createCollectionBlockAndItems(targetPageId, col);
       }
 
       // 2. Pages (including index notes with embedded collections)
@@ -219,25 +210,14 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         });
 
         // Add a page tile on the target page so index notes show right away.
-        await props.client.upsertBlock(props.workspaceId, targetPageId, {
+        await props.client.addBlock(props.workspaceId, targetPageId, {
           kind: PAGE_TILE,
-          config_dcf: encodeFlatDcf({
-            title: d.title,
-            node_id: String(createdDoc.id),
-            display: "page",
-          }),
-          x: 0,
-          y: nextBlockY,
-          w: 12,
-          h: 2,
+          config_dcf: encodeFlatDcf({ title: d.title, node_id: String(createdDoc.id) }),
         });
-        nextBlockY += 2;
 
         // Create any embedded collections owned directly by this document!
-        let docColY = 0;
         for (const emb of d.embeddedCollections ?? []) {
-          await createCollectionBlockAndItems(createdDoc.id, emb, docColY);
-          docColY += 7;
+          await createCollectionBlockAndItems(createdDoc.id, emb);
         }
       }
 

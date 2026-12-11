@@ -4,8 +4,8 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  encodeFlatDcf,
   isTemplateNode,
+  parseFlatDcf,
   type CollectionFieldSpec,
   type PageBlock,
   type TrackrClient,
@@ -20,6 +20,7 @@ import { PAGE_TILE } from "../pageTile";
 import type { ImportedEntry } from "../reports";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { NodesUpdate } from "./workspaceHelpers";
+import type { AddBlock } from "./blockAdd";
 
 export interface QuickActionDeps {
   workspace: Accessor<Workspace | null>;
@@ -28,7 +29,8 @@ export interface QuickActionDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   setNodes: (next: NodesUpdate) => void;
   allBlocks: Accessor<PageBlock[]>;
-  setAllBlocks: Setter<PageBlock[]>;
+  /** Adds a block to a page (core add_block, app/blockAdd.ts). */
+  addBlock: AddBlock;
   rootPages: Accessor<TrackrNode[]>;
   focusedTab: () => WorkspaceTab | null;
   currentPageId: Accessor<number | null>;
@@ -47,7 +49,7 @@ export interface QuickActionDeps {
 
 export function createQuickActions(deps: QuickActionDeps) {
   const {
-    workspace, client, nodes, nodesById, setNodes, allBlocks, setAllBlocks, rootPages, focusedTab,
+    workspace, client, nodes, nodesById, setNodes, allBlocks, addBlock, rootPages, focusedTab,
     currentPageId, setCurrentPageId, settingsHostNode, owningCollectionsForNode,
     upsertCollectionField, reopenClosedTab, recordRecent, setVaultOpen, setBlueprintModal,
     openNode, showToast, setGlobalError,
@@ -95,19 +97,9 @@ export function createQuickActions(deps: QuickActionDeps) {
         models: [],
         props: { date: today },
       });
-      const nextY = allBlocks()
-        .filter((b) => b.container_id === dailyPage!.id)
-        .reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-      const dailyBlk = await client().upsertBlock(ws.id, dailyPage.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({ title: today, node_id: String(created.id) }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks((prev) => [...prev, dailyBlk]);
       setNodes((prev) => [...prev, created]);
+      // Its tile goes at the end of the daily page's text (core add_block).
+      await addBlock(dailyPage, PAGE_TILE, { title: today, node_id: String(created.id) }, {});
       openNode(created);
       showToast(`Created Daily Note · ${today}`);
     } catch (e) {
@@ -136,17 +128,21 @@ export function createQuickActions(deps: QuickActionDeps) {
     const ws = workspace();
     const cur = settingsHostNode();
     if (!ws || !cur || entries.length === 0) return;
+    // Rows of the chosen collection get its tag, model and defaults the one
+    // way every row does (core create_page with collection_block).
+    const tag = (opts.targetCollectionTag ?? "").trim();
+    const col = tag
+      ? allBlocks().find((b) => b.kind === "collection" && (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === tag)
+      : undefined;
     const createdList: TrackrNode[] = [];
     for (const entry of entries) {
       const created = await client().createNode(ws.id, {
         title: entry.title,
-        parent_id: cur.id,
+        parent_id: col ? col.container_id : cur.id,
         models: opts.targetModel ? [opts.targetModel] : [],
-        props: {
-          ...entry.props,
-          ...(opts.targetCollectionTag ? { _collection: opts.targetCollectionTag } : {}),
-        },
+        props: { ...entry.props, ...(tag && !col ? { _collection: tag } : {}) },
         body_md: entry.body_md,
+        ...(col ? { collection_block: col.id } : {}),
       });
       createdList.push(created);
     }

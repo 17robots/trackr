@@ -65,10 +65,6 @@ function input(kind: ReportKind, over: Partial<ReportRenderInput> = {}): ReportR
     container_id: 1,
     kind: "report",
     config_dcf: encodeReportConfig({ name: "Hours", kind, docSpec: hoursSpec }),
-    x: 0,
-    y: 0,
-    w: 1,
-    h: 1,
   };
   const task: Model = { id: 7, workspace_id: 1, scope_node_id: null, name: "Task", schema_dcf: "", version: 1, updated_at: "" };
   return {

@@ -840,12 +840,11 @@
   animation: pulseDot 1s ease-in-out infinite;
 }
 
-/* Full-page views (pages, expanded blocks, standalone bases, settings) fill the pane. */
+/* Full-page views (pages, expanded blocks, settings) fill the pane. */
 .canvas:not(.canvas-split-host):has(
     > .canvas-primary-pane > .node-page-shell,
     > .canvas-primary-pane > .expanded-block,
     > .canvas-primary-pane > .notion-fullpage-db,
-    > .canvas-primary-pane > .global-base-card,
     > .canvas-primary-pane > .csettings-shell
   ) {
   display: flex;
@@ -858,7 +857,6 @@
     > .canvas-primary-pane > .node-page-shell,
     > .canvas-primary-pane > .expanded-block,
     > .canvas-primary-pane > .notion-fullpage-db,
-    > .canvas-primary-pane > .global-base-card,
     > .canvas-primary-pane > .csettings-shell
   )
   > .canvas-primary-pane {
@@ -875,14 +873,12 @@
     > .node-page-shell,
     > .expanded-block,
     > .notion-fullpage-db,
-    > .global-base-card,
     > .csettings-shell
   ),
 .split-pane-body:has(
     > .node-page-shell,
     > .expanded-block,
     > .notion-fullpage-db,
-    > .global-base-card,
     > .csettings-shell
   ) {
   display: flex;

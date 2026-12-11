@@ -38,7 +38,21 @@ export interface NewPageInput {
   /** The caller copies its blocks itself: no table is made for a collection page. */
   own_blocks?: boolean;
   /** A collection page's table: its model and how its rows open. */
-  table?: { model?: string; open_in?: string };
+  table?: { model?: string; open_in?: string; scope?: "" | "global" | "subtree" };
+}
+
+/** Where addBlock places a new block in its page's text (default: the end). */
+export interface BlockPlace {
+  /** On the line after the row that holds this block. */
+  after_block?: number;
+  /** At this UTF-8 byte offset in the body (inside a row: after the row). */
+  at_offset?: number;
+}
+
+/** A block made by addBlock, and its page with the block placed. */
+export interface AddedBlock {
+  block: PageBlock;
+  page: TrackrNode;
 }
 
 /** A page made by createPage, and the blocks and pages made with it. */
@@ -51,7 +65,7 @@ export interface MadePage {
 /** Where movePages takes pages. */
 export type MoveTo =
   | { collection_block: number }
-  | { page: number; section?: number; tile?: boolean };
+  | ({ page: number; tile?: boolean } & BlockPlace);
 
 /** A page as it was before a move. */
 export interface PageBeforeMove {
@@ -323,8 +337,23 @@ export class TrackrClient {
   }
 
   /**
+   * Puts template page `template` into page `pageId` (core insert_template):
+   * its blocks are copied onto the page and its text, naming the copies, goes
+   * in at UTF-8 byte offset `atOffset` (undefined: the end). Answers the page
+   * and the blocks and pages made.
+   */
+  async insertTemplate(wsId: number, pageId: number, template: number, atOffset?: number): Promise<MadePage> {
+    const res = await this.request<TrackrNode & { made?: { blocks: PageBlock[]; pages: TrackrNode[] } }>(
+      `/api/v1/workspaces/${wsId}/nodes/${pageId}/insert-template`,
+      { method: "POST", body: JSON.stringify({ template, at_offset: atOffset ?? -1 }) },
+    );
+    const { made, ...node } = res;
+    return { node: node as TrackrNode, blocks: made?.blocks ?? [], pages: made?.pages ?? [] };
+  }
+
+  /**
    * Moves pages into a collection (collection_block) or out to a page (page,
-   * 0 for the top level; with section or tile it gets a tile there), as one
+   * 0 for the top level; with tile it gets a card tile there), as one
    * step (core move_pages). Answers each page as it was, the Trash step of
    * the tiles that showed them, the tiles made, and the pages as they are now.
    */
@@ -367,8 +396,7 @@ export class TrackrClient {
 
   /**
    * Moves pages (each with the pages under it) and blocks to Trash as one step
-   * (core/trash.dyn): a section takes the blocks inside it, the tiles showing
-   * a page that goes go too, and every block's place leaves its page's text.
+   * (core/trash.dyn): the tiles showing a page that goes go too, and every block's place leaves its page's text.
    * Answers the step's stamp (for restoreTrash), the blocks that went, and the
    * pages that went or whose text changed.
    */
@@ -458,19 +486,22 @@ export class TrackrClient {
     return this.request<{ blocks: PageBlock[] }>(`/api/v1/workspaces/${wsId}/containers/${pageId}/blocks`);
   }
 
-  upsertBlock(
-    wsId: number,
-    pageId: number,
-    block: {
-      id?: number;
-      kind: string;
-      config_dcf: string;
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-    },
-  ) {
+  /**
+   * Makes a block and places it in its page's text in one step (core
+   * add_block); answers the block and the page as it is now.
+   */
+  addBlock(wsId: number, pageId: number, block: { kind: string; config_dcf: string }, place: BlockPlace = {}) {
+    return this.request<PageBlock & { page: TrackrNode }>(
+      `/api/v1/workspaces/${wsId}/containers/${pageId}/blocks`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ...block, ...place }),
+      },
+    ).then(({ page, ...blk }) => ({ block: blk as PageBlock, page }) as AddedBlock);
+  }
+
+  /** Saves an existing block's settings (its place in the text stays). */
+  saveBlock(wsId: number, pageId: number, block: { id: number; kind: string; config_dcf: string }) {
     return this.request<PageBlock>(
       `/api/v1/workspaces/${wsId}/containers/${pageId}/blocks`,
       {
@@ -478,6 +509,11 @@ export class TrackrClient {
         body: JSON.stringify(block),
       },
     );
+  }
+
+  /** The pages a collection block lists (core collection_rows). */
+  collectionRows(wsId: number, blockId: number) {
+    return this.request<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/rows`);
   }
 
   /** Moves a collection block and its rows onto a new collection page; returns the page. */

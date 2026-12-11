@@ -1,6 +1,7 @@
 // Tests for block rows in page bodies: layout pages folded into text pages,
-// text pages given the blocks their body doesn't name, and promoted
-// collection blocks leaving their tile in the host's body.
+// text pages given the blocks their body doesn't name, text columns blocks
+// become text, and promoted collection blocks leaving their tile in the
+// host's body.
 
 use "core/bytes"
 use "heap/container/map"
@@ -11,17 +12,15 @@ use "std/testing"
 use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
-fn add_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str, x: i64, y: i64, w: i64, h: i64) i64 {
-  b := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws_id, container_id: page_id, kind: "section", config_dcf: cfg, x: x, y: y, w: w, h: h }, "test") catch {
-    testing.expect(false, "upsert_block failed")
+// A block with a grid place, as older vaults kept them, of any kind (the API
+// refuses some kinds now).
+fn grid_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str, x: i64, y: i64, w: i64, h: i64) i64 {
+  id := next_id(arena, eng, "container_blocks") catch 0
+  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})", id, ws_id, page_id, kind, cfg, x, y, w, h) catch {
+    testing.expect(false, "seeding a block failed")
     return 0
   }
-  // Set the kind directly so tests can seed kinds the API now refuses.
-  _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET kind = {} WHERE id = {}", kind, b.id) catch {
-    testing.expect(false, "setting the block kind failed")
-    return 0
-  }
-  return b.id
+  return id
 }
 
 fn test_layout_grid_becomes_rows_in_a_text_page() {
@@ -36,12 +35,12 @@ fn test_layout_grid_becomes_rows_in_a_text_page() {
   page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Board" }) catch { break Node{} }
 
   // Two rows: a 6/6 row, then a full-width row holding a stack of two.
-  a := add_block(arena, eng, ws.id, page.id, "page", "title = A\nnode_id = 1", 0, 0, 6, 0)
-  b := add_block(arena, eng, ws.id, page.id, "collection", "title = B", 1, 0, 6, 0)
-  d := add_block(arena, eng, ws.id, page.id, "button", "label = D", 0, 1, 12, 1)
-  c := add_block(arena, eng, ws.id, page.id, "page", "title = C\nnode_id = 2", 0, 1, 12, 0)
+  a := grid_block(arena, eng, ws.id, page.id, "page", "title = A\nnode_id = 1", 0, 0, 6, 0)
+  b := grid_block(arena, eng, ws.id, page.id, "collection", "title = B", 1, 0, 6, 0)
+  d := grid_block(arena, eng, ws.id, page.id, "button", "label = D", 0, 1, 12, 1)
+  c := grid_block(arena, eng, ws.id, page.id, "page", "title = C\nnode_id = 2", 0, 1, 12, 0)
   // A report is kept on the page but never drawn in its body.
-  _ = add_block(arena, eng, ws.id, page.id, "report", "title = R", 0, 0, 0, 0)
+  _ = grid_block(arena, eng, ws.id, page.id, "report", "title = R", 0, 0, 0, 0)
 
   // A layout page, with a marker left from when it was a text page; the
   // layout showed its grid, not that marker.
@@ -71,16 +70,16 @@ fn test_text_page_gets_the_blocks_its_body_misses() {
   defer close_engine(eng)
   ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
   page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
-  a := add_block(arena, eng, ws.id, page.id, "collection", "title = A", 0, 0, 12, 0)
-  sec := add_block(arena, eng, ws.id, page.id, "section", "title = S", 0, 1, 12, 0)
-  _ = add_block(arena, eng, ws.id, page.id, "page", strings.format(arena, "title = Inside\nsection_id = {}", sec), 0, 2, 12, 0)
-  e := add_block(arena, eng, ws.id, page.id, "page", "title = E", 0, 3, 12, 0)
+  a := grid_block(arena, eng, ws.id, page.id, "collection", "title = A", 0, 0, 12, 0)
+  sec := grid_block(arena, eng, ws.id, page.id, "section", "title = S", 0, 1, 12, 0)
+  _ = grid_block(arena, eng, ws.id, page.id, "page", strings.format(arena, "title = Inside\nsection_id = {}", sec), 0, 2, 12, 0)
+  e := grid_block(arena, eng, ws.id, page.id, "page", "title = E", 0, 3, 12, 0)
   body := strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nBottom", a)
   _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
 
   // A canvas keeps its diagram in its body, so its blocks are left alone.
   canvas := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-  _ = add_block(arena, eng, ws.id, canvas.id, "page", "title = X", 0, 0, 12, 0)
+  _ = grid_block(arena, eng, ws.id, canvas.id, "page", "title = X", 0, 0, 12, 0)
 
   fold_layout_pages(arena, eng) catch { testing.expect(false, "the sweep failed") }
 
@@ -102,8 +101,8 @@ fn test_promoted_block_leaves_its_tile_in_the_body() {
   defer close_engine(eng)
   ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
   host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-  other := add_block(arena, eng, ws.id, host.id, "page", "title = Other", 1, 0, 6, 0)
-  blk := add_block(arena, eng, ws.id, host.id, "collection", "title = Days\nscope = local\ncollection_tag = days", 0, 0, 6, 0)
+  other := grid_block(arena, eng, ws.id, host.id, "page", "title = Other", 1, 0, 6, 0)
+  blk := grid_block(arena, eng, ws.id, host.id, "collection", "title = Days\nscope = local\ncollection_tag = days", 0, 0, 6, 0)
   body := strings.format(arena, "Hi\n\n:::trackr-row 6:{} 6:{}:::\n", blk, other)
   _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: host.id, body_md: orm.some<str>(body) }) catch { break Node{} }
 
@@ -118,7 +117,7 @@ fn test_promoted_block_leaves_its_tile_in_the_body() {
   testing.expect(tile > 0 && bytes.equal(got.body_md, want), "the tile takes the block's place in its row")
 
   // A block the body never named leaves its tile at the end.
-  loose := add_block(arena, eng, ws.id, host.id, "collection", "title = Loose\nscope = local\ncollection_tag = loose", 0, 4, 12, 0)
+  loose := grid_block(arena, eng, ws.id, host.id, "collection", "title = Loose\nscope = local\ncollection_tag = loose", 0, 4, 12, 0)
   _ = promote_collection_block(arena, eng, ws.id, loose, "test") catch { break Node{} }
   last: i64 = 0
   for b in list_blocks(arena, eng, ws.id, host.id) catch [] {
@@ -134,7 +133,7 @@ struct KindRow {
   config_dcf: str,
 }
 
-fn test_columns_blocks_become_rows_of_sections() {
+fn test_columns_blocks_become_text_where_they_stood() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   eng := open_memory(arena) catch {
@@ -146,29 +145,22 @@ fn test_columns_blocks_become_rows_of_sections() {
   page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
 
   // A columns block on its own row, and one sharing a row with a tile.
-  cols := add_block(arena, eng, ws.id, page.id, "columns", "cols_json = \"[{\\\"id\\\":\\\"a\\\",\\\"title\\\":\\\"Pros\\\",\\\"body\\\":\\\"fast\\\\nsmall\\\"},{\\\"id\\\":\\\"b\\\",\\\"title\\\":\\\"Cons\\\",\\\"body\\\":\\\"\\\"}]\"", 0, 0, 12, 4)
-  tile := add_block(arena, eng, ws.id, page.id, "page", "title = T\nnode_id = 1", 0, 4, 6, 2)
-  empty := add_block(arena, eng, ws.id, page.id, "columns", "", 6, 4, 6, 2)
+  cols := grid_block(arena, eng, ws.id, page.id, "columns", "cols_json = \"[{\\\"id\\\":\\\"a\\\",\\\"title\\\":\\\"Pros\\\",\\\"body\\\":\\\"fast\\\\nsmall\\\"},{\\\"id\\\":\\\"b\\\",\\\"title\\\":\\\"Cons\\\",\\\"body\\\":\\\"\\\"}]\"", 0, 0, 12, 4)
+  tile := grid_block(arena, eng, ws.id, page.id, "page", "title = T\nnode_id = 1", 0, 4, 6, 2)
+  empty := grid_block(arena, eng, ws.id, page.id, "columns", "", 6, 4, 6, 2)
   body := strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n\n:::trackr-row 6:{} 6:{}:::\n\nEnd\n", cols, tile, empty)
   _ = orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
 
   split_columns_blocks(arena, eng) catch { testing.expect(false, "the sweep failed") }
 
   blocks := orm.query_sql<KindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE container_id = {} ORDER BY id", page.id) catch []
-  testing.expect(blocks.len == 5, "two columns blocks become four sections beside the tile")
-  if blocks.len != 5 { return }
-  testing.expect(blocks[0].id == tile, "the tile stays")
-  for i in 1..5 {
-    testing.expect(bytes.equal(blocks[i].kind, "section"), "each column is a section")
-  }
-  testing.expect(bytes.equal(blocks[1].config_dcf, "title = Pros\nbody = \"fast\\nsmall\"\ncollapsed = false"), "a column's title and notes become a section's")
-  testing.expect(bytes.equal(blocks[4].config_dcf, "title = \"Column 2\"\nbody = \"\"\ncollapsed = false"), "an empty columns block keeps its two empty columns")
+  testing.expect(blocks.len == 1 && blocks[0].id == tile, "the columns blocks go; the tile stays")
 
-  // Alone on its row, the columns are the row; sharing one, they stack where
-  // the block was.
+  // Alone on its row, the columns are headings with their notes; sharing
+  // one, they are text cells where the block was.
   got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  want := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-row 6:{} 6:{},{}:::\n\nEnd\n", blocks[1].id, blocks[2].id, tile, blocks[3].id, blocks[4].id)
-  testing.expect(bytes.equal(got.body_md, want), "the sections take the columns blocks' places")
+  want := strings.format(arena, "Intro\n\n## Pros\n\nfast\nsmall\n\n## Cons\n\n:::trackr-row 6:{} 6:text,text\n\n## Column 1\n\n:::trackr-text:::\n\n## Column 2\n\n:::\n\nEnd\n", tile)
+  testing.expect(bytes.equal(got.body_md, want), strings.format(arena, "the columns take the block's place:\n{}", got.body_md))
 
   // A second open finds nothing left to split.
   split_columns_blocks(arena, eng) catch { testing.expect(false, "the second sweep failed") }
@@ -207,10 +199,10 @@ fn test_row_vectors_read_and_write_as_the_web_client_does() {
 fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  blocks := mem.push_array<ContainerBlock>(arena, 3)
-  blocks[0] = ContainerBlock{ id: 12, kind: "collection", w: 12 }
-  blocks[1] = ContainerBlock{ id: 13, kind: "page", w: 12 }
-  blocks[2] = ContainerBlock{ id: 14, kind: "button", w: 12, y: 1 }
+  blocks := mem.push_array<GridBlock>(arena, 3)
+  blocks[0] = GridBlock{ id: 12, kind: "collection", w: 12 }
+  blocks[1] = GridBlock{ id: 13, kind: "page", w: 12 }
+  blocks[2] = GridBlock{ id: 14, kind: "button", w: 12, y: 1 }
   body := "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
   canonical := "Intro\n\n:::trackr-row 8:12 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
 
@@ -230,12 +222,13 @@ fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
   // A layout page's text: the markers go, the cells' text stays where its row was.
   testing.expect(bytes.equal(strip_block_markers(arena, body), "Intro\n\nNotes with [[Link]].\n\nMore.\n\nOutro"), "stripped")
 
-  // A columns block sharing a text row: its sections stack where it was.
-  cols := mem.push_array<RowColumn>(arena, 2)
-  cols[0] = RowColumn{ w: 6, items: one_column(arena, 6, block_item(50))[0].items }
-  cols[1] = RowColumn{ w: 6, items: one_column(arena, 6, block_item(51))[0].items }
-  replaced := replace_block_with_row(arena, ":::trackr-row 6:12 6:text\n\nside\n\n:::", 12, 0, cols)
-  testing.expect(bytes.equal(replaced, ":::trackr-row 6:50,51 6:text\n\nside\n\n:::"), strings.format(arena, "replaced:\n{}", replaced))
+  // A section sharing a text row: its heading is a text cell, its blocks under it.
+  pieces := mem.push_array<Folded>(arena, 1)
+  kids := mem.push_array<i64>(arena, 1)
+  kids[0] = 51
+  pieces[0] = Folded{ title: "Plan", notes: "steps", blocks: kids }
+  folded := fold_block_into_body(arena, ":::trackr-row 6:12 6:text\n\nside\n\n:::", 12, pieces)
+  testing.expect(bytes.equal(folded, ":::trackr-row 6:text,51 6:text\n\n## Plan\n\nsteps\n\n:::trackr-text:::\n\nside\n\n:::"), strings.format(arena, "folded:\n{}", folded))
 }
 
 fn test_text_cells_are_searched_and_mirrored() {
@@ -248,7 +241,7 @@ fn test_text_cells_are_searched_and_mirrored() {
   defer close_engine(eng)
   ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
   page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Cells" }) catch { break Node{} }
-  blk := add_block(arena, eng, ws.id, page.id, "collection", "title = Board", 0, 0, 12, 0)
+  blk := grid_block(arena, eng, ws.id, page.id, "collection", "title = Board", 0, 0, 12, 0)
   body := strings.format(arena, "Intro\n\n:::trackr-row 8:{} 4:text\n\nQuaternion notes beside the board.\n\n:::\n", blk)
   _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
 

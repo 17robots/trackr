@@ -14,6 +14,7 @@ import type { PageSettingsTab } from "../PageSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
 import type {
   AddBlockKind,
+  AddBlockScope,
   AutoModalState,
   NewPageModalState,
   CreateModalState,
@@ -93,7 +94,7 @@ export interface AppKeyDeps {
   setEditBlockModal: Setter<PageBlock | null>;
   addBlockKind: Accessor<AddBlockKind | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
-  openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; sectionId?: number | null; }) => void;
+  openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; scope?: AddBlockScope }) => void;
   newPageModal: Accessor<NewPageModalState | null>;
   setNewPageModal: Setter<NewPageModalState | null>;
   createModal: Accessor<CreateModalState | null>;
@@ -774,10 +775,11 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     const onTextPage = onPageSurface && activeSurfaceNode !== null && !isCanvasPageNode(activeSurfaceNode);
     if (!onTextPage || expandedBlockId() !== null || peekState() !== null) return;
     // Shift + key: add a block to the page on screen.
-    const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "hoist" };
+    // Shift+H: a collection of the pages under this one (scope subtree).
+    const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "collection" };
     if (e.shiftKey && ADD_KIND[low]) {
       e.preventDefault();
-      openAddBlock(ADD_KIND[low], { hostId: activeSurfaceNode.id });
+      openAddBlock(ADD_KIND[low], { hostId: activeSurfaceNode.id, ...(low === "h" ? { scope: "subtree" as const } : {}) });
     }
   };
 }

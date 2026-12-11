@@ -161,10 +161,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     for (const b of allBlocks()) {
       if (
         b.kind !== "collection" &&
-        b.kind !== "hoist" &&
         !isPageTile(b) &&
-        b.kind !== "embed" &&
-        b.kind !== "section" &&
         b.kind !== "button"
       ) {
         continue;

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { PageBlock, Model, TrackrNode } from "./api";
-import type { AddBlockKind } from "./app/modalState";
+import type { AddBlockKind, AddBlockScope } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { showsAsCollection } from "./pageView";
@@ -137,7 +137,7 @@ export function CommandPaletteModal(props: {
   onSaveAsTemplate: () => void;
   onNewModel: (initialName?: string) => void;
   onNewAutomation: () => void;
-  onAddBlockKind: (kind: AddBlockKind) => void;
+  onAddBlockKind: (kind: AddBlockKind, scope?: AddBlockScope) => void;
   onToggleSidebar: () => void;
   onOpenShortcuts: () => void;
   onOpenSettings?: () => void;
@@ -722,20 +722,20 @@ export function CommandPaletteModal(props: {
     );
 
     if (props.hasActivePage) {
-      const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string) => ({
-        id: `cmd:add-block-${kind}`,
+      const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string, scope?: AddBlockScope) => ({
+        id: `cmd:add-block-${kind}${scope ? `-${scope}` : ""}`,
         group: "Create",
         icon,
         label,
         shortcut,
         keywords: `add block insert embed ${keywords}`,
-        run: () => props.onAddBlockKind(kind),
+        run: () => props.onAddBlockKind(kind, scope),
       });
       cmds.push(
         addBlock("collection", "Add a collection block", "⊞", "Shift+C", "collection table board calendar base database"),
         addBlock("page", "Add a page block", "▣", "Shift+D", "page tile sub-page link"),
         addBlock("button", "Add a button block", "▷", "Shift+B", "button action automation"),
-        addBlock("hoist", "Add a hoist block", "⇪", "Shift+H", "hoist roll up rows nested"),
+        addBlock("collection", "Add a collection of the pages under this one", "⇪", "Shift+H", "subtree nested roll up rows hoist", "subtree"),
       );
       cmds.push(
         {

@@ -173,6 +173,11 @@ fn seed_page(arena: *mem.Arena, eng: *core.Engine, in: core.NewPage) core.Node {
   return made.node
 }
 
+fn seed_block(arena: *mem.Arena, eng: *core.Engine, ws_id: i64, page_id: i64, kind: str, config_dcf: str) core.ContainerBlock {
+  added := core.add_block(arena, eng, core.NewBlock{ workspace_id: ws_id, page: page_id, kind: kind, config_dcf: config_dcf }, "cli") catch { return core.ContainerBlock{} }
+  return added.block
+}
+
 fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
   existing := core.query_collection(arena, eng, core.CollectionQuery{
     workspace_id: ws_id,
@@ -221,48 +226,12 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
       sub_cfg = strings.format(arena, "title = Projects\nnode_id = {}", projects_sub.id)
     }
 
-    notes_tile := core.upsert_block(arena, eng, core.UpsertBlock{
-      workspace_id: ws_id,
-      container_id: home.id,
-      kind: "page",
-      config_dcf: doc_cfg,
-      x: 0,
-      y: 0,
-      w: 8,
-      h: 5,
-    }, "cli") catch core.ContainerBlock{}
-    button := core.upsert_block(arena, eng, core.UpsertBlock{
-      workspace_id: ws_id,
-      container_id: home.id,
-      kind: "button",
-      config_dcf: "label = \"+ New Task\"\nmodel = task",
-      x: 8,
-      y: 0,
-      w: 4,
-      h: 2,
-    }, "cli") catch core.ContainerBlock{}
-    projects_tile := core.upsert_block(arena, eng, core.UpsertBlock{
-      workspace_id: ws_id,
-      container_id: home.id,
-      kind: "page",
-      config_dcf: sub_cfg,
-      x: 8,
-      y: 2,
-      w: 4,
-      h: 3,
-    }, "cli") catch core.ContainerBlock{}
-    tasks := core.upsert_block(arena, eng, core.UpsertBlock{
-      workspace_id: ws_id,
-      container_id: home.id,
-      kind: "collection",
-      config_dcf: "title = All Tasks\nscope = global\nmodel = task\nview = table\nviews = table,cards,board,list",
-      x: 0,
-      y: 5,
-      w: 12,
-      h: 6,
-    }, "cli") catch core.ContainerBlock{}
-    // The body places the blocks: the Notes tile beside the button and the
-    // Projects tile, then the task list across the page.
+    notes_tile := seed_block(arena, eng, ws_id, home.id, "page", doc_cfg)
+    button := seed_block(arena, eng, ws_id, home.id, "button", "label = \"+ New Task\"\nmodel = task")
+    projects_tile := seed_block(arena, eng, ws_id, home.id, "page", sub_cfg)
+    tasks := seed_block(arena, eng, ws_id, home.id, "collection", "title = All Tasks\nscope = global\nmodel = task\nview = table")
+    // Each block went in on a row of its own; the Notes tile goes beside the
+    // button and the Projects tile, then the task list across the page.
     rows := strings.format(
       arena,
       "{}\n\n:::trackr-row 8:{} 4:{},{}:::\n\n:::trackr-embed {}:::\n",

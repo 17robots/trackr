@@ -17,7 +17,6 @@ import {
 } from "./api";
 import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
 import { bodyRows, normalizeBlockMarkers, stripAllEmbedMarkers } from "./docEmbeds";
-import { topLevelOf } from "./canvas/canvasModel";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
@@ -340,7 +339,7 @@ export function PagePeek(props: PagePeekProps) {
   const isTemplate = () => isTemplateNode(node());
   const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
 
-  const textBody = createMemo(() => normalizeBlockMarkers(node().body_md, topLevelOf(props.docBlocks ?? [])));
+  const textBody = createMemo(() => normalizeBlockMarkers(node().body_md, props.docBlocks ?? []));
   const collectionRows = createMemo(() =>
     peekCollectionRows(node(), pageBlocks(), props.allNodes, props.allBlocks ?? [], props.formsByModel),
   );

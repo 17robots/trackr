@@ -337,7 +337,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
                 containerTab: "page",
                 expandedBlockId: null,
                 openNodeId: null,
-                browseBaseModel: "",
               },
             ]);
             setActiveTabId(id);

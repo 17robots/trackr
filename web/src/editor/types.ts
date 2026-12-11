@@ -1,5 +1,5 @@
 import type { Element as SolidElement } from "solid-js";
-import type { Attachment, BacklinkEntry, PageTemplate, TemplateInsert, TrackrNode } from "../api";
+import type { Attachment, BacklinkEntry, BlockPlace, PageTemplate, TrackrNode } from "../api";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -10,6 +10,8 @@ export interface ObsidianEditorProps {
   onBlur?: () => void;
   expanded?: boolean;
   compact?: boolean;
+  /** A ▾ in the left margin beside each heading folds it (editor/headingFold.ts). */
+  foldHeadings?: boolean;
   /** The click-to-continue pad below the text; off where the page goes on below it. */
   tailPad?: boolean;
   placeholder?: string;
@@ -21,7 +23,8 @@ export interface ObsidianEditorProps {
   onLinkUnlinkedMention?: (sourceNode: TrackrNode, nextBody: string) => void;
   pageTemplates?: PageTemplate[];
   /** Inserts a template (its text and blocks) where `/` was typed; without it the `/` menu lists no templates. */
-  onInsertTemplate?: (tpl: PageTemplate) => Promise<TemplateInsert | null>;
+  /** Puts a template in at `place` (a template page by the server, a built-in's blocks after its text). */
+  onInsertTemplate?: (tpl: PageTemplate, place: BlockPlace) => Promise<boolean>;
   blobBaseUrl?: string;
   onUploadFile?: (file: File) => Promise<Attachment | null>;
   /** Finishes an upload in a page the editor no longer shows: swap `placeholder` for `replacement` there. */
@@ -40,15 +43,18 @@ export interface ObsidianEditorProps {
   rowCell?: (leadId: number) => number | null;
   /** A block dragged onto the text goes on its own full-width row before body line `line` (0-based). */
   onDropBlockAtLine?: (blockId: number, line: number) => void;
+  // Adding a block from the `/` menu: the server places it at `place`
+  // (core add_block) and the text comes back with its marker.
   onEmbedCollection?: (
-    viewType?: "table" | "board" | "calendar",
+    viewType: "table" | "board" | "calendar" | undefined,
+    place: BlockPlace,
   ) => Promise<number | null> | void;
-  onEmbedSubPage?: () => Promise<number | null> | void;
-  onEmbedSection?: () => Promise<number | null> | void;
-  onEmbedButton?: () => Promise<number | null> | void;
-  onEmbedCanvas?: () => Promise<number | null> | void;
+  onEmbedSubPage?: (place: BlockPlace) => Promise<number | null> | void;
+  onEmbedButton?: (place: BlockPlace) => Promise<number | null> | void;
+  onEmbedCanvas?: (place: BlockPlace) => Promise<number | null> | void;
   onOpenEmbedMenu?: () => void;
-  onDropNodesIntoEditor?: (nodeIds: number[]) => Promise<number[]>;
+  /** Pages dropped on the text: each moves under the page with a tile, the first at `place`. */
+  onDropNodesIntoEditor?: (nodeIds: number[], place: BlockPlace) => Promise<number[]>;
   onExitUp?: () => void;
   onExitDown?: () => void;
   /** Escape let go of the text (after onBlur): a text cell's editor hands the keys back to its row. */

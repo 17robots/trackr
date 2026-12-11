@@ -55,7 +55,7 @@ fn put(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64, key: str, value: str) 
 }
 
 fn collection_block(arena: *mem.Arena, eng: *Engine, ws: i64, host: i64, config: str) ContainerBlock {
-  return upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: host, kind: "collection", config_dcf: config, w: 12, h: 6 }, "test") catch {
+  return upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: host, kind: "collection", config_dcf: config }, "test") catch {
     testing.expect(false, "collection block failed")
     break ContainerBlock{}
   }
@@ -362,7 +362,7 @@ fn test_create_page_defaults_for_every_caller() {
     ],
     actor: "test",
   }) catch { break Node{} }
-  _ = upsert_block(arena, eng, UpsertBlock{ id: blk.id, workspace_id: ws, container_id: host.id, kind: "collection", config_dcf: strings.format(arena, "title = Board\ncollection_tag = board\nscope = local\nmodel = task\nitem_surface = canvas\ndefault_template_id = node_{}", tpl.id), w: 12, h: 6 }, "test") catch { break ContainerBlock{} }
+  _ = upsert_block(arena, eng, UpsertBlock{ id: blk.id, workspace_id: ws, container_id: host.id, kind: "collection", config_dcf: strings.format(arena, "title = Board\ncollection_tag = board\nscope = local\nmodel = task\nitem_surface = canvas\ndefault_template_id = node_{}", tpl.id)}, "test") catch { break ContainerBlock{} }
 
   // A row of the collection (the server's POST /nodes, the MCP server and the CLI pass collection_block).
   row := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Card", actor: "api", collection_block: blk.id }) catch { break MadePage{} }
@@ -420,7 +420,7 @@ fn test_move_pages_into_and_out_of_collections() {
   global := collection_block(arena, eng, ws, home.id, "title = All\ncollection_tag = all\nscope = global")
   untagged := collection_block(arena, eng, ws, inbox.id, "title = Loose\nscope = local")
   note := page(arena, eng, ws, inbox.id, "Note", "")
-  tile := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: inbox.id, kind: "page", config_dcf: strings.format(arena, "title = Note\nnode_id = {}", note.id), w: 12, h: 2 }, "web") catch { break ContainerBlock{} }
+  tile := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: inbox.id, kind: "page", config_dcf: strings.format(arena, "title = Note\nnode_id = {}", note.id)}, "web") catch { break ContainerBlock{} }
 
   // Into a local collection: tag, model with its defaults, parent; the tile showing it goes to Trash.
   into := move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: local.id }, "web") catch { break MoveResult{} }
@@ -441,12 +441,15 @@ fn test_move_pages_into_and_out_of_collections() {
   u := get_node(arena, eng, ws, note.id) catch { break Node{} }
   testing.expect(u.parent_id.value == inbox.id, "under the untagged collection's page")
 
-  // Out to a page, into a section: a tile made there.
-  section := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: home.id, kind: "section", config_dcf: "title = Later", w: 12, h: 4 }, "web") catch { break ContainerBlock{} }
+  // Out to a page with a tile: a card on a row of its own at the end of the text.
   _ = move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: local.id }, "web") catch { break MoveResult{} }
-  out := move_pages(arena, eng, ws, [note.id], MoveTarget{ page: home.id, section: section.id }, "web") catch { break MoveResult{} }
+  out := move_pages(arena, eng, ws, [note.id], MoveTarget{ page: home.id, tile: true }, "web") catch { break MoveResult{} }
   testing.expect(!has_key(arena, eng, note.id, "_collection"), "a page moved out leaves its collection")
-  testing.expect(out.made.len == 1 && config_int(out.made[0].config_dcf, "node_id") == note.id && config_int(out.made[0].config_dcf, "section_id") == section.id, "a tile in the section")
+  testing.expect(out.made.len == 1 && config_int(out.made[0].config_dcf, "node_id") == note.id && bytes.equal(tile_display_of(arena, out.made[0].config_dcf), "card"), "a card tile on the page")
+  if out.made.len == 1 {
+    h := get_node(arena, eng, ws, home.id) catch { break Node{} }
+    testing.expect(bytes.ends_with(h.body_md, strings.format(arena, ":::trackr-embed {}:::\n", out.made[0].id)), "placed at the end of its text")
+  }
 
   // A page cannot move inside itself.
   child := page(arena, eng, ws, note.id, "Child", "")

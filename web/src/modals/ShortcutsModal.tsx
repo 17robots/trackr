@@ -50,7 +50,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["⌘", "F"], desc: "Find in Page (⌘H Find & Replace · ↵ / ⇧↵ step matches)" },
       { keys: ["Alt", "↑", "↓"], desc: "Move line / bullet / task up or down, past a whole row (⌘⇧D duplicates line)" },
       { keys: ["Alt", "H", "L"], desc: "Move the paragraph at the cursor into the nearest row as a text column, while the row has room (the cursor goes with it; on a blank line, a new empty text column to type in; not in Vim Insert)" },
-      { keys: ["⇧", "C"], desc: "Add a block: ⇧C Collection · ⇧D or ⇧O Page · ⇧B Button · ⇧H Hoist (at the cursor, else at the end of the text)" },
+      { keys: ["⇧", "C"], desc: "Add a block: ⇧C Collection · ⇧D or ⇧O Page · ⇧B Button · ⇧H Collection of the pages under this one (at the cursor, else at the end of the text)" },
       { keys: ["?"], desc: "Show Keyboard Shortcuts" },
     ],
   },

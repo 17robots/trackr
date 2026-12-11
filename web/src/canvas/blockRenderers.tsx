@@ -4,14 +4,12 @@ import {
   computeBacklinks,
   encodeFlatDcf,
   isInternalPropKey,
-  parseFlatDcf,
   type PageBlock,
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
-import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
 import type { ObsidianMode } from "../ObsidianEditor";
-import type { BlockArrangement, BlockSurfaceProps } from "./blockSurface";
+import type { BlockSurfaceProps } from "./blockSurface";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { ObsidianEditor } from "./lazyObsidianEditor";
 import { isCollectionPage, pageIcon } from "../pageView";
@@ -24,7 +22,7 @@ const CanvasDiagramView = lazy(() => import("../CanvasDiagramView"), {
 });
 
 // The one renderer for every block kind, in the rows of a text page and on a
-// collection page: section, columns, button, collection and page tile, and the
+// collection page: button, collection and page tile, and the
 // expanded single-block view, with the per-block drafts and editor modes they
 // keep.
 export function createBlockRenderers(deps: BlockRendererDeps) {
@@ -32,29 +30,19 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     props,
     blocksByIdMap,
     nodesByIdMap,
-    resolvedCollectionNodesMap,
     cfgOf,
-    blocksInSection,
-    isBlockFocused,
-    setFocusedBlockId,
     expandedBlock,
     openBlockMenuFromButton,
     openBlockMenuFromContext,
     renderCollectionBase,
     collections,
-    arrangement,
-    draggingBlockId,
-    clearDragState,
-    renderGutterGrip,
   } = deps;
-  const { linkedPageForBlock, collectionBlockForPage, toggleCollectionPageMode } = collections;
+  const { linkedPageForBlock, collectionBlockForPage } = collections;
 
   // Per-block independent doc draft & editor mode maps
   const [docDrafts, setDocDrafts] = createSignal<Record<number, string>>({});
   const [docModes, setDocModes] = createSignal<Record<number, ObsidianMode>>({});
-  // Section drop target, unsaved section titles, and the button that just ran
-  const [sectionDropId, setSectionDropId] = createSignal<number | null>(null);
-  const [sectionTitleDrafts, setSectionTitleDrafts] = createSignal<Record<number, string>>({});
+  // The button that just ran
   const [btnFlashId, setBtnFlashId] = createSignal<number | null>(null);
 
   function docTextForBlock(b: PageBlock, cfg: Record<string, string>): string {
@@ -115,283 +103,11 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const live = () => blocksByIdMap().get(blockId) ?? initialBlock;
     const cfg = () => cfgOf(live());
 
-    if (initialBlock.kind === "section") return renderSectionBlock(blockId, initialBlock, live, cfg);
     if (initialBlock.kind === "button") return renderButtonBlock(blockId, live, cfg);
-    if (initialBlock.kind === "collection" || initialBlock.kind === "hoist") {
+    if (initialBlock.kind === "collection") {
       return renderCollectionBlock(blockId, initialBlock, live, cfg);
     }
     return renderPageTile(blockId, initialBlock, live, cfg);
-  }
-
-  function renderSectionBlock(
-    blockId: number,
-    initialBlock: PageBlock,
-    live: () => PageBlock,
-    cfg: () => Record<string, string>,
-  ) {
-    const isCollapsed = () => cfg().collapsed === "true";
-    const children = () => blocksInSection(blockId);
-    const childIds = createMemo(() => children().map((c) => c.id));
-    const secTitle = () =>
-      sectionTitleDrafts()[blockId] !== undefined
-        ? sectionTitleDrafts()[blockId]
-        : cfg().title || "Section";
-
-    function toggleSectionCollapsed() {
-      const cur = live();
-      const nextCfg = parseFlatDcf(cur.config_dcf);
-      nextCfg.collapsed = isCollapsed() ? "false" : "true";
-      props.onCommitBlock({ ...cur, config_dcf: encodeFlatDcf(nextCfg) });
-    }
-
-    // Notes written under the section's title.
-    const notes = () => cfg().body || "";
-    const [notesDraft, setNotesDraft] = createSignal<string | null>(null);
-    function commitNotes() {
-      const next = notesDraft();
-      setNotesDraft(null);
-      if (next === null || next === notes()) return;
-      const cur = live();
-      const nextCfg = parseFlatDcf(cur.config_dcf);
-      nextCfg.body = next;
-      props.onCommitBlock({ ...cur, config_dcf: encodeFlatDcf(nextCfg) });
-    }
-
-    function commitSectionTitle(nextRaw: string) {
-      const cur = live();
-      const clean = nextRaw.trim() || "Section";
-      const copy = { ...sectionTitleDrafts() };
-      delete copy[blockId];
-      setSectionTitleDrafts(copy);
-      if (clean !== (cfg().title || "Section")) {
-        const nextCfg = parseFlatDcf(cur.config_dcf);
-        nextCfg.title = clean;
-        props.onCommitBlock({ ...cur, config_dcf: encodeFlatDcf(nextCfg) });
-      }
-    }
-
-    return (
-      <section
-        class={[
-          "canvas-section-card",
-          isCollapsed() ? "collapsed" : "",
-          sectionDropId() === blockId ? "section-drop-target" : "",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-        onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-        onDragOver={(e) => {
-          const nd = activeNodeDrag();
-          if (nd && nd.nodeIds.length > 0 && props.onDropNodesOnPage) {
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-            setSectionDropId(blockId);
-            return;
-          }
-          const src = draggingBlockId();
-          if (src === null || src === blockId) return;
-          const srcBlk = props.blocks.find((x) => x.id === src);
-          if (!srcBlk || srcBlk.kind === "section") return;
-          e.preventDefault();
-          e.stopPropagation();
-          setSectionDropId(blockId);
-        }}
-        onDragLeave={() => {
-          if (sectionDropId() === blockId) setSectionDropId(null);
-        }}
-        onDrop={(e) => {
-          const draggedIds = readDraggedNodeIds(e);
-          if (
-            draggedIds.length > 0 &&
-            draggingBlockId() === null &&
-            props.onDropNodesOnPage
-          ) {
-            e.preventDefault();
-            e.stopPropagation();
-            setSectionDropId(null);
-            clearNodeDrag();
-            props.onDropNodesOnPage(draggedIds, props.page.id, { sectionId: blockId });
-            if (isCollapsed()) toggleSectionCollapsed();
-            return;
-          }
-          const src = draggingBlockId();
-          if (src === null || src === blockId) return;
-          const srcBlk = props.blocks.find((x) => x.id === src);
-          if (!srcBlk || srcBlk.kind === "section") return;
-          e.preventDefault();
-          e.stopPropagation();
-          clearDragState();
-          setSectionDropId(null);
-          arrangement.moveToSection(srcBlk, blockId);
-          if (isCollapsed()) toggleSectionCollapsed();
-        }}
-      >
-        <div class="canvas-section-head">
-          <button
-            type="button"
-            class="section-toggle-btn"
-            title={isCollapsed() ? "Expand section" : "Collapse section"}
-            onClick={toggleSectionCollapsed}
-          >
-            {isCollapsed() ? "▸" : "▾"}
-          </button>
-          <input
-            class="section-title-input"
-            value={secTitle()}
-            placeholder="Section title..."
-            onInput={(e) =>
-              setSectionTitleDrafts((prev) => ({ ...prev, [blockId]: e.currentTarget.value }))
-            }
-            onBlur={(e) => commitSectionTitle(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              } else if (e.key === "Escape") {
-                const copy = { ...sectionTitleDrafts() };
-                delete copy[blockId];
-                setSectionTitleDrafts(copy);
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          <Show when={isCollapsed() && children().length > 0}>
-            <span class="section-count-pill">{children().length}</span>
-          </Show>
-          <div class="section-head-actions" onPointerDown={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              class={notesDraft() !== null ? "icon-btn active" : "icon-btn"}
-              title={notesDraft() !== null ? "Done editing notes" : "Edit section notes"}
-              onClick={() => {
-                if (notesDraft() !== null) {
-                  commitNotes();
-                  return;
-                }
-                if (isCollapsed()) toggleSectionCollapsed();
-                setNotesDraft(notes());
-              }}
-            >
-              ✎
-            </button>
-            <button
-              type="button"
-              class="icon-btn block-dots-btn"
-              title="Section options"
-              onClick={(e) => openBlockMenuFromButton(live(), e)}
-            >
-              ⋯
-            </button>
-            <button
-              type="button"
-              class="icon-btn danger-hover"
-              title="Delete section (asks first when blocks are inside it)"
-              onClick={() => arrangement.remove(blockId)}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-
-        <Show when={!isCollapsed()}>
-          <div class="canvas-section-body">
-            <Show
-              when={notesDraft() !== null}
-              fallback={
-                <Show when={notes().trim()}>
-                  <div class="doc-embedded-node-md" onDblClick={() => setNotesDraft(notes())}>
-                    <For each={notes().split(/\r?\n/)}>
-                      {(line) => (
-                        <div class="doc-embedded-md-line">
-                          <WikilinkText text={line} allNodes={props.allNodes} onOpenWikilink={props.onOpenWikilink} />
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              }
-            >
-              <textarea
-                class="doc-embedded-node-editor"
-                value={notesDraft() ?? ""}
-                rows={Math.max(3, Math.min(18, (notesDraft() ?? "").split("\n").length + 1))}
-                ref={(el) => queueMicrotask(() => el.focus())}
-                onInput={(e) => setNotesDraft(e.currentTarget.value)}
-                onBlur={commitNotes}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    commitNotes();
-                  }
-                }}
-              />
-            </Show>
-            <Show
-              when={childIds().length > 0}
-              fallback={
-                <div class="section-empty-hint">
-                  Drag blocks here or move via ⋯
-                </div>
-              }
-            >
-              <div class="canvas-section-items">
-                <For each={childIds()}>
-                  {(childId) => {
-                    const initialChild = blocksByIdMap().get(childId);
-                    return (
-                      <Show when={initialChild}>
-                        <div
-                          data-block-id={childId}
-                          class={
-                            isBlockFocused(childId) && props.paneActive !== false
-                              ? "canvas-section-child kbd-focused"
-                              : "canvas-section-child"
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFocusedBlockId(childId);
-                          }}
-                        >
-                          {renderGutterGrip(childId)}
-                          {renderBlockInner(childId, initialChild!)}
-                        </div>
-                      </Show>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-
-            <Show when={props.onQuickInsertBlock}>
-              <div class="section-quick-add">
-                <button
-                  type="button"
-                  class="ghost-pill"
-                  onClick={() => props.onQuickInsertBlock?.("tasks", blockId)}
-                >
-                  + Collection
-                </button>
-                <button
-                  type="button"
-                  class="ghost-pill"
-                  onClick={() => props.onQuickInsertBlock?.("notes", blockId)}
-                >
-                  + Note
-                </button>
-                <button
-                  type="button"
-                  class="ghost-pill"
-                  onClick={() => props.onQuickInsertBlock?.("button_new", blockId)}
-                >
-                  + Button
-                </button>
-              </div>
-            </Show>
-          </div>
-        </Show>
-      </section>
-    );
   }
 
   function renderButtonBlock(blockId: number, live: () => PageBlock, cfg: () => Record<string, string>) {
@@ -446,72 +162,19 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     live: () => PageBlock,
     cfg: () => Record<string, string>,
   ) {
-    const isPageMode = () => cfg().display === "page";
     return (
-      <Show
-        when={!isPageMode()}
-        fallback={
-          <div
-            class="notion-page-row"
-            onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-          >
-            <button
-              type="button"
-              class="notion-page-link"
-              onClick={(e) => {
-                if ((e.metaKey || e.ctrlKey) && props.onOpenBlockNewTab) {
-                  e.preventDefault();
-                  props.onOpenBlockNewTab(live());
-                } else {
-                  props.onExpandBlock(blockId);
-                }
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && props.onOpenBlockNewTab) {
-                  e.preventDefault();
-                  props.onOpenBlockNewTab(live());
-                }
-              }}
-            >
-              <span class="notion-page-icon">⊞</span>
-              <span class="notion-page-title">{cfg().title || "Database"}</span>
-              {(() => {
-                const cnt = () => (resolvedCollectionNodesMap().get(blockId) ?? []).length;
-                return (
-                  <Show when={cnt() > 0}>
-                    <span class="notion-page-meta">
-                      {cnt()} {cnt() === 1 ? "item" : "items"}
-                    </span>
-                  </Show>
-                );
-              })()}
-            </button>
-            <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                class="icon-btn block-dots-btn"
-                title="Options (Turn into inline, open in new tab, settings, delete)"
-                onClick={(e) => openBlockMenuFromButton(live(), e)}
-              >
-                ⋯
-              </button>
-            </div>
-          </div>
-        }
+      <section
+        class="notion-db-block"
+        onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
       >
-        <section
-          class="notion-db-block"
-          onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
-        >
-          {renderCollectionBase(initialBlock, false)}
-        </section>
-      </Show>
+        {renderCollectionBase(initialBlock, false)}
+      </section>
     );
   }
 
-  // One tile for every page a page shows. A collection page set inline shows its
-  // collection; a tile set to show its page inline shows the page's text in an
-  // editor (or a diagram page's diagram), in a card or blended into the text;
+  // One tile for every page a page shows (its one key `display`). A collection
+  // page shown as a card shows its table; any other page shown as a card or
+  // blended in shows its text in an editor (or a diagram page's diagram);
   // otherwise it is a link row.
   function renderPageTile(
     blockId: number,
@@ -522,7 +185,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const target = () => linkedPageForBlock(cfg());
     const linkedDbBlockId = createMemo(() => {
       const t = target();
-      if (!t || !isCollectionPage(t) || cfg().inline !== "true") return null;
+      if (!t || !isCollectionPage(t) || pageTileDisplay(cfg()) === "link") return null;
       return collectionBlockForPage(t.id)?.id ?? null;
     });
     const isDiagram = () => isCanvasPageNode(target());
@@ -702,10 +365,11 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     return (
       <Show
         when={linkedDbBlockId()}
+        keyed
         fallback={<Show when={display() !== "link" && target()} fallback={linkRow()}>{inlinePage()}</Show>}
       >
         {(dbId) => {
-          const initDb = props.allBlocks.find((x) => x.id === dbId());
+          const initDb = props.allBlocks.find((x) => x.id === dbId);
           return (
             <Show when={initDb}>
               <section class="notion-db-block" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
@@ -765,25 +429,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <Show
               when={
                 !isDoc() &&
-                (blk().kind === "collection" || blk().kind === "hoist") &&
-                cfg().display === "page"
-              }
-            >
-              <button
-                type="button"
-                class="ghost-tool"
-                onClick={() => {
-                  toggleCollectionPageMode(blk(), false);
-                  props.onExpandBlock(null);
-                }}
-              >
-                ⊟ Turn into inline
-              </button>
-            </Show>
-            <Show
-              when={
-                !isDoc() &&
-                (blk().kind === "collection" || blk().kind === "hoist") &&
+                blk().kind === "collection" &&
                 props.onMoveCollectionBlock
               }
             >
@@ -857,11 +503,7 @@ interface BlockRendererDeps {
   props: BlockSurfaceProps;
   blocksByIdMap: Accessor<Map<number, PageBlock>>;
   nodesByIdMap: Accessor<Map<number, TrackrNode>>;
-  resolvedCollectionNodesMap: Accessor<Map<number, TrackrNode[]>>;
   cfgOf: (b: PageBlock) => Record<string, string>;
-  blocksInSection: (sectionId: number) => PageBlock[];
-  isBlockFocused: (id: number) => boolean;
-  setFocusedBlockId: (id: number | null) => void;
   expandedBlock: Accessor<PageBlock | null>;
   openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
   openBlockMenuFromContext: (block: PageBlock, ev: MouseEvent) => void;
@@ -871,8 +513,4 @@ interface BlockRendererDeps {
     hostBlock?: PageBlock,
   ) => JSX.Element;
   collections: CollectionBlockActions;
-  arrangement: BlockArrangement;
-  draggingBlockId: Accessor<number | null>;
-  clearDragState: () => void;
-  renderGutterGrip: (blockId: number) => JSX.Element;
 }

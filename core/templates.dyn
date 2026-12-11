@@ -161,9 +161,11 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     for i in 0..json.count(specs) {
       spec := json.at(specs, i)
       kind := bytes.trim(json.get<str>(spec, "kind") catch "")
-      // Columns blocks are split into sections after this sweep.
+      // Columns, section and hoist blocks take their one shape in the sweeps
+      // after this one (unify.dyn, split_columns_blocks).
       if kind.len == 0 || bytes.equal(kind, "template") { continue }
-      if is_retired_block_kind(kind) && !bytes.equal(kind, "columns") { continue }
+      older := bytes.equal(kind, "columns") || bytes.equal(kind, "section") || bytes.equal(kind, "hoist")
+      if is_retired_block_kind(kind) && !older { continue }
       cfg := json.get<str>(spec, "config_dcf") catch ""
       block_id := try next_id(arena, eng, "container_blocks")
       // A tile saved as a copy (no page id) gets its own page under the
@@ -224,7 +226,7 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       }
     }
 
-    blocks := body_blocks(arena, try list_blocks(arena, eng, tpl.workspace_id, page_id))
+    blocks := body_blocks(arena, try list_grid_blocks(arena, eng, tpl.workspace_id, page_id))
     if blocks.len > 0 {
       body := normalize_body_rows(arena, "", blocks)
       _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body.text, page_id)

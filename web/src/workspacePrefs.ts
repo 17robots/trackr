@@ -8,7 +8,7 @@ export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
 export const VIM_STORAGE_KEY = "trackr_vim_mode";
 const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
-export type ContainerTab = "page" | "base" | "automations" | "graph" | "health" | "empty";
+export type ContainerTab = "page" | "automations" | "graph" | "health" | "empty";
 
 /**
  * A tab shows one page, kept in containerId. openNodeId is always null in a
@@ -22,7 +22,6 @@ export interface WorkspaceTab {
   containerTab: ContainerTab;
   expandedBlockId: number | null;
   openNodeId: number | null;
-  browseBaseModel: string;
   graphFocusNodeId?: number | null;
 }
 
@@ -321,7 +320,6 @@ interface SavedTabsState {
 
 const VALID_CONTAINER_TABS = new Set<ContainerTab>([
   "page",
-  "base",
   "automations",
   "graph",
   "health",
@@ -363,7 +361,6 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
         containerTab: tabKind,
         expandedBlockId: typeof t.expandedBlockId === "number" ? t.expandedBlockId : null,
         openNodeId: typeof t.openNodeId === "number" ? t.openNodeId : null,
-        browseBaseModel: typeof t.browseBaseModel === "string" ? t.browseBaseModel : "",
         graphFocusNodeId: typeof t.graphFocusNodeId === "number" ? t.graphFocusNodeId : null,
       });
     }

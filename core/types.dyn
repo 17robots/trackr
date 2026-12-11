@@ -8,9 +8,12 @@ use orm "../deps/dyn_orm/orm"
 // shows.
 pub const PageKind: str = "page"
 
+// Which pages a query looks at: the children of container_id (Local), the
+// pages anywhere under it (Subtree), or every page (Global).
 pub enum Scope {
   Local,
   Global,
+  Subtree,
 }
 
 pub enum PropType {
@@ -97,16 +100,15 @@ pub struct NodeProp {
   val_dcf: str,
 }
 
+// A block on a page. Its place is its row in the page's body; the grid
+// columns (x, y, w, h) the table still has are left from the layout grid:
+// new blocks get defaults there, and nothing reads them.
 pub struct ContainerBlock {
   id: i64,
   workspace_id: i64,
   container_id: i64,
   kind: str,
   config_dcf: str,
-  x: i64,
-  y: i64,
-  w: i64,
-  h: i64,
 }
 
 pub struct EventRecord {
@@ -173,10 +175,6 @@ pub struct UpsertBlock {
   container_id: i64,
   kind: str,
   config_dcf: str,
-  x: i64,
-  y: i64,
-  w: i64,
-  h: i64,
 }
 
 pub struct CollectionQuery {
@@ -188,6 +186,8 @@ pub struct CollectionQuery {
   model: orm.Null<str>,
   prop_key: orm.Null<str>,
   prop_eq: orm.Null<str>,
+  // Leaves out pages in Trash and template pages.
+  live_only: bool,
   // 0 means the default page of 200; NoLimit returns every match.
   limit: usize,
   offset: usize,

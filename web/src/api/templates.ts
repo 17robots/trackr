@@ -368,17 +368,6 @@ export interface PageTemplate {
   builtin?: BuiltinTemplate;
 }
 
-/**
- * A template's text for a page, whose markers name blocks already copied onto
- * it, and place, which shows the copies. The editor puts the text in and calls
- * place in the same step, so the page never draws its copies without their
- * markers.
- */
-export interface TemplateInsert {
-  text: string;
-  place: () => void;
-}
-
 /** A template a text page can take in place: not a row template, and drawn as text. */
 export function isTextTemplate(t: PageTemplate): boolean {
   return !t.collectionBlockId && (t.view ?? "") !== "canvas" && t.view !== "collection";

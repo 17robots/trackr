@@ -127,7 +127,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     const nd = activeNodeDrag();
     const blk = blocksByIdMap().get(blockId);
     if (!nd || nd.nodeIds.length === 0 || draggingBlockId() !== null || !blk) return null;
-    if ((blk.kind === "collection" || blk.kind === "hoist") && nd.sourceBlockId !== blockId) {
+    if (blk.kind === "collection" && nd.sourceBlockId !== blockId) {
       return props.onDropNodesToCollectionBlock ? blk : null;
     }
     return isPageTile(blk) && props.onDropNodesOnPage ? blk : null;
@@ -237,7 +237,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                 e.stopPropagation();
                                 setNodeDropBlockId(null);
                                 clearNodeDrag();
-                                if (target.kind === "collection" || target.kind === "hoist") {
+                                if (target.kind === "collection") {
                                   props.onDropNodesToCollectionBlock?.(draggedIds, target);
                                 } else {
                                   const pageId = pageTileTargetId(parseFlatDcf(target.config_dcf));

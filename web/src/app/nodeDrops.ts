@@ -2,15 +2,17 @@ import type { Accessor } from "solid-js";
 import {
   parseCsvStrings,
   parseFlatDcf,
+  type BlockPlace,
   type PageBlock,
   type TrackrNode,
   type Workspace,
 } from "../api";
 import { isCollectionPage } from "../pageView";
 import type { MoveRecord, MoveUndo } from "./moveUndo";
+import { blockPlaceFor } from "./blockAdd";
 
-// Drag-and-drop moves of pages and items between collections, sections and
-// host pages. Extracted from App.tsx; App passes its state in.
+// Drag-and-drop moves of pages and items between collections and host
+// pages. Extracted from App.tsx; App passes its state in.
 export function createNodeDropActions(deps: NodeDropDeps) {
   const {
     workspace,
@@ -59,81 +61,45 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     return rec;
   }
 
-  async function handleDropNodesOnPage(
-    nodeIds: number[],
-    targetPageId: number,
-    opts?: { sectionId?: number },
-  ) {
+  /** Drops pages on a page: a collection page's table takes them, any other page's text gets a tile each. */
+  async function handleDropNodesOnPage(nodeIds: number[], targetPageId: number) {
     const ws = workspace();
     const targetPage = nodesById().get(targetPageId);
     if (!ws || !targetPage || nodeIds.length === 0) return;
-
-    // If dropping into a full-page database container, assign into its primary collection!
     if (isCollectionPage(targetPage)) {
-      const dbBlk = allBlocks().find(
-        (b) =>
-          b.container_id === targetPage.id &&
-          (b.kind === "collection" || b.kind === "hoist"),
-      );
+      const dbBlk = allBlocks().find((b) => b.container_id === targetPage.id && b.kind === "collection");
       if (dbBlk) {
         await handleDropNodesToCollectionBlock(nodeIds, dbBlk);
         return;
       }
     }
-    // A page takes the rows into its text; a section holds them as tiles.
-    if (!opts?.sectionId) {
-      await handleDropNodesToHostPage(nodeIds, targetPage);
-      return;
-    }
-
-    const sectionId = opts.sectionId;
-    const move = () => dropInSection(nodeIds, targetPage.id, sectionId);
-    const rec = await move();
-    if (rec) moveUndo.record(nodeIds.length === 1 ? "Move page into section" : `Move ${nodeIds.length} pages into section`, rec, move);
-  }
-
-  /** Drops pages in a section: each moves under its page with a tile in the section; the tiles showing them before go to Trash. */
-  async function dropInSection(nodeIds: number[], targetPageId: number, sectionId: number): Promise<MoveRecord | null> {
-    const ws = workspace();
-    const targetPage = nodesById().get(targetPageId);
-    if (!ws || !targetPage) return null;
-    const going = nodeIds.filter((id) => nodesById().has(id) && id !== targetPage.id);
-    if (going.length === 0) return null;
-    markLocalMutation();
-    const rec = await moveUndo.movePages(going, { page: targetPage.id, section: sectionId });
-    if (!rec) return null;
-    const lastTitle = nodesById().get(going[going.length - 1])?.title ?? "";
-    showToast(
-      going.length === 1
-        ? `Moved "${lastTitle}" out → ▣ ${targetPage.title}`
-        : `Moved ${going.length} pages out → ▣ ${targetPage.title}`,
-      true,
-    );
-    return rec;
+    await handleDropNodesToHostPage(nodeIds, targetPage);
   }
 
   /**
    * Drops pages into a page's text: each leaves its collection and moves
-   * under the page with a tile on it (the editor puts the tiles at the drop);
+   * under the page with a tile on it (the first at `place`, else where the
+   * page on screen says; core move_pages);
    * the tiles showing them before go to Trash. One undo puts it all back.
    * Answers the tiles made.
    */
-  async function handleDropNodesToHostPage(nodeIds: number[], hostNode: TrackrNode): Promise<number[]> {
-    const move = () => dropOnHostPage(nodeIds, hostNode.id);
+  async function handleDropNodesToHostPage(nodeIds: number[], hostNode: TrackrNode, place?: BlockPlace): Promise<number[]> {
+    const at = place ?? blockPlaceFor(hostNode.id);
+    const move = () => dropOnHostPage(nodeIds, hostNode.id, at);
     const rec = await move();
     if (!rec) return [];
     moveUndo.record(nodeIds.length === 1 ? "Move page onto page" : `Move ${nodeIds.length} pages onto page`, rec, move);
     return rec.made.map((b) => b.id);
   }
 
-  async function dropOnHostPage(nodeIds: number[], hostId: number): Promise<MoveRecord | null> {
+  async function dropOnHostPage(nodeIds: number[], hostId: number, place: BlockPlace): Promise<MoveRecord | null> {
     const ws = workspace();
     const hostNode = nodesById().get(hostId);
     if (!ws || !hostNode) return null;
     const going = nodeIds.filter((id) => nodesById().has(id) && id !== hostNode.id);
     if (going.length === 0) return null;
     markLocalMutation();
-    const rec = await moveUndo.movePages(going, { page: hostNode.id, tile: true });
+    const rec = await moveUndo.movePages(going, { page: hostNode.id, tile: true, ...place });
     if (!rec) return null;
     const lastTitle = nodesById().get(going[going.length - 1])?.title ?? "";
     showToast(

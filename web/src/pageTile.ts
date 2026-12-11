@@ -16,26 +16,23 @@ export function pageTileTargetId(cfg: Record<string, string>): number {
 }
 
 /**
- * How a page tile draws: a link row, or the page itself in a card or blended into
- * the text. Text pages wrote "card" and "compact" for the first two; a tile with
- * no display set shows inline when it was made inline.
+ * How a page tile draws, from its one key `display`: "card" the page in a card
+ * (a collection page: its table), "seamless" blended into the text, anything
+ * else a link row. Older encodings are rewritten once by core (unify.dyn).
  */
 export function pageTileDisplay(cfg: Record<string, string>): "link" | "card" | "seamless" {
-  const display = cfg.display;
-  if (display === "seamless") return "seamless";
-  if (display === "card" || display === "inline") return "card";
-  if (display !== undefined) return "link";
-  return cfg.inline === "true" ? "card" : "link";
+  if (cfg.display === "seamless") return "seamless";
+  if (cfg.display === "card") return "card";
+  return "link";
 }
 
-/** What a tile's display is set to: "" a link row, "inline" a card, "seamless" blended in. */
-export type TileDisplaySetting = "" | "inline" | "seamless";
+/** What a tile's display is set to: "" a link row, "card" a card, "seamless" blended in. */
+export type TileDisplaySetting = "" | "card" | "seamless";
 
-/** The tile's config with its display set; display alone decides it from then on. */
+/** The tile's config with its display set: the one way a tile's display is written. */
 export function withTileDisplay(b: PageBlock, display: TileDisplaySetting): Record<string, string> {
   const cfg = parseFlatDcf(b.config_dcf);
   cfg.display = display;
-  delete cfg.inline;
   return cfg;
 }
 

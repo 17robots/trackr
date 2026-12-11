@@ -4,7 +4,6 @@ import {
   parseFlatDcf,
   resolveBlobUrl,
   TrackrClient,
-  type SavedBaseView,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
@@ -12,6 +11,7 @@ import {
 import { createAutomationActions } from "./app/automationActions";
 import { createAppKeyHandler } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
+import { createBlockAdder } from "./app/blockAdd";
 import { createDocBlockActions } from "./app/docBlocks";
 import { createQuickCaptureActions } from "./app/quickCapture";
 import { createNodeMoveActions } from "./app/nodeMoves";
@@ -149,6 +149,11 @@ export function App() {
   } = createPageBodyActions({
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   });
+  // The one way a block is added to a page (core add_block places it).
+  const { addBlock } = createBlockAdder({
+    workspace, client, setAllBlocks, setNodes, bodiesSettled,
+    markLocalMutation: () => markLocalMutation(),
+  });
   // The app's one undo order: editors and diagrams push their steps here and hand it their undo keys.
   setUndoHost({
     undo: () => void performUndo(),
@@ -189,9 +194,9 @@ export function App() {
     tabs, setTabs, activeTabId, setActiveTabId, splitTabId, setSplitTabId, splitRatio,
     setSplitRatio, splitResizing, activePane, setActivePane, newTabPickerOpen,
     setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab, currentPageId,
-    containerTab, expandedBlockId, browseBaseModel, primaryTabs, focusedTab, patchTabById,
+    containerTab, expandedBlockId, primaryTabs, focusedTab, patchTabById,
     patchActiveTab, patchFocusedPaneTab, setCurrentPageId, setContainerTab, setExpandedBlockId,
-    setBrowseBaseModel, activateTab, openInNewTab, openBlankTab, openTargetInSplit,
+    activateTab, openInNewTab, openBlankTab, openTargetInSplit,
     closeSplitPane, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
     reorderPrimaryTab, duplicateTab, closeOtherTabs, closeTabsToRight, stepOpenTab,
     swapSplitPanes, promoteSplitToMain, toggleActivePaneFocus, toggleSplitView,
@@ -259,8 +264,7 @@ export function App() {
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
     globalSearchOpen, setGlobalSearchOpen, shortcutsOpen, setShortcutsOpen, editBlockModal,
-    setEditBlockModal, addBlockKind, setAddBlockKind, addBlockTargetSectionId,
-    setAddBlockTargetSectionId, addBlockHostId, openAddBlock, newPageModal, setNewPageModal,
+    setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
     blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,
     setPageMenu, modalError, setModalError, extractDockHover, setExtractDockHover, hasOpenModal,
@@ -283,9 +287,6 @@ export function App() {
     return cid !== null ? (nodesById().get(cid) ?? null) : null;
   });
 
-  const [globalBaseViews, setGlobalBaseViews] = createSignal<
-    Record<string, { views: SavedBaseView[]; activeId: string }>
-  >({});
   const [expanded, setExpanded] = createSignal<Record<number, boolean>>({});
 
   const {
@@ -299,7 +300,7 @@ export function App() {
     handleAddCollectionPropertyFromPage, handleReopenClosedTab, copyNodeDirectLink,
     stepTopLevelPage,
   } = createQuickActions({
-    workspace, client, nodes, nodesById, setNodes, allBlocks, setAllBlocks, rootPages, focusedTab,
+    workspace, client, nodes, nodesById, setNodes, allBlocks, addBlock, rootPages, focusedTab,
     currentPageId, setCurrentPageId, settingsHostNode, owningCollectionsForNode,
     upsertCollectionField, reopenClosedTab, recordRecent, setVaultOpen, setBlueprintModal,
     showToast, setGlobalError,
@@ -311,13 +312,12 @@ export function App() {
     handleAddDocPageLink,
     handleAddDocNode,
     handleCreateSubPageInNode,
-    handleAddDocSection,
     handleAddDocButton,
     handleAddDocCanvas,
     handleRunButtonBlock,
   } = createDocBlockActions({
-    workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
-    setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
+    workspace, markLocalMutation, nodesById, client, setRawNodes, addBlock,
+    showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     openDailyNote, currentPage, setModalError, setCreateModal,
     handleRunReportById: (reportId) => handleRunReportById(reportId),
     openNode: (n) => openNode(n),
@@ -378,7 +378,7 @@ export function App() {
     return allBlocks()
       .filter((b) => {
         if (
-          (b.kind !== "collection" && b.kind !== "hoist") ||
+          b.kind !== "collection" ||
           b.id === excludeBlockId
         ) {
           return false;
@@ -445,6 +445,9 @@ export function App() {
     setDefaultPageTemplate,
     showToast,
     setGlobalError,
+    addBlock,
+    bodiesSettled,
+    bodyOfNode: bodyOf,
   });
 
   let nextOptimisticId = -1;
@@ -539,7 +542,7 @@ export function App() {
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
     nodesById, setNodeSettingsId, setExpandedBlockId, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, markLocalMutation,
-    pushHistory, bodySaves, saveBody, setRawNodes,
+    pushHistory, bodySaves, saveBody, setRawNodes, refreshPageBlocks,
   });
 
   const {
@@ -570,21 +573,21 @@ export function App() {
     handleQuickCreate,
     handleAddBlock,
     handleQuickInsertBlock,
-    handleMaterializeAutoBase,
   } = createCreationActions({
-    workspace, setModalError, canvasBlocksForNode, client,
+    workspace, setModalError, client, addBlock,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
-    nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
+    nodesById, setAddBlockKind,
     takeOptimisticId, markLocalMutation, createFromTemplate,
+    promoteCollectionBlock: (b) => handlePromoteCollectionBlock(b),
   });
 
   const {
-    handleUpdateNodeModels, openModelEditorByName, handleDeleteModel,
+    handleUpdateNodeModels, openModelEditorByName, handleDeleteModel, openModelCollection,
   } = createModelActions({
     workspace, setNodes, client, setGlobalError, modelsForScope, settingsHostNode, models,
     nodesById, setModalError, setModelModal, setModels, formsByModelId, setFormsByModelId,
-    modelModal, browseBaseModel, setBrowseBaseModel, containerTab, setContainerTab, showToast,
+    modelModal, allBlocks, setAllBlocks, openNode, showToast,
   });
 
   const { submitNewPageModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
@@ -621,7 +624,7 @@ export function App() {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -634,7 +637,7 @@ export function App() {
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
     instantCreateDoc, setNewPageModal, openDailyNote,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
-    handleQuickInsertBlock, handleMaterializeAutoBase, handleSaveDocBlock, commitBlocks,
+    handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
@@ -699,8 +702,8 @@ export function App() {
     createFirstPage, nodes, nodesById, nonTemplateNodes, allBlocks, nodeSettingsId,
     setNodeSettingsId, setSettingsSection,
     handleDeletePageNode, handleSwitchView, handleQuickPropChange, dueTodayNodes, splitTabId,
-    activePane, setActivePane, setPeekState, openWikilink, globalBaseViews,
-    setGlobalBaseViews, formsByModel, setModalError, setCreateModal, handleQuickCreate,
+    activePane, setActivePane, setPeekState, openWikilink, openModelCollection,
+    formsByModel, setModalError, setCreateModal, handleQuickCreate,
     handleQuickRename, handleCopyNodes, handlePasteNodes, itemClipboard, automationPageProps,
   };
 
@@ -721,8 +724,8 @@ export function App() {
     handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
     models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
-    addBlockKind, addBlockHostId, nodesById, treePages,
-    workspaceCollections, automations, hostReports, setAddBlockTargetSectionId,
+    addBlockKind, addBlockHostId, addBlockScope, nodesById, treePages,
+    workspaceCollections, automations, hostReports,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
@@ -735,7 +738,7 @@ export function App() {
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
-    setBrowseBaseModel, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
+    openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,

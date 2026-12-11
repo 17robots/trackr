@@ -1,6 +1,6 @@
 // Creating pages, canvases, items and blocks: the instant New Page / Canvas /
-// Item commands, quick create from collections, the Add Block modal,
-// quick-insert presets, and turning an auto base into a real block.
+// Item commands, quick create from collections, the Add Block modal and
+// quick-insert presets (blocks through app/blockAdd.ts).
 
 import type { Accessor, Setter } from "solid-js";
 import {
@@ -11,13 +11,12 @@ import {
   type PageBlock,
   type PageTemplate,
   type PropValue,
-  type SavedBaseView,
   type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { emptyCanvasJson, isCanvasPageNode } from "../canvasDiagram";
-import { PAGE_BLOCK_ADDED } from "../PageBody";
+import { emptyCanvasJson } from "../canvasDiagram";
+import type { AddBlock } from "./blockAdd";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, CreateModalState } from "./modalState";
 import { builtinCollectionConfig, makeRowTemplates } from "./templateCloning";
@@ -29,8 +28,8 @@ import type { PageView } from "../pageView";
 export interface CreationDeps {
   workspace: Accessor<Workspace | null>;
   setModalError: Setter<string>;
-  canvasBlocksForNode: (nodeId: number) => PageBlock[];
   client: () => TrackrClient;
+  addBlock: AddBlock;
   setAllBlocks: Setter<PageBlock[]>;
   allBlocks: Accessor<PageBlock[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
@@ -45,11 +44,11 @@ export interface CreationDeps {
   setCreateModal: Setter<CreateModalState | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
-  addBlockTargetSectionId: Accessor<number | null>;
-  setAddBlockTargetSectionId: Setter<number | null>;
   setAddBlockKind: Setter<AddBlockKind | null>;
   takeOptimisticId: () => number;
   markLocalMutation: () => void;
+  /** Turns a collection block into its own collection page (reportActions). */
+  promoteCollectionBlock: (b: PageBlock) => Promise<void>;
   createFromTemplate: (
     tpl: PageTemplate,
     opts: { parent: TrackrNode | null; title: string; open?: boolean },
@@ -58,11 +57,11 @@ export interface CreationDeps {
 
 export function createCreationActions(deps: CreationDeps) {
   const {
-    workspace, setModalError, canvasBlocksForNode, client,
-    setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
+    workspace, setModalError, client,
+    addBlock, setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
     pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
-    nodesById, addBlockTargetSectionId, setAddBlockTargetSectionId, setAddBlockKind,
-    takeOptimisticId, markLocalMutation, createFromTemplate,
+    nodesById, setAddBlockKind,
+    takeOptimisticId, markLocalMutation, createFromTemplate, promoteCollectionBlock,
   } = deps;
 
   /**
@@ -106,44 +105,15 @@ export function createCreationActions(deps: CreationDeps) {
   }
 
   async function handleQuickInsertBlock(
-    preset:
-      | "tasks"
-      | "notes"
-      | "checklist"
-      | "button_new"
-      | "button_daily"
-      | "section",
-    sectionId?: number,
+    preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily",
     host: TrackrNode | null = currentPage(),
   ) {
     const ws = workspace();
     const cur = host;
     if (!ws || !cur) return;
-    const secPatch: Record<string, string> = sectionId ? { section_id: String(sectionId) } : {};
-    const maxY = canvasBlocksForNode(cur.id).reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
     try {
-      if (preset === "section") {
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "section",
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 2,
-          config_dcf: encodeFlatDcf({ title: "Section", collapsed: "false" }),
-        });
-        setAllBlocks((prev) => [...prev, created]);
-        showToast("Added collapsible section");
-      } else if (preset === "tasks") {
-        const cfg = { ...builtinCollectionConfig("Tasks", BUILTIN_TASKS), ...secPatch };
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "collection",
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 6,
-          config_dcf: encodeFlatDcf(cfg),
-        });
-        setAllBlocks((prev) => [...prev, created]);
+      if (preset === "tasks") {
+        const created = await addBlock(cur, "collection", builtinCollectionConfig("Tasks", BUILTIN_TASKS));
         const rowTemplates = await makeRowTemplates(client(), ws.id, created, BUILTIN_TASKS);
         setNodes((prev) => [...prev, ...rowTemplates]);
         showToast('Inserted "Tasks" collection');
@@ -155,68 +125,17 @@ export function createCreationActions(deps: CreationDeps) {
           models: [],
           props: {},
         });
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: PAGE_TILE,
-          x: 0,
-          y: maxY,
-          w: 12,
-          h: 4,
-          config_dcf: encodeFlatDcf({
-            title: docNode.title,
-            node_id: String(docNode.id),
-            ...secPatch,
-          }),
-        });
         setNodes((prev) => [...prev, docNode]);
-        setAllBlocks((prev) => [...prev, created]);
+        await addBlock(cur, PAGE_TILE, { title: docNode.title, node_id: String(docNode.id), display: "card" });
         showToast(preset === "checklist" ? "Inserted Checklist block" : "Inserted Quick Note");
-      } else if (preset === "button_new" || preset === "button_daily") {
+      } else {
         const cfg: Record<string, string> =
           preset === "button_daily"
-            ? { label: "◷ Open Today's Note", action: "daily", ...secPatch }
-            : { label: "+ New Page", action: "create", ...secPatch };
-        const created = await client().upsertBlock(ws.id, cur.id, {
-          kind: "button",
-          x: 0,
-          y: maxY,
-          w: 4,
-          h: 1,
-          config_dcf: encodeFlatDcf(cfg),
-        });
-        setAllBlocks((prev) => [...prev, created]);
+            ? { label: "◷ Open Today's Note", action: "daily" }
+            : { label: "+ New Page", action: "create" };
+        await addBlock(cur, "button", cfg);
         showToast(`Inserted "${cfg.label}" button`);
       }
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function handleMaterializeAutoBase(
-    nextViews: SavedBaseView[],
-    nextActiveId: string,
-    host: TrackrNode | null = currentPage(),
-  ) {
-    const ws = workspace();
-    const cur = host;
-    if (!ws || !cur) return;
-    const active = nextViews.find((v) => v.id === nextActiveId) ?? nextViews[0];
-    const cfg = encodeFlatDcf({
-      title: cur.title,
-      scope: "local",
-      view: active.type,
-      active_view: active.id,
-      views_json: JSON.stringify(nextViews),
-    });
-    try {
-      const created = await client().upsertBlock(ws.id, cur.id, {
-        kind: "collection",
-        config_dcf: cfg,
-        x: 0,
-        y: 0,
-        w: 12,
-        h: 7,
-      });
-      setAllBlocks((prev) => [...prev, created]);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -285,10 +204,9 @@ export function createCreationActions(deps: CreationDeps) {
     kind: string;
     title: string;
     config_dcf: string;
-    w: number;
-    h: number;
     existingPageId?: number;
     starter?: string;
+    ownPage?: boolean;
   }) {
     const ws = workspace();
     const hostId = addBlockHostId();
@@ -309,24 +227,8 @@ export function createCreationActions(deps: CreationDeps) {
       finalCfg = encodeFlatDcf(parsed);
     }
 
-    const targetSecId = addBlockTargetSectionId();
-    if (targetSecId) {
-      const parsed = parseFlatDcf(finalCfg);
-      parsed.section_id = String(targetSecId);
-      finalCfg = encodeFlatDcf(parsed);
-      setAddBlockTargetSectionId(null);
-    }
-
-    const nextRowY = canvasBlocksForNode(cur.id).reduce((acc, b) => Math.max(acc, b.y + 1), 0);
-    const created = await client().upsertBlock(ws.id, cur.id, {
-      kind: input.kind,
-      config_dcf: finalCfg,
-      x: 0,
-      y: nextRowY,
-      w: 12,
-      h: input.h,
-    });
-    setAllBlocks((prev) => [...prev, created]);
+    // On a text page it goes below the selected row, at the cursor, or at the end.
+    const created = await addBlock(cur, input.kind, finalCfg);
     // A collection started from a built-in template gets its row templates.
     const from = BUILTIN_TEMPLATES.find((b) => b.id === input.starter)?.collection;
     if (from) {
@@ -334,10 +236,8 @@ export function createCreationActions(deps: CreationDeps) {
       setNodes((prev) => [...prev, ...rowTemplates]);
     }
     setAddBlockKind(null);
-    // A text page puts the new block in its text, at the cursor or at the end (PageBody).
-    if (!isCanvasPageNode(cur)) {
-      window.dispatchEvent(new CustomEvent(PAGE_BLOCK_ADDED, { detail: { hostId: cur.id, blockId: created.id } }));
-    }
+    // Its own page: made one at once, with a link left here (core promote).
+    if (input.ownPage && input.kind === "collection") await promoteCollectionBlock(created);
   }
 
   async function handleQuickCreate(opts: {
@@ -394,5 +294,5 @@ export function createCreationActions(deps: CreationDeps) {
     }
   }
 
-  return { createChildPage, newChildPageOnScreen, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock, handleMaterializeAutoBase };
+  return { createChildPage, newChildPageOnScreen, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock };
 }

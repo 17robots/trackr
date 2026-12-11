@@ -59,7 +59,7 @@ thread_local foreign_origin: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [57]http.Route<ServerApp> = [
+routes: [59]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -95,6 +95,8 @@ routes: [57]http.Route<ServerApp> = [
   http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
   http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
   http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
+  http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
+  http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
   http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
   http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
   http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
@@ -684,6 +686,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
   table := json.object_get(doc, "table")
   table_model := json.get<str>(table, "model") catch ""
   table_open_in := json.get<str>(table, "open_in") catch ""
+  table_scope := json.get<str>(table, "scope") catch ""
 
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
@@ -701,6 +704,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     own_blocks: own_blocks,
     table_model: table_model,
     table_open_in: table_open_in,
+    table_scope: table_scope,
   }) catch {
     msg := core.last_error(app.engine)
     if msg.len == 0 { msg = "failed to create node" }
@@ -826,9 +830,15 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     scope: .Global,
     limit: 200,
   }
+  // Pages in Trash and template pages are left out, as every list in the
+  // app leaves them out.
+  q.live_only = true
   scope_v := json.object_get(doc, "scope")
   if json.is_string(scope_v) && bytes.equal(scope_v.text, "local") {
     q.scope = .Local
+  }
+  if json.is_string(scope_v) && bytes.equal(scope_v.text, "subtree") {
+    q.scope = .Subtree
   }
   cid_v := json.object_get(doc, "container_id")
   if json.is_number(cid_v) {
@@ -897,6 +907,12 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
   try send_json(res, 200, encode_blocks(arena, blocks))
 }
 
+// Saves a block's settings ({"id":n, "kind":..., "config_dcf":...}), or adds
+// a block (no id) and puts it in its page's text in the same step (core
+// add_block): {"kind":..., "config_dcf":..., "after_block":n} on a row of
+// its own after the row holding block n, {"at_offset":n} at byte n of the
+// text (the editor's cursor), else at the end. A new block answers with
+// "page": its page as it is now.
 fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
@@ -915,28 +931,102 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
   kind := json.get<str>(doc, "kind") catch "collection"
   config_dcf := json.get<str>(doc, "config_dcf") catch ""
   id := json.get<i64>(doc, "id") catch 0
-  x := json.get<i64>(doc, "x") catch 0
-  y := json.get<i64>(doc, "y") catch 0
-  w := json.get<i64>(doc, "w") catch 6
-  h := json.get<i64>(doc, "h") catch 4
 
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  blk := core.upsert_block(arena, app.engine, core.UpsertBlock{
-    id: id,
-    workspace_id: ws_id,
-    container_id: cid,
-    kind: kind,
-    config_dcf: config_dcf,
-    x: x,
-    y: y,
-    w: w,
-    h: h,
-  }, request_actor(req)) catch {
-    try send_json(res, 400, encode_error(arena, "failed to upsert block"))
+  if id > 0 {
+    blk := core.upsert_block(arena, app.engine, core.UpsertBlock{
+      id: id,
+      workspace_id: ws_id,
+      container_id: cid,
+      kind: kind,
+      config_dcf: config_dcf,
+    }, request_actor(req)) catch {
+      try send_json(res, 400, encode_error(arena, "failed to upsert block"))
+      return
+    }
+    try send_json(res, 200, encode_block(arena, blk))
     return
   }
-  try send_json(res, 200, encode_block(arena, blk))
+  offset := json.get<i64>(doc, "at_offset") catch -1
+  added := core.add_block(arena, app.engine, core.NewBlock{
+    workspace_id: ws_id,
+    page: cid,
+    kind: kind,
+    config_dcf: config_dcf,
+    place: core.BlockPlace{
+      after_block: json.get<i64>(doc, "after_block") catch 0,
+      at_offset: offset >= 0,
+      offset: offset,
+    },
+  }, request_actor(req)) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to add the block" }
+    try send_json(res, 400, encode_error(arena, msg))
+    return
+  }
+  whole := encode_block(arena, added.block)
+  try send_json(res, 200, strings.format(arena, "{},\"page\":{}}}", whole[..whole.len - 1], encode_node(arena, app.engine, added.page)))
+}
+
+// The pages a collection block lists, by the app's rules (core
+// collection_rows): its tag, scope, models and linked collections, never
+// pages in Trash or templates.
+fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  bid := parse_id_param(req, "bid") catch {
+    try send_json(res, 400, encode_error(arena, "invalid block id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  nodes := core.collection_rows(arena, app.engine, ws_id, bid) catch {
+    try send_json(res, 404, encode_error(arena, "collection not found"))
+    return
+  }
+  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+}
+
+// Puts a template page into a page at a byte offset of its text (core
+// insert_template): {"template":n, "at_offset":n (-1 or none: the end)};
+// answers the page with the blocks and pages made in "made".
+fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid node id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  made := core.insert_template(
+    arena,
+    app.engine,
+    ws_id,
+    id,
+    json.get<i64>(doc, "template") catch 0,
+    json.get<i64>(doc, "at_offset") catch -1,
+    request_actor(req),
+  ) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to insert the template" }
+    try send_json(res, 400, encode_error(arena, msg))
+    return
+  }
+  try send_json(res, 200, encode_made_page(arena, app.engine, made))
 }
 
 // Turns a collection block into its own collection page (see core/pages.dyn)

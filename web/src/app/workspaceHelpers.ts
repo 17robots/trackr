@@ -112,7 +112,6 @@ export function computeTabDisplayInfo(
       };
     }
   }
-  if (t.containerTab === "base") return { icon: "⊞", title: t.browseBaseModel || "Base" };
   if (t.containerTab === "automations") return { icon: "▷", title: "Automations" };
   return {
     icon: pageIcon(cont),
@@ -126,7 +125,6 @@ export function buildTabSpecForNode(n: TrackrNode): Omit<WorkspaceTab, "id"> {
     containerTab: "page",
     expandedBlockId: null,
     openNodeId: null,
-    browseBaseModel: "",
   };
 }
 

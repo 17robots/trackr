@@ -41,7 +41,7 @@ export function BlockSettingsModal(props: {
   );
   const [rowView, setRowView] = createSignal<PageView>(collectionRowView(initial) ?? "text");
   const [scope, setScope] = createSignal(
-    isCustomInit ? "custom" : initial.scope || (props.block.kind === "hoist" ? "subtree" : "local"),
+    isCustomInit ? "custom" : initial.scope || "local",
   );
   const [selectedModels, setSelectedModels] = createSignal<string[]>(
     parseCsvStrings(initial.models || initial.model),
@@ -104,7 +104,7 @@ export function BlockSettingsModal(props: {
       cfg.title = title().trim() || props.block.kind;
     }
 
-    if (props.block.kind === "collection" || props.block.kind === "hoist") {
+    if (props.block.kind === "collection") {
       const useCustom = scope() === "custom";
       const mList = selectedModels();
       cfg.open_in = openIn();
@@ -177,7 +177,7 @@ export function BlockSettingsModal(props: {
           </div>
         </Show>
 
-        <Show when={props.block.kind === "collection" || props.block.kind === "hoist"}>
+        <Show when={props.block.kind === "collection"}>
           <div class="field">
             <label>
               <span>Open entries in</span>

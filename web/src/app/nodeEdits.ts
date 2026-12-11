@@ -52,6 +52,7 @@ export interface NodeEditDeps {
   bodySaves: BodySaveQueue<TrackrNode>;
   saveBody: (wsId: number, nodeId: number, body: string) => Promise<TrackrNode | null>;
   setRawNodes: Setter<TrackrNode[]>;
+  refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
 }
 
 export function createNodeEditActions(deps: NodeEditDeps) {
@@ -268,6 +269,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, view_mode: v } : n)));
       const r = await client().updateNode(ws.id, node.id, { view_mode: v, ...(props ? { props } : {}) });
       setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+      // Core gives a page switched to collection its table.
+      if (r.view_mode === "collection") await deps.refreshPageBlocks(ws.id, node.id);
     };
     try {
       await apply(view);

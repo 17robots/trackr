@@ -22,7 +22,7 @@ function gate<T>() {
 const page = (id: number, title: string, parent: number | null = null, props: Record<string, unknown> = {}) =>
   ({ id, workspace_id: 1, parent_id: parent, kind: "page", title, body_md: "", view_mode: "text", updated_at: "", models: [], props }) as unknown as TrackrNode;
 const block = (id: number, container: number, kind: string, config: string) =>
-  ({ id, workspace_id: 1, container_id: container, kind, config_dcf: config, x: 0, y: 0, w: 12, h: 2 }) as PageBlock;
+  ({ id, workspace_id: 1, container_id: container, kind, config_dcf: config }) as PageBlock;
 
 function setup(nodes: TrackrNode[], blocks: PageBlock[]) {
   let raw = nodes;
@@ -173,13 +173,14 @@ describe("Deleting goes to Trash on the server, with one undo step", () => {
 });
 
 describe("Undo puts blocks back as they were", () => {
-  const at = (id: number, container: number, x: number, y: number) => ({ ...block(id, container, "button", ""), x, y }) as PageBlock;
+  const at = (id: number, container: number) => block(id, container, "button", "");
 
-  test("blocks back from Trash go where the server lists them, not at the end", () => {
-    const list = [at(1, 1, 0, 0), at(3, 1, 6, 0), at(4, 1, 0, 2), at(7, 2, 0, 0)];
-    expect(putBlocksBack(list, [at(2, 1, 3, 0), at(5, 1, 0, 5), at(9, 3, 0, 0)]).map((b) => b.id)).toEqual([1, 2, 3, 4, 5, 7, 9]);
+  test("blocks back from Trash go where the server lists them (by page, then id), not at the end", () => {
+    const list = [at(1, 1), at(3, 1), at(4, 1), at(7, 2)];
+    expect(putBlocksBack(list, [at(2, 1), at(5, 1), at(9, 3)]).map((b) => b.id)).toEqual([1, 2, 3, 4, 5, 7, 9]);
     // A block still listed is replaced in place.
-    expect(putBlocksBack(list, [{ ...at(3, 1, 6, 0), h: 9 }]).map((b) => [b.id, b.h])).toEqual([[1, 2], [3, 9], [4, 2], [7, 2]]);
+    const changed = { ...at(3, 1), config_dcf: "label = New" };
+    expect(putBlocksBack(list, [changed]).map((b) => [b.id, b.config_dcf])).toEqual([[1, ""], [3, "label = New"], [4, ""], [7, ""]]);
   });
 
   test("a delete is one entry on the app's undo stack", async () => {

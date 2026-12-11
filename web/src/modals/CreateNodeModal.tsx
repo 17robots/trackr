@@ -14,6 +14,7 @@ import {
 import { coerceFieldValue, focusInput, renderDcfField } from "./dcfFields";
 import { TemplatePicker } from "./TemplatePicker";
 import { todayIso } from "../dates";
+import { stripAllEmbedMarkers } from "../docEmbeds";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
 const HIDDEN_MODAL_PROP_KEYS = new Set([
@@ -138,7 +139,9 @@ export function CreateNodeModal(props: {
   const [propMap, setPropMap] = createSignal<Record<string, string | boolean>>(
     buildPropsForTemplate(initialSelectedTpl),
   );
-  const [body, setBody] = createSignal(initialSelectedTpl?.body_md ?? "");
+  /** A template's text as the form shows it: its rows stay where they are when it is not edited. */
+  const shownBody = (tpl: PageTemplate | null | undefined) => stripAllEmbedMarkers(tpl?.body_md ?? "").trimEnd();
+  const [body, setBody] = createSignal(shownBody(initialSelectedTpl));
   const [customKey, setCustomKey] = createSignal("");
   const [customVal, setCustomVal] = createSignal("");
 
@@ -182,7 +185,7 @@ export function CreateNodeModal(props: {
     setActiveTplId(tpl ? tpl.id : null);
     setPropMap(buildPropsForTemplate(tpl, propMap()));
     if (!bodyDirty) {
-      setBody(tpl?.body_md ?? "");
+      setBody(shownBody(tpl));
     }
     if (!opts?.keepFocus) queueMicrotask(() => titleEl?.focus());
   }
@@ -270,7 +273,8 @@ export function CreateNodeModal(props: {
         title: title().trim(),
         model: boundModel,
         props: out,
-        body_md: body(),
+        // Unedited, the template's own text goes (its blocks' rows included); edited, core puts the rows the text lost at its end.
+        body_md: !bodyDirty && selectedTpl ? (selectedTpl.body_md ?? "") : body(),
         template: selectedTpl,
         view: view(),
       },
@@ -283,7 +287,7 @@ export function CreateNodeModal(props: {
       setCustomKey("");
       setCustomVal("");
       setPropMap(buildPropsForTemplate(selectedTpl));
-      setBody(selectedTpl?.body_md ?? "");
+      setBody(shownBody(selectedTpl));
       setCreatedCount((c) => c + 1);
       queueMicrotask(() => titleEl?.focus());
     }

@@ -45,7 +45,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
   const currentPageId = (): number | null => activeTab()?.containerId ?? null;
   const containerTab = (): ContainerTab => activeTab()?.containerTab ?? "page";
   const expandedBlockId = (): number | null => activeTab()?.expandedBlockId ?? null;
-  const browseBaseModel = (): string => activeTab()?.browseBaseModel ?? "";
 
   function primaryTabs(): WorkspaceTab[] {
     const sid = splitTabId();
@@ -92,7 +91,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
           containerTab: "page",
           expandedBlockId: null,
           openNodeId: null,
-          browseBaseModel: "",
         },
       ]);
       setActiveTabId(id);
@@ -109,10 +107,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
     patchActiveTab({ expandedBlockId: next });
   }
 
-  function setBrowseBaseModel(next: string) {
-    patchActiveTab({ browseBaseModel: next });
-  }
-
   function activateTab(tabId: string) {
     const target = tabs().find((t) => t.id === tabId);
     if (!target) return;
@@ -127,7 +121,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     containerId: number;
     containerTab?: ContainerTab;
     expandedBlockId?: number | null;
-    browseBaseModel?: string;
+   
     graphFocusNodeId?: number | null;
   }) {
     const id = makeTabId();
@@ -137,7 +131,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
       containerTab: opts.containerTab ?? "page",
       expandedBlockId: opts.expandedBlockId ?? null,
       openNodeId: null,
-      browseBaseModel: opts.browseBaseModel ?? "",
       graphFocusNodeId: opts.graphFocusNodeId ?? null,
     };
     setTabs((prev) => [...prev, next]);
@@ -202,7 +195,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
         containerTab: "empty",
         expandedBlockId: null,
         openNodeId: null,
-        browseBaseModel: "",
       };
       const splitObj = sid ? tabs().find((t) => t.id === sid) : undefined;
       setTabs(splitObj ? [blankTab, splitObj] : [blankTab]);
@@ -371,7 +363,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
       containerTab: "empty",
       expandedBlockId: null,
       openNodeId: null,
-      browseBaseModel: "",
     };
     setTabs((prev) => [...prev, blankSplit]);
     setSplitTabId(id);
@@ -424,7 +415,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
           containerTab: "graph",
           expandedBlockId: null,
           openNodeId: null,
-          browseBaseModel: "",
           graphFocusNodeId: focusNodeId,
         },
         true,
@@ -465,7 +455,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
           containerTab: "health",
           expandedBlockId: null,
           openNodeId: null,
-          browseBaseModel: "",
         },
         true,
       );
@@ -529,7 +518,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
     currentPageId,
     containerTab,
     expandedBlockId,
-    browseBaseModel,
     primaryTabs,
     focusedTab,
     patchTabById,
@@ -538,7 +526,6 @@ export function createTabManager(deps: UseTabManagerDeps) {
     setCurrentPageId,
     setContainerTab,
     setExpandedBlockId,
-    setBrowseBaseModel,
     activateTab,
     openInNewTab,
     openBlankTab,

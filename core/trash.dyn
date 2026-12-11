@@ -12,8 +12,10 @@
 // again once it is back, so no id ever needs fixing.
 //
 // A step takes the pages asked for and their live subpages, the blocks
-// asked for, the blocks inside a section among them, and every tile on a
-// page outside the step that shows a page in it.
+// asked for, and every tile on a page outside the step that shows a page in
+// it. (Steps made while pages had sections took a section's blocks with it;
+// those come back with it, and the section folds into its page's rows on
+// the way, unify.dyn.)
 //
 // Restoring a step brings all of it back; restoring one page from Trash
 // brings back it, the pages under it trashed with it, and the tiles showing
@@ -251,19 +253,6 @@ pub fn trash_items(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_ids:
   for id in block_ids {
     blk := live_block(arena, eng, workspace_id, id) catch { continue }
     push_unique(&blocks, &block_set, blk.id)
-    // A section takes the blocks inside it.
-    if bytes.equal(blk.kind, "section") {
-      inner := try orm.query_sql<TrashBlockRow>(
-        arena,
-        &eng.db,
-        "SELECT id, container_id, kind, config_dcf, trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' AND kind != 'section'",
-        workspace_id,
-        blk.container_id,
-      )
-      for b in inner {
-        if config_int(b.config_dcf, "section_id") == blk.id { push_unique(&blocks, &block_set, b.id) }
-      }
-    }
   }
   // Tiles on pages that stay, showing a page that goes.
   if nodes.items.len > 0 {
@@ -400,6 +389,13 @@ fn restore_step(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: str, 
       }
     }
     try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(b.container_id), actor, "{}")
+  }
+  // A section put in Trash before sections folded into rows folds now, on
+  // its way back (unify.dyn).
+  for b in blocks.items {
+    if !bytes.equal(b.kind, "section") { continue }
+    try fold_sections_on_page(arena, eng, workspace_id, b.container_id)
+    push_unique(&hosts, &host_set, b.container_id)
   }
   try orm.commit(arena, &tx)
   return Restored{ nodes: nodes.items, blocks: block_ids.items, hosts: hosts.items }

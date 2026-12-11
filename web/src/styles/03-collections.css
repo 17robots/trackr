@@ -1,16 +1,5 @@
 /* Collections: the base header and toolbar, every view type, cells, pills, filters and sorts. */
 
-.global-base-card {
-  flex: 1;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: none;
-  border-radius: 0;
-}
-
 /* --- Obsidian Bases: Unified Header, Popovers & Views --- */
 
 .base-wrap {
@@ -1969,7 +1958,7 @@ tr:hover .inline-rename-btn,
   flex: 0 0 auto;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .base-wrap {
+:is(.expanded-block, .notion-db-block.fullpage) .base-wrap {
   flex: 1;
   min-height: 0;
   height: 100%;
@@ -1979,7 +1968,7 @@ tr:hover .inline-rename-btn,
   border-radius: 0;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .base-body {
+:is(.expanded-block, .notion-db-block.fullpage) .base-body {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1987,44 +1976,44 @@ tr:hover .inline-rename-btn,
   overflow: auto;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .chart-view {
+:is(.expanded-block, .notion-db-block.fullpage) .chart-view {
   flex: 1;
   min-height: 300px;
   height: 100%;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) :is(.table-wrap, .list-view, .timeline-view, .tracker-view) {
+:is(.expanded-block, .notion-db-block.fullpage) :is(.table-wrap, .list-view, .timeline-view, .tracker-view) {
   flex: 1;
   min-height: 0;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .table-wrap {
+:is(.expanded-block, .notion-db-block.fullpage) .table-wrap {
   overflow: auto;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) table.data-table thead th {
+:is(.expanded-block, .notion-db-block.fullpage) table.data-table thead th {
   background: var(--bg);
 }
 
 /* Fill full height inside standalone collections (Calendar, Board, etc.) */
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .calendar-view {
+:is(.expanded-block, .notion-db-block.fullpage) .calendar-view {
   flex: 1;
   min-height: 0;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .calendar-grid {
+:is(.expanded-block, .notion-db-block.fullpage) .calendar-grid {
   flex: 1;
   min-height: 0;
   grid-auto-rows: minmax(108px, 1fr);
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .board-view {
+:is(.expanded-block, .notion-db-block.fullpage) .board-view {
   flex: 1;
   min-height: 0;
   align-items: stretch;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage, .global-base-card) .board-col {
+:is(.expanded-block, .notion-db-block.fullpage) .board-col {
   min-height: 100%;
 }
 

@@ -104,7 +104,7 @@ fn test_block_templates_become_template_pages() {
   testing.expect(again.len == 1, "the sweep runs once")
 
   // A client can't save a block template any more.
-  refused := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: cfg, x: 0, y: 0, w: 1, h: 1 }, "test") catch { break ContainerBlock{} }
+  refused := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
   testing.expect(refused.id == 0, "a template block is refused")
 }
 

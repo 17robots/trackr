@@ -74,11 +74,7 @@ export function reconcileBlocksById(
       old &&
       old.container_id === b.container_id &&
       old.kind === b.kind &&
-      old.config_dcf === b.config_dcf &&
-      old.x === b.x &&
-      old.y === b.y &&
-      old.w === b.w &&
-      old.h === b.h
+      old.config_dcf === b.config_dcf
     ) {
       if (prev[idx] !== old) anyChanged = true;
       return old;

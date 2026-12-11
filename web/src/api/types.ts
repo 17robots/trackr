@@ -116,10 +116,6 @@ export interface PageBlock {
   container_id: number;
   kind: string;
   config_dcf: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 export interface VaultConnection {

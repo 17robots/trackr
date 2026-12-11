@@ -76,17 +76,17 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
   // Block templates become template pages first, so their blocks go through
-  // the sweeps after; columns blocks become sections before the layout fold
-  // places them; layout pages before promotion, so a promoted block's tile
-  // takes its grid row's place. Row presets become row template pages,
-  // version-1 automations version 2, and input, integration and webhook
-  // output blocks automations; then the document reports left are made
-  // Studio documents, last.
+  // the sweeps after. Then each thing a page holds takes its one shape
+  // (unify.dyn): layout pages fold into rows before sections fold, so a
+  // section's heading takes its grid row's place, and text columns blocks
+  // (placed by then) become text where they stood. Row presets become row
+  // template pages, version-1 automations version 2, and input, integration
+  // and webhook output blocks automations; then the document reports left
+  // are made Studio documents, last.
   try fold_block_templates(arena, eng)
   try rename_builtin_columns(arena, eng)
+  try run_shape_sweeps(arena, eng)
   try split_columns_blocks(arena, eng)
-  try fold_layout_pages(arena, eng)
-  try promote_page_collections(arena, eng)
   try fold_row_presets(arena, eng)
   try upgrade_v1_automations(arena, eng)
   try upgrade_legacy_blocks(arena, eng)
@@ -489,7 +489,9 @@ pub fn update_node(arena: *mem.Arena, eng: *Engine, in: UpdateNode) Node!io.IoEr
   try emit_event(arena, eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
   try orm.commit(arena, &tx)
 
-  return try get_node(arena, eng, in.workspace_id, in.id)
+  node := try get_node(arena, eng, in.workspace_id, in.id)
+  if in.view_mode.valid { try give_collection_table(arena, eng, in.workspace_id, node, in.actor) }
+  return node
 }
 
 // The parent a node ends up under after `in`, checking that a move is legal.
@@ -675,7 +677,9 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   }
   try orm.commit(arena, &tx)
 
-  return try get_node(arena, eng, ws_id, node_id)
+  node := try get_node(arena, eng, ws_id, node_id)
+  if upd.view_mode.valid { try give_collection_table(arena, eng, ws_id, node, upd.actor) }
+  return node
 }
 
 fn contains_key(keys: []const str, key: str) bool {
@@ -1042,6 +1046,15 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
       strings.push(&b, " AND n.parent_id IS NULL")
     }
   }
+  if q.scope == .Subtree && q.container_id.valid {
+    strings.push(&b, " AND n.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE parent_id = {} UNION SELECT c.id FROM nodes c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub)")
+    array.push(&params, orm.val(q.container_id.value))
+  }
+  if q.live_only {
+    strings.push(&b, " AND NOT ")
+    strings.push(&b, TrashedNodeSql)
+    strings.push(&b, " AND NOT EXISTS (SELECT 1 FROM node_props tq WHERE tq.node_id = n.id AND tq.key IN ('_page_template', '_template_collection'))")
+  }
 
   if q.has_children.valid {
     if q.has_children.value {
@@ -1084,7 +1097,7 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 // rewrote. Nothing draws them any more, so a client still sending one gets an
 // error instead of a block that never shows.
 fn is_retired_block_kind(kind: str) bool {
-  kinds: [9]str = ["doc", "node", "container", "containers", "output", "columns", "template", "input", "integration"]
+  kinds: [11]str = ["doc", "node", "container", "containers", "output", "columns", "template", "input", "integration", "hoist", "section"]
   for k in kinds {
     if bytes.equal(kind, k) { return true }
   }
@@ -1101,35 +1114,30 @@ pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str
 
   block_id := in.id
   if block_id > 0 {
-    _ = try get_block(arena, eng, in.workspace_id, block_id)
+    was := try get_block(arena, eng, in.workspace_id, block_id)
     _ = try orm.exec_sql(
       arena,
       &eng.db,
-      "UPDATE container_blocks SET container_id = {}, kind = {}, config_dcf = {}, x = {}, y = {}, w = {}, h = {} WHERE workspace_id = {} AND id = {}",
+      "UPDATE container_blocks SET container_id = {}, kind = {}, config_dcf = {} WHERE workspace_id = {} AND id = {}",
       in.container_id,
       in.kind,
       in.config_dcf,
-      in.x,
-      in.y,
-      in.w,
-      in.h,
       in.workspace_id,
       block_id,
     )
+    if was.container_id != in.container_id {
+      try move_block_place(arena, eng, in.workspace_id, block_id, in.kind, was.container_id, in.container_id, actor)
+    }
   } else {
     _ = try orm.exec_sql(
       arena,
       &eng.db,
-      "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
+      "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 4)",
       try next_id(arena, eng, "container_blocks"),
       in.workspace_id,
       in.container_id,
       in.kind,
       in.config_dcf,
-      in.x,
-      in.y,
-      in.w,
-      in.h,
     )
     row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
     block_id = row.id
@@ -1141,16 +1149,36 @@ pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str
   return try orm.one_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE id = {}",
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE id = {}",
     block_id,
   )
+}
+
+// A block moved to another page takes its place along: its row leaves the
+// old page's text, and the new page's text gets a row at its end unless it
+// names the block already (an undo put it back there first). Runs in the
+// caller's transaction.
+fn move_block_place(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, kind: str, from: i64, to: i64, actor: str) !io.IoErr {
+  old_host := get_node(arena, eng, workspace_id, from) catch { break Node{} }
+  if old_host.id > 0 {
+    body := remove_block_from_body(arena, old_host.body_md, id)
+    if !bytes.equal(body, old_host.body_md) {
+      _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), from)
+      try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(from), actor, "{}")
+    }
+  }
+  new_host := try get_node(arena, eng, workspace_id, to)
+  if !is_row_block_kind(kind) || !is_text_view(new_host.view_mode) || names_block(arena, new_host.body_md, id) { return }
+  body := place_new_block(arena, new_host.body_md, id, BlockPlace{})
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), to)
+  try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(to), actor, "{}")
 }
 
 pub fn list_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, container_id: i64) []ContainerBlock!io.IoErr {
   return try orm.query_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY y ASC, x ASC, id ASC",
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY id ASC",
     workspace_id,
     container_id,
   )
@@ -1160,7 +1188,7 @@ pub fn list_all_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64)
   return try orm.query_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND trashed = '' ORDER BY container_id ASC, y ASC, x ASC, id ASC",
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND trashed = '' ORDER BY container_id ASC, id ASC",
     workspace_id,
   )
 }
@@ -1169,7 +1197,7 @@ pub fn get_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block
   return try orm.one_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND id = {} AND trashed = ''",
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND trashed = ''",
     workspace_id,
     block_id,
   )

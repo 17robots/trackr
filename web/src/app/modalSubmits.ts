@@ -189,7 +189,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           );
         }
         const affectedBlocks = allBlocks().filter((b) => {
-          if (b.kind !== "collection" && b.kind !== "hoist" && b.kind !== "button") {
+          if (b.kind !== "collection" && b.kind !== "button") {
             return false;
           }
           const cfg = parseFlatDcf(b.config_dcf);

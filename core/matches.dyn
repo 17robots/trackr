@@ -272,13 +272,11 @@ fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, v
   }
   explicit := ids_of_csv(arena, config_raw(cfg, "source_containers"))
   scope := bytes.trim(config_text(arena, cfg, "scope"))
-  if scope.len == 0 {
-    if bytes.equal(blk.kind, "hoist") { scope = "subtree" } else { scope = "local" }
-  }
+  if scope.len == 0 { scope = "local" }
   own := linked.len == 0 || explicit.len > 0 || !bytes.equal(scope, "none")
   if !own { return }
-  if linked.len > 0 && bytes.equal(bytes.trim(config_text(arena, cfg, "include_own")), "false") { return }
-  subtrees := bytes.equal(bytes.trim(config_text(arena, cfg, "include_subtrees")), "true")
+  if linked.len > 0 && bytes.equal(bytes.trim(config_raw(cfg, "include_own")), "false") { return }
+  subtrees := bytes.equal(bytes.trim(config_raw(cfg, "include_subtrees")), "true")
   models := block_models(arena, cfg)
   tag := bytes.trim(config_text(arena, cfg, "collection_tag"))
   row_view := normalize_view(config_text(arena, cfg, "item_surface"))
@@ -322,6 +320,22 @@ pub fn collection_members(arena: *mem.Arena, g: *const Graph, block_id: i64) map
   visited := map.make_in<i64, bool>(arena)
   add_members(arena, g, blk, &visited, &out)
   return #take(&out)
+}
+
+// The pages collection block `block_id` lists, by id: the one answer to
+// which pages are in a collection (the web client mirrors it in
+// resolveCollectionNodes; both run core/testdata/collection_vectors.json).
+pub fn collection_rows(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block_id: i64) []Node!io.IoErr {
+  blk := try get_block(arena, eng, workspace_id, block_id)
+  if !bytes.equal(blk.kind, "collection") { fail .NotFound }
+  g := try load_graph(arena, eng, workspace_id)
+  members := collection_members(arena, &g, block_id)
+  out := array.make_borrowing<Node>(arena)
+  for gn in g.nodes {
+    if !map.contains(&members, gn.node.id) { continue }
+    array.push(&out, try get_node(arena, eng, workspace_id, gn.node.id))
+  }
+  return out.items
 }
 
 // A scope (see the top of this file) read from a trigger or a step's match.

@@ -1,5 +1,5 @@
 import type { PageBlock } from "./api";
-import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
+import { evenWidths, type DropZone } from "./gridLayout";
 
 // The rows of blocks and text in a page's body (body_md).
 //
@@ -445,18 +445,6 @@ export function markerLead(text: string, valid?: (id: number) => boolean): numbe
   return null;
 }
 
-/** Rows for blocks the body doesn't name: their old grid rows, so nothing moves. */
-export function rowsFromGrid(blocks: PageBlock[]): BlockRow[] {
-  const seen = new Set<number>();
-  const out: BlockRow[] = [];
-  for (const row of groupIntoLayout(blocks)) {
-    const raw = row.map((col) => ({ w: Math.max(0, col[0]?.w ?? 0), items: col.map((b) => b.id) }));
-    const clean = sanitizeRow(raw, () => true, seen);
-    if (clean) out.push(clean);
-  }
-  return out;
-}
-
 /**
  * A row in the body, as the page draws it: its first line and its last (0-based),
  * its lead (its first block, which names it), and its columns of item ids. An item
@@ -528,60 +516,16 @@ export function proseOutsideRows(bodyMd: string): string {
 
 /**
  * The body as the editor shows it: every row written the clean way (a row left
- * with no known block is its text again), and the page's blocks the body doesn't
- * name appended as rows. A trailing row gets a blank line below it, so there is
- * always somewhere to type after the last block.
+ * with no known block is its text again). A trailing row gets a blank line
+ * below it, so there is always somewhere to type after the last block. Every
+ * block is in its page's text already (core add_block), so nothing is added.
  */
 export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): string {
-  return normalizeWithAppend(bodyMd, blocks).text;
-}
-
-/** What normalizeBlockMarkers put at the end of a text for blocks it had no row for. */
-export interface AppendedRows {
-  /** The end of the text from the rows' blank line on. */
-  suffix: string;
-  /** The blank lines the text ended with before. */
-  tail: string;
-  /** The blocks in the rows. */
-  ids: number[];
-}
-
-/** normalizeBlockMarkers, and the rows it put at the end (null: none). */
-export function normalizeWithAppend(bodyMd: string, blocks: PageBlock[]): { text: string; appended: AppendedRows | null } {
   const validIds = new Set(blocks.map((b) => b.id));
   const parts = readBody(bodyMd, (id) => validIds.has(id));
-  const seen = new Set(parts.flatMap((p) => (p.kind === "row" ? rowBlockIds(p.row) : [])));
   const written = writeBody(parts);
-  const missing = blocks.filter((b) => !seen.has(b.id));
-  if (missing.length > 0) {
-    const trimmed = written.replace(/\n+$/, "");
-    const markers = rowsFromGrid(missing).map(formatBlockRow).join("\n\n");
-    const text = trimmed.length > 0 ? `${trimmed}\n\n${markers}\n` : `${markers}\n`;
-    return {
-      text,
-      appended: { suffix: text.slice(trimmed.length), tail: written.slice(trimmed.length), ids: missing.map((b) => b.id) },
-    };
-  }
-  if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") return { text: `${written}\n`, appended: null };
-  return { text: written, appended: null };
-}
-
-/**
- * Takes the rows `appended` put at the end of `text` away again once every
- * block in them has a row earlier in the text (an undo brought back the line
- * an edit had taken, or the line was put back elsewhere): the end is as it
- * was before. `before` is the text before that edit: when the rest reads as
- * it, it comes back exactly. Else the text as it is.
- */
-export function dropPlacedAppend(text: string, appended: AppendedRows, validIds: ReadonlySet<number>, before?: string): string {
-  const rows = appended.suffix.replace(/^\n+/, "");
-  if (!text.endsWith(rows)) return text;
-  const head = text.slice(0, text.length - rows.length).replace(/\n+$/, "");
-  if (head.trim() === "") return text;
-  const placed = new Set(readBody(head, (id) => validIds.has(id)).flatMap((p) => (p.kind === "row" ? rowBlockIds(p.row) : [])));
-  if (!appended.ids.every((id) => placed.has(id))) return text;
-  if (before !== undefined && before.replace(/\n+$/, "") === head) return before;
-  return head + appended.tail;
+  if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") return `${written}\n`;
+  return written;
 }
 
 // ---- Moving blocks and text cells between rows, columns and stacks ----
@@ -1491,3 +1435,8 @@ export function mergeProseWithPreservedEmbeds(
 
 // Stands for a stored row while prose is merged around it; no typed line starts so.
 const ROW_PLACEHOLDER = "\u0000trackr-row:";
+
+/** The UTF-8 byte offset of UTF-16 position `pos` in `text`: the server counts a body's bytes (core add_block). */
+export function utf8Offset(text: string, pos: number): number {
+  return new TextEncoder().encode(text.slice(0, Math.max(0, pos))).length;
+}

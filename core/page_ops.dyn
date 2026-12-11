@@ -1,6 +1,7 @@
-// One way to make a page (create_page) and one way to move pages
-// (move_pages), for every client: the web app (POST /nodes, POST
-// /move-pages), the MCP server, the CLI and automations.
+// One way to make a page (create_page), one way to add a block to a page
+// (add_block) and one way to move pages (move_pages), for every client: the
+// web app (POST /nodes, POST /containers/:id/blocks, POST /move-pages), the
+// MCP server, the CLI and automations.
 //
 // create_page gives a page the same defaults wherever it is made:
 //   - a row of a collection block (collection_block) gets the collection's
@@ -12,8 +13,8 @@
 //     text (when none is given), properties (but the template markers) and
 //     models, and copies of its blocks: a tile of a page that lives on the
 //     template gets a copy of that page, a collection of its own rows gets a
-//     fresh tag, section and source references follow the copies, and the
-//     row templates of a copied collection are copied for the copy;
+//     fresh tag, source references follow the copies, and the row templates
+//     of a copied collection are copied for the copy;
 //   - a canvas page with no text starts with an empty diagram;
 //   - a collection page gets its table of rows (one Table view of its child
 //     pages) unless a template brought one or the caller copies the page's
@@ -26,11 +27,18 @@
 //     page moves under the collection's page, except for a global collection,
 //     which only tags it;
 //   - to a page (or the top level): the page leaves any collection (the key
-//     is cleared) and moves under it; with a section it also gets a tile in
-//     that section, with tile a tile on the page.
+//     is cleared) and moves under it; with tile it also gets a tile (a card)
+//     on a row of its own at the end of that page's text.
 // Either way the tiles that showed a moved page go to Trash as one step.
 // The result says what each page was before, the Trash step and the tiles
 // made, which is what an undo needs.
+//
+// add_block makes a block and puts it in its page's body in the same
+// transaction: on a row of its own at a place in the text (where the
+// editor's cursor is), right after the row holding another block, or at the
+// end. A page with no rows (a canvas or a collection page) and a block no
+// row shows (an automation, a report) only get the block. So every block a
+// text page draws is named by its body, and nothing places blocks later.
 
 use "core/bytes"
 use "core/io"
@@ -60,10 +68,11 @@ pub struct NewPage {
   template: i64,
   // The caller copies the page's blocks itself: no table is made for it.
   own_blocks: bool,
-  // A collection page's table: its model (empty: none) and how rows open
-  // (empty: center).
+  // A collection page's table: its model (empty: none), how rows open
+  // (empty: center) and its scope (empty: local, the page's children).
   table_model: str,
   table_open_in: str,
+  table_scope: str,
 }
 
 pub struct MadePage {
@@ -130,11 +139,14 @@ fn flat_line(arena: *mem.Arena, key: str, value: str) str {
   return strings.format(arena, "{} = {}", key, dcf_str_lit(arena, value))
 }
 
-// A new collection page's table: its child pages, one Table view.
-pub fn page_table_config(arena: *mem.Arena, title: str, model: str, open_in: str) str {
+// A new collection page's table: one Table view of its child pages (scope
+// local), or of every page with its model (scope global).
+pub fn page_table_config(arena: *mem.Arena, title: str, model: str, open_in: str, scope: str) str {
   lines := array.make_borrowing<str>(arena)
   array.push(&lines, flat_line(arena, "title", title))
-  array.push(&lines, flat_line(arena, "scope", "local"))
+  where_from := scope
+  if where_from.len == 0 { where_from = "local" }
+  array.push(&lines, flat_line(arena, "scope", where_from))
   array.push(&lines, flat_line(arena, "view", "table"))
   array.push(&lines, flat_line(arena, "active_view", "default"))
   where := open_in
@@ -150,9 +162,22 @@ pub fn page_table_config(arena: *mem.Arena, title: str, model: str, open_in: str
 
 fn has_collection_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) bool {
   for b in list_blocks(arena, eng, workspace_id, page_id) catch [] {
-    if bytes.equal(b.kind, "collection") || bytes.equal(b.kind, "hoist") { return true }
+    if bytes.equal(b.kind, "collection") { return true }
   }
   return false
+}
+
+// A page switched to the collection view gets its own table if it has none,
+// so every collection page has the same shape: a page with a collection block.
+fn give_collection_table(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node: Node, actor: str) !io.IoErr {
+  if !bytes.equal(node.view_mode, "collection") { return }
+  if has_collection_block(arena, eng, workspace_id, node.id) { return }
+  _ = try upsert_block(arena, eng, UpsertBlock{
+    workspace_id: workspace_id,
+    container_id: node.id,
+    kind: "collection",
+    config_dcf: page_table_config(arena, node.title, "", "center", "local"),
+  }, actor)
 }
 
 // Makes a page with the defaults above.
@@ -173,7 +198,7 @@ pub fn create_page(arena: *mem.Arena, eng: *Engine, in: NewPage) MadePage!io.IoE
       set_last_error(eng, "collection not found")
       fail .InvalidInput
     }
-    if !bytes.equal(blk.kind, "collection") && !bytes.equal(blk.kind, "hoist") {
+    if !bytes.equal(blk.kind, "collection") {
       set_last_error(eng, "that block is not a collection")
       fail .InvalidInput
     }
@@ -238,9 +263,7 @@ pub fn create_page(arena: *mem.Arena, eng: *Engine, in: NewPage) MadePage!io.IoE
       workspace_id: in.workspace_id,
       container_id: node.id,
       kind: "collection",
-      config_dcf: page_table_config(arena, node.title, in.table_model, in.table_open_in),
-      w: 12,
-      h: 8,
+      config_dcf: page_table_config(arena, node.title, in.table_model, in.table_open_in, in.table_scope),
     }, in.actor)
     array.push(&ctx.blocks, table)
   }
@@ -258,25 +281,34 @@ struct CloneCtx {
   pages: array.Array<Node>,
 }
 
-// Sections first, then by place.
-fn copy_order_less(a: ContainerBlock, b: ContainerBlock) bool {
-  a_sec := bytes.equal(a.kind, "section")
-  b_sec := bytes.equal(b.kind, "section")
-  if a_sec != b_sec { return a_sec }
-  if a.y != b.y { return a.y < b.y }
-  return a.x < b.x
-}
-
-fn sort_for_copy(list: []ContainerBlock) {
+// Blocks in the order their page's body places them, then the rest by id.
+fn sort_for_copy(arena: *mem.Arena, list: []ContainerBlock, body: str) {
+  at := map.make_in<i64, usize>(arena)
+  n: usize = 0
+  for p in parse_body(arena, body) {
+    if !p.is_row { continue }
+    for c in p.cols {
+      for x in c.items {
+        if x.is_text || map.contains(&at, x.block) { continue }
+        map.insert(&at, x.block, n)
+        n += 1
+      }
+    }
+  }
   for i in 1..list.len {
     j := i
-    for j > 0 && copy_order_less(list[j], list[j - 1]) {
+    for j > 0 && copy_rank(&at, list[j]) < copy_rank(&at, list[j - 1]) {
       t := list[j]
       list[j] = list[j - 1]
       list[j - 1] = t
       j -= 1
     }
   }
+}
+
+fn copy_rank(at: *const map.Map<i64, usize>, b: ContainerBlock) i64 {
+  if map.contains(at, b.id) { return #cast(i64, map.get_or(at, b.id, 0)) }
+  return (1 << 40) + b.id
 }
 
 // The body with each block marker pointing at that block's copy; text
@@ -301,8 +333,11 @@ fn remap_body_markers(arena: *mem.Arena, body: str, ids: *const map.Map<i64, i64
   return rewrite_parts(arena, parts, &changed)
 }
 
+// The page's body with each marker naming its block's copy; on a text page,
+// a row at the end for each copy the body never placed.
 fn point_markers(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, page: Node) Node!io.IoErr {
   body := remap_body_markers(arena, page.body_md, &ctx.ids)
+  if is_text_view(page.view_mode) { body = place_copies(arena, body, ctx, page.id) }
   if bytes.equal(body, page.body_md) { return page }
   return try update_node(arena, eng, UpdateNode{ workspace_id: ctx.workspace_id, id: page.id, body_md: orm.some<str>(body), actor: ctx.actor })
 }
@@ -363,7 +398,8 @@ fn copy_blocks(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, source_id: i64, 
     array.push(&sources, b)
   }
   if sources.items.len == 0 { return }
-  sort_for_copy(sources.items)
+  source_page := try get_node(arena, eng, ctx.workspace_id, source_id)
+  sort_for_copy(arena, sources.items, source_page.body_md)
 
   made := array.make_borrowing<ContainerBlock>(arena)
   for src in sources.items {
@@ -395,10 +431,6 @@ fn copy_blocks(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, source_id: i64, 
       container_id: target_id,
       kind: src.kind,
       config_dcf: cfg,
-      x: src.x,
-      y: src.y,
-      w: src.w,
-      h: src.h,
     }, ctx.actor)
     map.insert(&ctx.ids, src.id, created.id)
     array.push(&made, created)
@@ -415,10 +447,6 @@ fn copy_blocks(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, source_id: i64, 
       container_id: target_id,
       kind: blk.kind,
       config_dcf: next,
-      x: blk.x,
-      y: blk.y,
-      w: blk.w,
-      h: blk.h,
     }, ctx.actor)
   }
   for b in made.items { array.push(&ctx.blocks, b) }
@@ -457,10 +485,9 @@ pub struct MoveTarget {
   collection_block: i64,
   // Else under this page (0: the top level).
   page: i64,
-  // With page: a tile in this section of it.
-  section: i64,
-  // With page: a tile on it.
+  // With page: a tile on it, the first at place, each next after the one before.
   tile: bool,
+  place: BlockPlace,
 }
 
 // A page as it was before a move.
@@ -527,17 +554,6 @@ fn model_defaults(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i
     if !taken { array.push(&out, prop_from_text(f.name, f.default_text)) }
   }
   return out.items
-}
-
-fn max_block_y(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) i64 {
-  y: i64 = 0
-  for b in list_blocks(arena, eng, workspace_id, page_id) catch [] {
-    if bytes.equal(b.kind, "automation") || bytes.equal(b.kind, "report") { continue }
-    h := b.h
-    if h < 1 { h = 1 }
-    if b.y + h > y { y = b.y + h }
-  }
-  return y
 }
 
 // Moves pages (see the top of this file). Pages that are gone, are the
@@ -630,28 +646,231 @@ pub fn move_pages(arena: *mem.Arena, eng: *Engine, workspace_id: i64, ids: []con
     patch.delete_keys = deletes.items
     moved := try patch_node(arena, eng, patch)
 
-    if to.collection_block == 0 && host > 0 && (to.section > 0 || to.tile) {
-      cfg := array.make_borrowing<str>(arena)
-      array.push(&cfg, flat_line(arena, "title", moved.title))
-      array.push(&cfg, strings.format(arena, "node_id = {}", moved.id))
-      h: i64 = 5
-      if to.section > 0 {
-        array.push(&cfg, strings.format(arena, "section_id = {}", to.section))
-        h = 2
-      } else {
-        array.push(&cfg, flat_line(arena, "inline", "true"))
+    if to.collection_block == 0 && host > 0 && to.tile {
+      cfg := strings.format(arena, "{}\nnode_id = {}\n{}", flat_line(arena, "title", moved.title), moved.id, flat_line(arena, "display", "card"))
+      at := to.place
+      if made.items.len > 0 {
+        at = BlockPlace{ after_block: made.items[made.items.len - 1].id }
       }
-      tile := try upsert_block(arena, eng, UpsertBlock{
-        workspace_id: workspace_id,
-        container_id: host,
-        kind: "page",
-        config_dcf: strings.join(arena, cfg.items, "\n"),
-        y: max_block_y(arena, eng, workspace_id, host),
-        w: 12,
-        h: h,
-      }, actor)
-      array.push(&made, tile)
+      added := try add_block(arena, eng, NewBlock{ workspace_id: workspace_id, page: host, kind: "page", config_dcf: cfg, place: at }, actor)
+      array.push(&made, added.block)
     }
   }
   return MoveResult{ pages: befores.items, step: step, made: made.items }
+}
+
+// --- Adding a block ---
+
+// Where add_block puts a new block in its page's body (see the top of this
+// file). The default is the end.
+pub struct BlockPlace {
+  // > 0: on a row of its own right after the row that holds this block.
+  after_block: i64,
+  // With at_offset: at this byte offset of the body, on a row of its own,
+  // as the editor puts one at its cursor (inside a row: after that row).
+  at_offset: bool,
+  offset: i64,
+}
+
+pub struct NewBlock {
+  workspace_id: i64,
+  page: i64,
+  kind: str,
+  config_dcf: str,
+  place: BlockPlace,
+}
+
+pub struct AddedBlock {
+  block: ContainerBlock,
+  // The page as it is now: its body names the block when it draws it.
+  page: Node,
+}
+
+// Whether a page's rows show blocks of this kind.
+pub fn is_row_block_kind(kind: str) bool {
+  return bytes.equal(kind, "collection") || bytes.equal(kind, "page") || bytes.equal(kind, "button")
+}
+
+// The offset where the line after line `end_line` starts, or `len`.
+fn line_after(starts: []const usize, len: usize, end_line: usize) usize {
+  if end_line + 1 < starts.len { return starts[end_line + 1] }
+  return len
+}
+
+// Where a new row goes for `place`: a byte offset of `body`, never inside
+// a row (an offset inside one moves to just after it).
+fn place_offset(arena: *mem.Arena, body: str, place: BlockPlace) usize {
+  starts := line_starts(arena, body)
+  parts := parse_body(arena, body)
+  if place.after_block > 0 {
+    for p in parts {
+      if !p.is_row { continue }
+      for c in p.cols {
+        for x in c.items {
+          if !x.is_text && x.block == place.after_block { return line_after(starts, body.len, p.end) }
+        }
+      }
+    }
+    return body.len
+  }
+  if !place.at_offset { return body.len }
+  at: usize = 0
+  if place.offset > 0 { at = #cast(usize, place.offset) }
+  if at > body.len { at = body.len }
+  line: usize = 0
+  for i in 0..starts.len {
+    if starts[i] <= at { line = i }
+  }
+  for p in parts {
+    if !p.is_row || line < p.start || line > p.end { continue }
+    if line == p.start && at == starts[p.start] { return at }
+    return line_after(starts, body.len, p.end)
+  }
+  return at
+}
+
+// The body with block `id`'s row put in for `place`: at an offset with a
+// blank line on each side (one already there is used, never doubled), at the
+// end after the text.
+pub fn place_new_block(arena: *mem.Arena, body: str, id: i64, place: BlockPlace) str {
+  marker := strings.format(arena, "{} {}{}", EmbedPrefix, id, MarkerEnd)
+  if place.after_block <= 0 && !place.at_offset {
+    end := body.len
+    for end > 0 && (body[end - 1] == '\n' || body[end - 1] == ' ' || body[end - 1] == '\t' || body[end - 1] == '\r') { end -= 1 }
+    if end == 0 { return strings.format(arena, "{}\n", marker) }
+    return strings.format(arena, "{}\n\n{}\n", body[..end], marker)
+  }
+  at := place_offset(arena, body, place)
+  prefix: str = "\n\n"
+  if at == 0 {
+    prefix = ""
+  } else if body[at - 1] == '\n' {
+    // At a line start: a blank line before it, unless the line above is blank.
+    prefix = "\n"
+    if at >= 2 && body[at - 2] == '\n' { prefix = "" }
+  }
+  suffix: str = "\n\n"
+  if at == body.len {
+    suffix = "\n"
+  } else if body[at] == '\n' {
+    // At a line end: a blank line after it, unless the line below is blank.
+    suffix = "\n"
+    if at + 1 < body.len && body[at + 1] == '\n' { suffix = "" }
+  }
+  return strings.format(arena, "{}{}{}{}{}", body[..at], prefix, marker, suffix, body[at..])
+}
+
+// Makes a block on a page and puts it in the page's body, in one
+// transaction (see the top of this file).
+pub fn add_block(arena: *mem.Arena, eng: *Engine, in: NewBlock, actor: str) AddedBlock!io.IoErr {
+  clear_last_error(eng)
+  page := live_page(arena, eng, in.workspace_id, in.page) catch {
+    set_last_error(eng, "page not found")
+    fail .NotFound
+  }
+  kind := bytes.trim(in.kind)
+  if kind.len == 0 || is_retired_block_kind(kind) {
+    set_last_error(eng, "that kind of block can't be added")
+    fail .InvalidInput
+  }
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  id := try next_id(arena, eng, "container_blocks")
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 4)",
+    id,
+    in.workspace_id,
+    page.id,
+    kind,
+    in.config_dcf,
+  )
+  try emit_event(arena, eng, in.workspace_id, "block.updated", orm.some<i64>(page.id), actor, "{}")
+  if is_row_block_kind(kind) && is_text_view(page.view_mode) {
+    body := place_new_block(arena, page.body_md, id, in.place)
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), page.id)
+    try emit_event(arena, eng, in.workspace_id, "node.updated", orm.some<i64>(page.id), actor, "{}")
+  }
+  try orm.commit(arena, &tx)
+  return AddedBlock{
+    block: try get_block(arena, eng, in.workspace_id, id),
+    page: try get_node(arena, eng, in.workspace_id, page.id),
+  }
+}
+
+// --- Putting a template into a page ---
+
+// The text a template puts into a page: its body with each marker naming
+// its block's copy, and a row at the end for each copy its body never
+// placed (as the template page shows it).
+fn template_text(arena: *mem.Arena, body: str, ctx: *const CloneCtx, page_id: i64) str {
+  text := place_copies(arena, remap_body_markers(arena, body, &ctx.ids), ctx, page_id)
+  end := text.len
+  for end > 0 && (text[end - 1] == '\n' || text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r') { end -= 1 }
+  return text[..end]
+}
+
+// `body` with a row at the end for each block copied onto page `page_id`
+// that it does not name yet.
+fn place_copies(arena: *mem.Arena, body: str, ctx: *const CloneCtx, page_id: i64) str {
+  text := body
+  for b in ctx.blocks.items {
+    if b.container_id != page_id || !is_row_block_kind(b.kind) { continue }
+    if names_block(arena, text, b.id) { continue }
+    text = place_new_block(arena, text, b.id, BlockPlace{})
+  }
+  return text
+}
+
+// The body with `text` on lines of its own at byte offset `offset` (inside
+// a row: after that row).
+pub fn splice_text(arena: *mem.Arena, body: str, offset: i64, text: str) str {
+  if text.len == 0 { return body }
+  at := place_offset(arena, body, BlockPlace{ at_offset: true, offset: offset })
+  before: str = ""
+  if at > 0 && body[at - 1] != '\n' { before = "\n" }
+  after: str = ""
+  if at < body.len && body[at] != '\n' { after = "\n" }
+  return strings.format(arena, "{}{}{}{}{}", body[..at], before, text, after, body[at..])
+}
+
+// Puts template page `template` into page `page` at byte offset `offset`
+// of its body (< 0: the end): its blocks are copied onto the page the way
+// create_page copies them, and its text, naming the copies, goes in at the
+// offset. Answers the page, the blocks made and the pages made.
+pub fn insert_template(arena: *mem.Arena, eng: *Engine, workspace_id: i64, page_id: i64, template: i64, offset: i64, actor: str) MadePage!io.IoErr {
+  clear_last_error(eng)
+  page := live_page(arena, eng, workspace_id, page_id) catch {
+    set_last_error(eng, "page not found")
+    fail .NotFound
+  }
+  tpl := live_page(arena, eng, workspace_id, template) catch {
+    set_last_error(eng, "template not found")
+    fail .InvalidInput
+  }
+  if tpl.id == page.id {
+    set_last_error(eng, "a page can't take itself")
+    fail .InvalidInput
+  }
+  ctx := CloneCtx{
+    workspace_id: workspace_id,
+    actor: actor,
+    ids: map.make_in<i64, i64>(arena),
+    blocks: array.make_borrowing<ContainerBlock>(arena),
+    pages: array.make_borrowing<Node>(arena),
+  }
+  try copy_blocks(arena, eng, &ctx, tpl.id, page.id, 0)
+  text := template_text(arena, tpl.body_md, &ctx, page.id)
+  at := offset
+  if at < 0 { at = #cast(i64, page.body_md.len) }
+  body := page.body_md
+  if is_text_view(page.view_mode) {
+    body = splice_text(arena, page.body_md, at, text)
+  }
+  node := page
+  if !bytes.equal(body, page.body_md) {
+    node = try update_node(arena, eng, UpdateNode{ workspace_id: workspace_id, id: page.id, body_md: orm.some<str>(body), actor: actor })
+  }
+  return MadePage{ node: node, blocks: ctx.blocks.items, pages: ctx.pages.items }
 }

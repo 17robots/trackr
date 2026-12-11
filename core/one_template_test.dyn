@@ -123,9 +123,9 @@ fn test_row_presets_become_template_pages() {
 
   presets := strings.replace(arena, "[{'id':'tpl_session','name':'Session','titlePrefix':'Session ','icon':'◷','props':{'type':'session','campaign':'[[Summer 2026]]','round':3,'_collection':'x'},'body_md':'# Agenda\\n- '},{'id':'tpl_note','name':'Note','body_md':'','view':'canvas'},{'id':'tpl_blank','name':' '}]", "'", "\"")
   cfg := strings.format(arena, "title = Sessions\nscope = local\ncollection_tag = col_s\nitem_templates_json = {}\ndefault_template_id = tpl_session\nopen_in = center", dcf_str_lit(arena, presets))
-  col := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg, x: 0, y: 0, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  col := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
   // A collection whose default names a preset that is not there.
-  stale := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone", x: 0, y: 4, w: 12, h: 4 }, "test") catch { break ContainerBlock{} }
+  stale := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone" }, "test") catch { break ContainerBlock{} }
   _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets')") catch 0
 
   fold_row_presets(arena, eng) catch { testing.expect(false, "the sweep failed") }

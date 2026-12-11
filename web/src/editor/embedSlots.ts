@@ -1,7 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { createSignal } from "solid-js";
-import { formatEmbedMarker } from "../docEmbeds";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { ObsidianEditorProps } from "./types";
 
@@ -140,7 +139,7 @@ export function createEmbedSlots(
             pendingSlotZ = 0;
             pendingSlotG = 0;
             const foldBtn = slotScope(el!, blockId).querySelector(
-              ".doc-col-fold-btn, .doc-embedded-collapsed-main, .section-toggle-btn",
+              ".doc-col-fold-btn, .doc-embedded-collapsed-main",
             );
             if (foldBtn instanceof HTMLElement) {
               e.preventDefault();
@@ -378,7 +377,7 @@ export function createEmbedSlots(
         return true;
       }
       const compactBtn = scope.querySelector(
-        ".doc-embedded-collapsed-main, .notion-page-link, .section-toggle-btn, .notion-inline-btn",
+        ".doc-embedded-collapsed-main, .notion-page-link, .notion-inline-btn",
       );
       if (compactBtn instanceof HTMLElement) {
         compactBtn.click();
@@ -480,31 +479,6 @@ export function createEmbedSlots(
     cmView.focus();
   }
 
-  function insertEmbedMarkerAt(blockId: number, range?: { from: number; to: number }) {
-    const cmView = getView();
-    if (!cmView) return;
-    const doc = cmView.state.doc;
-    const marker = formatEmbedMarker(blockId);
-    const from = range ? range.from : cmView.state.selection.main.from;
-    const to = range ? range.to : cmView.state.selection.main.to;
-    const beforeChar = from > 0 ? doc.sliceString(from - 1, from) : "";
-    const afterChar = to < doc.length ? doc.sliceString(to, to + 1) : "";
-    const prefix = from === 0 ? "" : beforeChar === "\n" ? "\n" : "\n\n";
-    const suffix = afterChar === "\n" ? "\n" : "\n\n";
-    const inserted = `${prefix}${marker}${suffix}`;
-    const nextPos = from + inserted.length;
-    cmView.dispatch({
-      changes: { from, to, insert: inserted },
-      selection: { anchor: nextPos },
-      scrollIntoView: true,
-    });
-    syncEmbedMounts();
-    queueMicrotask(() => {
-      const slotEl = embedDomCache.get(blockId);
-      slotEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    });
-  }
-
   /** Window capture listener: a click outside every embed ends embed focus. */
   const handleDocPointerDown = (e: PointerEvent) => {
     const t = e.target as HTMLElement | null;
@@ -522,7 +496,6 @@ export function createEmbedSlots(
     enterEmbedSlot,
     focusAroundEmbed,
     focusAtBottomOfEditor,
-    insertEmbedMarkerAt,
     handleDocPointerDown,
   };
 }

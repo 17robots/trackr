@@ -68,8 +68,8 @@ export function createMoveUndo(deps: MoveUndoDeps) {
 
   /**
    * Moves pages with the one server move (core move_pages): into a collection
-   * block, or out to a page (null: the top level) with an optional tile in a
-   * section or on it. Answers the move's record for its undo, or null.
+   * block, or out to a page (null: the top level) with an optional tile on
+   * it. Answers the move's record for its undo, or null.
    */
   async function movePages(ids: number[], to: MoveTo): Promise<MoveRecord | null> {
     const moved = await moveAlong(ids, to);

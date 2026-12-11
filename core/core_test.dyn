@@ -169,15 +169,10 @@ fn test_workspace_models_nodes_and_collections() {
     container_id: alpha.id,
     kind: "collection",
     config_dcf: "scope = local\nmodel = task\nview = board",
-    x: 0,
-    y: 0,
-    w: 8,
-    h: 6,
   }, "test") catch {
     testing.expect(false, "upsert_block failed")
     return
   }
-  testing.expect(blk.w == 8 && blk.h == 6, "block dimensions saved")
 
   blocks := list_blocks(arena, eng, ws.id, alpha.id) catch {
     testing.expect(false, "list_blocks failed")
@@ -655,10 +650,6 @@ pub fn test_reparent_nodes_and_move_blocks() {
     container_id: c1.id,
     kind: "collection",
     config_dcf: "title: Items\ncollection_tag: items_1",
-    x: 0,
-    y: 0,
-    w: 12,
-    h: 5,
   }, "test") catch {
     testing.expect(false, "create block failed")
     return
@@ -670,10 +661,6 @@ pub fn test_reparent_nodes_and_move_blocks() {
     container_id: c2.id,
     kind: "collection",
     config_dcf: blk.config_dcf,
-    x: 0,
-    y: 0,
-    w: 12,
-    h: 5,
   }, "test") catch {
     testing.expect(false, "move block failed")
     return

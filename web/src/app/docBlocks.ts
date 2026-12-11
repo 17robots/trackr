@@ -1,10 +1,11 @@
-// Blocks embedded in a page's body: collections, containers, linked pages,
-// sub-pages, columns, sections, buttons and canvases, plus running a button.
+// Blocks embedded in a page's body: collections, linked pages, sub-pages,
+// buttons and canvases (each made and placed by core add_block), plus
+// running a button.
 
 import type { Accessor, Setter } from "solid-js";
 import {
-  encodeFlatDcf,
   parseFlatDcf,
+  type BlockPlace,
   type BaseViewStyle,
   type PageBlock,
   type SavedBaseView,
@@ -17,6 +18,7 @@ import type { CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
 import { reportIdOfButton } from "../reports";
+import type { AddBlock } from "./blockAdd";
 
 export interface DocBlockDeps {
   workspace: Accessor<Workspace | null>;
@@ -24,8 +26,7 @@ export interface DocBlockDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   client: () => TrackrClient;
   setRawNodes: Setter<TrackrNode[]>;
-  docBlocksForNode: (nodeId: number) => PageBlock[];
-  setAllBlocks: Setter<PageBlock[]>;
+  addBlock: AddBlock;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setEditBlockModal: Setter<PageBlock | null>;
@@ -40,15 +41,23 @@ export interface DocBlockDeps {
 
 export function createDocBlockActions(deps: DocBlockDeps) {
   const {
-    workspace, markLocalMutation, nodesById, client, setRawNodes, docBlocksForNode,
-    setAllBlocks, showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
+    workspace, markLocalMutation, nodesById, client, setRawNodes, addBlock,
+    showToast, setGlobalError, setEditBlockModal, triggerAutomationById,
     handleRunReportById, openDailyNote, openNode, currentPage,
     setModalError, setCreateModal,
   } = deps;
 
+  /** A tile showing `target` on `host`: a card, or a link row. */
+  function addTile(host: TrackrNode, target: TrackrNode, card: boolean, place?: BlockPlace) {
+    const cfg: Record<string, string> = { title: target.title, node_id: String(target.id) };
+    if (card) cfg.display = "card";
+    return addBlock(host, PAGE_TILE, cfg, place);
+  }
+
   async function handleAddDocPageLink(
     hostNode: TrackrNode,
     opts?: { containerId?: number; title?: string },
+    place?: BlockPlace,
   ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
@@ -67,21 +76,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         targetPage = created;
         setRawNodes((prev) => [...prev, created]);
       }
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({
-          title: targetPage.title,
-          node_id: String(targetPage.id),
-          inline: isCollectionPage(targetPage) ? "true" : "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: isCollectionPage(targetPage) ? 6 : 2,
-      });
-      setAllBlocks((prev) => [...prev, created]);
+      const created = await addTile(hostNode, targetPage, isCollectionPage(targetPage), place);
       showToast(`Embedded page "${targetPage.title}"`);
       return created;
     } catch (e) {
@@ -93,26 +88,11 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   async function handleAddDocNode(
     hostNode: TrackrNode,
     targetNode: TrackrNode,
+    place?: BlockPlace,
   ): Promise<PageBlock | null> {
-    const ws = workspace();
-    if (!ws || hostNode.id === targetNode.id) return null;
+    if (!workspace() || hostNode.id === targetNode.id) return null;
     try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({
-          title: targetNode.title,
-          node_id: String(targetNode.id),
-          inline: "true",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 5,
-      });
-      setAllBlocks((prev) => [...prev, created]);
+      const created = await addTile(hostNode, targetNode, true, place);
       showToast(`Embedded "${targetNode.title}" in ${hostNode.title}`);
       return created;
     } catch (e) {
@@ -124,6 +104,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   async function handleCreateSubPageInNode(
     hostNode: TrackrNode,
     title?: string,
+    place?: BlockPlace,
   ): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
@@ -136,23 +117,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         body_md: "",
       });
       setRawNodes((prev) => [...prev, createdNode]);
-
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const createdBlk = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({
-          title: createdNode.title,
-          node_id: String(createdNode.id),
-          display: "compact",
-          inline: "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 2,
-      });
-      setAllBlocks((prev) => [...prev, createdBlk]);
+      const createdBlk = await addTile(hostNode, createdNode, false, place);
       showToast(`Created sub-page "${createdNode.title}"`);
       return createdBlk;
     } catch (e) {
@@ -161,57 +126,10 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocSection(
-    hostNode: TrackrNode,
-    title?: string,
-  ): Promise<PageBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
+  async function handleAddDocButton(hostNode: TrackrNode, place?: BlockPlace): Promise<PageBlock | null> {
+    if (!workspace()) return null;
     try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const secTitle = (title || "Section").trim() || "Section";
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "section",
-        config_dcf: encodeFlatDcf({
-          title: secTitle,
-          body: "",
-          collapsed: "false",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 4,
-      });
-      setAllBlocks((prev) => [...prev, created]);
-      showToast(`Added section "${secTitle}"`);
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
-
-  async function handleAddDocButton(hostNode: TrackrNode): Promise<PageBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      markLocalMutation();
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: "button",
-        config_dcf: encodeFlatDcf({
-          label: "New Page",
-          action: "create",
-        }),
-        x: 0,
-        y: nextY,
-        w: 4,
-        h: 1,
-      });
-      setAllBlocks((prev) => [...prev, created]);
+      const created = await addBlock(hostNode, "button", { label: "New Page", action: "create" }, place);
       setEditBlockModal(created);
       showToast("Added action button");
       return created;
@@ -221,14 +139,13 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocCanvas(hostNode: TrackrNode): Promise<PageBlock | null> {
+  async function handleAddDocCanvas(hostNode: TrackrNode, place?: BlockPlace): Promise<PageBlock | null> {
     const ws = workspace();
     if (!ws) return null;
     try {
       markLocalMutation();
-      const diagramTitle = `Diagram`;
       const diagramNode = await client().createNode(ws.id, {
-        title: diagramTitle,
+        title: "Diagram",
         parent_id: hostNode.id,
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
@@ -238,21 +155,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         },
       });
       setRawNodes((prev) => [...prev, diagramNode]);
-      const existing = docBlocksForNode(hostNode.id);
-      const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: PAGE_TILE,
-        config_dcf: encodeFlatDcf({
-          title: diagramNode.title,
-          node_id: String(diagramNode.id),
-          inline: "true",
-        }),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 6,
-      });
-      setAllBlocks((prev) => [...prev, created]);
+      const created = await addTile(hostNode, diagramNode, true, place);
       showToast("Embedded new Canvas Diagram");
       return created;
     } catch (e) {
@@ -297,13 +200,11 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       title?: string;
       model?: string;
       viewType?: BaseViewStyle;
-      scope?: "local" | "global";
+      scope?: "local" | "global" | "subtree";
     },
+    place?: BlockPlace,
   ): Promise<PageBlock | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    const existing = docBlocksForNode(hostNode.id);
-    const nextY = existing.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
+    if (!workspace()) return null;
     const viewType: BaseViewStyle = opts?.viewType ?? "table";
     const viewName =
       viewType === "board"
@@ -319,31 +220,17 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       sortField: "title",
       sortDir: "asc",
     };
-    const isGlobal = opts?.scope === "global";
+    const scope = opts?.scope ?? "local";
     const cfg: Record<string, string> = {
       title: opts?.title || (opts?.model ? opts.model : "Collection"),
       views_json: JSON.stringify([defaultView]),
       active_view: "default",
+      scope,
     };
-    if (isGlobal) {
-      cfg.scope = "global";
-      if (opts?.model) cfg.model = opts.model;
-    } else {
-      cfg.scope = "local";
-      cfg.collection_tag = `doccol_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      if (opts?.model) cfg.model = opts.model;
-    }
+    if (scope === "local") cfg.collection_tag = `doccol_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    if (opts?.model) cfg.model = opts.model;
     try {
-      markLocalMutation();
-      const created = await client().upsertBlock(ws.id, hostNode.id, {
-        kind: isGlobal ? "hoist" : "collection",
-        config_dcf: encodeFlatDcf(cfg),
-        x: 0,
-        y: nextY,
-        w: 12,
-        h: 6,
-      });
-      setAllBlocks((prev) => [...prev, created]);
+      const created = await addBlock(hostNode, "collection", cfg, place);
       showToast(`Embedded "${cfg.title}" in ${hostNode.title}`);
       return created;
     } catch (e) {
@@ -352,5 +239,5 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
+  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
 }

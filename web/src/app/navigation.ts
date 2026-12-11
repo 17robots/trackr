@@ -13,7 +13,7 @@ import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; browseBaseModel?: string; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; }) => void;
   openTargetInSplit: (spec: Omit<WorkspaceTab, "id">, _replaceCurrentSplit?: boolean) => void;
   setPeekState: Setter<PeekState | null>;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -70,7 +70,6 @@ export function createNavigationActions(deps: NavigationDeps) {
         containerTab: "page",
         expandedBlockId: blk.id,
         openNodeId: null,
-        browseBaseModel: "",
       },
       replaceCurrentSplit,
     );

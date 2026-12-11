@@ -694,6 +694,10 @@ pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushO
   }
   try repair_foreign_keys(arena, &eng.db)
   try orm.commit(arena, &tx)
+  // A computer on older code may have sent shapes this vault no longer
+  // keeps (unify.dyn); they take their one shape now, before the answer
+  // reads the rows back.
+  try reshape_after_push(arena, eng)
 
   out := strings.make_builder(arena, 4096)
   strings.push(&out, "{\"results\":[")

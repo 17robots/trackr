@@ -180,7 +180,7 @@ export function resolveCollectionNodes(
 
   // 2. Own source query (if no linked collections OR own scope/source pages explicitly set)
   const explicitPages = parseCsvIds(cfg.source_containers);
-  const scope = cfg.scope || (block.kind === "hoist" ? "subtree" : "local");
+  const scope = cfg.scope || "local";
   const hasOwnQuery = linkedBlockIds.length === 0 || explicitPages.length > 0 || scope !== "none";
 
   if (hasOwnQuery && (linkedBlockIds.length === 0 || cfg.include_own !== "false")) {

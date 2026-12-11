@@ -85,15 +85,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       linkedCols().length > 0 ||
       explicitConts().length > 1 ||
       cfg().scope === "global" ||
-      cfg().scope === "subtree" ||
-      liveBlock().kind === "hoist";
+      cfg().scope === "subtree";
 
     const badgeText = () => {
       if (linkedCols().length > 0) return `${linkedCols().length} linked`;
       if (explicitConts().length > 0) return `${explicitConts().length} pages`;
       if (modelNames().length > 1) return modelNames().join(" + ");
       if (primaryModel()) return primaryModel();
-      if (liveBlock().kind === "hoist" || cfg().scope === "subtree") return "subtree";
+      if (cfg().scope === "subtree") return "subtree";
       if (cfg().scope === "global") return "global";
       return "";
     };

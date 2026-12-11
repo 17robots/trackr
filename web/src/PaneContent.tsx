@@ -1,14 +1,13 @@
 // What a pane shows for its tab. The primary pane and the split pane both
 // render this, so a page looks and behaves the same in either. A tab shows one
 // page, drawn by NodePageView whatever its view. The other tab states are an
-// empty tab, the graph, vault health, a page's automations and a model's base.
+// empty tab, the graph, vault health and a page's automations.
 
-import { createMemo, lazy, Loading, Match, Show, Switch, type Accessor, type Setter } from "solid-js";
-import type { PageBlock, ModelForm, PropValue, SavedBaseView, TrackrNode } from "./api";
+import { lazy, Loading, Match, Show, Switch, type Accessor, type Setter } from "solid-js";
+import type { PageBlock, ModelForm, PropValue, TrackrNode } from "./api";
 import type { CreateModalState, PeekState } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
 import type { AutomationsPageProps } from "./AutomationsView";
-import { CollectionViews } from "./CollectionViews";
 import type { PageSettingsTab } from "./PageSettingsView";
 import { DailyDueStrip } from "./DailyDueStrip";
 import { todayIso } from "./dates";
@@ -16,7 +15,6 @@ import { EmptyTabView } from "./EmptyTabView";
 import { PageSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
 import type { PageView } from "./pageView";
-import { shallowArrayEqual } from "./reactive";
 import type { WorkspaceTab } from "./workspacePrefs";
 
 const AutomationsPage = lazy(() => import("./AutomationsView"), { export: "AutomationsPage" });
@@ -51,15 +49,14 @@ export interface PaneContentCtx {
   setActivePane: Setter<"primary" | "split">;
   setPeekState: Setter<PeekState | null>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
-  globalBaseViews: Accessor<Record<string, { views: SavedBaseView[]; activeId: string; }>>;
-  setGlobalBaseViews: Setter<Record<string, { views: SavedBaseView[]; activeId: string; }>>;
+  openModelCollection: (name: string) => Promise<void>;
   formsByModel: Accessor<Record<string, ModelForm>>;
   setModalError: Setter<string>;
   setCreateModal: Setter<CreateModalState | null>;
   handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleQuickRename: (node: TrackrNode, nextTitle: string) => Promise<void>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
-  handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
+  handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; collectionBlock?: number; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
 }
@@ -201,10 +198,6 @@ export function PaneContent(props: PaneContentProps) {
         </Loading>
       </Match>
 
-      <Match when={tab().containerTab === "base"}>
-        <ModelBase ctx={ctx} cur={cur} tab={tab} paneActive={paneActive} patchTab={props.patchTab} openPage={props.openPage} />
-      </Match>
-
       <Match when={page() !== null && ctx.nodeSettingsId() === page()?.id}>
         <Loading fallback={loadingState("Loading page settings...")}>
           <PageSettingsView
@@ -225,7 +218,7 @@ export function PaneContent(props: PaneContentProps) {
             }}
             onBrowseModel={(mName) => {
               ctx.setNodeSettingsId(null);
-              props.patchTab({ browseBaseModel: mName, containerTab: "base" });
+              void ctx.openModelCollection(mName);
             }}
           />
         </Loading>
@@ -259,106 +252,5 @@ export function PaneContent(props: PaneContentProps) {
         </>
       </Match>
     </Switch>
-  );
-}
-
-// Every page with a model, across the vault (opened from a Model card).
-function ModelBase(props: {
-  ctx: PaneContentCtx;
-  cur: () => TrackrNode;
-  tab: () => WorkspaceTab;
-  paneActive: () => boolean;
-  patchTab: (patch: TabPatch) => void;
-  openPage: (n: TrackrNode) => void;
-}) {
-  const ctx = props.ctx;
-  const model = () => props.tab().browseBaseModel;
-  const baseState = () =>
-    ctx.globalBaseViews()[model()] ?? {
-      views: [
-        {
-          id: "default",
-          name: "Table",
-          type: "table" as const,
-          filters: [],
-          sortField: "title",
-          sortDir: "asc" as const,
-        },
-      ],
-      activeId: "default",
-    };
-  const baseNodes = createMemo(
-    () => ctx.nodes().filter((n) => n.models.includes(model())),
-    { equals: shallowArrayEqual },
-  );
-  return (
-    <div class="global-base-card">
-      <CollectionViews
-        nodes={baseNodes()}
-        allNodes={ctx.nodes()}
-        views={baseState().views}
-        activeViewId={baseState().activeId}
-        onChangeViews={(nextViews, nextActiveId) =>
-          ctx.setGlobalBaseViews((prev) => ({
-            ...prev,
-            [model()]: { views: nextViews, activeId: nextActiveId },
-          }))
-        }
-        modelForm={ctx.formsByModel()[model()]}
-        formsByModel={ctx.formsByModel()}
-        headerLeft={
-          <div class="row" style="gap: 8px">
-            <button
-              type="button"
-              class="ghost-tool"
-              onClick={() => {
-                ctx.setSettingsSection("models");
-                props.patchTab({ containerTab: "page" });
-                ctx.setNodeSettingsId(props.cur().id);
-              }}
-            >
-              ← Models
-            </button>
-            <strong style="font-size: 13px">{model()}</strong>
-            <span class="subtle-tag">global</span>
-          </div>
-        }
-        addLabel={model()}
-        onAddNew={(extraProps) => {
-          ctx.setModalError("");
-          ctx.setCreateModal({
-            parentId: props.cur().id,
-            parentLabel: props.cur().title,
-            collectionModel: model(),
-            initialProps: extraProps,
-          });
-        }}
-        onQuickCreate={(title, initialProps, extra) =>
-          ctx.handleQuickCreate({
-            title,
-            model: model(),
-            models: extra?.models?.length ? [...new Set([model(), ...extra.models])] : undefined,
-            body_md: extra?.body_md,
-            props: initialProps,
-          })
-        }
-        onQuickRename={(n, t) => void ctx.handleQuickRename(n, t)}
-        onDeleteNode={(n) => void ctx.handleDeletePageNode(n)}
-        onCopyNodes={ctx.handleCopyNodes}
-        onPasteNodes={(overrideProps) =>
-          ctx.handlePasteNodes({
-            parentId: props.cur().id,
-            model: model(),
-            overrideProps,
-          })
-        }
-        copiedItemCount={ctx.itemClipboard()?.items.length ?? 0}
-        onOpenNode={props.openPage}
-        onOpenNodeNewTab={ctx.openNodeInNewTab}
-        onOpenWikilink={(t, inNewTab) => void ctx.openWikilink(t, inNewTab)}
-        onQuickPropChange={ctx.handleQuickPropChange}
-        keyboardActive={props.paneActive()}
-      />
-    </div>
   );
 }

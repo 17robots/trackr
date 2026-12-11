@@ -12,18 +12,20 @@ import {
   type PageBlock,
   type ModelForm,
   type PageTemplate,
+  type BlockPlace,
   type PropValue,
-  type TemplateInsert,
   type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
 import { templateContextLabelForNode as resolveTemplateContextLabel } from "./nodeInheritance";
-import { copiedProps, fillFromTemplate, insertTemplateContent, type FilledPage } from "./templateCloning";
+import { buildBuiltinBlocks, copiedProps } from "./templateCloning";
+import type { AddBlock } from "./blockAdd";
+import { flushText } from "./deletion";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { explicitView } from "../pageView";
-import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import { bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
 
 // Props a page form doesn't show; a template still gives them to the pages
@@ -52,6 +54,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     setDefaultPageTemplate,
     showToast,
     setGlobalError,
+    addBlock,
+    bodiesSettled,
+    bodyOfNode,
   } = deps;
 
   const templateContextLabelForNode = (node: TrackrNode) =>
@@ -98,10 +103,22 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     );
   }
 
-  /** Puts a filled page and everything made for it into the app's state. */
-  function addFilled(filled: FilledPage) {
-    setNodes((prev) => [...prev, filled.page, ...filled.createdNodes]);
-    if (filled.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...filled.createdBlocks]);
+  /** Puts pages and blocks the server made into the app's state. */
+  function addMade(pages: TrackrNode[], blocks: PageBlock[]) {
+    if (pages.length > 0) setNodes((prev) => [...prev, ...pages]);
+    if (blocks.length > 0) setAllBlocks((prev) => [...prev, ...blocks]);
+  }
+
+  /** A built-in's blocks on page, in order, each after the one before (the first at `place`). */
+  async function addBuiltinBlocks(wsId: number, tpl: PageTemplate, page: TrackrNode, place: BlockPlace) {
+    if (!tpl.builtin) return;
+    let at = place;
+    const made = await buildBuiltinBlocks(client(), wsId, tpl.builtin, page, async (kind, cfg) => {
+      const blk = await addBlock(page, kind, cfg, at);
+      at = { after_block: blk.id };
+      return blk;
+    });
+    addMade(made, []);
   }
 
   async function handleSavePageAsTemplate(node: TrackrNode) {
@@ -111,28 +128,22 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const tplTitle = node.title.trim() || "Untitled Template";
       // A row saved as a template is a row template of its collection.
       const ownerCol = owningCollectionsForNode(node)[0] ?? null;
-      const created = await client().createNode(
-        ws.id,
-        templatePageInput({
+      // The server copies the page's blocks onto the template (core create_page).
+      flushText();
+      await bodiesSettled([node.id]);
+      const made = await client().createPage(ws.id, {
+        ...templatePageInput({
           title: tplTitle,
           collection: ownerCol,
           view_mode: explicitView(node) ?? "",
           models: node.models,
-          body_md: node.body_md,
+          body_md: bodyOfNode(node.id) ?? node.body_md,
           props: copiedProps(node.props),
         }),
-      );
+        template: node.id,
+      });
       const blockCount = allBlocks().filter((b) => b.container_id === node.id && isCanvasBlock(b)).length;
-      addFilled(
-        await fillFromTemplate({
-          client: client(),
-          workspaceId: ws.id,
-          page: created,
-          template: { nodeId: node.id },
-          allBlocks: allBlocks(),
-          allNodes: nodes(),
-        }),
-      );
+      addMade([made.node, ...made.pages], made.blocks);
       const colLabel = ownerCol ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim() : "";
       const blkNote = blockCount > 0 ? ` (${blockCount} ${blockCount === 1 ? "block" : "blocks"})` : "";
       showToast(
@@ -211,39 +222,32 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const title =
         opts.title?.trim() ||
         (tpl.titlePrefix ? `${tpl.titlePrefix}${stamp}` : col ? tpl.name : `${tpl.name} (${stamp})`);
-      const created = await client().createNode(ws.id, {
+      // A template page's blocks are copied by the server, and a collection
+      // page gets its table when the template brought none (core
+      // create_page). A built-in's blocks are added after, in order.
+      const builtinTable = !tplNode && tpl.builtin?.view === "collection" && !!tpl.builtin.collection;
+      const made = await client().createPage(ws.id, {
         title,
         parent_id: parentId,
         view_mode: view ?? "",
         models,
         props: Object.keys(props).length > 0 ? props : undefined,
         body_md: bodyForView(view, opts.body ?? (tplNode ? tplNode.body_md : tpl.body_md)),
-        // The template's blocks are copied below (fillFromTemplate), and a
-        // table is added only when it brought none.
-        own_blocks: true,
+        template: tplNode ? tplNode.id : -1,
+        ...(builtinTable ? { own_blocks: true } : {}),
       });
-      const filled = await fillFromTemplate({
-        client: client(),
-        workspaceId: ws.id,
-        page: created,
-        template: tpl,
-        allBlocks: allBlocks(),
-        allNodes: nodes(),
-      });
-      // A collection page made from a template with no table gets its own.
-      if (view === "collection" && !filled.createdBlocks.some((b) => b.container_id === created.id && b.kind === "collection")) {
-        filled.createdBlocks.push(await addRowsTable(client(), ws.id, filled.page));
-      }
-      addFilled(filled);
+      addMade([made.node, ...made.pages], made.blocks);
+      if (!tplNode) await addBuiltinBlocks(ws.id, tpl, made.node, {});
+      const page = nodes().find((n) => n.id === made.node.id) ?? made.node;
       if (opts.open === false) {
         // The caller shows it.
       } else if (col) {
-        openNodeFromCollection(filled.page, col, openIn);
+        openNodeFromCollection(page, col, openIn);
       } else {
-        openNode(filled.page);
+        openNode(page);
       }
-      showToast(`Created "${filled.page.title}" from "${tpl.name}"`);
-      return filled.page;
+      showToast(`Created "${page.title}" from "${tpl.name}"`);
+      return page;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
@@ -294,27 +298,28 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     await deps.deletePages([tplNodeId], `Delete template "${tpl.name}"`, `Deleted template "${tpl.name}"`);
   }
 
-  /** Copies a template's blocks onto page and returns its text to insert there, or null. */
-  async function insertTemplate(tpl: PageTemplate, page: TrackrNode): Promise<TemplateInsert | null> {
+  /**
+   * Puts a template into page at `place`: a template page's text and copies
+   * of its blocks (core insert_template), or a built-in's blocks (its text
+   * the editor put in already). Answers whether it went in.
+   */
+  async function insertTemplate(tpl: PageTemplate, page: TrackrNode, place: BlockPlace): Promise<boolean> {
     const ws = workspace();
-    if (!ws) return null;
+    if (!ws) return false;
     try {
-      const made = await insertTemplateContent({
-        client: client(),
-        workspaceId: ws.id,
-        page,
-        template: tpl,
-        allBlocks: allBlocks(),
-        allNodes: nodes(),
-      });
-      const place = () => {
-        if (made.createdNodes.length > 0) setNodes((prev) => [...prev, ...made.createdNodes]);
-        if (made.createdBlocks.length > 0) setAllBlocks((prev) => [...prev, ...made.createdBlocks]);
-      };
-      return { text: made.text, place };
+      if (tpl.nodeId) {
+        flushText();
+        await bodiesSettled([page.id]);
+        const made = await client().insertTemplate(ws.id, page.id, tpl.nodeId, place.at_offset);
+        setNodes((prev) => prev.map((n) => (n.id === made.node.id ? { ...n, body_md: made.node.body_md, updated_at: made.node.updated_at } : n)));
+        addMade(made.pages, made.blocks);
+      } else {
+        await addBuiltinBlocks(ws.id, tpl, page, place);
+      }
+      return true;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
+      return false;
     }
   }
 
@@ -356,4 +361,9 @@ interface TemplateActionDeps {
   setDefaultPageTemplate: (tplId: string | null) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
+  /** Adds a block to a page (core add_block, app/blockAdd.ts). */
+  addBlock: AddBlock;
+  bodiesSettled: (nodeIds: Iterable<number>) => Promise<void>;
+  /** A page's newest text: unsaved text first. */
+  bodyOfNode: (nodeId: number) => string | undefined;
 }

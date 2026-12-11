@@ -2,6 +2,7 @@ import { createSignal, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   isTrashedNode,
+  type MoveTo,
   type PageBlock,
   type PropValue,
   type TrackrClient,
@@ -11,16 +12,10 @@ import {
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import type { HistoryEntry } from "./modalState";
-import { pageBefore, type MoveRecord, type MoveUndo } from "./moveUndo";
+import type { MoveRecord, MoveUndo } from "./moveUndo";
 
-type NodePatch = {
-  parent_id?: number | null;
-  models?: string[];
-  props?: Record<string, PropValue | null>;
-};
 import type { NodesUpdate } from "./workspaceHelpers";
 import { type PageView } from "../pageView";
-import { pageTileTarget } from "../pageTile";
 
 // Copy / cut / paste, duplicate and move of pages and items (bulk delete is
 // in deletion.ts).
@@ -75,6 +70,8 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     view?: PageView;
     model?: string;
     collectionTag?: string;
+    /** The collection block pasted into. */
+    collectionBlock?: number;
     defaultProps?: Record<string, PropValue>;
     overrideProps?: Record<string, PropValue>;
   }): Promise<TrackrNode[]> {
@@ -172,32 +169,20 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     }
   }
 
-  // Paste after Cut moves the nodes themselves. Copy + delete would cascade
-  // away their sub-pages and embedded blocks and break links to them. The
-  // tiles left on the old parents go to Trash; one undo puts it all back.
+  // Paste after Cut moves the pages themselves with the one server move (core
+  // move_pages): into the collection pasted into, or under the page. Copy +
+  // delete would cascade away their sub-pages and embedded blocks and break
+  // links to them. The tiles showing them go to Trash; one undo puts it all
+  // back.
   async function moveCutNodes(
     ws: Workspace,
     items: TrackrNode[],
     targetParentId: number | null,
     opts: CutMoveOpts,
   ): Promise<TrackrNode[]> {
-    const out = await cutMove(ws, items, targetParentId, opts);
-    if (out.rec) {
-      const again = async () => (await cutMove(ws, items, targetParentId, opts)).rec;
-      moveUndo.record(out.moved.length === 1 ? `Move "${out.moved[0].title}"` : `Move ${out.moved.length} pages`, out.rec, again);
-    }
-    return out.moved;
-  }
-
-  async function cutMove(
-    ws: Workspace,
-    items: TrackrNode[],
-    targetParentId: number | null,
-    opts: CutMoveOpts,
-  ): Promise<{ moved: TrackrNode[]; rec: MoveRecord | null }> {
     const raw = rawNodes();
     const liveById = new Map(raw.map((n) => [n.id, n]));
-    const moves: { before: TrackrNode; parentChanged: boolean; patch: NodePatch }[] = [];
+    const ids: number[] = [];
     let skipped = 0;
     for (const item of items) {
       const before = liveById.get(item.id);
@@ -206,62 +191,32 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         skipped += 1;
         continue;
       }
-      const props: Record<string, PropValue | null> = {};
-      for (const [k, v] of Object.entries(opts.defaultProps ?? {})) {
-        if (String(before.props[k] ?? "").trim() === "") props[k] = v;
-      }
-      Object.assign(props, opts.overrideProps ?? {});
-      props._collection = opts.collectionTag ? opts.collectionTag : null;
-      const parentChanged = before.parent_id !== targetParentId;
-      const patch: NodePatch = { props };
-      if (parentChanged) patch.parent_id = targetParentId;
-      if (opts.model && !before.models.includes(opts.model)) {
-        patch.models = [...before.models, opts.model];
-      }
-      moves.push({ before, parentChanged, patch });
+      ids.push(before.id);
     }
     if (skipped > 0) showToast("Cannot move a page inside itself or one of its sub-pages");
-    if (moves.length === 0) return { moved: [], rec: null };
-
-    const applyPatch = (n: TrackrNode, patch: NodePatch): TrackrNode => {
-      const props: Record<string, PropValue> = { ...n.props };
-      for (const [k, v] of Object.entries(patch.props ?? {})) {
-        if (v === null) delete props[k];
-        else props[k] = v;
+    if (ids.length === 0) return [];
+    const to: MoveTo = opts.collectionBlock ? { collection_block: opts.collectionBlock } : { page: targetParentId ?? 0 };
+    const move = async (): Promise<MoveRecord | null> => {
+      const rec = await moveUndo.movePages(ids, to);
+      // The props the paste asks for (a calendar day, a board column) go on after the move; its undo puts the old ones back.
+      if (rec && opts.overrideProps && Object.keys(opts.overrideProps).length > 0) {
+        for (const id of ids) {
+          const n = await client().updateNode(ws.id, id, { props: opts.overrideProps });
+          setRawNodes((prev) => prev.map((x) => (x.id === n.id ? n : x)));
+        }
       }
-      return {
-        ...n,
-        parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
-        models: patch.models ?? n.models,
-        props,
-      };
+      return rec;
     };
-    const patchById = new Map(moves.map((m) => [m.before.id, m.patch]));
-    setRawNodes((prev) => prev.map((n) => (patchById.has(n.id) ? applyPatch(n, patchById.get(n.id)!) : n)));
+    const rec = await move();
+    if (!rec) return [];
     markLocalMutation();
-
-    // Page tiles left on the old parent's canvas would point at a page that
-    // moved away: they go to Trash, as one step.
-    const isStale = (b: PageBlock) => {
-      const m = moves.find((x) => x.before.id === pageTileTarget(b));
-      return Boolean(m && m.parentChanged && b.container_id === m.before.parent_id);
-    };
-    const steps = await moveUndo.takeTiles(moves.map((m) => m.before.id), (b) => !isStale(b));
-
-    try {
-      const moved = await Promise.all(moves.map((m) => client().updateNode(ws.id, m.before.id, m.patch)));
-      const movedById = new Map(moved.map((n) => [n.id, n]));
-      setRawNodes((prev) => prev.map((n) => movedById.get(n.id) ?? n));
-      setItemClipboard(null);
-      showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} pages`, true);
-      return { moved, rec: { pages: moves.map((m) => pageBefore(m.before)), steps, made: [] } };
-    } catch (e) {
-      const beforeById = new Map(moves.map((m) => [m.before.id, m.before]));
-      setRawNodes((prev) => prev.map((n) => beforeById.get(n.id) ?? n));
-      for (const st of steps) await moveUndo.untrash(st);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return { moved: [], rec: null };
-    }
+    setItemClipboard(null);
+    const byId = new Map(rawNodes().map((n) => [n.id, n]));
+    const moved = ids.map((id) => byId.get(id)).filter((n): n is TrackrNode => n !== undefined);
+    const label = moved.length === 1 ? `Move "${moved[0].title}"` : `Move ${moved.length} pages`;
+    moveUndo.record(label, rec, move);
+    showToast(moved.length === 1 ? `Moved "${moved[0].title}"` : `Moved ${moved.length} pages`, true);
+    return moved;
   }
 
   async function handleDuplicateNode(node: TrackrNode) {
@@ -328,8 +283,7 @@ interface NodeClipboardDeps {
 }
 
 interface CutMoveOpts {
-  model?: string;
-  collectionTag?: string;
-  defaultProps?: Record<string, PropValue>;
+  /** The collection block pasted into: the move tags the pages and gives them its model (core move_pages). */
+  collectionBlock?: number;
   overrideProps?: Record<string, PropValue>;
 }

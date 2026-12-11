@@ -15,11 +15,10 @@ import {
 } from "../api";
 import type { BlockSurfaceProps } from "./blockSurface";
 import { isCollectionPage, type PageView } from "../pageView";
-import { isPageTile, pageTileTargetId } from "../pageTile";
+import { isPageTile, pageTileDisplay, pageTileTargetId } from "../pageTile";
 
-// Collection-block helpers: row templates, the Create
-// form options, paste targets, collapse and display toggles. Extracted from
-// GridCanvas.
+// Collection-block helpers: row templates, the Create form options, paste
+// targets and collapse.
 
 export type CreateChildOpts = Parameters<BlockSurfaceProps["onCreateChild"]>[0];
 
@@ -64,7 +63,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
       props.allBlocks.find(
         (x) =>
           x.container_id === containerId &&
-          (x.kind === "collection" || x.kind === "hoist"),
+          x.kind === "collection",
       ) ?? null
     );
   }
@@ -97,6 +96,7 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
       parentId: colBlk.container_id,
       model: primaryModel || undefined,
       collectionTag: colTag ? colTag : undefined,
+      collectionBlock: colBlk.id,
       defaultProps: resolveDefaultProps(merged),
       overrideProps,
     });
@@ -134,13 +134,11 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
   }
 
   function isCollapsibleCollectionBlock(b: PageBlock): boolean {
-    if (b.kind === "collection" || b.kind === "hoist") {
-      return cfgOf(b).display !== "page";
-    }
+    if (b.kind === "collection") return true;
     if (isPageTile(b)) {
       const c = cfgOf(b);
       const linked = linkedPageForBlock(c);
-      return Boolean(linked && isCollectionPage(linked) && c.inline === "true");
+      return Boolean(linked && isCollectionPage(linked) && pageTileDisplay(c) !== "link");
     }
     return false;
   }
@@ -155,26 +153,6 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     const nextCfg = parseFlatDcf(b.config_dcf);
     nextCfg.collapsed = nextCfg.collapsed === "true" ? "false" : "true";
     props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(nextCfg) });
-  }
-
-  function toggleCollectionPageMode(stale: PageBlock, toPage: boolean) {
-    const b = freshBlock(stale);
-    // A collection block becomes a real collection page; the server moves the
-    // block and its rows there and leaves a link in this spot.
-    if (toPage && b.kind === "collection" && props.onPromoteCollectionBlock) {
-      props.onPromoteCollectionBlock(b);
-      return;
-    }
-    const cfg = parseFlatDcf(b.config_dcf);
-    cfg.display = toPage ? "page" : "";
-    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
-  }
-
-  function togglePageInlineMode(stale: PageBlock, toInline: boolean) {
-    const b = freshBlock(stale);
-    const cfg = parseFlatDcf(b.config_dcf);
-    cfg.inline = toInline ? "true" : "";
-    props.onCommitBlock({ ...b, config_dcf: encodeFlatDcf(cfg) });
   }
 
   function updateBlockViews(b: PageBlock, nextViews: SavedBaseView[], nextActiveId: string) {
@@ -196,8 +174,6 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     triggerAddNewForCollectionBlock,
     isCollapsibleCollectionBlock,
     toggleBlockCollapsed,
-    toggleCollectionPageMode,
-    togglePageInlineMode,
     updateBlockViews,
   };
 }

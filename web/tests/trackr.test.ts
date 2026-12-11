@@ -74,7 +74,6 @@ import {
   UNASSIGNED_GROUP,
 } from "../src/collectionEngine";
 import { followWikilink } from "../src/markdownHelpers";
-import { groupIntoLayout } from "../src/gridLayout";
 import { collectionCreateOpts } from "../src/canvas/collectionBlocks";
 import {
   cleanQuickAddProps,
@@ -145,10 +144,6 @@ function makeBlock(partial: Partial<PageBlock> & { id: number; kind: string }): 
     container_id: partial.container_id ?? 1,
     kind: partial.kind,
     config_dcf: partial.config_dcf ?? "",
-    x: partial.x ?? 0,
-    y: partial.y ?? 0,
-    w: partial.w ?? 12,
-    h: partial.h ?? 6,
   };
 }
 
@@ -326,17 +321,7 @@ describe("CSV & Markdown vault transfer", () => {
   });
 });
 
-describe("Extracted gridLayout & collectionEngine modules", () => {
-  test("groupIntoLayout packs blocks into rows by y and columns by x", () => {
-    const b1 = makeBlock({ id: 1, kind: "collection", x: 0, y: 0, w: 8, h: 0 });
-    const b2 = makeBlock({ id: 2, kind: "doc", x: 1, y: 0, w: 8, h: 0 });
-    const b3 = makeBlock({ id: 3, kind: "button", x: 0, y: 5, w: 6, h: 0 });
-    const rows = groupIntoLayout([b3, b2, b1]);
-    expect(rows.length).toBe(2);
-    expect(rows[0].map((col) => col.map((b) => b.id))).toEqual([[1], [2]]);
-    expect(rows[1].map((col) => col.map((b) => b.id))).toEqual([[3]]);
-  });
-
+describe("Extracted collectionEngine modules", () => {
   test("matchesFilters & boardGrouping filter and group items cleanly", () => {
     const n1 = makeNode({ id: 1, title: "Fix motor", props: { status: "Todo", hours: 4 } });
     const n2 = makeNode({ id: 2, title: "Ship UI", props: { status: "Done", hours: 1 } });
@@ -698,16 +683,12 @@ Architecture overview.`,
 });
 
 describe("Block rows in the text (docEmbeds)", () => {
-  const blk = (id: number, x: number, y: number, w: number) => ({
+  const blk = (id: number) => ({
     id,
     workspace_id: 1,
     container_id: 5,
     kind: "collection",
     config_dcf: "",
-    x,
-    y,
-    w,
-    h: 2,
   });
   const body = "A\n\n:::trackr-embed 1:::\n\nB\n\n:::trackr-embed 2:::\n\nC";
 
@@ -746,51 +727,18 @@ describe("Block rows in the text (docEmbeds)", () => {
     expect(bodyRows(":::trackr-row 1 2 3:::", valid)[0].row.map((c) => c.w)).toEqual([4, 4, 4]);
   });
 
-  test("blocks the body doesn't name are appended, grouped by their grid when they have one", async () => {
+  test("the editor's text writes rows the clean way and adds nothing for blocks it doesn't name", async () => {
     const { normalizeBlockMarkers } = await import("../src/docEmbeds");
-    const blocks = [blk(1, 0, 0, 6), blk(2, 6, 0, 6), blk(3, 0, 1, 12)];
-    expect(normalizeBlockMarkers("Intro", blocks)).toBe(
-      "Intro\n\n:::trackr-row 6:1 6:2:::\n\n:::trackr-embed 3:::\n",
-    );
-    // Named blocks stay where they are; a row naming an unknown block is cleaned up.
+    const blocks = [blk(1), blk(2), blk(3)];
+    // Every block is placed by core add_block: a block the text doesn't name is not appended.
+    expect(normalizeBlockMarkers("Intro", blocks)).toBe("Intro");
+    // A row naming an unknown block is cleaned up.
     expect(normalizeBlockMarkers("Intro\n\n:::trackr-row 5:1,99 5:2:::\n\nOutro", blocks)).toBe(
-      "Intro\n\n:::trackr-row 6:1 6:2:::\n\nOutro\n\n:::trackr-embed 3:::\n",
+      "Intro\n\n:::trackr-row 6:1 6:2:::\n\nOutro",
     );
-    // A marker for a block that is gone is dropped.
-    expect(normalizeBlockMarkers("Intro\n\n:::trackr-embed 999:::", [blk(1, 0, 0, 12)])).toBe(
-      "Intro\n\n:::trackr-embed 1:::\n",
-    );
-  });
-
-  test("rows put at the end for blocks an edit took the line of go again when an undo brings the line back", async () => {
-    const { normalizeWithAppend, dropPlacedAppend } = await import("../src/docEmbeds");
-    const blocks = [blk(1, 0, 0, 5), blk(2, 5, 0, 7)];
-    const ids = new Set([1, 2]);
-    const original = "Intro\n\n:::trackr-row 5:1 7:2:::\n\nTail";
-    expect(normalizeWithAppend(original, blocks)).toEqual({ text: original, appended: null });
-    // V j j d over the intro and the row: the blocks go to the end.
-    const cut = "\nTail";
-    const out = normalizeWithAppend(cut, blocks);
-    expect(out.text).toBe("\nTail\n\n:::trackr-row 5:1 7:2:::\n");
-    expect(out.appended).toEqual({ suffix: "\n\n:::trackr-row 5:1 7:2:::\n", tail: "", ids: [1, 2] });
-    // The editor's undo brings the lines back above what was appended: the text is as before.
-    const undone = `Intro\n\n:::trackr-row 5:1 7:2:::\n${out.text}`;
-    expect(dropPlacedAppend(undone, out.appended!, ids)).toBe(original);
-    // The line put back elsewhere (dd, then p) also takes the appended rows away.
-    const pasted = `\nTail\n:::trackr-row 5:1 7:2:::\n\n:::trackr-row 5:1 7:2:::\n`;
-    expect(dropPlacedAppend(pasted, out.appended!, ids)).toBe("\nTail\n:::trackr-row 5:1 7:2:::");
-    // Only one block back, or the appended rows edited: the text stays as it is.
-    const half = `Intro\n\n:::trackr-embed 1:::\n${out.text}`;
-    expect(dropPlacedAppend(half, out.appended!, ids)).toBe(half);
-    expect(dropPlacedAppend(`${undone}more`, out.appended!, ids)).toBe(`${undone}more`);
-    // Given the text before the edit, an undo whose blank lines differ at the end gives it back exactly.
-    const odd = "Intro\n\n:::trackr-row 5:1 7:2:::\n\nTail\n:::trackr-row 5:1 7:2:::\n";
-    expect(dropPlacedAppend(odd, out.appended!, ids, original)).toBe(original);
-    expect(dropPlacedAppend(odd, out.appended!, ids)).toBe(original);
-    // Blank lines the text ended with come back too.
-    const trailing = normalizeWithAppend("Tail\n\n", blocks);
-    expect(trailing.appended?.tail).toBe("\n\n");
-    expect(dropPlacedAppend(`:::trackr-row 5:1 7:2:::\n${trailing.text}`, trailing.appended!, ids)).toBe(":::trackr-row 5:1 7:2:::\nTail\n\n");
+    // A marker for a block that is gone is dropped; a trailing row gets a line to type on.
+    expect(normalizeBlockMarkers("Intro\n\n:::trackr-embed 999:::", [blk(1)])).toBe("Intro\n");
+    expect(normalizeBlockMarkers("Intro\n\n:::trackr-embed 1:::", [blk(1)])).toBe("Intro\n\n:::trackr-embed 1:::\n");
   });
 
   test("drops, resizes and removals rewrite the rows and rebalance their columns", async () => {
@@ -1081,6 +1029,35 @@ describe("Deleting in rows (docEmbeds)", () => {
     expect(vectors.length).toBeGreaterThanOrEqual(10);
     for (const v of vectors) expect(`${v.name}\n${removeBlockFromBody(v.body, v.remove)}`).toBe(`${v.name}\n${v.after}`);
   });
+
+  test("the shared collection vectors list the same rows here as core collection_members", async () => {
+    type VNode = { id: number; title: string; parent_id?: number; view_mode: string; models: string[]; props: Record<string, string> };
+    type VBlock = { id: number; container_id: number; kind: string; config_dcf: string };
+    const v = (await Bun.file(new URL("../../core/testdata/collection_vectors.json", import.meta.url)).json()) as {
+      nodes: VNode[];
+      blocks: VBlock[];
+      cases: { name: string; block: number; rows: number[] }[];
+    };
+    const nodes: TrackrNode[] = v.nodes.map((n) => ({
+      id: n.id,
+      workspace_id: 1,
+      parent_id: n.parent_id ?? null,
+      kind: "page",
+      title: n.title,
+      body_md: "",
+      view_mode: n.view_mode,
+      updated_at: "",
+      models: n.models,
+      props: n.props,
+    }));
+    const blocks: PageBlock[] = v.blocks.map((b) => ({ ...b, workspace_id: 1 }));
+    expect(v.cases.length).toBeGreaterThanOrEqual(8);
+    for (const c of v.cases) {
+      const block = blocks.find((b) => b.id === c.block)!;
+      const rows = resolveCollectionNodes(block, nodes, blocks).map((n) => n.id).sort((a, b) => a - b);
+      expect(`${c.name}: ${rows.join(",")}`).toBe(`${c.name}: ${c.rows.join(",")}`);
+    }
+  });
 });
 
 describe("URL property parsing", () => {
@@ -1360,7 +1337,7 @@ describe("Knowledge Graph, Vault Health & Unlinked Mentions (vaultGraph)", () =>
     expect(next[1].title).toBe("Beta Updated");
 
     // Block reconciliation returns exact same array when unchanged
-    const blk1 = { id: 10, workspace_id: 1, container_id: 1, kind: "collection", config_dcf: "title = A", x: 0, y: 0, w: 12, h: 6 };
+    const blk1 = { id: 10, workspace_id: 1, container_id: 1, kind: "collection", config_dcf: "title = A" };
     const prevBlocks = [blk1];
     expect(reconcileBlocksById(prevBlocks, [{ ...blk1 }])).toBe(prevBlocks);
 
@@ -1521,15 +1498,15 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       splitRatio: 42,
       tabs: [
         // Old two-level tab whose page is gone for good: back to its hub.
-        { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: 999, browseBaseModel: "" },
+        { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: 999 },
         // Old two-level tab: the page wins, and the hub's expanded block is dropped.
-        { id: "t2", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: 20, browseBaseModel: "" },
-        { id: "t3", containerId: 10, containerTab: "health" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
-        { id: "t4", containerId: 888, containerTab: "empty" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        { id: "t2", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: 20 },
+        { id: "t3", containerId: 10, containerTab: "health" as const, expandedBlockId: null, openNodeId: null },
+        { id: "t4", containerId: 888, containerTab: "empty" as const, expandedBlockId: null, openNodeId: null },
         // A trashed page (30, under 20) gives way to its live parent.
-        { id: "t5", containerId: 30, containerTab: "page" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" },
+        { id: "t5", containerId: 30, containerTab: "page" as const, expandedBlockId: null, openNodeId: null },
         // A one-page tab keeps the block expanded on that page.
-        { id: "t6", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: null, browseBaseModel: "" },
+        { id: "t6", containerId: 10, containerTab: "page" as const, expandedBlockId: 50, openNodeId: null },
       ],
     };
     const parentOf = new Map<number, number | null>([[10, null], [20, 10], [30, 20]]);
@@ -1545,7 +1522,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
 
   test("tabPageId, normalizeTab and moveTabsOffPages keep a tab on one page", async () => {
     const { tabPageId, normalizeTab, moveTabsOffPages } = await import("../src/workspacePrefs");
-    const old: import("../src/workspacePrefs").WorkspaceTab = { id: "a", containerId: 10, containerTab: "page", expandedBlockId: 7, openNodeId: 20, browseBaseModel: "" };
+    const old: import("../src/workspacePrefs").WorkspaceTab = { id: "a", containerId: 10, containerTab: "page", expandedBlockId: 7, openNodeId: 20 };
     expect(tabPageId(old)).toBe(20);
     expect(normalizeTab(old)).toEqual({ ...old, containerId: 20, openNodeId: null });
     const fresh = { ...old, openNodeId: null };
@@ -1606,7 +1583,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       removeItem: (k: string) => void store.delete(k),
     };
     try {
-      const tab = { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: null, browseBaseModel: "" };
+      const tab = { id: "t1", containerId: 10, containerTab: "page" as const, expandedBlockId: null, openNodeId: null };
       saveTabsState({ url: "http://a:1/", workspaceId: 1, tabs: [tab], activeTabId: "t1", splitTabId: null, splitRatio: 50 });
       expect(loadSavedTabsState("http://a:1", 1)?.tabs[0].containerId).toBe(10);
       expect(loadSavedTabsState("http://a:1", 2)).toBeNull();
@@ -1798,7 +1775,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       tm.openInNewTab({ containerId: 21 });
       flush();
       // A tab written in the old two-level shape shows its page.
-      tm.setTabs((prev) => [...prev, { id: "old", containerId: 30, containerTab: "page", expandedBlockId: null, openNodeId: 31, browseBaseModel: "" }]);
+      tm.setTabs((prev) => [...prev, { id: "old", containerId: 30, containerTab: "page", expandedBlockId: null, openNodeId: 31 }]);
       flush();
       expect(tm.tabs().find((t) => t.id === "old")).toMatchObject({ containerId: 31, openNodeId: null });
       expect(tm.primaryTabs().length).toBe(3);
@@ -1927,10 +1904,6 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
         item_surface: "collection",
         item_width: "full",
       }),
-      x: 0,
-      y: 0,
-      w: 12,
-      h: 4,
     };
     const inherited = makeNode({ id: 2, parent_id: 1, kind: "page", title: "Alpha", props: { _collection: "hubs" } });
     const overriddenPage = makeNode({
@@ -1957,53 +1930,6 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
     expect(rowOrderSiblings(a, [3, 9, 1], all)?.map((n) => n.id)).toEqual([3, 1]);
     expect(rowOrderSiblings(b, [3, 1], all)).toBeNull();
     expect(rowOrderSiblings(b, undefined, all)).toBeNull();
-  });
-
-  test("templateCloning isolates local sub-collection tags and remaps section/union/embed refs", async () => {
-    const {
-      prepareClonedBlockConfig,
-      remapClonedBlockRefs,
-      remapEmbedMarkersInBody,
-    } = await import("../src/app/templateCloning");
-
-    const localCfg = prepareClonedBlockConfig(
-      "collection",
-      encodeFlatDcf({ title: "Peoples", scope: "local", collection_tag: "tpl_peoples" }),
-      () => "col_fresh_1",
-    );
-    expect(localCfg.collection_tag).toBe("col_fresh_1");
-
-    const globalCfg = prepareClonedBlockConfig(
-      "collection",
-      encodeFlatDcf({ title: "All Worlds", scope: "global", collection_tag: "shared_worlds" }),
-      () => "col_should_not_use",
-    );
-    expect(globalCfg.collection_tag).toBe("shared_worlds");
-
-    const idMap = new Map<number, number>([
-      [10, 510],
-      [11, 511],
-      [12, 512],
-    ]);
-    const remapped = remapClonedBlockRefs(
-      encodeFlatDcf({
-        title: "Overview",
-        section_id: "10",
-        source_collections: "11, 12, 999",
-        source_containers: "100, 77",
-      }),
-      { blockIdMap: idMap, sourceNodeId: 100, targetNodeId: 200 },
-    );
-    expect(remapped.changed).toBe(true);
-    const parsed = parseFlatDcf(remapped.nextDcf);
-    expect(parsed.section_id).toBe("510");
-    expect(parsed.source_collections).toBe("511,512,999");
-    expect(parsed.source_containers).toBe("200,77");
-
-    const body = "Intro\n\n:::trackr-embed 11:::\n\n:::trackr-embed 999:::\n";
-    expect(remapEmbedMarkersInBody(body, idMap)).toBe(
-      "Intro\n\n:::trackr-embed 511:::\n\n:::trackr-embed 999:::\n",
-    );
   });
 });
 
@@ -2531,10 +2457,6 @@ describe("Automations model (automations/model)", () => {
     container_id: containerId,
     kind,
     config_dcf: encodeFlatDcf(cfg),
-    x: 0,
-    y: 0,
-    w: 1,
-    h: 1,
   } as PageBlock);
 
   test("version-2 config round-trips; older configs are not parsed", () => {
@@ -2601,7 +2523,7 @@ describe("Reports (reportStudio, reportRunner)", () => {
     const def = report("html", [{ id: "src_items", name: "items" }], [
       { id: "b_items", kind: "items", sourceId: "src_items", fields: "*", showBody: true, layout: "cards" },
     ]);
-    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig(def), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeReportConfig(def) } as PageBlock;
     const parsed = parseReportBlock(block);
     expect(parsed?.docSpec.blocks.some((b) => b.kind === "items" && b.layout === "cards")).toBe(true);
     expect(Object.keys(JSON.parse(parseFlatDcf(block.config_dcf).report_json))).toEqual(["name", "kind", "docSpec"]);
@@ -2615,7 +2537,7 @@ describe("Reports (reportStudio, reportRunner)", () => {
   test("a report without a Studio spec gets the default spec, not a conversion of v1 settings", () => {
     // The sweep at open converts v1 reports; one left over is not read for its old settings.
     const v1 = { name: "Digest", kind: "markdown", layout: "cards", includeProps: "owner", sourceCollectionTag: "tasks" };
-    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeFlatDcf({ report_json: JSON.stringify(v1) }), x: 0, y: 0, w: 0, h: 0 } as PageBlock;
+    const block = { id: 9, container_id: 1, kind: "report", config_dcf: encodeFlatDcf({ report_json: JSON.stringify(v1) }) } as PageBlock;
     const parsed = parseReportBlock(block);
     expect(parsed?.docSpec).toEqual(defaultReportSpec());
     expect(Object.keys(parsed ?? {}).sort()).toEqual(["containerId", "docSpec", "id", "kind", "name"]);
@@ -3173,9 +3095,9 @@ describe("Page tiles (pageTile)", () => {
       makeNode({ id: 4, title: "Loose", parent_id: 1 }),
     ];
     const blocks = [
-      makeBlock({ id: 10, kind: "page", y: 0, config_dcf: encodeFlatDcf({ node_id: "3" }) }),
-      makeBlock({ id: 11, kind: "page", y: 1, config_dcf: encodeFlatDcf({ node_id: "2" }) }),
-      makeBlock({ id: 12, kind: "collection", y: 2, config_dcf: encodeFlatDcf({ title: "All" }) }),
+      makeBlock({ id: 10, kind: "page", config_dcf: encodeFlatDcf({ node_id: "3" }) }),
+      makeBlock({ id: 11, kind: "page", config_dcf: encodeFlatDcf({ node_id: "2" }) }),
+      makeBlock({ id: 12, kind: "collection", config_dcf: encodeFlatDcf({ title: "All" }) }),
     ];
     const items = blocks.map((b) => peekBlockItem(b, nodes, blocks));
     expect(items.map((i) => [i.title, i.meta])).toEqual([

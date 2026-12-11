@@ -66,10 +66,6 @@ interface ContainerBlock {
   container_id: number;
   kind: string;
   config_dcf: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 interface Attachment {
@@ -377,11 +373,12 @@ const TOOLS = [
   {
     name: "trackr_query_collection",
     description:
-      "Run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), has_children, model, or exact property match.",
+      "List the pages a collection block shows (collection_block: the rows the app shows for it, by its tag, scope, models and linked collections), or run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), has_children, model, or exact property match.",
     inputSchema: {
       type: "object",
       properties: {
         workspace_id: { type: ["integer", "string"] },
+        collection_block: { type: "integer", description: "A collection block's id: list its rows. The other filters are ignored." },
         scope: { type: "string", enum: ["global", "subtree", "local"], default: "global" },
         container_id: { type: "integer" },
         has_children: { type: "boolean" },
@@ -435,7 +432,7 @@ const TOOLS = [
   {
     name: "trackr_embed_collection",
     description:
-      "Embed a new inline Collection (or linked global Model Base) inside any page.",
+      "Embed a new collection inside any page: its own rows (scope local), every page with its model (scope global), or the pages under the host (scope subtree). It is placed in the host's text, at the end unless after_block or at_offset says where.",
     inputSchema: {
       type: "object",
       properties: {
@@ -447,7 +444,9 @@ const TOOLS = [
           enum: ["table", "list", "cards", "board", "calendar", "timeline", "tracker", "chart"],
           default: "table",
         },
-        scope: { type: "string", enum: ["local", "global"], default: "local" },
+        scope: { type: "string", enum: ["local", "global", "subtree"], default: "local" },
+        after_block: { type: "integer", description: "Place it on the line after the row that holds this block." },
+        at_offset: { type: "integer", description: "Place it at this UTF-8 byte offset in the host's body." },
         model: { type: "string", description: "Optional model name to bind/query." },
         fields: {
           type: "array",
@@ -692,6 +691,9 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
 
     case "trackr_query_collection": {
       const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
+      if (typeof args.collection_block === "number") {
+        return await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/blocks/${args.collection_block}/rows`);
+      }
       const payload: Record<string, unknown> = {
         scope: (args.scope as string) || "global",
         limit: Number(args.limit || 100),
@@ -744,12 +746,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       const hostId = Number(args.host_node_id);
       const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Collection";
       const viewType = (args.view_type as string) || "table";
-      const scope = args.scope === "global" ? "global" : "local";
-      const existing = await apiRequest<{ blocks: ContainerBlock[] }>(
-        `/api/v1/workspaces/${wsId}/containers/${hostId}/blocks`,
-      ).catch(() => ({ blocks: [] }));
-      const nextY = existing.blocks.reduce((m, b) => Math.max(m, b.y + Math.max(1, b.h)), 0);
-
+      const scope = args.scope === "global" || args.scope === "subtree" ? args.scope : "local";
       const cfg: Record<string, string> = {
         title,
         scope,
@@ -775,30 +772,17 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
         cfg.fields_json = JSON.stringify(args.fields);
       }
 
-      const block = await apiRequest<ContainerBlock>(
+      // Core makes the block and places it in the host's text in one step.
+      const place: Record<string, number> = {};
+      if (typeof args.after_block === "number") place.after_block = args.after_block;
+      if (typeof args.at_offset === "number") place.at_offset = args.at_offset;
+      const { page: _page, ...block } = await apiRequest<ContainerBlock & { page: TrackrNode }>(
         `/api/v1/workspaces/${wsId}/containers/${hostId}/blocks`,
         {
           method: "POST",
-          body: JSON.stringify({
-            kind: scope === "global" ? "hoist" : "collection",
-            config_dcf: encodeFlatDcf(cfg),
-            x: 0,
-            y: nextY,
-            w: 12,
-            h: 6,
-          }),
+          body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf(cfg), ...place }),
         },
       );
-      // The host's body places its blocks: the new one goes on its own row at the end.
-      const host = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`).catch(() => null);
-      if (host && host.view_mode !== "canvas") {
-        const marker = `:::trackr-embed ${block.id}:::`;
-        const kept = host.body_md.replace(/\n+$/, "");
-        await apiRequest(`/api/v1/workspaces/${wsId}/nodes/${hostId}`, {
-          method: "PATCH",
-          body: JSON.stringify({ body_md: kept ? `${kept}\n\n${marker}\n` : `${marker}\n` }),
-        });
-      }
       return {
         block,
         collection_tag: cfg.collection_tag ?? null,

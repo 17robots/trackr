@@ -12,7 +12,9 @@ import type { Automation } from "../automations/model";
 import { type PageView } from "../pageView";
 
 /** Blocks the add-block form makes; "page" is a page tile, new or linking an existing page. */
-export type AddBlockKind = "collection" | "page" | "button" | "hoist";
+export type AddBlockKind = "collection" | "page" | "button";
+/** A new collection block's starting scope. */
+export type AddBlockScope = "local" | "subtree" | "global";
 
 /** The New page form: where the page goes (null is the top level) and how it starts. */
 export interface NewPageModalState {

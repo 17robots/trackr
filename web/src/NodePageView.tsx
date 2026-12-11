@@ -4,17 +4,15 @@ import {
   isTemplateNode,
   type Attachment,
   type BaseViewStyle,
+  type BlockPlace,
   type CollectionFieldSpec,
   type PageBlock,
   type Model,
   type ModelForm,
   type PageTemplate,
-  type TemplateInsert,
   type PropValue,
-  type SavedBaseView,
   type TrackrNode,
 } from "./api";
-import { CollectionViews } from "./CollectionViews";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
 import {
   downloadCanvasFile,
@@ -29,7 +27,6 @@ import { PageMenu } from "./PageMenu";
 import { createDraftOwner, createPageBody } from "./PageBody";
 import { createBlockSurface, type BlockArrangement, type BlockHandlers, type BlockSurfaceProps } from "./canvas/blockSurface";
 import { createCanvasModel } from "./canvas/canvasModel";
-import { shallowArrayEqual } from "./reactive";
 import {
   loadPropsCollapsed,
   pageCustomKeys,
@@ -94,14 +91,17 @@ export interface NodePageViewProps {
   onRunReportById?: (reportId: number) => void;
   expandedDocBlockId?: number | null;
   onExpandDocBlock?: (block: PageBlock | null) => void;
+  // Block adders (core add_block): `place` says where in the text, else the
+  // page on screen does (app/blockAdd.ts).
   onAddDocCollection?: (
     hostNode: TrackrNode,
     opts?: {
       title?: string;
       model?: string;
       viewType?: BaseViewStyle;
-      scope?: "local" | "global";
+      scope?: "local" | "global" | "subtree";
     },
+    place?: BlockPlace,
   ) => Promise<PageBlock | null>;
   onAddDocPageLink?: (
     hostNode: TrackrNode,
@@ -109,20 +109,22 @@ export interface NodePageViewProps {
       containerId?: number;
       title?: string;
     },
+    place?: BlockPlace,
   ) => Promise<PageBlock | null>;
   onAddDocNode?: (
     hostNode: TrackrNode,
     targetNode: TrackrNode,
+    place?: BlockPlace,
   ) => Promise<PageBlock | null>;
   onCreateSubPage?: (
     hostNode: TrackrNode,
     title?: string,
+    place?: BlockPlace,
   ) => Promise<PageBlock | null>;
-  onAddDocSection?: (hostNode: TrackrNode, title?: string) => Promise<PageBlock | null>;
-  onAddDocButton?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
-  onAddDocCanvas?: (hostNode: TrackrNode) => Promise<PageBlock | null>;
-  /** Copies a template's blocks onto the page; the text to insert at the cursor comes back. */
-  onInsertTemplate?: (tpl: PageTemplate, hostNode: TrackrNode) => Promise<TemplateInsert | null>;
+  onAddDocButton?: (hostNode: TrackrNode, place?: BlockPlace) => Promise<PageBlock | null>;
+  onAddDocCanvas?: (hostNode: TrackrNode, place?: BlockPlace) => Promise<PageBlock | null>;
+  /** Puts a template into the page at `place` (app/templateActions.ts). */
+  onInsertTemplate?: (tpl: PageTemplate, hostNode: TrackrNode, place: BlockPlace) => Promise<boolean>;
   /** Switches the page to another view (the view picker). */
   onChangeView?: (node: TrackrNode, view: PageView) => void;
   onOpenNodeSettings?: (node: TrackrNode) => void;
@@ -132,8 +134,7 @@ export interface NodePageViewProps {
   /** Opens a row of the page's collection (in a peek or in full). */
   onOpenCollectionNode?: BlockSurfaceProps["onOpenCollectionNode"];
   /** Saves the views of a collection page that has no collection block yet as its block. */
-  onMaterializeAutoBase?: (views: SavedBaseView[], activeViewId: string) => void;
-  onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode) => Promise<number[]>;
+  onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode, place?: BlockPlace) => Promise<number[]>;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
   /** Makes a child page (n). */
@@ -192,7 +193,6 @@ export function NodePageView(props: NodePageViewProps) {
     get onAddDocPageLink() { return props.onAddDocPageLink; },
     get onAddDocNode() { return props.onAddDocNode; },
     get onCreateSubPage() { return props.onCreateSubPage; },
-    get onAddDocSection() { return props.onAddDocSection; },
     get onAddDocButton() { return props.onAddDocButton; },
     get onInsertTemplate() { return props.onInsertTemplate; },
     get onAddDocCanvas() { return props.onAddDocCanvas; },
@@ -723,7 +723,6 @@ export function NodePageView(props: NodePageViewProps) {
     moveHorizontal: () => {},
     makeFullWidth: () => {},
     equalizeRow: () => {},
-    moveToSection: () => {},
     remove: (blockId) => props.blockHandlers?.onDeleteBlock(blockId),
   };
   const collectionSurface = props.blockHandlers
@@ -752,24 +751,9 @@ export function NodePageView(props: NodePageViewProps) {
       })
     : null;
   const primaryDbBlock = createMemo(
-    () => (props.docBlocks ?? []).find((b) => b.kind === "collection" || b.kind === "hoist") ?? null,
+    () => (props.docBlocks ?? []).find((b) => b.kind === "collection") ?? null,
   );
   const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
-  const autoBaseNodes = createMemo(
-    () => props.allNodes.filter((n) => n.parent_id === props.node.id && !isTemplateNode(n)),
-    { equals: shallowArrayEqual },
-  );
-  const autoBaseModel = createMemo(() => {
-    for (const n of autoBaseNodes()) {
-      const m = n.models[0];
-      if (m && props.formsByModel[m]) return m;
-    }
-    return "";
-  });
-  const autoBaseViews: SavedBaseView[] = [
-    { id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
-  ];
-
   function collectionRoot(): HTMLElement | null {
     const el = pageRootEl?.querySelector(".notion-db-block.fullpage .base-wrap");
     return el instanceof HTMLElement ? el : null;
@@ -782,58 +766,10 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function renderCollection() {
-    const h = props.blockHandlers;
     return (
-      <Show
-        when={primaryDbBlockId()}
-        fallback={
-          <Show when={h}>
-            <div class="notion-db-block fullpage">
-              <CollectionViews
-                nodes={autoBaseNodes()}
-                allNodes={props.allNodes}
-                views={autoBaseViews}
-                activeViewId="default"
-                onChangeViews={(nextViews, nextActiveId) => props.onMaterializeAutoBase?.(nextViews, nextActiveId)}
-                modelForm={autoBaseModel() ? props.formsByModel[autoBaseModel()] : undefined}
-                formsByModel={props.formsByModel}
-                addLabel={autoBaseModel() || "Page"}
-                onAddNew={(extraProps) =>
-                  h!.onCreateChild({ model: autoBaseModel() || undefined, initialProps: extraProps })
-                }
-                onQuickCreate={(title, initialProps, extra) =>
-                  h!.onQuickCreate({
-                    title,
-                    model: autoBaseModel() || undefined,
-                    models: extra?.models?.length
-                      ? [...new Set([...(autoBaseModel() ? [autoBaseModel()] : []), ...extra.models])]
-                      : undefined,
-                    body_md: extra?.body_md,
-                    props: initialProps,
-                  })
-                }
-                onQuickRename={h!.onQuickRename}
-                onDeleteNode={h!.onDeleteNode}
-                onCopyNodes={h!.onCopyNodes}
-                onPasteNodes={
-                  h!.onPasteNodes
-                    ? (overrideProps) =>
-                        h!.onPasteNodes!({ parentId: props.node.id, model: autoBaseModel() || undefined, overrideProps })
-                    : undefined
-                }
-                copiedItemCount={h!.copiedItemCount}
-                onOpenNode={props.onOpenNode}
-                onOpenWikilink={props.onOpenWikilink}
-                onQuickPropChange={h!.onQuickPropChange}
-                keyboardActive={props.paneActive !== false}
-                pageKeys={pageKeyActions}
-              />
-            </div>
-          </Show>
-        }
-      >
+      <Show when={primaryDbBlockId()} keyed>
         {(dbId) => {
-          const initialDb = (props.docBlocks ?? []).find((b) => b.id === dbId()) ?? primaryDbBlock();
+          const initialDb = (props.docBlocks ?? []).find((b) => b.id === dbId) ?? primaryDbBlock();
           return (
             <Show when={initialDb && collectionSurface}>
               <div class="notion-db-block fullpage">{collectionSurface!.renderCollectionBase(initialDb!, false)}</div>
