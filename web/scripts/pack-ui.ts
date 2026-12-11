@@ -36,8 +36,16 @@ function walk(dir: string) {
   }
 }
 
-if (!emptyOnly && existsSync(distDir)) {
+if (!emptyOnly) {
+  if (!existsSync(join(distDir, "index.html"))) {
+    console.error(`pack-ui: missing ${join(distDir, "index.html")} — run 'bun run build' in web/ first`);
+    process.exit(1);
+  }
   walk(distDir);
+  if (files.length === 0) {
+    console.error("pack-ui: web/dist has no files to embed");
+    process.exit(1);
+  }
 }
 
 let totalSize = 8;

@@ -74,6 +74,7 @@ function printToPdf(chrome: string, html: string): { pdf: Buffer | null; problem
       chrome,
       [
         "--headless=new",
+        ...(process.env.CI ? ["--no-sandbox"] : []),
         "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
