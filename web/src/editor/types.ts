@@ -55,9 +55,10 @@ export interface ObsidianEditorProps {
   onEscape?: () => void;
   /**
    * Alt+h / Alt+l with the cursor on body line `line` (0-based) of `text` (the
-   * editor's text): its paragraph goes into the nearest row as a text cell.
+   * editor's text), `col` characters into it: its paragraph goes into the
+   * nearest row as a text cell.
    */
-  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1) => void;
+  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1, col: number) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   onClickTag?: (tag: string) => void;
   scrollToHeading?: string | null;

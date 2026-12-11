@@ -125,5 +125,35 @@
     "body": ":::trackr-rows 6:1:::\n:::trackr-embed 3:::",
     "parsed": "| :::trackr-rows 6:1:::\nrow 12:3",
     "written": ":::trackr-rows 6:1:::\n:::trackr-embed 3:::"
+  },
+  {
+    "name": "row lines typed in a cell carry a backslash",
+    "body": ":::trackr-row 6:1 6:text\n\nbefore\n\\:::\n\\:::trackr-text:::\n  \\:::trackr-embed 5:::  \n\\:::trackr-row 6:2 6:text\nafter\n\n:::\nnext",
+    "parsed": "row 6:1 6:\"before\\n:::\\n:::trackr-text:::\\n  :::trackr-embed 5:::  \\n:::trackr-row 6:2 6:text\\nafter\"\n| next",
+    "written": ":::trackr-row 6:1 6:text\n\nbefore\n\\:::\n\\:::trackr-text:::\n  \\:::trackr-embed 5:::  \n\\:::trackr-row 6:2 6:text\nafter\n\n:::\nnext"
+  },
+  {
+    "name": "a cell line of backslashes before a row line gets one more",
+    "body": ":::trackr-row 6:1 6:text\n\n\\\\:::\n\\\\\\:::trackr-text:::\n\\:::x\n::: note\n\n:::",
+    "parsed": "row 6:1 6:\"\\\\:::\\n\\\\\\\\:::trackr-text:::\\n\\\\:::x\\n::: note\"",
+    "written": ":::trackr-row 6:1 6:text\n\n\\\\:::\n\\\\\\:::trackr-text:::\n\\:::x\n::: note\n\n:::"
+  },
+  {
+    "name": "a row line in a cell's code fence needs no backslash",
+    "body": ":::trackr-row 6:1 6:text\n\n```\n:::\n\\\\:::\n```\n\\:::\n\n:::",
+    "parsed": "row 6:1 6:\"```\\n:::\\n\\\\:::\\n```\\n:::\"",
+    "written": ":::trackr-row 6:1 6:text\n\n```\n:::\n\\\\:::\n```\n\\:::\n\n:::"
+  },
+  {
+    "name": "a fence left open in a cell: the row reads without fences, its row lines escaped",
+    "body": ":::trackr-row 6:1 6:text,text\n\n```\n\\:::\n\n:::trackr-text:::\n\n```js\nz\n\\:::\n```\n\n:::\n\nend",
+    "parsed": "row 6:1 6:\"```\\n:::\",\"```js\\nz\\n:::\\n```\"\n| \n| end",
+    "written": ":::trackr-row 6:1 6:text,text\n\n```\n\\:::\n\n:::trackr-text:::\n\n```js\nz\n\\:::\n```\n\n:::\n\nend"
+  },
+  {
+    "name": "a fence left open in the last cell ends with it, past a code block below",
+    "body": ":::trackr-row 6:1 6:text\n\n```\nopen\n\n:::\n\n```\ncode\n```\n\n:::trackr-embed 5:::",
+    "parsed": "row 6:1 6:\"```\\nopen\"\n| \n| ```\n| code\n| ```\n| \nrow 12:5",
+    "written": ":::trackr-row 6:1 6:text\n\n```\nopen\n\n:::\n\n```\ncode\n```\n\n:::trackr-embed 5:::"
   }
 ]

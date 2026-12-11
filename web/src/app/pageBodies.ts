@@ -1,8 +1,10 @@
 // Saving page text: one save queue per page that keeps unsaved text and
-// retries, uploads that finish after their page closed, and body edits with undo.
+// retries, uploads that finish after their page closed, body edits with undo,
+// and the rows of deleted blocks taken out of their pages' text (and put back).
 
 import type { Accessor, Setter } from "solid-js";
 import type { TrackrClient, TrackrNode, Workspace } from "../api";
+import { removeBlockFromBody, swapBlockId } from "../docEmbeds";
 import { swapUploadPlaceholder } from "../markdownHelpers";
 import { createBodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
@@ -94,7 +96,59 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     });
   }
 
+  /** A page's newest text: unsaved text first, else the copy loaded. */
+  function bodyOf(nodeId: number): string | undefined {
+    const ws = workspace();
+    return (ws ? bodySaves.latestBody(`${ws.id}:${nodeId}`) : undefined) ?? nodesById().get(nodeId)?.body_md;
+  }
+
+  /**
+   * Takes deleted blocks out of their pages' text, so no row names a block that
+   * is gone (a row left with no block is its text again). Saved without an undo
+   * step of its own: the delete's undo puts them back with replaceBlocks.
+   */
+  function unplaceBlocks(blocks: readonly { id: number; container_id: number }[]): Placement[] {
+    const ws = workspace();
+    if (!ws) return [];
+    const byPage = new Map<number, number[]>();
+    for (const b of blocks) byPage.set(b.container_id, [...(byPage.get(b.container_id) ?? []), b.id]);
+    const out: Placement[] = [];
+    for (const [nodeId, ids] of byPage) {
+      const before = bodyOf(nodeId);
+      if (before === undefined) continue;
+      const after = ids.reduce((body, id) => removeBlockFromBody(body, id), before);
+      if (after === before) continue;
+      void saveBody(ws.id, nodeId, after);
+      out.push({ nodeId, before, after });
+    }
+    return out;
+  }
+
+  /**
+   * Undoes unplaceBlocks once the blocks are back, `ids` mapping each id the text
+   * had to the block's new id: a page whose text is still as the delete left it
+   * gets its old text back, new ids in the old ones' places. A page changed since
+   * keeps its text, and the blocks show at its end.
+   */
+  function replaceBlocks(placements: readonly Placement[], ids: ReadonlyMap<number, number>) {
+    const ws = workspace();
+    if (!ws) return;
+    for (const p of placements) {
+      if (bodyOf(p.nodeId) !== p.after) continue;
+      let next = p.before;
+      for (const [from, to] of ids) next = swapBlockId(next, from, to);
+      void saveBody(ws.id, p.nodeId, next);
+    }
+  }
+
   return {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, replaceBlocks,
   };
+}
+
+/** A page's text before and after deleted blocks were taken out of it. */
+export interface Placement {
+  nodeId: number;
+  before: string;
+  after: string;
 }

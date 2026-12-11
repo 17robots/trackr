@@ -943,21 +943,38 @@ describe("Text cells in rows (docEmbeds)", () => {
       body: ":::trackr-row 4:12 4:text 4:text\n\nNotes [[A]].\n\n:::trackr-text:::\n\nIntro\n\n:::\n\nOutro",
       item: -2,
       line: null,
+      cellLine: 0,
     });
     expect(into(doc, 8, -1)).toEqual({
       body: "Intro\n\n:::trackr-row 4:text 4:12 4:text\n\nOutro\n\n:::trackr-text:::\n\nNotes [[A]].\n\n:::",
       item: -1,
       line: null,
+      cellLine: 0,
     });
-    // A paragraph's lines go together; the nearest row by the text between wins.
+    // A paragraph's lines go together (cellLine: the cursor's line in the cell); the
+    // nearest row by the text between wins.
     const two = "A\n\n:::trackr-embed 1:::\n\nfirst\nsecond\n\nfar\n\n:::trackr-embed 2:::";
-    expect(into(two, 5, 1).body).toBe("A\n\n:::trackr-row 6:1 6:text\n\nfirst\nsecond\n\n:::\n\nfar\n\n:::trackr-embed 2:::");
+    expect(into(two, 5, 1)).toEqual({
+      body: "A\n\n:::trackr-row 6:1 6:text\n\nfirst\nsecond\n\n:::\n\nfar\n\n:::trackr-embed 2:::",
+      item: -1,
+      line: null,
+      cellLine: 1,
+    });
+    // A row line typed in the paragraph stays text in the cell.
+    expect(into("P\n:::\n\n:::trackr-embed 1:::", 0, 1).body).toBe(":::trackr-row 6:1 6:text\n\nP\n\\:::\n\n:::");
     // A whole code fence is one chunk.
     const fence = ":::trackr-embed 1:::\n\n```\na\n\nb\n```";
     expect(into(fence, 3, 1).body).toBe(":::trackr-row 6:1 6:text\n\n```\na\n\nb\n```\n\n:::");
-    // A blank line, no row at all, or a full nearest row: nothing moves.
-    expect(into(doc, 1, 1).body).toBe(doc);
+    // A blank line gives the nearest row a new empty cell, and stays.
+    expect(into(doc, 1, 1)).toEqual({
+      body: "Intro\n\n:::trackr-row 4:12 4:text 4:text\n\nNotes [[A]].\n\n:::trackr-text:::\n\n:::\n\nOutro",
+      item: -2,
+      line: null,
+      cellLine: 0,
+    });
+    // No row at all, or a full nearest row: nothing moves.
     expect(into("just text", 0, 1).body).toBe("just text");
+    expect(into("just text\n", 1, 1).body).toBe("just text\n");
     const full = "P\n\n:::trackr-row 3:1 3:2 3:3 3:4:::";
     expect(into(full, 0, 1).body).toBe(full);
   });
@@ -976,6 +993,54 @@ describe("Text cells in rows (docEmbeds)", () => {
     expect(removeBlockFromBody(doc, -1)).toBe("Intro\n\n:::trackr-embed 12:::\n\nOutro");
     // A prose-only page's text saves around its rows, text cells and all.
     expect(mergeProseWithPreservedEmbeds("Intro changed\n\nOutro", doc)).toBe(`Intro changed\n\n${row}\n\nOutro`);
+  });
+});
+
+describe("Deleting in rows (docEmbeds)", () => {
+  test("the keys go to the next item in the column, else the column beside, else the nearest text or row", async () => {
+    const { landingAfterDelete: land, removeBlockFromBody: remove } = await import("../src/docEmbeds");
+    const at = (body: string, id: number) => land(body, remove(body, id), id);
+    const row = "Top\n\n:::trackr-row 4:1 4:2,3 4:text\n\nNote\n\n:::\n\nEnd";
+    // Same column: the one below, else the one above.
+    expect(at(row, 2)).toEqual({ item: 3 });
+    expect(at(row, 3)).toEqual({ item: 2 });
+    // A column of one: the column to its right, at the same height, else to its left.
+    expect(at(row, 1)).toEqual({ item: 2 });
+    expect(at(row, -1)).toEqual({ item: 2 });
+    expect(at(":::trackr-row 6:1,2 6:3,4:::", 4)).toEqual({ item: 3 });
+    expect(at(":::trackr-row 6:1 6:3,4:::\n\nx", 1)).toEqual({ item: 3 });
+    // A text cell's id after a deleted cell before it moves up by one.
+    const cells = ":::trackr-row 6:text 6:1,text\n\nL\n\n:::trackr-text:::\n\nR\n\n:::";
+    expect(at(cells, -1)).toEqual({ item: 1 });
+    expect(at(":::trackr-row 6:1,text 6:text,2\n\na\n\n:::trackr-text:::\n\nb\n\n:::", 1)).toEqual({ item: -1 });
+    // The row's last block goes and its text is body text again: the cursor on it.
+    expect(at("Top\n\n:::trackr-row 6:1 6:text\n\nKept\n\n:::\n\nEnd", 1)).toEqual({ line: 2 });
+    // A lone block: the next text or row down, else the nearest one up.
+    expect(at("Top\n\n:::trackr-embed 1:::\n\nEnd", 1)).toEqual({ line: 2 });
+    expect(at("Top\n\n:::trackr-embed 1:::\n\n:::trackr-row 6:2 6:3:::", 1)).toEqual({ item: 2 });
+    expect(at("Top\n\n:::trackr-embed 1:::", 1)).toEqual({ line: 0 });
+    expect(at(":::trackr-row 6:2 6:3:::\n\n:::trackr-embed 1:::", 1)).toEqual({ item: 2 });
+    expect(at(":::trackr-embed 1:::", 1)).toEqual({ line: 0 });
+  });
+
+  test("a delete leaves no id the page lost and no empty row; undo gives the new id the old place", async () => {
+    const { removeBlockFromBody: remove, swapBlockId, markedBlockIds } = await import("../src/docEmbeds");
+    const body = "A\n\n:::trackr-row 4:1 4:2,3 4:text\n\nNote\n\n:::\n\n:::trackr-embed 4:::\n\nB";
+    // A block in a stack, a whole column, then the row's text cell.
+    expect(remove(body, 2)).toBe("A\n\n:::trackr-row 4:1 4:3 4:text\n\nNote\n\n:::\n\n:::trackr-embed 4:::\n\nB");
+    expect(remove(body, 1)).toBe("A\n\n:::trackr-row 6:2,3 6:text\n\nNote\n\n:::\n\n:::trackr-embed 4:::\n\nB");
+    expect(remove(body, -1)).toBe("A\n\n:::trackr-row 6:1 6:2,3:::\n\n:::trackr-embed 4:::\n\nB");
+    // A lone block's row goes with one of the blank lines around it.
+    expect(remove(body, 4)).toBe("A\n\n:::trackr-row 4:1 4:2,3 4:text\n\nNote\n\n:::\n\nB");
+    // A row left with no block is its text again; one left with only empty cells goes.
+    const lone = "A\n\n:::trackr-row 6:1 6:text\n\nKept\n\n:::\n\nB";
+    expect(remove(lone, 1)).toBe("A\n\nKept\n\nB");
+    expect(remove("A\n\n:::trackr-row 6:1 6:text:::\n\nB", 1)).toBe("A\n\nB");
+    for (const id of [1, 2, 3, 4]) expect(markedBlockIds(remove(body, id))).not.toContain(id);
+    // Undo: the block comes back with a new id, in the old one's place.
+    expect(swapBlockId(body, 2, 9)).toBe(body.replace("4:2,3", "4:9,3"));
+    expect(swapBlockId(body, 4, 9)).toBe(body.replace("embed 4:::", "embed 9:::"));
+    expect(swapBlockId(body, 7, 9)).toBe(body);
   });
 });
 

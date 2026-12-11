@@ -56,7 +56,13 @@ export interface BlockSurfaceProps {
   onCommitBlock: (block: PageBlock) => void;
   onCommitBlocks?: (blocks: PageBlock[], label?: string) => void;
   onEditBlock: (block: PageBlock) => void;
-  onDeleteBlock: (blockId: number) => void;
+  /**
+   * Deletes a block (app/deletion.ts: asks first when pages or blocks would go
+   * with it); `done` hears whether it went, once the page shows it gone.
+   */
+  onDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => void;
+  /** The app's undo (Ctrl+Z outside an editor). */
+  onUndo?: () => void;
   onRunButtonBlock: (block: PageBlock) => void;
   onCreateChild: (opts: {
     parentId?: number;
@@ -157,7 +163,7 @@ export interface BlockArrangement {
   makeFullWidth: (b: PageBlock) => void;
   equalizeRow: (b: PageBlock) => void;
   moveToSection: (b: PageBlock, sectionId: number | null) => void;
-  /** Takes a block off the page. */
+  /** Deletes a block from the page (the menu's Remove from page, the Delete key). */
   remove: (blockId: number) => void;
   /** Puts a page tile's text into the page in its place (text pages). */
   mergeTile?: (b: PageBlock, target: TrackrNode) => void;

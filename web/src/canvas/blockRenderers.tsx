@@ -278,7 +278,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             <button
               type="button"
               class="icon-btn danger-hover"
-              title="Remove section (keeps its blocks on the page)"
+              title="Delete section (asks first when blocks are inside it)"
               onClick={() => arrangement.remove(blockId)}
             >
               ×

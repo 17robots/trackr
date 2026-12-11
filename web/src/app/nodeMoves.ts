@@ -41,6 +41,8 @@ export interface NodeMoveDeps {
   setTabs: Setter<WorkspaceTab[]>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
   persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
+  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
+  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
 }
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
@@ -48,7 +50,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, persistWorkspaceSettings,
+    sortBySidebarOrder, persistWorkspaceSettings, unplaceBlocks,
   } = deps;
 
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
@@ -84,6 +86,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       if (oldDocTiles.length > 0) {
         const removed = new Set(oldDocTiles.map((b) => b.id));
         setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
+        unplaceBlocks(oldDocTiles);
       }
 
       // Move the node itself (never copy + delete): its sub-pages, embedded
@@ -125,6 +128,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       if (oldDocTiles.length > 0) {
         const removed = new Set(oldDocTiles.map((b) => b.id));
         setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
+        unplaceBlocks(oldDocTiles);
       }
 
       // Reparent in place, like drag-and-drop: copy + delete would cascade
@@ -176,6 +180,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       if (oldTiles.length > 0) {
         const removedIds = new Set(oldTiles.map((b) => b.id));
         setAllBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
+        unplaceBlocks(oldTiles);
       }
       const targetNode =
         targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;

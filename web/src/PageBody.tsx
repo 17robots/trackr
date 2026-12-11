@@ -16,6 +16,7 @@ import {
   isTrashedNode,
   parseFlatDcf,
   resolveBlobUrl,
+  TrackrClient,
   type Attachment,
   type BaseViewStyle,
   type PageBlock,
@@ -34,6 +35,7 @@ import {
   equalizeRow,
   formatEmbedMarker,
   insertBlockRowAfter,
+  landingAfterDelete,
   makeBlockFullWidth,
   mergeProseWithPreservedEmbeds,
   moveBlockVertically,
@@ -71,6 +73,9 @@ const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "Obsidia
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
   export: "PageHistoryModal",
 });
+
+/** Where the cursor goes in a text cell's editor: ready to type (Vim: Insert mode), or a spot in its text. */
+type CellCursor = "insert" | { line: number; col: number };
 
 /** Fired on window after a block is added to a page from outside its body (Add block, Shift+C/D/B/O/H). */
 export const PAGE_BLOCK_ADDED = "trackr:page-block-added";
@@ -497,11 +502,15 @@ export function createPageBody(props: PageBodyProps) {
     return insertNewEmbed(await props.onAddDocCanvas(props.node), intoEditor);
   }
 
-  function removeEmbeddedBlock(blockId: number) {
-    const cur = editorText();
-    const cleaned = removeBlockFromBody(cur, blockId);
-    if (cleaned !== cur) save(cleaned);
-    props.blockHandlers?.onDeleteBlock(blockId);
+  /**
+   * Deletes a block the way the app deletes blocks (app/deletion.ts: its row in
+   * the text goes too, in the same undo step); `done` hears whether it went.
+   */
+  function removeEmbeddedBlock(blockId: number, done?: (removed: boolean) => void) {
+    // Typed text first, so the delete reads the text as it is.
+    flush();
+    if (props.blockHandlers) props.blockHandlers.onDeleteBlock(blockId, done);
+    else done?.(false);
   }
 
   function flattenEmbeddedNodeBlock(blockId: number, targetNode: TrackrNode) {
@@ -531,9 +540,87 @@ export function createPageBody(props: PageBodyProps) {
     editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-select-block", { detail: { blockId: id, edge } }));
   }
 
-  /** Puts the text cursor at the start of body line `line` (0-based), as Vim's normal mode would. */
-  function focusLine(line: number) {
-    editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-focus-line", { detail: { line } }));
+  /** Puts the text cursor on body line `line` (0-based), `col` characters in, as Vim's normal mode would. */
+  function focusLine(line: number, col = 0) {
+    editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-focus-line", { detail: { line, col } }));
+  }
+
+  /**
+   * Puts the cursor in text cell `cell`'s editor once it is drawn: ready to type
+   * ("insert": Vim's Insert mode), or on its line `line`, `col` characters in
+   * (Vim stays in Normal mode).
+   */
+  function enterCell(cell: number, at: CellCursor) {
+    const enter = (tries: number) => {
+      const host = bodyEl?.querySelector(`[data-block-id="${cell}"] .obsidian-cm-host`);
+      if (host instanceof HTMLElement && host.querySelector(".cm-content")) {
+        if (at === "insert") {
+          host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge: "start", vimInsert: "i" } }));
+        } else {
+          host.dispatchEvent(new CustomEvent("trackr:editor-focus-line", { detail: at }));
+        }
+      } else if (tries > 0) {
+        requestAnimationFrame(() => enter(tries - 1));
+      }
+    };
+    requestAnimationFrame(() => enter(10));
+  }
+
+  /**
+   * Delete on a selected item, the block menu's Remove from page and a text
+   * cell's Delete text: a block goes the way the app deletes blocks (it may ask
+   * first), a text cell just goes; one undo step brings either back. The keys
+   * then go to the item next to it (landingAfterDelete), so they never fall to
+   * the page. A viewer gets the one view-only toast and nothing changes.
+   */
+  // After a delete puts the cursor in the text, the next Ctrl+Z (before any
+  // typing) is the app's undo of that delete, not the editor's: the text it
+  // left is kept here until then.
+  let undoHandoff: string | null = null;
+  function onEditorUndoKey(e: KeyboardEvent) {
+    if (undoHandoff === null) return;
+    const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z";
+    if (!undo) return;
+    const ready = editorText() === undoHandoff;
+    undoHandoff = null;
+    if (!ready || !props.blockHandlers?.onUndo) return;
+    e.preventDefault();
+    e.stopPropagation();
+    props.blockHandlers.onUndo();
+  }
+
+  function deleteItem(id: number) {
+    undoHandoff = null;
+    if (!canEdit()) {
+      TrackrClient.onViewOnly?.();
+      return;
+    }
+    const before = editorText();
+    const known = new Set(docBlockIds());
+    // A block inside a section isn't in a row: the keys stay where they are.
+    const inRow = rowOfBlock(id) !== null;
+    const land = () => {
+      flushSignals();
+      if (!inRow) return;
+      const to = landingAfterDelete(before, editorText(), id, (x) => known.has(x));
+      if ("item" in to) {
+        selectBlock(to.item, "start");
+        return;
+      }
+      undoHandoff = editorText();
+      focusLine(to.line);
+    };
+    if (id < 0) {
+      const next = removeBlockFromBody(before, id);
+      if (next === before) return;
+      save(next);
+      land();
+      return;
+    }
+    removeEmbeddedBlock(id, (removed) => {
+      if (removed) land();
+      else if (inRow) selectBlock(id, "start");
+    });
   }
 
   function onRowSelect(lead: number, edge: "start" | "end", cellId?: number) {
@@ -561,15 +648,21 @@ export function createPageBody(props: PageBodyProps) {
    * Saves a move and follows the moved item: selected again on its new row (a text
    * cell's id can change), or the cursor at the plain text a text cell became, so
    * the key can be pressed again. Each move reads the text as the last one left it.
+   * With `cursor`, text that was being edited stays in an editor: the cursor goes
+   * into the moved cell's editor (or the text it became) at the same spot.
    */
-  function applyMove(cur: string, res: MoveResult) {
+  function applyMove(cur: string, res: MoveResult, cursor?: CellCursor) {
     if (res.body === cur) return;
     save(res.body);
     // Solid batches writes: apply this one now, so the editor holds the new rows
     // before the item is selected again and the next key reads the new text.
     flushSignals();
-    if (res.item !== null) selectBlock(res.item, "start");
-    else if (res.line !== null) focusLine(res.line);
+    if (res.item !== null) {
+      selectBlock(res.item, "start");
+      if (cursor) enterCell(res.item, cursor);
+    } else if (res.line !== null) {
+      focusLine(res.line + (cursor && cursor !== "insert" ? cursor.line : 0), cursor && cursor !== "insert" ? cursor.col : 0);
+    }
   }
 
   /** Moves item `id` (a block or a text cell) the way the menu does. */
@@ -578,28 +671,31 @@ export function createPageBody(props: PageBodyProps) {
     applyMove(cur, axis === "v" ? moveItemVertically(cur, id, dir) : moveItemHorizontally(cur, id, dir));
   }
 
-  /** Alt+h / Alt+l in the text: the paragraph at the cursor goes into the nearest row as a text cell. */
-  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1) {
+  /**
+   * Alt+h / Alt+l in the text: the paragraph at the cursor goes into the nearest
+   * row as a text cell, and the cursor with it, in the mode it was in. On a blank
+   * line the row gets a new empty cell, ready to type in (Vim: Insert mode).
+   */
+  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1, col: number) {
     if (proseOnly()) return;
-    applyMove(text, moveTextIntoRow(text, line, dir));
+    const res = moveTextIntoRow(text, line, dir);
+    if (res.item === null) return;
+    const empty = bodyRows(res.body).some((r) => r.texts.get(res.item!) === "");
+    applyMove(text, res, empty ? "insert" : { line: res.cellLine ?? 0, col });
   }
 
-  /** Adds an empty text cell beside item `id` and puts the cursor in it. */
+  /** Alt+h / Alt+l with the cursor in text cell `id`: the cell moves, and the cursor stays in its text. */
+  function moveCellSideways(id: number, line: number, dir: -1 | 1, col: number) {
+    const cur = editorText();
+    applyMove(cur, moveItemHorizontally(cur, id, dir), { line, col });
+  }
+
+  /** Adds an empty text cell beside item `id` and puts the cursor in it, ready to type (Vim: Insert mode). */
   function addTextBeside(id: number) {
     const cur = editorText();
     const res = addTextCell(cur, id);
     if (res.body === cur || res.item === null) return;
-    save(res.body);
-    flushSignals();
-    const cell = res.item;
-    selectBlock(cell, "start");
-    // Into the new cell's editor once it is drawn.
-    const enter = (tries: number) => {
-      const ed = bodyEl?.querySelector(`[data-block-id="${cell}"] .cm-content`);
-      if (ed instanceof HTMLElement) ed.focus();
-      else if (tries > 0) requestAnimationFrame(() => enter(tries - 1));
-    };
-    requestAnimationFrame(() => enter(10));
+    applyMove(cur, res, "insert");
   }
 
   // j/k move through a column's stack and h/l across columns; at the edge of the
@@ -611,6 +707,12 @@ export function createPageBody(props: PageBodyProps) {
       moveSelectedBlock(rowCell(lead), move.axis, move.dir);
       // A selected block owns these keys even when it can't move further: they
       // must not step to another page or let the browser go back.
+      return true;
+    }
+    // Delete: the selected item goes (Shift+Delete stays "delete the page").
+    if (e.key === "Delete" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (!rows().some((r) => r.lead === lead)) return false;
+      deleteItem(rowCell(lead));
       return true;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
@@ -686,7 +788,7 @@ export function createPageBody(props: PageBodyProps) {
       save(removeBlockFromBody(editorText(), b.id));
       handlers.onCommitBlock({ ...b, y: nextY, config_dcf: encodeFlatDcf(cfg) });
     },
-    remove: removeEmbeddedBlock,
+    remove: deleteItem,
     mergeTile: (b, target) => flattenEmbeddedNodeBlock(b.id, target),
   };
 
@@ -888,7 +990,7 @@ export function createPageBody(props: PageBodyProps) {
             onExitUp={() => selectBlock(id, "start")}
             onExitDown={() => selectBlock(id, "start")}
             onEscape={() => selectBlock(id, "start")}
-            onMoveTextSideways={(_text, _line, dir) => moveSelectedBlock(id, "h", dir)}
+            onMoveTextSideways={(_text, line, dir, col) => moveCellSideways(id, line, dir, col)}
             onChange={(next) => setDraft(withText(next))}
             onSave={(next) => save(withText(next))}
           />
@@ -930,10 +1032,11 @@ export function createPageBody(props: PageBodyProps) {
             <button
               type="button"
               class="popover-item danger-text"
-              onClick={act((id) => save(removeBlockFromBody(editorText(), id)))}
+              onClick={act(deleteItem)}
             >
               <span>×</span>
               <span>Delete text</span>
+              <span class="muted" style="margin-left: auto; font-size: 11px">Del</span>
             </button>
           </div>
         )}
@@ -1152,6 +1255,7 @@ export function createPageBody(props: PageBodyProps) {
             props.onFocusBody?.();
           }}
           onFocusOut={onEditorFocusOut}
+          ref={(el: HTMLDivElement) => el.addEventListener("keydown", onEditorUndoKey, true)}
         >
           <Loading fallback={<div class="muted" style="padding: 12px 0">Loading editor...</div>}>
             <ObsidianEditor

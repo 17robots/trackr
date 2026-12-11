@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { removeBlockFromBody } from "../web/src/docEmbeds";
 
 const SERVER_NAME = "trackr-mcp";
 const SERVER_VERSION = "0.1.0";
@@ -32,7 +33,7 @@ const SERVER_INSTRUCTIONS = [
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
   "- Every page has a view: text, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
-  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`). Keep these lines when you rewrite a body.",
+  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`); a cell line that would read as one of these lines starts with a backslash (`\\:::`). Keep these lines when you rewrite a body.",
   "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
 ].join("\n");
 
@@ -155,6 +156,32 @@ function encodeFlatDcf(map: Record<string, string>): string {
       return `${k} = "${escaped}"`;
     })
     .join("\n");
+}
+
+/**
+ * Deletes the page tiles on other pages that show page `nodeId`, and takes
+ * their rows out of those pages' text, so no row names a block that is gone.
+ */
+async function removeTilesShowing(wsId: number, nodeId: number): Promise<void> {
+  const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
+  const tiles = blocks.filter(
+    (b) => b.kind === "page" && b.container_id !== nodeId && Number(parseFlatDcf(b.config_dcf).node_id || 0) === nodeId,
+  );
+  const hosts = new Map<number, number[]>();
+  for (const t of tiles) hosts.set(t.container_id, [...(hosts.get(t.container_id) ?? []), t.id]);
+  for (const [hostId, ids] of hosts) {
+    const host = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`);
+    const body = ids.reduce((text, id) => removeBlockFromBody(text, id), host.body_md);
+    if (body !== host.body_md) {
+      await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ body_md: body }),
+      });
+    }
+  }
+  for (const t of tiles) {
+    await apiRequest(`/api/v1/workspaces/${wsId}/containers/${t.container_id}/blocks/${t.id}`, { method: "DELETE" });
+  }
 }
 
 function parseFlatDcf(text: string): Record<string, string> {
@@ -359,7 +386,7 @@ const TOOLS = [
   {
     name: "trackr_delete_node",
     description:
-      "Delete a page. Soft-trashes (_trashed=true) by default so it can be restored from Trash; set permanent=true to permanently delete.",
+      "Delete a page. Soft-trashes (_trashed=true) by default so it can be restored from Trash; set permanent=true to permanently delete. Tiles showing the page on other pages are removed, and their rows in those pages' text.",
     inputSchema: {
       type: "object",
       properties: {
@@ -694,6 +721,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
     case "trackr_delete_node": {
       const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
       const id = Number(args.id);
+      // As the app does: the tiles showing the page on other pages go, and their rows.
+      await removeTilesShowing(wsId, id);
       if (args.permanent === true) {
         return await apiRequest<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
           method: "DELETE",

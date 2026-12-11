@@ -6665,6 +6665,7 @@ async function run() {
         assert(got === want, `${what}: ${got}`);
       };
       const cellText = () => safeEval(`Array.from(document.querySelectorAll('.cm-embed-slot .row-text-cell .cm-content')).map((c) => c.textContent).join(' | ')`, "");
+      const vimBar = () => safeEval(`document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent?.trim() ?? ''`, "");
       await expectShape("the page starts as written", "intro / A / para / tail");
 
       // Add text beside the collection: a new column with an editor of its own, focused.
@@ -6682,10 +6683,11 @@ async function run() {
       await expectShape("Add text makes a text column", "intro / [A|T] / para / tail");
       assert((await nodeBody(id)).includes(`:::trackr-row 6:${a} 6:text:::`), "an empty cell keeps the one-line row");
       await until("the new cell's editor has the cursor", () => safeEval(`!!document.activeElement?.closest('.row-text-cell .cm-content')`, false), (v) => v);
+      // Vim is on: the new cell is ready to type in, in Insert mode.
+      await until("Add text leaves Vim in Insert mode", vimBar, (t) => t.includes("INSERT"));
       await shot("g5-1-add-text");
 
       // Typing in the empty cell, a wikilink included, saves the cell into the row.
-      await key("i", "KeyI", 73, "i");
       await cdp.send("Input.insertText", { text: "Notes on [[G141 Target]] zephyr" });
       await until("the typed text saves inside the row", () => nodeBody(id), (b) => b.includes(`:::trackr-row 6:${a} 6:text\n\nNotes on [[G141 Target]] zephyr\n\n:::`));
       assert(!!(await safeEval(`!!document.activeElement?.closest('.row-text-cell .cm-content')`, false)), "the cursor stays in the cell while it saves");
@@ -6708,11 +6710,13 @@ async function run() {
       assert((await nodeBody(id)).includes(`:::trackr-embed ${a}:::\n\nNotes on [[G141 Target]] zephyr\n\nG141 para`), "the row is one block again and the text a paragraph below it");
       await until("the cursor is on the moved text", () => safeEval(FOCUS_DESC, ""), (d) => d === "page:5");
 
-      // Alt+h on a paragraph (vim normal) makes it a text column of the nearest row.
+      // Alt+h on a paragraph (vim normal) makes it a text column of the nearest row,
+      // and the cursor goes with it, still in Normal mode.
       await focusLine(7);
       await alt("h");
       await expectShape("Alt+h moves the paragraph into the row", "intro / [T|A] / para / Notes on [[G141 Target]] zephyr / tail");
-      assert((await selected()) === "-1", `the new cell is selected: ${await selected()}`);
+      await until("the cursor is in the moved cell's text", () => safeEval(`!!document.activeElement?.closest('[data-block-id="-1"] .cm-content')`, false), (v) => v);
+      assert((await vimBar()).includes("NORMAL"), `the moved paragraph keeps Normal mode: ${await vimBar()}`);
       assert((await cellText()) === "G141 para", `the cell shows the paragraph: ${await cellText()}`);
       await shot("g5-3-paragraph-into-row");
 
@@ -6809,6 +6813,14 @@ async function run() {
         );
         assert(!view.text.includes(":::"), `no row markup shows: ${view.text}`);
         await shot("g5-6-viewer");
+        // Delete on a selected block does nothing for a viewer but the one view-only toast.
+        await cdp.eval(`document.querySelector('.page-editor-wrap .obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${block.id} } }))`);
+        await until("the viewer selects the block", () => safeEval(`!!document.activeElement?.classList?.contains('cm-embed-slot')`, false), (v) => v);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+        await until("Delete is one view-only toast", () => safeEval(`document.querySelector('.toast-pill')?.textContent ?? ''`, ""), (t) => t.includes("This vault is view only"));
+        assert(!(await safeEval(`!!document.querySelector('.modal-backdrop')`, true)), "a viewer's Delete asks nothing");
+        assert(!!(await safeEval(`!!document.querySelector('.cm-embed-slot [data-block-id="${block.id}"]')`, false)), "the block is still there");
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
         await until("sign out shows", () => safeEval(`!!document.querySelector('.vault-sign-out')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
@@ -6819,6 +6831,182 @@ async function run() {
         rmSync(dir, { recursive: true, force: true });
       }
       assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // A row page's body as tokens: rows as [col|col] (named letters for known ids, T
+    // for a text cell, X for any other id), the other non-blank lines as they are.
+    const rowShape = (body: string, names: Record<number, string>, prefix: string) => {
+      const name = (x: string) => (x === "text" ? "T" : names[Number(x)] ?? "X");
+      const out: string[] = [];
+      for (const l of body.split("\n")) {
+        if (l.trim() === "" || l === ":::" || l === ":::trackr-text:::") continue;
+        const em = l.match(/^:::trackr-embed (\d+):::$/);
+        const rm = l.match(/^:::trackr-row (.*?)(:::)?$/);
+        if (em) out.push(name(em[1]));
+        else if (rm) out.push(`[${rm[1].split(" ").map((c) => c.split(":")[1].split(",").map(name).join(",")).join("|")}]`);
+        else out.push(l.startsWith(prefix) ? l.slice(prefix.length) : l);
+      }
+      return out.join(" / ");
+    };
+    const rowSelected = () => safeEval(`(() => {
+      const s = document.activeElement;
+      if (!s?.classList?.contains('cm-embed-slot')) return s === document.body ? 'body' : 'none';
+      const cell = s.querySelector('[data-block-id].kbd-focused');
+      return cell ? cell.getAttribute('data-block-id') : 'slot:' + s.dataset.embedBlockId;
+    })()`, "none");
+    const selectInRow = async (id: number) => {
+      await cdp.eval(`document.querySelector('.page-editor-wrap .obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${id} } }))`);
+      await Bun.sleep(150);
+    };
+    const pressDelete = async () => {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+      await Bun.sleep(200);
+    };
+    const pressUndo = async () => {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+    };
+    const confirmShown = () => safeEval(`document.querySelector('.modal-backdrop .modal')?.textContent ?? ''`, "");
+
+    await test("142. [Rows] Delete in a row: a block, a text cell, a collection that owns a page and a section with a block inside (both ask first); the selection moves on and one undo step brings each back", async () => {
+      const page = (await post(`${wsPath}/nodes`, { title: "G142", body_md: "" })) as { id: number };
+      const id = page.id;
+      const [a, b, c] = [await collectionBlock(id, "G142 A", 0), await collectionBlock(id, "G142 B", 1), await collectionBlock(id, "G142 C", 2)];
+      const sec = ((await post(`${wsPath}/containers/${id}/blocks`, { kind: "section", config_dcf: encodeFlatDcf({ title: "G142 S" }), x: 0, y: 3, w: 12, h: 2 })) as { id: number }).id;
+      const inner = ((await post(`${wsPath}/containers/${id}/blocks`, { kind: "button", config_dcf: encodeFlatDcf({ label: "G142 Go", section_id: String(sec) }), x: 0, y: 0, w: 12, h: 1 })) as { id: number }).id;
+      const owned = (await post(`${wsPath}/nodes`, { title: "G142 Owned", parent_id: id, props: { _collection: "g142_a" } })) as { id: number };
+      await api("PATCH", `${wsPath}/nodes/${id}`, { body_md: `G142 intro\n\n:::trackr-row 4:${a} 4:${b},${c} 4:text\n\nSide note\n\n:::\n\nG142 tail\n\n:::trackr-embed ${sec}:::` });
+      await openPage(id);
+      await until("the row draws", () => safeEval(`document.querySelectorAll('.cm-embed-slot [data-block-id]').length`, 0), (n) => n >= 5);
+      await until("collection A lists its page", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${a}"]')?.textContent ?? ''`, ""), (t) => t.includes("G142 Owned"));
+      const names: Record<number, string> = { [a]: "A", [b]: "B", [c]: "C", [sec]: "S" };
+      const shape = async () => rowShape(await nodeBody(id), names, "G142 ");
+      const expectShape = async (what: string, want: string) => {
+        const got = await until(what, shape, (v) => v === want);
+        assert(got === want, `${what}: ${got}`);
+      };
+      const expectSelected = async (what: string, want: string) => {
+        const got = await until(what, rowSelected, (v) => v === want, 5000);
+        assert(got === want, `${what}: ${got}`);
+      };
+      await expectShape("the page starts as written", "intro / [A|B,C|T] / Side note / tail / S");
+
+      // A block that owns nothing: Delete takes it and its place in the row; the one below it is selected.
+      await selectInRow(b);
+      await expectSelected("B is selected", String(b));
+      await pressDelete();
+      await expectShape("Delete takes B out of the row", "intro / [A|C|T] / Side note / tail / S");
+      assert(!(await blocksOf(id)).some((x) => x.id === b), "block B is deleted");
+      await expectSelected("C, below B in its column, is selected", String(c));
+      // One undo step: B is back (a new id) where it was.
+      await pressUndo();
+      await expectShape("undo puts B back in its place", "intro / [A|X,C|T] / Side note / tail / S");
+      const b2 = (await blocksOf(id)).find((x) => parseFlatDcf(x.config_dcf).title === "G142 B")?.id as number;
+      assert(b2 && (await nodeBody(id)).includes(`4:${b2},${c}`), `B comes back as ${b2}`);
+      names[b2] = "B";
+
+      // A text cell: Delete is the menu's Delete text; the column beside it takes the keys.
+      await selectInRow(-1);
+      await expectSelected("the text cell is selected", "-1");
+      await pressDelete();
+      await expectShape("Delete takes the text cell", "intro / [A|B,C] / tail / S");
+      await expectSelected("B, in the column beside, is selected", String(b2));
+      await pressUndo();
+      await expectShape("undo puts the text back", "intro / [A|B,C|T] / Side note / tail / S");
+
+      // A collection that owns a page asks first; Cancel keeps it all and the selection.
+      await selectInRow(a);
+      await pressDelete();
+      const asked = await until("Delete asks first", confirmShown, (t) => t.includes("G142 A"));
+      assert(asked.includes("1 page") && asked.includes("Trash"), `the question names what goes: ${asked}`);
+      await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn:not(.danger)').click()`);
+      await until("the question closes", confirmShown, (t) => t === "");
+      await expectSelected("A is still selected", String(a));
+      assert((await shape()) === "intro / [A|B,C|T] / Side note / tail / S", `Cancel keeps the row: ${await shape()}`);
+      assert(!isTrashed(await getNode(owned.id)), "Cancel keeps A's page");
+      // Confirmed, A goes, its page goes to Trash, and the column to its right is selected.
+      await pressDelete();
+      await until("Delete asks again", confirmShown, (t) => t.includes("G142 A"));
+      await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
+      await expectShape("A goes from the row", "intro / [B,C|T] / Side note / tail / S");
+      await until("A's page goes to Trash", () => getNode(owned.id), (n) => isTrashed(n));
+      await expectSelected("B, to A's right, is selected", String(b2));
+      await pressUndo();
+      await expectShape("undo puts A back first in the row", "intro / [X|B,C|T] / Side note / tail / S");
+      await until("undo brings A's page back", () => getNode(owned.id), (n) => !isTrashed(n));
+      const a2 = (await blocksOf(id)).find((x) => parseFlatDcf(x.config_dcf).title === "G142 A")?.id as number;
+      await until("A lists its page again", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${a2}"]')?.textContent ?? ''`, ""), (t) => t.includes("G142 Owned"));
+
+      // A section with a block inside asks too; undo brings both back, the block inside the new section.
+      await selectInRow(sec);
+      await pressDelete();
+      const askedSec = await until("Delete on a section asks first", confirmShown, (t) => t.includes("G142 S"));
+      assert(askedSec.includes("1 block"), `the question counts the block inside: ${askedSec}`);
+      await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
+      await expectShape("the section goes", "intro / [X|B,C|T] / Side note / tail");
+      const left = await blocksOf(id);
+      assert(!left.some((x) => x.id === sec || x.id === inner), "the section and the block inside it are deleted");
+      await until("the keys go to the text above", rowSelected, (v) => v === "none");
+      assert(String(await cdp.eval(FOCUS_DESC)).startsWith("page:"), `the cursor is in the text: ${await cdp.eval(FOCUS_DESC)}`);
+      await pressUndo();
+      await until("undo brings the section back", shape, (v) => v === "intro / [X|B,C|T] / Side note / tail / X");
+      const back = await blocksOf(id);
+      const sec2 = back.find((x) => x.kind === "section")?.id;
+      const inner2 = back.find((x) => x.kind === "button");
+      assert(sec2 && inner2 && parseFlatDcf(inner2.config_dcf).section_id === String(sec2), `the block inside points at the new section: ${JSON.stringify(inner2)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("143. [Rows] Deleting a page whose tile sits in a row takes the tile out of the row; undo puts it back", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "G143 Host", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
+      const shown = (await post(`${wsPath}/nodes`, { title: "G143 Shown", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
+      const a = await collectionBlock(host.id, "G143 A", 0);
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, {
+        kind: "page",
+        config_dcf: encodeFlatDcf({ title: "G143 Shown", node_id: String(shown.id) }),
+        x: 0, y: 1, w: 12, h: 2,
+      })) as { id: number }).id;
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G143 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG143 tail` });
+      // Deleted from the sidebar while the page itself is open: the host's text is fixed all the same.
+      await openPage(shown.id);
+      const del = await sidebarDelete(shown.id);
+      assert(del === "ok", `sidebar Delete: ${del}`);
+      await until("the page goes to Trash", () => getNode(shown.id), (n) => isTrashed(n));
+      const cleaned = await until("the tile's place goes from the row", () => nodeBody(host.id), (b) => b === `G143 intro\n\n:::trackr-embed ${a}:::\n\nG143 tail`);
+      assert(cleaned === `G143 intro\n\n:::trackr-embed ${a}:::\n\nG143 tail`, `no id left behind: ${JSON.stringify(cleaned)}`);
+      assert(!(await blocksOf(host.id)).some((x) => x.id === tile), "the tile is deleted");
+      await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
+      await until("undo restores the page", () => getNode(shown.id), (n) => !isTrashed(n));
+      const tile2 = (await blocksOf(host.id)).find((x) => x.kind === "page")?.id;
+      const back = await until("undo puts the tile back in its place", () => nodeBody(host.id), (b) => b === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile2}:::\n\nG143 tail`);
+      assert(back === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile2}:::\n\nG143 tail`, `the new tile is in the old one's place: ${JSON.stringify(back)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("144. [Rows] Lines of ::: typed into a text cell stay its text through a reload", async () => {
+      const { id, ids: [a] } = await rowPage("G144", ([a]) => `G144 intro\n\n:::trackr-embed ${a}:::\n\nG144 tail`, 1);
+      const added = await blockMenuPick(a, "Add text beside");
+      assert(added === "ok", `Add text beside: ${added}`);
+      await until("Add text puts the cursor in the cell, in Insert mode", () => safeEval(`({ cell: !!document.activeElement?.closest('.row-text-cell .cm-content'), vim: document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent ?? '' })`, { cell: false, vim: "" }), (v) => v.cell && v.vim.includes("INSERT"));
+      const lines = ["first", ":::", ":::trackr-text:::", "last", "  :::trackr-embed 1:::"];
+      for (let i = 0; i < lines.length; i++) {
+        if (i > 0) {
+          await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        }
+        await cdp.send("Input.insertText", { text: lines[i] });
+        await Bun.sleep(80);
+      }
+      const want = `G144 intro\n\n:::trackr-row 6:${a} 6:text\n\nfirst\n\\:::\n\\:::trackr-text:::\nlast\n  \\:::trackr-embed 1:::\n\n:::\n\nG144 tail`;
+      const saved = await until("the cell saves with its ::: lines escaped", () => nodeBody(id), (b) => b === want);
+      assert(saved === want, `saved: ${JSON.stringify(saved)}`);
+      await openPage(id);
+      const cellLines = () => safeEval(`Array.from(document.querySelectorAll('.cm-embed-slot [data-block-id="-1"] .cm-line')).map((l) => l.textContent)`, [] as string[]);
+      const got = await until("the cell reads back after a reload", cellLines, (v) => JSON.stringify(v) === JSON.stringify(lines));
+      assert(JSON.stringify(got) === JSON.stringify(lines), `cell lines: ${JSON.stringify(got)}`);
+      assert((await nodeBody(id)) === want, `the reload writes nothing new: ${JSON.stringify(await nodeBody(id))}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     cdp.close();

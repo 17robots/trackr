@@ -41,9 +41,19 @@ import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
 // again (its cells as paragraphs). A row left open ends at the next row or at
 // the end of the body. Marker lines inside a fenced code block are code, at the
 // top level and inside a cell; a fence left open in a cell ends with the cell.
-// Blocks the page owns but the body never names go at the end, in their old grid
-// rows when they have them. core/rows.dyn reads and writes the same way; both
-// run the vectors in core/testdata/row_vectors.json.
+// An emptied cell stays (empty) until it is deleted. Blocks the page owns but
+// the body never names go at the end, in their old grid rows when they have them.
+//
+// Any text typed in a cell reads back as typed: a cell line that would read as a
+// row line (`:::`, `:::trackr-text:::` or a row header, spaces around it allowed)
+// is written with a backslash before it, `\:::`, which Markdown shows as `:::`.
+// A cell line that already has backslashes before such a line gets one more, so
+// readers take one backslash off every such line in a cell, fenced or not. Lines
+// inside a cell's own code fences need none (unless a cell of the row leaves a
+// fence open: then every such line in the row is escaped).
+//
+// core/rows.dyn reads and writes the same way; both run the vectors in
+// core/testdata/row_vectors.json.
 
 const EMBED_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_OPEN = ":::trackr-row";
@@ -98,11 +108,12 @@ export function formatBlockRow(row: BlockRow): string {
     .join(" ")}`;
   const texts = rowTexts(row);
   if (texts.every((t) => t.text.trim() === "")) return `${head}:::`;
+  const all = texts.some((t) => leavesFenceOpen(t.text));
   const out = [head];
   texts.forEach((t, i) => {
     if (i > 0) out.push(TEXT_SEPARATOR);
     out.push("");
-    if (t.text.trim() !== "") out.push(t.text, "");
+    if (t.text.trim() !== "") out.push(escapeCell(t.text, all), "");
   });
   out.push(ROW_CLOSE);
   return out.join("\n");
@@ -152,6 +163,67 @@ export function isBlockMarkerLine(text: string): boolean {
   return parseHeader(text) !== null || text.trim() === TEXT_SEPARATOR;
 }
 
+/** A line that rows read: a closing line, a cell separator or a row header. */
+function isRowLine(text: string): boolean {
+  const t = text.trim();
+  return t === ROW_CLOSE || t === TEXT_SEPARATOR || parseHeader(text) !== null;
+}
+
+const ESCAPABLE_RE = /^(\s*)(\\*)(:::.*)$/;
+
+/**
+ * A cell line that is a row line behind its leading spaces and `slashes`
+ * backslashes (none or more): its leading spaces and backslash count, else null.
+ */
+function escapable(text: string): { lead: string; slashes: number } | null {
+  const m = text.match(ESCAPABLE_RE);
+  if (!m || !isRowLine(m[3])) return null;
+  return { lead: m[1], slashes: m[2].length };
+}
+
+/** A cell line as read: one backslash taken off an escaped row line. */
+function unescapeCellLine(text: string): string {
+  const e = escapable(text);
+  if (!e || e.slashes === 0) return text;
+  return e.lead + text.slice(e.lead.length + 1);
+}
+
+/** Whether a cell's text leaves a code fence open. */
+function leavesFenceOpen(text: string): boolean {
+  let fence: Fence | null = null;
+  for (const line of text.split("\n")) {
+    if (fence) {
+      if (fenceCloses(fence, line)) fence = null;
+    } else {
+      fence = fenceOpens(line);
+    }
+  }
+  return fence !== null;
+}
+
+/**
+ * A cell's text as written: a backslash before each row line, and before each
+ * line that is backslashes before a row line; a bare row line inside the cell's
+ * own code fence stays as it is, unless `all`.
+ */
+function escapeCell(text: string, all: boolean): string {
+  let fence: Fence | null = null;
+  return text
+    .split("\n")
+    .map((line) => {
+      const fenced = fence !== null;
+      if (fence) {
+        if (fenceCloses(fence, line)) fence = null;
+      } else {
+        fence = fenceOpens(line);
+      }
+      const e = escapable(line);
+      if (!e || (e.slashes === 0 && fenced && !all)) return line;
+      return `${e.lead}\\${line.slice(e.lead.length)}`;
+    })
+    .join("\n");
+}
+
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 interface Fence {
@@ -181,35 +253,42 @@ function trimBlankLines(lines: readonly string[]): string {
 
 /**
  * The cells of an open row whose text starts at line `from`: up to the closing
- * line, else up to the next row, else to the end. A fence left open in a cell
- * ends with the cell: the cells are read again with fences not counted.
+ * line, else up to the next row, else to the end. Code fences in the cells are
+ * code, so a row line inside one is text. But a fence that runs past a row line
+ * may be one a cell left open: when such a fence is still open at the end, or
+ * the row then ends at the next row instead of its closing line, or with fewer
+ * cells than the header's `count` text items, the cells are read again with
+ * fences not counted (a fence left open in a cell ends with the cell).
  */
-function readCells(lines: readonly string[], from: number): { texts: string[]; end: number } {
+function readCells(lines: readonly string[], from: number, count: number): { texts: string[]; end: number } {
   const scan = (fences: boolean) => {
     const cells: string[][] = [[]];
     let fence: Fence | null = null;
+    // A fence ran past a row line.
+    let crossed = false;
     for (let k = from; k < lines.length; k += 1) {
       const text = lines[k];
       if (fence) {
         cells[cells.length - 1].push(text);
         if (fenceCloses(fence, text)) fence = null;
+        else if (isRowLine(text)) crossed = true;
         continue;
       }
       const t = text.trim();
-      if (t === ROW_CLOSE) return { cells, end: k, settled: true };
+      if (t === ROW_CLOSE) return { cells, end: k, sound: !crossed || cells.length >= count };
       if (t === TEXT_SEPARATOR) {
         cells.push([]);
         continue;
       }
-      if (parseHeader(text)) return { cells, end: k - 1, settled: true };
+      if (parseHeader(text)) return { cells, end: k - 1, sound: !crossed };
       if (fences) fence = fenceOpens(text);
       cells[cells.length - 1].push(text);
     }
-    return { cells, end: lines.length - 1, settled: fence === null };
+    return { cells, end: lines.length - 1, sound: fence === null && !crossed };
   };
   let r = scan(true);
-  if (!r.settled) r = scan(false);
-  return { texts: r.cells.map(trimBlankLines), end: r.end };
+  if (!r.sound) r = scan(false);
+  return { texts: r.cells.map((c) => trimBlankLines(c.map(unescapeCellLine))), end: r.end };
 }
 
 /** Puts the cells' text in the header's text items in order; extra cells join the last column. */
@@ -260,7 +339,7 @@ export function parseBody(bodyMd: string): BodyPart[] {
       i += 1;
       continue;
     }
-    const cells = readCells(lines, i + 1);
+    const cells = readCells(lines, i + 1, rowTexts(head.row).length);
     fillTexts(head.row, cells.texts);
     out.push({ kind: "row", row: head.row, start: i, end: cells.end });
     i = cells.end + 1;
@@ -731,6 +810,8 @@ export interface MoveResult {
   body: string;
   item: number | null;
   line: number | null;
+  /** Text moved into a row (moveTextIntoRow): the line of the cell that the moved body line became. */
+  cellLine?: number;
 }
 
 function editItem(
@@ -845,6 +926,62 @@ export function equalizeRow(bodyMd: string, lead: number): string {
 /** Takes an item (a block, or a text cell by its id) out of the body; its column and row go when it was the last one in them. */
 export function removeBlockFromBody(bodyMd: string, id: number): string {
   return editItem(bodyMd, id, (entries, _ctx, item) => takeItem(entries, item)).body;
+}
+
+/** The body with block `from`'s place in its row given to block `to`; unchanged when no row names `from`. */
+export function swapBlockId(bodyMd: string, from: number, to: number): string {
+  return edit(bodyMd, (entries) => {
+    const spot = findSpot(entries, from);
+    if (!spot || findSpot(entries, to)) return false;
+    (entries[spot.entry] as BlockRow)[spot.col].items[spot.stack] = to;
+    return true;
+  });
+}
+
+/** Where the keys go after a delete: an item in a row (selected), or a body line (the cursor). */
+export type Landing = { item: number } | { line: number };
+
+/**
+ * Where the keys go once item `id` (a block, or a text cell; see BodyRow) is
+ * deleted from the body `before`, leaving `after` (both read against `valid`
+ * ids, as the editor shows them): the next item in its column, else the one
+ * above it; with its column gone, the column to its right, else to its left (the
+ * item at the same height, else that column's last). With its row gone, or left
+ * with no block (its text is body text again): the first non-blank line from
+ * where the row was down, a row's first item or a text line; else the nearest
+ * one above; else the first line.
+ */
+export function landingAfterDelete(before: string, after: string, id: number, valid?: (id: number) => boolean): Landing {
+  const r = bodyRows(before, valid).find((x) => x.row.some((c) => c.ids.includes(id)));
+  const rowsAfter = bodyRows(after, valid);
+  if (r) {
+    const c = r.row.findIndex((col) => col.ids.includes(id));
+    const s = r.row[c].ids.indexOf(id);
+    const blocksLeft = r.row.some((col) => col.ids.some((x) => x > 0 && x !== id));
+    const same = rowsAfter.find((x) => x.line === r.line);
+    if (blocksLeft && same) {
+      const col = r.row[c].ids.length > 1 ? c : c < r.row.length - 1 ? c : c - 1;
+      const ids = same.row[col]?.ids ?? [];
+      if (ids.length > 0) return { item: ids[Math.min(s, ids.length - 1)] };
+    }
+  }
+  const lines = after.split("\n");
+  const from = Math.min(r ? r.line : 0, lines.length);
+  const rowAt = (i: number) => rowsAfter.find((x) => x.line <= i && i <= x.end);
+  const at = (i: number): Landing | null => {
+    const hit = rowAt(i);
+    if (hit) return { item: hit.row[0].ids[0] };
+    return lines[i].trim() !== "" ? { line: i } : null;
+  };
+  for (let i = from; i < lines.length; i += 1) {
+    const hit = at(i);
+    if (hit) return hit;
+  }
+  for (let i = from - 1; i >= 0; i -= 1) {
+    const hit = at(i);
+    if (hit) return hit;
+  }
+  return { line: 0 };
 }
 
 /** Puts block `newId` on its own full-width row just below the row led by `lead`. */
@@ -1088,27 +1225,29 @@ export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): 
  * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor in plain text: the chunk of text
  * at body line `line` (as a lone block steps past: a paragraph, a heading with its
  * lines, a tight list or a whole fenced code block) becomes a text cell in the
- * nearest row (see pairRow), a new column at its left or right end. Nothing moves
- * on a blank line, with no row, or when the nearest row has 4 columns.
+ * nearest row (see pairRow), a new column at its left or right end. On a blank
+ * line the nearest row gets a new empty text cell there instead (the blank line
+ * stays). Nothing moves with no row, or when the nearest row has 4 columns.
  */
 export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): MoveResult {
   const loaded = loadEntries(bodyMd);
   const { entries, fences, starts } = loaded;
   const none = { body: bodyMd, item: null, line: null };
   const k = starts.indexOf(line);
-  if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) return none;
-  const [s, e] = stepUnit(entries, fences, k);
+  if (k < 0 || typeof entries[k] !== "string") return none;
+  const blank = isBlankEntry(entries[k]) && fences[k] < 0;
+  const [s, e] = blank ? [k, k] : stepUnit(entries, fences, k);
   const target = pairRow(entries, s, e);
   if (target < 0) return none;
   const row = entries[target] as BlockRow;
   if (row.length >= MAX_COLUMNS) return none;
-  const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
-  for (let i = s; i <= e; i += 1) entries[i] = null;
+  const cell: RowText = { text: blank ? "" : (entries.slice(s, e + 1) as string[]).join("\n") };
+  if (!blank) for (let i = s; i <= e; i += 1) entries[i] = null;
   if (dir < 0) row.unshift({ w: 0, items: [cell] });
   else row.push({ w: 0, items: [cell] });
   evenRow(row);
   const written = serializeEntries(entries, new Set(), bodyMd);
-  return { body: written.text, item: itemIdOf(entries, cell), line: null };
+  return { body: written.text, item: itemIdOf(entries, cell), line: null, cellLine: blank ? 0 : line - starts[s] };
 }
 
 /** Takes item `id` out of its shared row onto its own below it (a text cell as plain text). */

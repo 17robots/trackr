@@ -14,6 +14,10 @@
 //
 //   :::
 //
+// A cell line that would read as a row line gets a backslash before it
+// (`\:::`), and readers take it off again, so any text typed in a cell reads
+// back as typed.
+//
 // This reads and writes them the way the web client does (see the format in
 // web/src/docEmbeds.ts), so a body written here is the body the editor shows;
 // both run the vectors in core/testdata/row_vectors.json.
@@ -189,65 +193,161 @@ fn is_blank(text: str) bool {
   return bytes.trim(text).len == 0
 }
 
-// Lines `from`..`to` (exclusive) joined, without blank lines at the ends.
-fn trim_blank_lines(arena: *mem.Arena, lines: []const str, from: usize, to: usize) str {
+// A line that rows read: a closing line, a cell separator or a row header.
+fn is_row_line(arena: *mem.Arena, text: str) bool {
+  t := bytes.trim(text)
+  return bytes.equal(t, RowClose) || bytes.equal(t, TextSeparator) || parse_header(arena, text).found
+}
+
+// A cell line that is a row line behind its leading spaces and `slashes`
+// backslashes (none or more): the length of its leading spaces and its
+// backslash count, or found false.
+struct Escapable {
+  found: bool,
+  lead: usize,
+  slashes: usize,
+}
+
+fn escapable(arena: *mem.Arena, text: str) Escapable {
+  lead: usize = 0
+  for lead < text.len && bytes.ascii_is_whitespace(text[lead]) { lead += 1 }
+  n: usize = 0
+  for lead + n < text.len && text[lead + n] == '\\' { n += 1 }
+  rest := text[lead + n..]
+  if !bytes.starts_with(rest, MarkerEnd) || !is_row_line(arena, rest) { return Escapable{} }
+  return Escapable{ found: true, lead: lead, slashes: n }
+}
+
+// A cell line as read: one backslash taken off an escaped row line.
+fn unescape_cell_line(arena: *mem.Arena, text: str) str {
+  e := escapable(arena, text)
+  if !e.found || e.slashes == 0 { return text }
+  return strings.format(arena, "{}{}", text[..e.lead], text[e.lead + 1..])
+}
+
+// Whether a cell's text leaves a code fence open.
+fn leaves_fence_open(arena: *mem.Arena, text: str) bool {
+  fence := Fence{}
+  for line in strings.split(arena, text, "\n") {
+    if fence.found {
+      if fence_closes(fence, line) { fence = Fence{} }
+    } else {
+      fence = fence_opens(line)
+    }
+  }
+  return fence.found
+}
+
+// A cell's text as written: a backslash before each row line, and before
+// each line that is backslashes before a row line; a bare row line inside
+// the cell's own code fence stays as it is, unless `all`.
+fn escape_cell(arena: *mem.Arena, text: str, all: bool) str {
+  b := strings.make_builder(arena, text.len + 16)
+  fence := Fence{}
+  first := true
+  for line in strings.split(arena, text, "\n") {
+    if !first { strings.push_byte(&b, '\n') }
+    first = false
+    fenced := fence.found
+    if fence.found {
+      if fence_closes(fence, line) { fence = Fence{} }
+    } else {
+      fence = fence_opens(line)
+    }
+    e := escapable(arena, line)
+    if !e.found || (e.slashes == 0 && fenced && !all) {
+      strings.push(&b, line)
+      continue
+    }
+    strings.push(&b, line[..e.lead])
+    strings.push_byte(&b, '\\')
+    strings.push(&b, line[e.lead..])
+  }
+  return strings.bytes(&b)
+}
+
+// A cell's lines `from`..`to` (exclusive) as read: escaped row lines taken
+// back, joined, without blank lines at the ends.
+fn cell_text(arena: *mem.Arena, lines: []const str, from: usize, to: usize) str {
   s := from
   e := to
   for s < e && is_blank(lines[s]) { s += 1 }
   for e > s && is_blank(lines[e - 1]) { e -= 1 }
-  return strings.join(arena, lines[s..e], "\n")
+  out := mem.push_array<str>(arena, e - s)
+  for i in s..e { out[i - s] = unescape_cell_line(arena, lines[i]) }
+  return strings.join(arena, out, "\n")
 }
 
 struct Cells {
   texts: []str,
   // The row's last line.
   end: usize,
-  // Every fence opened in a cell was closed.
-  settled: bool,
+  // No fence that ran past a row line makes the reading doubtful.
+  sound: bool,
 }
 
-fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool) Cells {
+fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, count: usize) Cells {
   texts := array.make_borrowing<str>(arena)
   start := from
   open := Fence{}
+  // A fence ran past a row line.
+  crossed := false
   k := from
   for k < lines.len {
     text := lines[k]
     if open.found {
-      if fence_closes(open, text) { open = Fence{} }
+      if fence_closes(open, text) {
+        open = Fence{}
+      } else if is_row_line(arena, text) {
+        crossed = true
+      }
       k += 1
       continue
     }
     t := bytes.trim(text)
     if bytes.equal(t, RowClose) {
-      array.push(&texts, trim_blank_lines(arena, lines, start, k))
-      return Cells{ texts: texts.items, end: k, settled: true }
+      array.push(&texts, cell_text(arena, lines, start, k))
+      return Cells{ texts: texts.items, end: k, sound: !crossed || texts.items.len >= count }
     }
     if bytes.equal(t, TextSeparator) {
-      array.push(&texts, trim_blank_lines(arena, lines, start, k))
+      array.push(&texts, cell_text(arena, lines, start, k))
       start = k + 1
       k += 1
       continue
     }
     if parse_header(arena, text).found {
-      array.push(&texts, trim_blank_lines(arena, lines, start, k))
-      return Cells{ texts: texts.items, end: k - 1, settled: true }
+      array.push(&texts, cell_text(arena, lines, start, k))
+      return Cells{ texts: texts.items, end: k - 1, sound: !crossed }
     }
     if fences { open = fence_opens(text) }
     k += 1
   }
-  array.push(&texts, trim_blank_lines(arena, lines, start, lines.len))
-  return Cells{ texts: texts.items, end: lines.len - 1, settled: !open.found }
+  array.push(&texts, cell_text(arena, lines, start, lines.len))
+  return Cells{ texts: texts.items, end: lines.len - 1, sound: !open.found && !crossed }
 }
 
 // The cells of an open row whose text starts at line `from`: up to the
-// closing line, else up to the next row, else to the end. A fence left open
-// in a cell ends with the cell: the cells are read again with fences not
-// counted.
-fn read_cells(arena: *mem.Arena, lines: []const str, from: usize) Cells {
-  r := scan_cells(arena, lines, from, true)
-  if !r.settled { r = scan_cells(arena, lines, from, false) }
+// closing line, else up to the next row, else to the end. Code fences in the
+// cells are code, so a row line inside one is text. But a fence that runs
+// past a row line may be one a cell left open: when such a fence is still
+// open at the end, or the row then ends at the next row instead of its
+// closing line, or with fewer cells than the header's `count` text items, the
+// cells are read again with fences not counted (a fence left open in a cell
+// ends with the cell).
+fn read_cells(arena: *mem.Arena, lines: []const str, from: usize, count: usize) Cells {
+  r := scan_cells(arena, lines, from, true, count)
+  if !r.sound { r = scan_cells(arena, lines, from, false, count) }
   return r
+}
+
+fn text_item_count(cols: []const RowColumn) usize {
+  n: usize = 0
+  for c in cols {
+    for x in c.items {
+      if x.is_text { n += 1 }
+    }
+  }
+  return n
 }
 
 // Puts the cells' text in the header's text items in order; extra cells join
@@ -315,7 +415,7 @@ fn parse_body(arena: *mem.Arena, body: str) []BodyPart {
       i += 1
       continue
     }
-    cells := read_cells(arena, lines, i + 1)
+    cells := read_cells(arena, lines, i + 1, text_item_count(head.cols))
     cols := fill_texts(arena, head.cols, cells.texts)
     source := strings.join(arena, lines[i..cells.end + 1], "\n")
     array.push(&out, BodyPart{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
@@ -476,6 +576,12 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
     strings.push(&b, MarkerEnd)
     return strings.bytes(&b)
   }
+  all := false
+  for c in cols {
+    for x in c.items {
+      if x.is_text && leaves_fence_open(arena, x.text) { all = true }
+    }
+  }
   first := true
   for c in cols {
     for x in c.items {
@@ -488,7 +594,7 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
       strings.push(&b, "\n")
       if !is_blank(x.text) {
         strings.push_byte(&b, '\n')
-        strings.push(&b, x.text)
+        strings.push(&b, escape_cell(arena, x.text, all))
         strings.push_byte(&b, '\n')
       }
     }

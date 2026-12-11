@@ -86,7 +86,8 @@ export interface PagePropsDeps {
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
-  handleDeleteBlock: (blockId: number) => Promise<void>;
+  handleDeleteBlock: (blockId: number, done?: (removed: boolean) => void) => Promise<void>;
+  performUndo: () => Promise<void>;
   handleQuickCreate: (opts: { title: string; view?: PageView; parentId?: number; model?: string; models?: string[]; body_md?: string; props?: Record<string, PropValue> }) => Promise<void>;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
   handleDuplicateNode: (node: TrackrNode) => Promise<void>;
@@ -157,7 +158,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
@@ -338,7 +339,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onCommitBlock: (b: PageBlock) => void commitBlock(b),
       onCommitBlocks: ((bs, lbl) => void commitBlocks(bs, lbl)) satisfies BlockHandlers["onCommitBlocks"],
       onEditBlock: (b: PageBlock) => setEditBlockModal(b),
-      onDeleteBlock: (id: number) => void handleDeleteBlock(id),
+      onDeleteBlock: (id: number, done?: (removed: boolean) => void) => void handleDeleteBlock(id, done),
+      onUndo: () => void performUndo(),
       onCreateChild: ((opts) => {
         setModalError("");
         const targetParentId = opts.parentId ?? host().id;

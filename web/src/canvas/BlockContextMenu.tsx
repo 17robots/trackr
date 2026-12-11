@@ -559,6 +559,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         >
           <span>×</span>
           <span>Remove from page</span>
+          <span class="muted" style="margin-left: auto; font-size: 11px">Del</span>
         </button>
       </Show>
     </div>

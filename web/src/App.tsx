@@ -140,6 +140,11 @@ export function App() {
     activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks,
     isBodyDirty: (key) => bodySaves.isDirty(key),
   });
+  const {
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, replaceBlocks,
+  } = createPageBodyActions({
+    setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
+  });
   const syncStatus = createSyncStatus(activeUrl);
   // The accounts window of the server this page came from (users, members).
   const [accountsModal, setAccountsModal] = createSignal<{
@@ -314,6 +319,7 @@ export function App() {
     pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
     askConfirm, currentPage,
     refreshPageBlocks: (wsId, pageId) => refreshPageBlocks(wsId, pageId),
+    unplaceBlocks, replaceBlocks,
   });
 
   const breadcrumbs = createMemo(
@@ -441,6 +447,7 @@ export function App() {
     markLocalMutation,
     showToast,
     setGlobalError,
+    unplaceBlocks,
   });
   const {
     handleAssignNodeToCollection,
@@ -453,18 +460,13 @@ export function App() {
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
     sortBySidebarOrder, persistWorkspaceSettings,
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
+    unplaceBlocks,
   });
 
   const peekNode = () => {
     const ps = peekState();
     return ps ? (nodes().find((n) => n.id === ps.nodeId) ?? null) : null;
   };
-
-  const {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange,
-  } = createPageBodyActions({
-    setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
-  });
 
   const {
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
@@ -580,6 +582,7 @@ export function App() {
     handleAddDocNode,
     showToast,
     setGlobalError,
+    unplaceBlocks,
   });
 
   const {
@@ -596,7 +599,7 @@ export function App() {
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
     handleAddDocSection, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
-    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, handleQuickCreate,
+    setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,

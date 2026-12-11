@@ -42,6 +42,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     markLocalMutation,
     showToast,
     setGlobalError,
+    unplaceBlocks,
   } = deps;
 
   const [itemClipboard, setItemClipboard] = createSignal<{
@@ -245,7 +246,10 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
       return Boolean(m && m.parentChanged && b.container_id === m.before.parent_id);
     });
     const staleIds = new Set(staleTiles.map((b) => b.id));
-    if (staleIds.size > 0) setAllBlocks((prev) => prev.filter((b) => !staleIds.has(b.id)));
+    if (staleIds.size > 0) {
+      setAllBlocks((prev) => prev.filter((b) => !staleIds.has(b.id)));
+      unplaceBlocks(staleTiles);
+    }
 
     try {
       const moved = await Promise.all(moves.map((m) => client().updateNode(ws.id, m.before.id, m.patch)));
@@ -323,6 +327,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     );
     if (linkedIds.size > 0) {
       setAllBlocks((prev) => prev.filter((b) => !linkedIds.has(b.id)));
+      unplaceBlocks(linkedDocBlocks);
     }
     setTabs((prev) => moveTabsOffPages(prev, ids, (id) => rawNodes().find((n) => n.id === id)?.parent_id));
     pruneNodeIdsFromHistory(ids);
@@ -412,4 +417,6 @@ interface NodeClipboardDeps {
   markLocalMutation: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
+  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
+  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
 }

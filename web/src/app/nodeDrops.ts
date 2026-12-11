@@ -32,6 +32,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
     handleAddDocNode,
     showToast,
     setGlobalError,
+    unplaceBlocks,
   } = deps;
 
   async function handleDropNodesToCollectionBlock(
@@ -80,6 +81,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         if (oldDocTiles.length > 0) {
           const removed = new Set(oldDocTiles.map((b) => b.id));
           setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
+          unplaceBlocks(oldDocTiles);
         }
 
         const patch: {
@@ -162,6 +164,7 @@ export function createNodeDropActions(deps: NodeDropDeps) {
         if (oldDocTiles.length > 0) {
           const removed = new Set(oldDocTiles.map((b) => b.id));
           setAllBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
+          unplaceBlocks(oldDocTiles);
         }
 
         const updated = await updateNodeClearProps(
@@ -291,4 +294,6 @@ interface NodeDropDeps {
   handleAddDocNode: (hostNode: TrackrNode, targetNode: TrackrNode) => Promise<PageBlock | null>;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
+  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
+  unplaceBlocks: (blocks: readonly PageBlock[]) => unknown;
 }

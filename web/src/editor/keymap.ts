@@ -61,8 +61,9 @@ export function createEditorKeymap(
   function moveTextSideways(view: EditorView, dir: -1 | 1): boolean {
     if (!props.onMoveTextSideways || props.mode === "preview") return false;
     if (props.vimMode && vimStatus() === "INSERT") return false;
-    const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-    props.onMoveTextSideways(view.state.doc.toString(), line, dir);
+    const head = view.state.selection.main.head;
+    const at = view.state.doc.lineAt(head);
+    props.onMoveTextSideways(view.state.doc.toString(), at.number - 1, dir, head - at.from);
     return true;
   }
   const { enterEmbedSlot, focusAtBottomOfEditor } = deps.embeds;

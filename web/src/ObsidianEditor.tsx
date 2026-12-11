@@ -668,13 +668,16 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       const row = docRows(cmView.state.doc, props.embedBlockIds ?? []).find((r) => r.ids.includes(detail.blockId!));
       if (row) enterEmbedSlot(row.lead, detail.edge ?? "start", detail.blockId);
     };
-    // Puts the cursor at the start of body line `line` (0-based): where a text cell that
-    // left its row now is.
+    // Puts the cursor on body line `line` (0-based), `col` characters in (else at its
+    // start): where a text cell that left its row now is, or where the cursor was in
+    // a paragraph that became a text cell.
     const onFocusLine = (ev: Event) => {
-      const line = (ev as CustomEvent<{ line?: number }>).detail?.line;
+      const detail = (ev as CustomEvent<{ line?: number; col?: number }>).detail;
+      const line = detail?.line;
       if (line === undefined || !cmView) return;
       const doc = cmView.state.doc;
-      const at = doc.line(Math.max(1, Math.min(doc.lines, line + 1))).from;
+      const target = doc.line(Math.max(1, Math.min(doc.lines, line + 1)));
+      const at = target.from + Math.max(0, Math.min(target.length, detail?.col ?? 0));
       cmView.dispatch({ selection: { anchor: at }, scrollIntoView: true });
       cmView.focus();
     };

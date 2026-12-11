@@ -201,3 +201,42 @@ describe("Upload placeholders", () => {
     expect(swapUploadPlaceholder("Nothing here", ph, "")).toBe("Nothing here");
   });
 });
+
+describe("Deleted blocks leave their pages' text", () => {
+  test("a deleted block's row goes from its page's text, and undo puts the new block in its place unless the text changed", async () => {
+    const { createPageBodyActions } = await import("../src/app/pageBodies");
+    const page = { id: 5, title: "P", body_md: "A\n\n:::trackr-row 6:1 6:2:::\n\nB" } as TrackrNode;
+    let nodes = [page];
+    const saved: string[] = [];
+    const actions = createPageBodyActions({
+      setNodes: (next) => {
+        nodes = typeof next === "function" ? next(nodes) : next;
+      },
+      nodesById: () => new Map(nodes.map((n) => [n.id, n])),
+      setGlobalError: (() => "") as never,
+      globalError: () => "",
+      workspace: () => ({ id: 1 }) as never,
+      client: () =>
+        ({
+          updateNode: async (_ws: number, id: number, patch: { body_md: string }) => {
+            saved.push(patch.body_md);
+            return { ...page, id, body_md: patch.body_md };
+          },
+        }) as never,
+      pushHistory: () => {},
+    });
+    const placed = actions.unplaceBlocks([{ id: 2, container_id: 5 }]);
+    expect(nodes[0].body_md).toBe("A\n\n:::trackr-embed 1:::\n\nB");
+    expect(placed).toEqual([{ nodeId: 5, before: page.body_md, after: "A\n\n:::trackr-embed 1:::\n\nB" }]);
+    // A page that doesn't name the block is left alone.
+    expect(actions.unplaceBlocks([{ id: 9, container_id: 5 }])).toEqual([]);
+    actions.replaceBlocks(placed, new Map([[2, 7]]));
+    expect(nodes[0].body_md).toBe("A\n\n:::trackr-row 6:1 6:7:::\n\nB");
+    // Text changed since the delete keeps its change; the block shows at the end instead.
+    const again = actions.unplaceBlocks([{ id: 7, container_id: 5 }]);
+    await new Promise((r) => setTimeout(r, 0));
+    nodes = [{ ...nodes[0], body_md: "edited" }];
+    actions.replaceBlocks(again, new Map([[7, 8]]));
+    expect(nodes[0].body_md).toBe("edited");
+  });
+});
