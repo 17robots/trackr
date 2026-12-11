@@ -172,7 +172,7 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
 
     const mergedProps: Record<string, PropValue> = {
       ...(modelsToAttach[0] ? resolveDefaultProps(formsByModel()[modelsToAttach[0]]) : {}),
-      ...(isCanvas ? { source_format: "obsidian_canvas", icon: "❖" } : {}),
+      ...(isCanvas ? { icon: "❖" } : {}),
       ...(targetCol?.tag ? { _collection: targetCol.tag } : {}),
       ...opts.props,
     };

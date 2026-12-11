@@ -74,17 +74,9 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       models?: string[];
       props?: Record<string, PropValue | null>;
     },
-    clearedKeys: string[],
+    _clearedKeys: string[],
   ): Promise<TrackrNode> {
-    let updated = await client().updateNode(wsId, nodeId, patch);
-    // Pre-restart fallback: if an older server binary ignores JSON null in props, clear to "" so filters stay clean.
-    const stuckKeys = clearedKeys.filter((k) => String(updated.props?.[k] ?? "").trim() !== "");
-    if (stuckKeys.length > 0) {
-      const fallbackProps: Record<string, PropValue> = {};
-      for (const k of stuckKeys) fallbackProps[k] = "";
-      updated = await client().updateNode(wsId, nodeId, { props: fallbackProps });
-    }
-    return updated;
+    return client().updateNode(wsId, nodeId, patch);
   }
 
   async function handlePromoteCollectionToModel(block: PageBlock) {
@@ -161,8 +153,11 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     try {
       const scopeId = block.container_id || null;
       const saved = await client().upsertModel(ws.id, modelName, schemaDcf, scopeId);
-      const rest = models().filter((m) => m.id !== saved.id);
-      setModels([...rest, saved].sort((a, b) => a.name.localeCompare(b.name)));
+      setModels((prev) =>
+        [...prev.filter((m) => m.id !== saved.id), saved].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+      );
       const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
       setFormsByModelId((prev) => ({ ...prev, [saved.id]: form }));
       const nextCfg: Record<string, string> = { ...cfg, model: saved.name };

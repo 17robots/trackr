@@ -5,7 +5,7 @@
 // The server keeps it in view_mode. Empty means the default for where the
 // page lives: its collection's row view, else text.
 
-import type { PropValue, TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, type PropValue, type TrackrNode } from "./api";
 import { splitCanvasBody } from "./canvasBody";
 
 export type PageView = "text" | "canvas" | "collection";
@@ -24,8 +24,8 @@ export function explicitView(n: ViewSource): PageView | null {
 }
 
 /** A page whose whole body is one collection. */
-export function isCollectionPage(n: Pick<TrackrNode, "view_mode"> | null | undefined): boolean {
-  return asView(n?.view_mode) === "collection";
+export function isCollectionPage(n: RoleSource): boolean {
+  return Boolean(n) && pageViewOf(n) === "collection";
 }
 
 type RoleSource = { kind?: string; view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
@@ -41,11 +41,6 @@ export function pageViewOf(n: RoleSource): PageView {
   return explicitView(n) ?? "text";
 }
 
-/** Whether a page shows as a full-page collection, by its own view or its default. */
-export function showsAsCollection(n: RoleSource): boolean {
-  return Boolean(n) && pageViewOf(n) === "collection";
-}
-
 /**
  * Whether a collection without a tag lists this child of its host. Rows
  * always do; a child that is itself a collection shows its own rows, so it is
@@ -54,7 +49,7 @@ export function showsAsCollection(n: RoleSource): boolean {
  */
 export function listsInUntaggedCollection(n: RoleSource, rowView?: PageView | null): boolean {
   if (rowView === "collection" && explicitView(n) === "collection") return true;
-  return isRow(n) || !showsAsCollection(n);
+  return isRow(n) || !isCollectionPage(n);
 }
 
 const VIEW_ICONS: Record<PageView, string> = {
@@ -89,8 +84,7 @@ export function pageRowCount(n: { id: number }, all: readonly TrackrNode[]): num
   let count = 0;
   for (const x of all) {
     if (x.parent_id !== n.id) continue;
-    const p = x.props;
-    if (p._trashed || p._page_template) continue;
+    if (isTrashedNode(x) || isTemplateNode(x)) continue;
     count += 1;
   }
   return count;

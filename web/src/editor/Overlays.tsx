@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { EditorView } from "@codemirror/view";
-import { getNodeTitleMap, type TrackrNode } from "../api";
+import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
 
@@ -83,13 +83,7 @@ export function WikilinkHoverCard(props: {
         const targetNode = () => hc().node;
         const visibleProps = () =>
           Object.entries(targetNode().props)
-            .filter(
-              ([k, v]) =>
-                !k.startsWith("_") &&
-                k !== "icon" &&
-                k !== "full_width" &&
-                String(v).trim() !== "",
-            )
+            .filter(([k, v]) => !isInternalPropKey(k) && String(v).trim() !== "")
             .slice(0, 4);
         const excerpt = () =>
           targetNode()

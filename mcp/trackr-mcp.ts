@@ -525,12 +525,11 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       const res = await apiRequest<{ nodes: TrackrNode[] }>(
         `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
       );
+      const live = res.nodes.filter((n) => !isTrashed(n));
       return {
         workspace_id: wsId,
-        count: res.nodes.length,
-        nodes: res.nodes
-          .filter((n) => !isTrashed(n))
-          .map((n) => ({
+        count: live.length,
+        nodes: live.map((n) => ({
             id: n.id,
             view: viewOf(n),
             title: n.title,

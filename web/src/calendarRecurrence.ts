@@ -1,16 +1,9 @@
 // Pure recurring event date projection for Trackr CalendarView.
 
 import type { TrackrNode } from "./api";
-import { isoDate } from "./dates";
+import { isoDate, parseIsoDay } from "./dates";
 
 type RecurrenceRule = "daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly";
-
-
-function parseIso(iso: string): Date | null {
-  const m = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
 
 export function detectRecurrenceRule(node: TrackrNode): RecurrenceRule | null {
   const raw =
@@ -42,9 +35,9 @@ export function expandRecurrenceInRange(
   rangeStartIso: string,
   rangeEndIso: string,
 ): string[] {
-  const start = parseIso(startIso);
-  const rStart = parseIso(rangeStartIso);
-  const rEnd = parseIso(rangeEndIso);
+  const start = parseIsoDay(startIso);
+  const rStart = parseIsoDay(rangeStartIso);
+  const rEnd = parseIsoDay(rangeEndIso);
   if (!start || !rStart || !rEnd) return [];
   if (start > rEnd) return [];
 

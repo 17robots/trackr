@@ -174,7 +174,6 @@ export function createCreationActions(deps: CreationDeps) {
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
         props: {
-          source_format: "obsidian_canvas",
           icon: "❖",
         },
       });

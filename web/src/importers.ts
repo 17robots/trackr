@@ -10,7 +10,11 @@ import {
   type PropValue,
   type SavedBaseView,
 } from "./api";
-import { parseCsvForCollection } from "./vaultTransfer";
+import {
+  parseCsvForCollection,
+  parseFrontmatterEntries,
+  yamlPropValue,
+} from "./vaultTransfer";
 
 export interface RawImportFile {
   /** Forward-slash relative path, e.g. "Erganhelm/Articles/The Bastion.md" */
@@ -101,20 +105,7 @@ export function normalizeObsidianWikilinks(text: string): string {
   });
 }
 
-function coerceYamlScalar(raw: string): PropValue {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const unquoted = stripSurroundingQuotes(trimmed);
-  const wasQuoted = unquoted !== trimmed;
-  if (!wasQuoted) {
-    if (trimmed === "true") return true;
-    if (trimmed === "false") return false;
-    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  }
-  return normalizeObsidianWikilinks(unquoted);
-}
-
-/** Parse Obsidian YAML frontmatter including multi-line lists, inline arrays, numbers, booleans, and wikilinks. */
+/** Parse Obsidian YAML frontmatter via the shared vaultTransfer frontmatter parser, normalizing Obsidian wikilinks. */
 function parseObsidianMarkdown(rawText: string, fallbackTitle: string): {
   title: string;
   props: Record<string, PropValue>;
@@ -127,61 +118,15 @@ function parseObsidianMarkdown(rawText: string, fallbackTitle: string): {
 
   const fmMatch = norm.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
   if (fmMatch) {
-    const fmLines = fmMatch[1].split("\n");
     body = fmMatch[2];
-
-    let currentListKey: string | null = null;
-    let currentListVals: string[] = [];
-
-    const flushList = () => {
-      if (currentListKey) {
-        props[currentListKey] = currentListVals.join(", ");
-        currentListKey = null;
-        currentListVals = [];
-      }
-    };
-
-    for (const line of fmLines) {
-      if (!line.trim() || line.trim().startsWith("#")) continue;
-
-      const listItemMatch = line.match(/^\s+-\s+(.*)$/);
-      if (listItemMatch && currentListKey) {
-        const val = normalizeObsidianWikilinks(stripSurroundingQuotes(listItemMatch[1]));
-        if (val) currentListVals.push(val);
+    for (const entry of parseFrontmatterEntries(fmMatch[1])) {
+      const v = yamlPropValue(entry);
+      if (v === null) {
+        if (entry.value.startsWith("[") && entry.value.endsWith("]")) props[entry.key] = "";
         continue;
       }
-
-      flushList();
-
-      const kvMatch = line.match(/^([A-Za-z0-9_.-]+):\s*(.*)$/);
-      if (!kvMatch) continue;
-      const key = kvMatch[1].trim();
-      const rawVal = kvMatch[2].trim();
-
-      if (rawVal === "") {
-        currentListKey = key;
-        currentListVals = [];
-        continue;
-      }
-
-      // Inline YAML array: [a, b, "[[C]]"]
-      if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
-        const inner = rawVal.slice(1, -1).trim();
-        if (!inner) {
-          props[key] = "";
-        } else {
-          const items = inner
-            .split(",")
-            .map((s) => normalizeObsidianWikilinks(stripSurroundingQuotes(s)))
-            .filter(Boolean);
-          props[key] = items.join(", ");
-        }
-        continue;
-      }
-
-      props[key] = coerceYamlScalar(rawVal);
+      props[entry.key] = typeof v === "string" ? normalizeObsidianWikilinks(v) : v;
     }
-    flushList();
   }
 
   // Extract inline ```base ... ``` blocks and strip ```meta-bind-button ... ``` blocks
@@ -382,7 +327,6 @@ function parseObsidianCanvas(
       title,
       view: "canvas",
       props: {
-        source_format: "obsidian_canvas",
         icon: "❖",
       },
       body_md: JSON.stringify(

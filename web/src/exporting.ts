@@ -9,7 +9,8 @@
  * stripped), one Markdown → HTML renderer, one download helper and one print helper.
  * Designed documents (invoices, logs) are Reports, not exports; see reports.ts.
  */
-import type { TrackrNode } from "./api";
+import { isInternalPropKey, isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
+import { todayIso } from "./dates";
 import { stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeHtml } from "./escapeHtml";
 import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
@@ -96,7 +97,7 @@ export function toCsv(rows: string[][]): string {
 }
 
 export function isExportedProp(key: string): boolean {
-  return !key.startsWith("_") && key !== "page";
+  return !isInternalPropKey(key) && key !== "page";
 }
 
 /** Frontmatter keys Trackr writes for its own fields; props with these names are nested under `props:`. */
@@ -272,11 +273,7 @@ export type PageExportFormat = "md" | "html" | "pdf";
 export function pageToHtml(node: TrackrNode): string {
   const bodyHtml = markdownToHtml(stripAllEmbedMarkers(node.body_md));
   const visibleProps = Object.entries(node.props ?? {}).filter(
-    ([k, v]) =>
-      !k.startsWith("_") &&
-      k !== "icon" &&
-      k !== "full_width" &&
-      String(v).trim() !== "",
+    ([k, v]) => isExportedProp(k) && String(v).trim() !== "",
   );
 
   const propsHtml =
@@ -623,8 +620,7 @@ export function buildWorkspaceZip(
   };
 
   // A page with child pages becomes a folder that holds its own note too.
-  const skipped = (n: TrackrNode) =>
-    Boolean(n.props?._trashed || n.props?._page_template);
+  const skipped = (n: TrackrNode) => isTrashedNode(n) || isTemplateNode(n);
   const parentIds = new Set<number>();
   for (const n of nodes) {
     if (n.parent_id !== null && !skipped(n)) parentIds.add(n.parent_id);
@@ -650,7 +646,7 @@ export function buildWorkspaceZip(
     entries.push({ path: candidate, content: nodeToMarkdown(n) });
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIso();
   return {
     filename: `${rootSlug.toLowerCase().replace(/\s+/g, "-")}-${today}.zip`,
     bytes: buildZipArchive(entries),

@@ -150,7 +150,6 @@ export function createDocBlockActions(deps: DocBlockDeps) {
         body_md: emptyCanvasJson(),
         view_mode: "canvas",
         props: {
-          source_format: "obsidian_canvas",
           icon: "❖",
         },
       });

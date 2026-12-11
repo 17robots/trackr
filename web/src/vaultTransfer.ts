@@ -8,7 +8,7 @@ interface ParsedCsvImport {
 }
 
 /** RFC-4180 CSV parser: quoted fields with embedded commas, quotes and newlines. */
-function parseCsvMatrix(text: string): string[][] {
+export function parseCsvMatrix(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -187,7 +187,7 @@ interface FrontmatterEntry {
 }
 
 /** The subset of YAML frontmatter Trackr and Obsidian write: scalars, inline and block lists, one nested map. */
-function parseFrontmatterEntries(block: string): FrontmatterEntry[] {
+export function parseFrontmatterEntries(block: string): FrontmatterEntry[] {
   const entries: FrontmatterEntry[] = [];
   let cur: FrontmatterEntry | null = null;
   for (const line of block.split(/\r?\n/)) {
@@ -210,7 +210,7 @@ function parseFrontmatterEntries(block: string): FrontmatterEntry[] {
   return entries;
 }
 
-function yamlPropValue(entry: { value: string; list?: string[] }): PropValue | null {
+export function yamlPropValue(entry: { value: string; list?: string[] }): PropValue | null {
   if (entry.list) return entry.list.filter(Boolean).join(", ");
   const raw = entry.value;
   if (!raw) return null;

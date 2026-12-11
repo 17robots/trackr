@@ -584,8 +584,8 @@ affiliations:
     expect(col.items[0].body_md).toContain("[[Session 9]]");
 
     const canvasDoc = plan.docs.find((d) => d.title === "Outpost Chart")!;
-    expect(canvasDoc.props.source_format).toBe("obsidian_canvas");
     expect(canvasDoc.view).toBe("canvas");
+    expect(canvasDoc.props.icon).toBe("❖");
     const parsedCanvas = parseCanvasDocument(canvasDoc.body_md);
     expect(parsedCanvas.nodes.length).toBe(2);
     expect(parsedCanvas.edges.length).toBe(1);
@@ -2967,13 +2967,13 @@ describe("Page view switching (pageView)", () => {
     expect(PAGE_VIEWS.map((v) => VIEW_NAMES[v])).toEqual(["Text", "Canvas", "Collection"]);
   });
 
-  test("showsAsCollection, listsInUntaggedCollection and collectionRowView use views, not roles", async () => {
-    const { collectionRowView, showsAsCollection, listsInUntaggedCollection } = await import("../src/pageView");
+  test("isCollectionPage, listsInUntaggedCollection and collectionRowView use views, not roles", async () => {
+    const { collectionRowView, isCollectionPage, listsInUntaggedCollection } = await import("../src/pageView");
     const text = makeNode({ id: 1, title: "Text", view_mode: "text" });
     const list = makeNode({ id: 3, title: "List", view_mode: "collection" });
     const row = makeNode({ id: 4, title: "Row", view_mode: "text", props: { _collection: "tasks" } });
     const plain = makeNode({ id: 5, title: "Plain", view_mode: "" });
-    expect([text, list, row, plain].map(showsAsCollection)).toEqual([false, true, false, false]);
+    expect([text, list, row, plain].map(isCollectionPage)).toEqual([false, true, false, false]);
     // An untagged collection lists rows and text pages; a collection child shows its own rows.
     expect([text, list, row, plain].map((n) => listsInUntaggedCollection(n))).toEqual([true, false, true, true]);
     // One whose new rows are collections lists collection children as its rows.
@@ -3241,5 +3241,57 @@ describe("A collection's default row view (rowViews)", () => {
     const lists = makeBlock({ ...plain, config_dcf: encodeFlatDcf({ title: "Rows", scope: "local", item_surface: "collection" }) });
     expect(resolveCollectionNodes(plain, nodes, [plain]).map((n) => n.title)).toEqual(["Plain"]);
     expect(resolveCollectionNodes(lists, nodes, [lists]).map((n) => n.title).sort()).toEqual(["Nested", "Plain"]);
+  });
+});
+
+describe("Audit cleanups: shared model-scope vectors, dates.ts helpers & RFC-4180 bulk CSV", () => {
+  test("resolveModelsForScope matches core/testdata/model_scope_vectors.json", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const raw = JSON.parse(
+      readFileSync(resolve(import.meta.dir, "../../core/testdata/model_scope_vectors.json"), "utf8"),
+    ) as {
+      nodes: { id: number; parent_id: number | null; title: string }[];
+      models: { key: string; scope_node_id: number | null; name: string; schema_dcf: string }[];
+      cases: { name: string; scope_node_id: number | null; model: string; want: string }[];
+    };
+    const nodesById = new Map(
+      raw.nodes.map((n) => [n.id, makeNode({ id: n.id, parent_id: n.parent_id, title: n.title })]),
+    );
+    const keyById = new Map<number, string>();
+    const models = raw.models.map((m, idx) => {
+      const id = idx + 1;
+      keyById.set(id, m.key);
+      return {
+        id,
+        workspace_id: 1,
+        scope_node_id: m.scope_node_id,
+        name: m.name,
+        schema_dcf: m.schema_dcf,
+        version: 1,
+        updated_at: "2026-12-11T00:00:00Z",
+      };
+    });
+    for (const c of raw.cases) {
+      const visible = resolveModelsForScope(models, c.scope_node_id, nodesById);
+      const hit = visible.find((m) => m.name === c.model);
+      expect(hit ? keyById.get(hit.id) : null).toBe(c.want);
+    }
+  });
+
+  test("dates.ts diffDays/diffIsoDays/shiftIsoDay and reports.ts RFC-4180 bulk CSV work cleanly", async () => {
+    const { diffIsoDays, shiftIsoDay } = await import("../src/dates");
+    const { parseBulkImportText } = await import("../src/reports");
+    expect(diffIsoDays("2026-12-15", "2026-12-10")).toBe(5);
+    expect(shiftIsoDay("2026-12-30", 3)).toEqual({ iso: "2027-01-02", year: 2027, month: 0 });
+    const imported = parseBulkImportText(
+      'title,notes,priority\n"First Item","Line 1\nLine 2",3\nSecond,"Plain, comma",true\n',
+    );
+    expect(imported.length).toBe(2);
+    expect(imported[0].title).toBe("First Item");
+    expect(imported[0].body_md).toBe("Line 1\nLine 2");
+    expect(imported[0].props.priority).toBe(3);
+    expect(imported[1].body_md).toBe("Plain, comma");
+    expect(imported[1].props.priority).toBe(true);
   });
 });

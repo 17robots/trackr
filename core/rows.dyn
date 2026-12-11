@@ -720,7 +720,7 @@ fn body_blocks(arena: *mem.Arena, blocks: []const GridBlock) []GridBlock {
 }
 
 fn was_body_block_kind(kind: str) bool {
-  kinds: [7]str = ["collection", "hoist", "page", "embed", "section", "button", "columns"]
+  kinds: [6]str = ["collection", "hoist", "page", "section", "button", "columns"]
   for k in kinds {
     if bytes.equal(kind, k) { return true }
   }

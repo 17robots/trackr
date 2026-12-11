@@ -174,7 +174,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       setPeekState(null);
       openNode(pn);
     } else {
-      setPeekState({ ...ps, mode: nextMode });
+      setPeekState((cur) => (cur ? { ...cur, mode: nextMode } : null));
     }
   }
 

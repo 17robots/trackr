@@ -26,6 +26,30 @@ export function addDays(d: Date, delta: number): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta);
 }
 
+/** Whole local-calendar days from `b` to `a` (`a - b`), DST-safe. */
+export function diffDays(a: Date, b: Date): number {
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcA - utcB) / 86_400_000);
+}
+
+/** Whole local-calendar days from ISO day `bIso` to `aIso` (`aIso - bIso`). */
+export function diffIsoDays(aIso: string, bIso: string): number {
+  const a = parseIsoDay(aIso);
+  const b = parseIsoDay(bIso);
+  return a && b ? diffDays(a, b) : 0;
+}
+
+/** Shifts a local "YYYY-MM-DD" day by `deltaDays`, returning the new day and its year/0-based month. */
+export function shiftIsoDay(
+  iso: string,
+  deltaDays: number,
+): { iso: string; year: number; month: number } {
+  const base = parseIsoDay(iso) ?? new Date();
+  const d = addDays(base, deltaDays);
+  return { iso: isoDate(d), year: d.getFullYear(), month: d.getMonth() };
+}
+
 /** The leading "YYYY-MM-DD" of a value such as "2026-12-08T10:00" or a date range. */
 export function isoDayPrefix(raw: unknown): string | null {
   if (raw === null || raw === undefined) return null;

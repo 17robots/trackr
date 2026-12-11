@@ -1,4 +1,4 @@
-import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
+import { isInternalPropKey, isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
 import { isBlockMarkerLine } from "./docEmbeds";
 import { pageViewOf, type PageView } from "./pageView";
 
@@ -106,7 +106,7 @@ export function searchWorkspaceMatches(
 
     // 2. Property matches
     for (const [k, v] of Object.entries(n.props ?? {})) {
-      if (k.startsWith("_") || k === "icon" || k === "full_width") {
+      if (isInternalPropKey(k)) {
         continue;
       }
       const valStr = String(v ?? "");

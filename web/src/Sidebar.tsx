@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   isTemplateNode,
+  isTrashedNode,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
@@ -333,7 +334,7 @@ export function Sidebar(props: SidebarProps) {
     const q = filterTerm();
     if (!q) return [];
     return props.nodes
-      .filter((n) => !isTemplateNode(n) && !n.props?._trashed && n.title.toLowerCase().includes(q))
+      .filter((n) => !isTemplateNode(n) && !isTrashedNode(n) && n.title.toLowerCase().includes(q))
       .slice(0, 50);
   });
 

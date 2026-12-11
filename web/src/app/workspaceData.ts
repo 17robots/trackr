@@ -20,7 +20,6 @@ import {
 } from "../api";
 import { todayIso } from "../dates";
 import { isRow } from "../pageView";
-import { isPageTile } from "../pageTile";
 import { shallowArrayEqual } from "../reactive";
 import { isReportBlock } from "../reports";
 import {
@@ -159,13 +158,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const docBlocksByPageId = createMemo(() => {
     const grouped = new Map<number, PageBlock[]>();
     for (const b of allBlocks()) {
-      if (
-        b.kind !== "collection" &&
-        !isPageTile(b) &&
-        b.kind !== "button"
-      ) {
-        continue;
-      }
+      if (!isCanvasBlock(b)) continue;
       let list = grouped.get(b.container_id);
       if (!list) {
         list = [];

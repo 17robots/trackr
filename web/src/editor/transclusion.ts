@@ -2,7 +2,7 @@ import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
-import { pageIcon, pageViewOf, showsAsCollection, VIEW_LABELS } from "../pageView";
+import { isCollectionPage, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 /** What an `![[Page]]` transclusion shows: resolved title and a short excerpt. */
 export function resolveTransclusionData(
@@ -38,7 +38,7 @@ export function resolveTransclusionData(
     return { exists: true, resolvedTitle: titleLabel, excerptLines: lines };
   }
   // A collection embeds as a list of its pages.
-  if (showsAsCollection(node)) {
+  if (isCollectionPage(node)) {
     const kids = allNodes.filter(
       (n) => n.parent_id === node.id && !isTrashedNode(n) && !isTemplateNode(n),
     );

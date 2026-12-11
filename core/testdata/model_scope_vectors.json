@@ -1,0 +1,27 @@
+{
+  "nodes": [
+    { "id": 1, "parent_id": null, "title": "Root A" },
+    { "id": 2, "parent_id": 1, "title": "Sub A1" },
+    { "id": 3, "parent_id": 2, "title": "Leaf A1a" },
+    { "id": 4, "parent_id": null, "title": "Root B" },
+    { "id": 5, "parent_id": 4, "title": "Leaf B1" }
+  ],
+  "models": [
+    { "key": "global_task", "scope_node_id": null, "name": "task", "schema_dcf": "status: todo | done = todo" },
+    { "key": "root_a_task", "scope_node_id": 1, "name": "task", "schema_dcf": "status: open | closed = open" },
+    { "key": "sub_a1_task", "scope_node_id": 2, "name": "task", "schema_dcf": "status: draft | ship = draft" },
+    { "key": "root_b_task", "scope_node_id": 4, "name": "task", "schema_dcf": "status: queued | done = queued" },
+    { "key": "global_note", "scope_node_id": null, "name": "note", "schema_dcf": "tag?: string" },
+    { "key": "root_a_lore", "scope_node_id": 1, "name": "lore", "schema_dcf": "era?: string" }
+  ],
+  "cases": [
+    { "name": "global scope picks workspace-global task", "scope_node_id": null, "model": "task", "want": "global_task" },
+    { "name": "root A self-scoped task shadows global", "scope_node_id": 1, "model": "task", "want": "root_a_task" },
+    { "name": "sub A1 innermost task shadows root A and global", "scope_node_id": 2, "model": "task", "want": "sub_a1_task" },
+    { "name": "leaf A1a inherits innermost ancestor sub A1 task", "scope_node_id": 3, "model": "task", "want": "sub_a1_task" },
+    { "name": "leaf A1a inherits ancestor root A lore", "scope_node_id": 3, "model": "lore", "want": "root_a_lore" },
+    { "name": "leaf A1a falls back to global note", "scope_node_id": 3, "model": "note", "want": "global_note" },
+    { "name": "leaf B1 sees root B task isolated from root A", "scope_node_id": 5, "model": "task", "want": "root_b_task" },
+    { "name": "leaf B1 falls back to global note", "scope_node_id": 5, "model": "note", "want": "global_note" }
+  ]
+}

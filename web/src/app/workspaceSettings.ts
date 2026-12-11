@@ -79,7 +79,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     // Vim mode moved to the device (workspacePrefs); the vault forgets it.
     if (patch.dropVimMode) delete curMap.vim_mode;
     const nextDcf = encodeFlatDcf(curMap);
-    setWorkspace({ ...ws, settings_dcf: nextDcf });
+    setWorkspace((cur) => (cur && cur.id === ws.id ? { ...cur, settings_dcf: nextDcf } : cur));
     const keys = [
       ...(patch.pinned !== undefined ? ["pinned"] : []),
       ...(patch.sidebarOrder !== undefined ? ["sidebar_order"] : []),
@@ -104,7 +104,11 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
       .catch(() => {
         const now = workspace();
         if (!now || now.id !== ws.id || now.settings_dcf !== nextDcf) return;
-        setWorkspace({ ...now, settings_dcf: ws.settings_dcf });
+        setWorkspace((cur) =>
+          cur && cur.id === ws.id && cur.settings_dcf === nextDcf
+            ? { ...cur, settings_dcf: ws.settings_dcf }
+            : cur,
+        );
         if (patch.pinned !== undefined) setPinnedIdsRaw(before.pinned);
         if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(before.order);
         if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(before.template);
@@ -129,7 +133,9 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
     const nextDcf = encodeFlatDcf(theirs);
     if (nextDcf !== encodeFlatDcf(mine) || fresh.name !== ws.name) {
-      setWorkspace({ ...ws, ...fresh, settings_dcf: nextDcf });
+      setWorkspace((cur) =>
+        cur && cur.id === fresh.id ? { ...cur, ...fresh, settings_dcf: nextDcf } : cur,
+      );
     }
     if (theirs.pinned !== undefined && !sameIds(idList(theirs.pinned), pinnedIds())) setPinnedIdsRaw(idList(theirs.pinned));
     if (theirs.sidebar_order !== undefined && !sameIds(idList(theirs.sidebar_order), sidebarOrder())) {

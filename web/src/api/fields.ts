@@ -204,17 +204,23 @@ export interface CollectionFieldSpec {
   defaultValue?: string;
 }
 
+/** Page-level display/metadata props that are hidden from user property forms, search, hover cards, and exports. */
+export const SYSTEM_PROP_KEYS = [
+  "full_width",
+  "icon",
+  "description",
+  "completed_dates",
+  "source_format",
+] as const;
+
+/** Props hidden from Create/Template forms that a template still carries onto pages made from it. */
+export const FORM_HIDDEN_PROP_KEYS = ["icon", "full_width", "source_format"] as const;
+
+const SYSTEM_PROP_SET = new Set<string>(SYSTEM_PROP_KEYS);
+
 export function isInternalPropKey(key: string): boolean {
   const k = key.trim();
-  return (
-    !k ||
-    k.startsWith("_") ||
-    k === "full_width" ||
-    k === "icon" ||
-    k === "description" ||
-    k === "completed_dates" ||
-    k === "source_format"
-  );
+  return !k || k.startsWith("_") || SYSTEM_PROP_SET.has(k);
 }
 
 export function parseCollectionFields(cfg: Record<string, string>): CollectionFieldSpec[] {

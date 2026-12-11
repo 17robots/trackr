@@ -971,7 +971,7 @@ pub fn search_nodes(
     fts_rows := orm.query_sql<Node>(
       arena,
       &eng.db,
-      "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.id IN (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH {}) OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, COALESCE((SELECT bm25(nodes_fts) FROM nodes_fts WHERE rowid = n.id AND nodes_fts MATCH {}), 0.0) ASC, n.id ASC LIMIT {}",
+      "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.id IN (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH {}) OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, COALESCE((SELECT bm25(nodes_fts) FROM nodes_fts WHERE rowid = n.id AND nodes_fts MATCH {}), 0.0) ASC, n.id ASC LIMIT {}",
       workspace_id,
       fts_q,
       pattern,
@@ -984,7 +984,7 @@ pub fn search_nodes(
   return try orm.query_sql<Node>(
     arena,
     &eng.db,
-    "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
+    "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
     workspace_id,
     pattern,
     pattern,

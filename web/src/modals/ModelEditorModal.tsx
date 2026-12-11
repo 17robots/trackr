@@ -199,20 +199,24 @@ export function ModelEditorModal(props: {
   }
 
   function moveField(id: number, dir: -1 | 1) {
-    const list = [...fieldOrder()];
-    const idx = list.indexOf(id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= list.length) return;
-    const [item] = list.splice(idx, 1);
-    list.splice(target, 0, item);
-    setFieldOrder(list);
+    setFieldOrder((prev) => {
+      const list = [...prev];
+      const idx = list.indexOf(id);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= list.length) return prev;
+      const [item] = list.splice(idx, 1);
+      list.splice(target, 0, item);
+      return list;
+    });
   }
 
   function removeField(id: number) {
     setFieldOrder((prev) => prev.filter((fid) => fid !== id));
-    const nextMap = { ...fieldMap() };
-    delete nextMap[id];
-    setFieldMap(nextMap);
+    setFieldMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (expandedFieldId() === id) setExpandedFieldId(null);
   }
 

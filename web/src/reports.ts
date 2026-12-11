@@ -5,6 +5,7 @@ import {
   type PropValue,
 } from "./api";
 import { defaultReportSpec, type ReportDocSpec } from "./reportStudio/spec";
+import { parseCsvMatrix } from "./vaultTransfer";
 
 /* ============================================================================
  * Reports: a page's saved documents (block kind "report"), rendered by
@@ -82,30 +83,6 @@ export function encodeReportConfig(def: Omit<ReportDef, "id" | "containerId">): 
 
 /* --- Live Import Helpers (CSV & JSON) --- */
 
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
-}
-
 export interface ImportedEntry {
   title: string;
   body_md: string;
@@ -153,10 +130,10 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
     return entries;
   }
 
-  // 2. CSV (first line headers)
-  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return [];
-  const headers = splitCsvLine(lines[0]);
+  // 2. CSV (first row headers; RFC-4180 via vaultTransfer.parseCsvMatrix)
+  const matrix = parseCsvMatrix(trimmed);
+  if (matrix.length < 2) return [];
+  const headers = matrix[0].map((h) => h.trim());
   const titleIdx = headers.findIndex((h) =>
     ["title", "name", "item", "task", "subject"].includes(h.toLowerCase()),
   );
@@ -166,15 +143,15 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
   const useTitleIdx = titleIdx >= 0 ? titleIdx : 0;
 
   const entries: ImportedEntry[] = [];
-  for (let r = 1; r < lines.length; r++) {
-    const cells = splitCsvLine(lines[r]);
+  for (let r = 1; r < matrix.length; r++) {
+    const cells = matrix[r];
     const title = (cells[useTitleIdx] ?? "").trim();
     if (!title) continue;
     const body_md = bodyIdx >= 0 ? (cells[bodyIdx] ?? "") : "";
     const props: Record<string, PropValue> = {};
     for (let c = 0; c < headers.length; c++) {
       if (c === useTitleIdx || c === bodyIdx) continue;
-      const key = headers[c].trim();
+      const key = headers[c];
       const val = (cells[c] ?? "").trim();
       if (!key || val === "") continue;
       if (val === "true") props[key] = true;

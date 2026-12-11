@@ -9,7 +9,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { isTypingTarget } from "./shortcuts";
-import { addDays, isoDate, parseIsoDay } from "./dates";
+import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
 
 export interface TimelineViewProps {
   /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
@@ -32,7 +32,6 @@ export interface TimelineViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
 }
 
-const DAY_MS = 86_400_000;
 const SHORT_MONTHS = [
   "Jan",
   "Feb",
@@ -47,12 +46,6 @@ const SHORT_MONTHS = [
   "Nov",
   "Dec",
 ];
-
-function diffDays(a: Date, b: Date): number {
-  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
-  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
-  return Math.round((utcA - utcB) / DAY_MS);
-}
 
 function nodeDate(node: TrackrNode, field: string): Date | null {
   if (!field) return null;

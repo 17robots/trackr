@@ -558,3 +558,86 @@ fn test_a_row_put_in_between_lines_never_doubles_a_blank_line() {
 fn placed_at(arena: *mem.Arena, body: str, offset: i64) str {
   return place_new_block(arena, body, 7, BlockPlace{ at_offset: true, offset: offset })
 }
+
+fn test_search_excludes_trashed_and_template_pages() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := shape_vault(arena)
+  if eng == nil { return }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+
+  live := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch { break Node{} }
+  trashed_props: [1]PropInput = [PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
+  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch { break Node{} }
+  tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
+  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch { break Node{} }
+  row_tpl_props: [1]PropInput = [PropInput{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
+  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch { break Node{} }
+
+  hits := search_nodes(arena, eng, ws.id, "quasartoken", 10) catch []
+  testing.expect(hits.len == 1 && hits[0].id == live.id, strings.format(arena, "search returns only the live page, got {}", hits.len))
+}
+
+// The web client's resolveModelsForScope runs the same vectors.
+fn test_model_scope_vectors_match_the_web_client() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := shape_vault(arena)
+  if eng == nil { return }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+
+  doc := json.parse(arena, #load("testdata/model_scope_vectors.json")) catch &json.Nil
+  nodes_j := json.object_get(doc, "nodes")
+  models_j := json.object_get(doc, "models")
+  cases_j := json.object_get(doc, "cases")
+  testing.expect(json.count(cases_j) >= 8, "model scope vectors load")
+
+  node_ids := map.make_in<i64, i64>(arena)
+  for i in 0..json.count(nodes_j) {
+    nj := json.at(nodes_j, i)
+    vid := json.get<i64>(nj, "id") catch 0
+    vpid := json.get<i64>(nj, "parent_id") catch 0
+    parent := orm.none<i64>()
+    if vpid > 0 { parent = orm.some<i64>(map.get_or(&node_ids, vpid, 0)) }
+    created := create_node(arena, eng, CreateNode{
+      workspace_id: ws.id,
+      parent_id: parent,
+      title: json.get<str>(nj, "title") catch "",
+    }) catch { break Node{} }
+    map.insert(&node_ids, vid, created.id)
+  }
+
+  model_key_by_id := map.make_in<i64, str>(arena)
+  for i in 0..json.count(models_j) {
+    mj := json.at(models_j, i)
+    key := json.get<str>(mj, "key") catch ""
+    vscope := json.get<i64>(mj, "scope_node_id") catch 0
+    scope := orm.none<i64>()
+    if vscope > 0 { scope = orm.some<i64>(map.get_or(&node_ids, vscope, 0)) }
+    m := upsert_model(arena, eng, CreateModel{
+      workspace_id: ws.id,
+      scope_node_id: scope,
+      name: json.get<str>(mj, "name") catch "",
+      schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
+    }) catch { break Model{} }
+    map.insert(&model_key_by_id, m.id, key)
+  }
+
+  for i in 0..json.count(cases_j) {
+    cj := json.at(cases_j, i)
+    cname := json.get<str>(cj, "name") catch ""
+    vscope := json.get<i64>(cj, "scope_node_id") catch 0
+    scope := orm.none<i64>()
+    if vscope > 0 { scope = orm.some<i64>(map.get_or(&node_ids, vscope, 0)) }
+    mname := json.get<str>(cj, "model") catch ""
+    want := json.get<str>(cj, "want") catch ""
+    got := resolve_model_for_scope(arena, eng, ws.id, scope, mname) catch {
+      testing.expect(false, strings.format(arena, "{}: resolve failed", cname))
+      continue
+    }
+    got_key := map.get_or(&model_key_by_id, got.id, "")
+    testing.expect(bytes.equal(got_key, want), strings.format(arena, "{}: got {} want {}", cname, got_key, want))
+  }
+}

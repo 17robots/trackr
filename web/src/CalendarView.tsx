@@ -16,7 +16,7 @@ import {
 } from "./shortcuts";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
 import { createKeySelector } from "./reactive";
-import { pad2 } from "./dates";
+import { diffIsoDays, isoDate, shiftIsoDay } from "./dates";
 
 export interface CalendarViewProps {
   /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
@@ -76,17 +76,7 @@ const SHORT_MONTHS = [
 ];
 
 function toIsoDate(year: number, month0: number, day: number): string {
-  return `${year}-${pad2(month0 + 1)}-${pad2(day)}`;
-}
-
-function shiftIsoDate(iso: string, deltaDays: number): { iso: string; year: number; month: number } {
-  const parts = iso.split("-").map(Number);
-  const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
-  return {
-    iso: toIsoDate(d.getFullYear(), d.getMonth(), d.getDate()),
-    year: d.getFullYear(),
-    month: d.getMonth(),
-  };
+  return isoDate(new Date(year, month0, day));
 }
 
 function formatShortIso(iso: string): string {
@@ -104,14 +94,6 @@ interface CalendarFocusMemory {
 }
 
 const calendarFocusCache = new Map<string, CalendarFocusMemory>();
-
-function diffIsoDays(aIso: string, bIso: string): number {
-  const pa = aIso.split("-").map(Number);
-  const pb = bIso.split("-").map(Number);
-  const utcA = Date.UTC(pa[0], pa[1] - 1, pa[2]);
-  const utcB = Date.UTC(pb[0], pb[1] - 1, pb[2]);
-  return Math.round((utcA - utcB) / 86_400_000);
-}
 
 function extractDateKey(node: TrackrNode, field: string): string | null {
   if (field === "updated_at") {
@@ -212,7 +194,7 @@ export function CalendarView(props: CalendarViewProps) {
     if (oldStart === targetIso) return;
     const deltaDays = oldStart ? diffIsoDays(targetIso, oldStart) : 0;
     if (inline?.end) {
-      const nextEnd = shiftIsoDate(inline.end, deltaDays).iso;
+      const nextEnd = shiftIsoDay(inline.end, deltaDays).iso;
       props.onQuickPropChange?.(node, props.dateField, formatDateRangeValue(targetIso, nextEnd));
       return;
     }
@@ -220,7 +202,7 @@ export function CalendarView(props: CalendarViewProps) {
     if (endField && deltaDays !== 0) {
       const sepEnd = extractDateKey(node, endField);
       if (sepEnd) {
-        const nextEnd = shiftIsoDate(sepEnd, deltaDays).iso;
+        const nextEnd = shiftIsoDay(sepEnd, deltaDays).iso;
         props.onQuickPropChange?.(node, endField, nextEnd);
       }
     }
@@ -315,7 +297,7 @@ export function CalendarView(props: CalendarViewProps) {
           const d1 = new Date(p1[0], p1[1] - 1, p1[2]);
           const diffDays = Math.min(31, Math.round((d1.getTime() - d0.getTime()) / 86400000));
           for (let off = 0; off <= diffDays; off += 1) {
-            const cur = shiftIsoDate(key, off).iso;
+            const cur = shiftIsoDay(key, off).iso;
             const list = map.get(cur) ?? [];
             list.push(n);
             map.set(cur, list);
@@ -368,7 +350,7 @@ export function CalendarView(props: CalendarViewProps) {
       focusInitialDay();
       return;
     }
-    const next = shiftIsoDate(cur, deltaDays);
+    const next = shiftIsoDay(cur, deltaDays);
     setFocusedEventId(null);
     setFocusedDate(next.iso);
     setViewYear(next.year);
@@ -422,7 +404,7 @@ export function CalendarView(props: CalendarViewProps) {
       if (delta !== 0) {
         e.preventDefault();
         e.stopPropagation();
-        const next = shiftIsoDate(curIso, delta);
+        const next = shiftIsoDay(curIso, delta);
         rescheduleNodeToDate(selEvent, next.iso);
         setFocusedDate(next.iso);
         setViewYear(next.year);

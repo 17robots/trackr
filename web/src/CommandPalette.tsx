@@ -1,9 +1,10 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { PageBlock, Model, TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, type PageBlock, type Model, type TrackrNode } from "./api";
 import type { AddBlockKind, AddBlockScope } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
-import { showsAsCollection } from "./pageView";
+import { isCollectionPage } from "./pageView";
+import { COMMAND_SHORTCUTS } from "./shortcuts";
 import {
   fuzzyMatch,
   loadRecentCommandIds,
@@ -45,7 +46,7 @@ interface PaletteEntry {
 
 function nodeIcon(n: TrackrNode): string {
   if (isCanvasPageNode(n)) return "❖";
-  if (showsAsCollection(n)) return "⊞";
+  if (isCollectionPage(n)) return "⊞";
   return n.body_md?.trim() ? "¶" : "○";
 }
 
@@ -224,7 +225,7 @@ export function CommandPaletteModal(props: {
 
   const visibleNodes = createMemo(() =>
     props.nodes.filter(
-      (n) => !n.props?._page_template && !n.props?._trashed,
+      (n) => !isTemplateNode(n) && !isTrashedNode(n),
     ),
   );
 
@@ -235,7 +236,7 @@ export function CommandPaletteModal(props: {
     let canvas = 0;
     for (const n of nodes) {
       if (isCanvasPageNode(n)) canvas++;
-      else if (showsAsCollection(n)) collectionPages++;
+      else if (isCollectionPage(n)) collectionPages++;
       else pages++;
     }
     const collections = (props.collections ?? []).length;
@@ -260,8 +261,8 @@ export function CommandPaletteModal(props: {
     const matchesScopeNode = (n: TrackrNode): boolean => {
       if (scope === "all") return true;
       if (scope === "canvas") return isCanvasPageNode(n);
-      if (scope === "collections") return showsAsCollection(n);
-      return !isCanvasPageNode(n) && !showsAsCollection(n);
+      if (scope === "collections") return isCollectionPage(n);
+      return !isCanvasPageNode(n) && !isCollectionPage(n);
     };
 
     const allowCollections = scope === "all" || scope === "collections";
@@ -318,7 +319,7 @@ export function CommandPaletteModal(props: {
       const nodeModels = n.models ?? [];
       const defaultGroup = isCanvasPageNode(n)
         ? "Canvas"
-        : showsAsCollection(n)
+        : isCollectionPage(n)
           ? "Collection pages"
           : "Pages";
       return {
@@ -461,9 +462,9 @@ export function CommandPaletteModal(props: {
     for (const n of nodesList) {
       if (!matchesScopeNode(n)) continue;
       if (isFilter) {
-        const matchCollection = "collection".startsWith(isFilter) && showsAsCollection(n);
+        const matchCollection = "collection".startsWith(isFilter) && isCollectionPage(n);
         const matchCanvas = "canvas".startsWith(isFilter) && isCanvasPageNode(n);
-        const matchPage = ("page".startsWith(isFilter) || "text".startsWith(isFilter)) && !showsAsCollection(n) && !isCanvasPageNode(n);
+        const matchPage = ("page".startsWith(isFilter) || "text".startsWith(isFilter)) && !isCollectionPage(n) && !isCanvasPageNode(n);
         const matchPinned = "pinned".startsWith(isFilter) && pinnedSet.has(n.id);
         if (!matchCollection && !matchCanvas && !matchPage && !matchPinned) continue;
       }
@@ -504,7 +505,7 @@ export function CommandPaletteModal(props: {
     if (!inFilter && !modelFilter && !isFilter && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
       for (const hit of serverHits()) {
         if (seenNodeIds.has(hit.id)) continue;
-        if (hit.props?._page_template || hit.props?._trashed) {
+        if (isTemplateNode(hit) || isTrashedNode(hit)) {
           continue;
         }
         const liveNode = byId.get(hit.id) ?? hit;
@@ -553,7 +554,7 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "+",
         label: "Quick Capture / New Page…",
-        shortcut: "⌘J",
+        shortcut: COMMAND_SHORTCUTS.capture,
         keywords: "inbox task capture add new rapid page template create",
         run: props.onOpenQuickCapture,
       });
@@ -566,7 +567,7 @@ export function CommandPaletteModal(props: {
         label: props.activeNodeTitle
           ? `Move "${props.activeNodeTitle}"…`
           : "Move page…",
-        shortcut: "Alt+M",
+        shortcut: COMMAND_SHORTCUTS.move,
         keywords: "move assign file collection base table organize",
         run: props.onMoveActiveNode,
       });
@@ -577,7 +578,7 @@ export function CommandPaletteModal(props: {
         group: "Actions",
         icon: "◷",
         label: "Open Today's Daily Note",
-        shortcut: "Alt+D",
+        shortcut: COMMAND_SHORTCUTS.daily,
         keywords: "today daily journal",
         run: props.onOpenDailyNote,
       });
@@ -588,7 +589,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "◫",
         label: "Toggle Split View",
-        shortcut: "Alt+S",
+        shortcut: COMMAND_SHORTCUTS.split,
         keywords: "split pane side by side",
         run: props.onToggleSplitView,
       });
@@ -599,7 +600,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "⇄",
         label: "Switch Split Pane Focus",
-        shortcut: "Alt+\\",
+        shortcut: COMMAND_SHORTCUTS.splitFocus,
         keywords: "split focus switch pane jump other side",
         run: props.onToggleFocusSplitPane,
       });
@@ -610,7 +611,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "+",
         label: "New Blank Tab",
-        shortcut: "Alt+T",
+        shortcut: COMMAND_SHORTCUTS.newTab,
         keywords: "tab open new blank",
         run: props.onNewBlankTab,
       });
@@ -621,7 +622,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "×",
         label: "Close Active Tab",
-        shortcut: "Alt+W",
+        shortcut: COMMAND_SHORTCUTS.closeTab,
         keywords: "tab close remove",
         run: props.onCloseActiveTab,
       });
@@ -632,7 +633,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "↺",
         label: "Reopen Closed Tab",
-        shortcut: "Alt+⇧T",
+        shortcut: COMMAND_SHORTCUTS.reopenTab,
         keywords: "tab reopen undo restore closed",
         run: props.onReopenClosedTab,
       });
@@ -653,7 +654,7 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "¶",
         label: "New child page",
-        shortcut: "N",
+        shortcut: COMMAND_SHORTCUTS.newChildPage,
         keywords: "doc page note write sub child",
         run: props.onNewChildPage,
       });
@@ -732,10 +733,10 @@ export function CommandPaletteModal(props: {
         run: () => props.onAddBlockKind(kind, scope),
       });
       cmds.push(
-        addBlock("collection", "Add a collection block", "⊞", "Shift+C", "collection table board calendar base database"),
-        addBlock("page", "Add a page block", "▣", "Shift+D", "page tile sub-page link"),
-        addBlock("button", "Add a button block", "▷", "Shift+B", "button action automation"),
-        addBlock("collection", "Add a collection of the pages under this one", "⇪", "Shift+H", "subtree nested roll up rows hoist", "subtree"),
+        addBlock("collection", "Add a collection block", "⊞", COMMAND_SHORTCUTS.addCollection, "collection table board calendar base database"),
+        addBlock("page", "Add a page block", "▣", COMMAND_SHORTCUTS.addPage, "page tile sub-page link"),
+        addBlock("button", "Add a button block", "▷", COMMAND_SHORTCUTS.addButton, "button action automation"),
+        addBlock("collection", "Add a collection of the pages under this one", "⇪", COMMAND_SHORTCUTS.addSubtreeCollection, "subtree nested roll up rows hoist", "subtree"),
       );
       cmds.push(
         {
@@ -804,7 +805,7 @@ export function CommandPaletteModal(props: {
         group: "Workspace",
         icon: props.sidebarCollapsed ? "»" : "«",
         label: props.sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar",
-        shortcut: "⌘\\",
+        shortcut: COMMAND_SHORTCUTS.toggleSidebar,
         keywords: "sidebar explorer toggle",
         run: props.onToggleSidebar,
       },
@@ -815,7 +816,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "⚙",
               label: "Trackr Settings, Backups & Export",
-              shortcut: "⌘⇧,",
+              shortcut: COMMAND_SHORTCUTS.appSettings,
               keywords: "settings preferences backups snapshot zip export theme",
               run: props.onOpenSettings,
             },
@@ -828,7 +829,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "⌕",
               label: "Full-Text Search Workspace",
-              shortcut: "⌘⇧F",
+              shortcut: COMMAND_SHORTCUTS.globalSearch,
               keywords: "search find grep full text all notes",
               run: props.onOpenGlobalSearch,
             },
@@ -841,7 +842,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "◈",
               label: "Knowledge Graph",
-              shortcut: "⌘⇧G",
+              shortcut: COMMAND_SHORTCUTS.graph,
               keywords: "graph network links map connections visual web",
               run: props.onOpenGraph,
             },
@@ -866,7 +867,7 @@ export function CommandPaletteModal(props: {
               group: "Navigation",
               icon: "←",
               label: "Jump Back (History)",
-              shortcut: "Alt+⇧[",
+              shortcut: COMMAND_SHORTCUTS.historyBack,
               keywords: "back previous history jump",
               run: props.onNavBack,
             },
@@ -879,7 +880,7 @@ export function CommandPaletteModal(props: {
               group: "Navigation",
               icon: "→",
               label: "Jump Forward (History)",
-              shortcut: "Alt+⇧]",
+              shortcut: COMMAND_SHORTCUTS.historyForward,
               keywords: "forward next history jump",
               run: props.onNavForward,
             },
@@ -935,7 +936,7 @@ export function CommandPaletteModal(props: {
         group: "Workspace",
         icon: "?",
         label: "Keyboard Shortcuts",
-        shortcut: "?",
+        shortcut: COMMAND_SHORTCUTS.shortcuts,
         keywords: "hotkeys help",
         run: props.onOpenShortcuts,
       },

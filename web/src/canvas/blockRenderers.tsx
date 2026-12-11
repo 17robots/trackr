@@ -331,9 +331,11 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                   onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blockId]: next }))}
                   onSave={(next) => {
                     props.onSaveDocBlock(live(), next);
-                    const copy = { ...docDrafts() };
-                    delete copy[blockId];
-                    setDocDrafts(copy);
+                    setDocDrafts((prev) => {
+                      const copy = { ...prev };
+                      delete copy[blockId];
+                      return copy;
+                    });
                   }}
                 />
               </Loading>
@@ -394,10 +396,13 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
       if (isDoc()) {
         const draft = docDrafts()[blk().id];
         if (draft !== undefined) {
+          const id = blk().id;
           props.onSaveDocBlock(blk(), draft);
-          const copy = { ...docDrafts() };
-          delete copy[blk().id];
-          setDocDrafts(copy);
+          setDocDrafts((prev) => {
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
         }
       }
       props.onExpandBlock(null);
@@ -483,10 +488,13 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                 onModeChange={(m) => setDocModes((prev) => ({ ...prev, [blk().id]: m }))}
                 onChange={(next) => setDocDrafts((prev) => ({ ...prev, [blk().id]: next }))}
                 onSave={(next) => {
+                  const id = blk().id;
                   props.onSaveDocBlock(blk(), next);
-                  const copy = { ...docDrafts() };
-                  delete copy[blk().id];
-                  setDocDrafts(copy);
+                  setDocDrafts((prev) => {
+                    const copy = { ...prev };
+                    delete copy[id];
+                    return copy;
+                  });
                 }}
               />
             </Loading>

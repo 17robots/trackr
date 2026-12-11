@@ -1,6 +1,7 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   encodeFlatDcf,
+  FORM_HIDDEN_PROP_KEYS,
   isCanvasBlock,
   mergeCollectionForm,
   parseCollectionFields,
@@ -30,7 +31,7 @@ import type { PageView } from "../pageView";
 
 // Props a page form doesn't show; a template still gives them to the pages
 // made from it through a form.
-const FORM_HIDDEN_PROPS = ["icon", "full_width", "source_format"];
+const FORM_HIDDEN_PROPS = FORM_HIDDEN_PROP_KEYS;
 
 // Template actions: save a page as a template, make a page from one, and the
 // templates of a collection (new, edit, delete, default). A row template is a

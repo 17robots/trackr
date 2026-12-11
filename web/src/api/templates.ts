@@ -1,5 +1,5 @@
 import type { CollectionFieldSpec } from "./fields";
-import type { PropValue, SavedBaseView, TrackrNode } from "./types";
+import { isTrashedNode, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
 
 // Templates. A template is a page marked _page_template = "true": a new page
 // from it takes its title, view, body, props and blocks. A row template is a
@@ -447,13 +447,13 @@ export function templateOfBuiltin(b: BuiltinTemplate): PageTemplate {
 
 /** Every template: the vault's template pages (row templates too), then the built-ins. */
 export function templateList(nodes: readonly TrackrNode[]): PageTemplate[] {
-  const saved = nodes.filter((n) => isTemplateNode(n) && !n.props._trashed).map(templateOfNode);
+  const saved = nodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n)).map(templateOfNode);
   return [...saved, ...BUILTIN_TEMPLATES.map(templateOfBuiltin)];
 }
 
 /** The row templates of one collection block. */
 export function rowTemplatesOf(blockId: number, nodes: readonly TrackrNode[]): PageTemplate[] {
-  return nodes.filter((n) => templateCollectionId(n) === blockId && !n.props._trashed).map(templateOfNode);
+  return nodes.filter((n) => templateCollectionId(n) === blockId && !isTrashedNode(n)).map(templateOfNode);
 }
 
 /**

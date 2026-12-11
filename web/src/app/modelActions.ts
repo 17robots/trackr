@@ -40,7 +40,7 @@ export interface ModelActionDeps {
 export function createModelActions(deps: ModelActionDeps) {
   const {
     workspace, setNodes, client, setGlobalError, modelsForScope, settingsHostNode, models,
-    nodesById, setModalError, setModelModal, setModels, formsByModelId, setFormsByModelId,
+    nodesById, setModalError, setModelModal, setModels, setFormsByModelId,
     modelModal, allBlocks, setAllBlocks, openNode, showToast,
   } = deps;
 
@@ -86,18 +86,18 @@ export function createModelActions(deps: ModelActionDeps) {
     if (!ws) return;
     setModalError("");
     try {
-      try {
-        await client().deleteModelById(ws.id, m.id);
-      } catch {
-        // Fallback for pre-restart server binary without /models/by-id/:id
-        await client().deleteModel(ws.id, m.name, m.scope_node_id);
-      }
-      const remaining = models().filter((x) => x.id !== m.id);
-      setModels(remaining);
-      const nextFormsById = { ...formsByModelId() };
-      delete nextFormsById[m.id];
-      setFormsByModelId(nextFormsById);
-      const stillHasSameName = remaining.some((x) => x.name === m.name);
+      await client().deleteModelById(ws.id, m.id);
+      let stillHasSameName = false;
+      setModels((prev) => {
+        const remaining = prev.filter((x) => x.id !== m.id);
+        stillHasSameName = remaining.some((x) => x.name === m.name);
+        return remaining;
+      });
+      setFormsByModelId((prev) => {
+        const next = { ...prev };
+        delete next[m.id];
+        return next;
+      });
       if (!stillHasSameName) {
         setNodes(
           (prev) => prev.map((n) =>
@@ -113,12 +113,8 @@ export function createModelActions(deps: ModelActionDeps) {
       showToast(`Deleted model "${m.name}"`);
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : String(e);
-      const hint =
-        rawMsg.toLowerCase().includes("not found") || rawMsg.includes("404")
-          ? `${rawMsg} — restart ./build/trackr serve if running an older server build`
-          : rawMsg;
-      setModalError(hint);
-      showToast(hint);
+      setModalError(rawMsg);
+      showToast(rawMsg);
     }
   }
 

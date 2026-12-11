@@ -418,8 +418,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               }}
               onClose={() => setPeekState(null)}
               onSelectSibling={(next) => {
-                const ps = peekState();
-                if (ps) setPeekState({ ...ps, nodeId: next.id });
+                setPeekState((ps) => (ps ? { ...ps, nodeId: next.id } : null));
               }}
               onOpenNode={(n) => {
                 setPeekState(null);

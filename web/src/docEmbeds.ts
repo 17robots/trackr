@@ -435,17 +435,6 @@ export function describeBody(parts: readonly BodyPart[]): string {
 }
 
 /**
- * The first block a header line names that passes `valid` (any when left out), or
- * null for any other line.
- */
-export function markerLead(text: string, valid?: (id: number) => boolean): number | null {
-  const row = parseBlockLine(text);
-  if (!row) return null;
-  for (const id of rowBlockIds(row)) if (!valid || valid(id)) return id;
-  return null;
-}
-
-/**
  * A row in the body, as the page draws it: its first line and its last (0-based),
  * its lead (its first block, which names it), and its columns of item ids. An item
  * id is a block id, or for a text cell -1, -2, ...: its place among the body's

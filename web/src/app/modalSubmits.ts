@@ -51,8 +51,8 @@ export interface ModalSubmitDeps {
 
 export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
-    allBlocks, client, commitBlock, formsByModelId,
-    models, nodes, openNode, setAllBlocks,
+    allBlocks, client, commitBlock,
+    nodes, openNode, setAllBlocks,
     setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromTemplate,
@@ -83,7 +83,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         parent_id: parentId,
         body_md: "",
         ...(isDb ? { view_mode: "collection", table: { model: opts.model ?? "", open_in: opts.openIn ?? "center" } } : {}),
-        ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
+        ...(canvas ? { view_mode: "canvas", props: { icon: "❖" } } : {}),
       });
       const created = made.node;
       setNodes((prev) => [...prev, created, ...made.pages]);
@@ -219,23 +219,21 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       if ((oldName || scopeChanged) && prevInitial && prevInitial.id !== saved.id) {
         await client()
           .deleteModelById(ws.id, prevInitial.id)
-          .catch(() =>
-            client()
-              .deleteModel(ws.id, prevInitial.name, prevInitial.scope_node_id)
-              .catch(() => undefined),
-          );
+          .catch(() => undefined);
       }
 
-      const rest = models().filter(
-        (m) => m.id !== saved.id && (!prevInitial || m.id !== prevInitial.id),
+      setModels((prev) =>
+        [
+          ...prev.filter((m) => m.id !== saved.id && (!prevInitial || m.id !== prevInitial.id)),
+          saved,
+        ].sort((a, b) => a.name.localeCompare(b.name)),
       );
-      setModels([...rest, saved].sort((a, b) => a.name.localeCompare(b.name)));
-      const nextFormsById = { ...formsByModelId() };
-      if (prevInitial && prevInitial.id !== saved.id) {
-        delete nextFormsById[prevInitial.id];
-      }
-      nextFormsById[saved.id] = form;
-      setFormsByModelId(nextFormsById);
+      setFormsByModelId((prev) => {
+        const next = { ...prev };
+        if (prevInitial && prevInitial.id !== saved.id) delete next[prevInitial.id];
+        next[saved.id] = form;
+        return next;
+      });
       setModelModal(null);
       showToast(
         oldName

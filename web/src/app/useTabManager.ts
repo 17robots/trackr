@@ -241,13 +241,15 @@ export function createTabManager(deps: UseTabManagerDeps) {
 
   function reorderPrimaryTab(sourceTabId: string, targetTabId: string) {
     if (!sourceTabId || !targetTabId || sourceTabId === targetTabId) return;
-    const list = [...tabs()];
-    const fromIdx = list.findIndex((t) => t.id === sourceTabId);
-    const toIdx = list.findIndex((t) => t.id === targetTabId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
-    setTabs(list);
+    setTabs((prev) => {
+      const list = [...prev];
+      const fromIdx = list.findIndex((t) => t.id === sourceTabId);
+      const toIdx = list.findIndex((t) => t.id === targetTabId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      return list;
+    });
   }
 
   function duplicateTab(tabId: string) {
@@ -255,10 +257,13 @@ export function createTabManager(deps: UseTabManagerDeps) {
     if (!src) return;
     const { id: _id, ...spec } = src;
     const newId = makeTabId();
-    const list = [...tabs()];
-    const idx = list.findIndex((t) => t.id === tabId);
-    list.splice(idx + 1, 0, { id: newId, ...spec });
-    setTabs(list);
+    setTabs((prev) => {
+      const list = [...prev];
+      const idx = list.findIndex((t) => t.id === tabId);
+      if (idx < 0) return prev;
+      list.splice(idx + 1, 0, { id: newId, ...spec });
+      return list;
+    });
     setActiveTabId(newId);
     setActivePane("primary");
   }
@@ -270,8 +275,11 @@ export function createTabManager(deps: UseTabManagerDeps) {
     for (const t of primaryTabs()) {
       if (t.id !== keepTabId) pushClosedTab(t);
     }
-    const splitObj = sid && sid !== keepTabId ? tabs().find((t) => t.id === sid) : undefined;
-    setTabs(splitObj ? [keep, splitObj] : [keep]);
+    setTabs((prev) => {
+      const keepNow = prev.find((t) => t.id === keepTabId) ?? keep;
+      const splitObj = sid && sid !== keepTabId ? prev.find((t) => t.id === sid) : undefined;
+      return splitObj ? [keepNow, splitObj] : [keepNow];
+    });
     setActiveTabId(keepTabId);
     setActivePane("primary");
   }
@@ -282,8 +290,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     if (idx < 0 || idx >= prim.length - 1) return;
     const toCloseIds = new Set(prim.slice(idx + 1).map((t) => t.id));
     for (const t of prim.slice(idx + 1)) pushClosedTab(t);
-    const remaining = tabs().filter((t) => !toCloseIds.has(t.id));
-    setTabs(remaining);
+    setTabs((prev) => prev.filter((t) => !toCloseIds.has(t.id)));
     if (toCloseIds.has(activeTabId())) {
       setActiveTabId(tabId);
     }

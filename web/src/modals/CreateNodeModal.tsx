@@ -3,6 +3,7 @@ import {
   cleanFieldDoc,
   collectionFieldToFormField,
   isComputedField,
+  isInternalPropKey,
   relationTargetOf,
   type CollectionFieldSpec,
   type PageTemplate,
@@ -17,16 +18,10 @@ import { todayIso } from "../dates";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 
-const HIDDEN_MODAL_PROP_KEYS = new Set([
-  "icon",
-  "full_width",
-  "source_format",
-]);
-
 const PICKABLE_VIEWS: PageView[] = ["text", "canvas", "collection"];
 
 function isVisibleModalPropKey(k: string): boolean {
-  return Boolean(k) && !k.startsWith("_") && !HIDDEN_MODAL_PROP_KEYS.has(k);
+  return !isInternalPropKey(k);
 }
 
 export function CreateNodeModal(props: {

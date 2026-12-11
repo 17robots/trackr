@@ -101,9 +101,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
       window.removeEventListener("pointerup", onUp);
       const nextWidths = { ...(activeView().colWidths ?? {}), [col]: latestWidth };
       patchActiveView({ colWidths: nextWidths });
-      const rest = { ...colWidthOverrides() };
-      delete rest[col];
-      setColWidthOverrides(rest);
+      setColWidthOverrides((prev) => {
+        const rest = { ...prev };
+        delete rest[col];
+        return rest;
+      });
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);

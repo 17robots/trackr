@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   isComputedField,
+  isTemplateNode,
+  isTrashedNode,
   templatesInContext,
   type FormField,
   type PageTemplate,
@@ -141,7 +143,7 @@ export function QuickCaptureModal(props: {
   const allParentNodes = createMemo<TrackrNode[]>(() => {
     const src = props.nodes && props.nodes.length > 0 ? props.nodes : props.containers;
     return src
-      .filter((n) => !n.props?._trashed && !n.props?._page_template)
+      .filter((n) => !isTrashedNode(n) && !isTemplateNode(n))
       .sort((a, b) => a.title.localeCompare(b.title));
   });
 
@@ -337,13 +339,12 @@ export function QuickCaptureModal(props: {
   }
 
   function setFieldVal(name: string, val: PropValue) {
-    const next = { ...fieldOverrides() };
-    if (val === "" || val === null || val === undefined) {
-      delete next[name];
-    } else {
-      next[name] = val;
-    }
-    setFieldOverrides(next);
+    setFieldOverrides((prev) => {
+      const next = { ...prev };
+      if (val === "" || val === null || val === undefined) delete next[name];
+      else next[name] = val;
+      return next;
+    });
   }
 
   function buildCapturedProps(p: ParsedCapture): Record<string, PropValue> {
