@@ -2,7 +2,7 @@
 // automation can target, opening the editor, and the Automations page props.
 
 import { createMemo, type Accessor, type Setter } from "solid-js";
-import { isTemplateNode, isTrashedNode, parseFlatDcf, resolveBlobUrl, type PageBlock, type TrackrNode, type Workspace } from "../api";
+import { isInternalPropKey, isTemplateNode, isTrashedNode, parseFlatDcf, resolveBlobUrl, type MatchPreview, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import type { AutomationsPageProps } from "../AutomationsView";
 import type { createAutomationActions } from "./automationActions";
@@ -21,13 +21,38 @@ export interface AutomationViewDeps {
   openIntakeForm: (a: Automation) => void;
   openNode: (n: TrackrNode) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
+  client: () => TrackrClient;
 }
 
 export function createAutomationViews(deps: AutomationViewDeps) {
   const {
     allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
-    automations, openIntakeForm, openNode, showToast,
+    automations, openIntakeForm, openNode, showToast, client,
   } = deps;
+
+  /** Collection blocks a trigger or step can pick pages from (value: the block id). */
+  const automationCollectionBlocks = createMemo(() =>
+    allBlocks()
+      .filter((b) => b.kind === "collection" || b.kind === "hoist")
+      .map((b) => {
+        const cfg = parseFlatDcf(b.config_dcf);
+        const host = nodesById().get(b.container_id);
+        return { value: String(b.id), label: `${cfg.title || cfg.collection_tag || "Collection"}${host ? ` · ${host.title}` : ""}` };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  );
+  /** Field names filters can read: the pages' properties, and title, created and edited times. */
+  const automationFields = createMemo(() => {
+    const keys = new Set<string>();
+    for (const n of nodes()) for (const k of Object.keys(n.props)) if (!isInternalPropKey(k)) keys.add(k);
+    return ["title", "created_at", "updated_at", ...[...keys].sort((a, b) => a.localeCompare(b))];
+  });
+  /** The pages a scope and filters pick now (read only, on home). */
+  function automationPreview(spec: Record<string, unknown>): Promise<MatchPreview> {
+    const ws = workspace();
+    if (!ws) return Promise.resolve({ items: [], total: 0, templated: 0 });
+    return client().previewMatches(ws.id, spec);
+  }
 
   const automationCollections = createMemo(() => {
     const seen = new Map<string, string>();
@@ -80,6 +105,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       onToggle: (a) => void autoActions.toggle(a),
       onDelete: (a) => void autoActions.remove(a),
       onOpenForm: (a) => openIntakeForm(a),
+      pageTitle: (id) => nodesById().get(id)?.title,
       onOpenItem: (id) => {
         const n = nodesById().get(id);
         if (n) openNode(n);
@@ -93,6 +119,6 @@ export function createAutomationViews(deps: AutomationViewDeps) {
 
   return {
     automationCollections, automationPageOptions, openAutomationEditor, automationPages,
-    automationPageProps,
+    automationPageProps, automationCollectionBlocks, automationFields, automationPreview,
   };
 }

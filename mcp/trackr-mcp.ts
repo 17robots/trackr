@@ -323,7 +323,7 @@ const TOOLS = [
         },
         collection_block_id: {
           type: "integer",
-          description: "Optional collection block ID to auto-tag _collection and parent_id.",
+          description: "Optional collection block ID: the page becomes its row (its tag, model, row view, host page as parent and default row template).",
         },
       },
       required: ["title"],
@@ -627,41 +627,22 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
 
     case "trackr_create_node": {
       const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const propsObj: Record<string, string | number | boolean> = {
-        ...((args.props as Record<string, string | number | boolean> | undefined) ?? {}),
-      };
-      let parentId: number | null =
-        typeof args.parent_id === "number" ? args.parent_id : null;
-      const models = Array.isArray(args.models) ? (args.models as string[]) : [];
-
-      if (typeof args.collection_block_id === "number") {
-        const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(
-          `/api/v1/workspaces/${wsId}/blocks`,
-        );
-        const blk = blocks.find((b) => b.id === args.collection_block_id);
-        if (blk) {
-          if (parentId === null) parentId = blk.container_id;
-          const cfg = parseFlatDcf(blk.config_dcf);
-          if (cfg.collection_tag && !propsObj._collection) {
-            propsObj._collection = cfg.collection_tag;
-          }
-          if (cfg.model && models.length === 0) {
-            models.push(cfg.model);
-          }
-        }
-      }
-
-      const created = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes`, {
+      // The server's create_page gives the page the same defaults as the app:
+      // a row of collection_block_id gets the collection's tag, model, row
+      // view, host page and default row template.
+      const created = await apiRequest<TrackrNode & { made?: unknown }>(`/api/v1/workspaces/${wsId}/nodes`, {
         method: "POST",
         body: JSON.stringify({
           title: String(args.title),
           view_mode: typeof args.view === "string" ? args.view : "",
-          parent_id: parentId,
+          parent_id: typeof args.parent_id === "number" ? args.parent_id : null,
           body_md: typeof args.body_md === "string" ? args.body_md : "",
-          models,
-          props: propsObj,
+          models: Array.isArray(args.models) ? (args.models as string[]) : [],
+          props: (args.props as Record<string, string | number | boolean> | undefined) ?? {},
+          ...(typeof args.collection_block_id === "number" ? { collection_block: args.collection_block_id } : {}),
         }),
       });
+      delete created.made;
       return { created };
     }
 

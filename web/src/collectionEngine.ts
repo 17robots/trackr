@@ -13,7 +13,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { evaluateComputedField } from "./formulas";
-import { addDays, isoDate, isoDayPrefix, todayIso } from "./dates";
+import { NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
 import { pageViewOf, VIEW_LABELS } from "./pageView";
 
 export const CORE_PROPERTY_TYPES: {
@@ -181,75 +181,27 @@ export function isStatusLikeCol(col: string, field?: FormField): boolean {
 }
 
 export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
-  return (
-    op === "is_today" ||
-    op === "is_overdue" ||
-    op === "this_week" ||
-    op === "is_empty" ||
-    op === "is_not_empty"
-  );
+  return NO_VALUE_OPS.has(op);
 }
 
-function comparableNumber(v: string): number | null {
-  const t = v.trim().replace(/%$/, "");
-  if (t === "") return null;
-  const n = Number(t);
-  return Number.isNaN(n) ? null : n;
-}
-
+/**
+ * Whether a page passes every enabled filter row: the one evaluator
+ * (filterEval.ts, as core/filters.dyn on the server) over the field's value
+ * as a view shows it. `clock` is now in this browser's zone unless given.
+ */
 export function matchesFilters(
   node: TrackrNode,
   filters: BaseFilter[],
   allNodes?: TrackrNode[],
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
+  clock: FilterClock = systemClock(),
 ): boolean {
-  const today = todayIso();
-  const weekEnd = isoDate(addDays(new Date(), 7));
-
   for (const f of filters) {
     if (f.disabled) continue;
-    const rawActual = fieldValueOf(node, f.field, allNodes, form, formsByModel);
-    const actual = rawActual.trim().toLowerCase();
-
-    if (f.op === "is_empty") {
-      if (actual !== "") return false;
-      continue;
-    }
-    if (f.op === "is_not_empty") {
-      if (actual === "") return false;
-      continue;
-    }
-    if (f.op === "is_today") {
-      const day = isoDayPrefix(rawActual);
-      if (day !== today) return false;
-      continue;
-    }
-    if (f.op === "is_overdue") {
-      const day = isoDayPrefix(rawActual);
-      if (!day || day >= today) return false;
-      continue;
-    }
-    if (f.op === "this_week") {
-      const day = isoDayPrefix(rawActual);
-      if (!day || day < today || day > weekEnd) return false;
-      continue;
-    }
-
-    const expected = f.value.trim().toLowerCase();
-    if (!expected) continue;
-    if (f.op === "is" && actual !== expected) return false;
-    if (f.op === "is_not" && actual === expected) return false;
-    if (f.op === "contains" && !actual.includes(expected)) return false;
-    if (f.op === "gt" || f.op === "lt") {
-      // Blank values never match a comparison; numbers (a trailing % is
-      // allowed, as in sorting) compare numerically, other values as text.
-      if (actual === "") return false;
-      const a = comparableNumber(actual);
-      const b = comparableNumber(expected);
-      const cmp = a !== null && b !== null ? a - b : actual < expected ? -1 : actual > expected ? 1 : 0;
-      if (f.op === "gt" ? !(cmp > 0) : !(cmp < 0)) return false;
-    }
+    const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel);
+    const has = f.field in node.props || f.field === "title" || f.field === "updated_at";
+    if (!rowHolds(raw, f, clock, node.updated_at, has)) return false;
   }
   return true;
 }

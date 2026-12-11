@@ -59,7 +59,7 @@ thread_local foreign_origin: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [55]http.Route<ServerApp> = [
+routes: [57]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -77,6 +77,7 @@ routes: [55]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
   http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
   http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
+  http.post("/api/v1/workspaces/:ws/move-pages", handle_move_pages),
   http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
   http.post("/api/v1/workspaces/:ws/trash", handle_trash),
   http.post("/api/v1/workspaces/:ws/trash/restore", handle_restore_trash),
@@ -95,6 +96,7 @@ routes: [55]http.Route<ServerApp> = [
   http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
   http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
   http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
+  http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
   http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
   http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
   http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
@@ -676,24 +678,50 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
   models := parse_str_array(arena, doc, "models")
   props := parse_props_object(arena, doc, "props")
 
+  collection_block := json.get<i64>(doc, "collection_block") catch 0
+  template := json.get<i64>(doc, "template") catch 0
+  own_blocks := json.get<bool>(doc, "own_blocks") catch false
+  table := json.object_get(doc, "table")
+  table_model := json.get<str>(table, "model") catch ""
+  table_open_in := json.get<str>(table, "open_in") catch ""
+
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  node := core.create_node(arena, app.engine, core.CreateNode{
+  made := core.create_page(arena, app.engine, core.NewPage{
     workspace_id: ws_id,
     parent_id: parent_id,
     title: title,
     body_md: body_md,
-    view_mode: view_mode,
+    view: view_mode,
     models: models,
     props: props,
     actor: request_actor(req),
+    collection_block: collection_block,
+    template: template,
+    own_blocks: own_blocks,
+    table_model: table_model,
+    table_open_in: table_open_in,
   }) catch {
     msg := core.last_error(app.engine)
     if msg.len == 0 { msg = "failed to create node" }
     try send_json(res, 422, encode_error(arena, msg))
     return
   }
-  try send_json(res, 201, encode_node(arena, app.engine, node))
+  try send_json(res, 201, encode_made_page(arena, app.engine, made))
+}
+
+// The page, with what was made along with it (its collection's table, a
+// template's blocks and pages) in "made" when there is any.
+fn encode_made_page(arena: *mem.Arena, eng: *const core.Engine, made: core.MadePage) []const u8 {
+  whole := encode_node(arena, eng, made.node)
+  if made.blocks.len == 0 && made.pages.len == 0 { return whole }
+  return strings.format(
+    arena,
+    "{},\"made\":{{\"blocks\":{},\"pages\":{}}}}}",
+    whole[0..whole.len - 1],
+    member_array(encode_blocks(arena, made.blocks)),
+    member_array(encode_nodes(arena, eng, made.pages)),
+  )
 }
 
 fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -1288,12 +1316,13 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   ensure_daily_backup_today(&app)
   address := try listen_address(arena, host, port)
 
-  // Only home runs automations; a synced device syncs with home instead.
+  // A synced device syncs with home; only home runs automations.
   if core.is_device(engine) {
     me := core.sync_self(arena, engine)
     console.println("trackr: synced device {} of {}", me.name, me.remote)
     try start_sync_worker(arena, &app)
-  } else {
+  }
+  if core.runs_automations(engine) {
     try start_automation_worker(arena, &app)
   }
   try start_parent_watch(arena, &app)

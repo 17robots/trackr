@@ -9,6 +9,7 @@ use "heap/mem"
 use "heap/strings"
 use "std/net/http"
 use "std/net/http/evented"
+use "std/process"
 use "std/sync"
 use "std/time"
 use "std/thread"
@@ -92,6 +93,17 @@ fn respond_run(res: *http.Response, arena: *mem.Arena, app: *ServerApp, ws_id: i
     try send_json(res, 400, encode_error(arena, strings.format(arena, "\"{}\" is required", missing)))
     return
   }
+  holds := false
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    clock := core.system_clock(arena)
+    holds = core.only_if_holds(arena, app.engine, ws_id, &def, item_id, &clock)
+  }
+  if !holds {
+    try send_json(res, 409, encode_error(arena, "its \"Only if\" filters don't hold, so it didn't run"))
+    return
+  }
   run := core.run_automation(arena, app.engine, &app.lock, core.RunRequest{
     workspace_id: ws_id,
     def: def,
@@ -126,7 +138,7 @@ fn token_ok(arena: *mem.Arena, app: *ServerApp, req: *const http.Request, body: 
 // here too, so the run route is no way around it.
 fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -160,7 +172,7 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
 // its value as X-Trackr-Token or ?token=.
 fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations; a synced device passes hooks on to it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -195,7 +207,7 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
 // Without since: newest first. With since (0 or more): the runs after it, oldest first.
 fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -223,7 +235,7 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
 
 fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -256,7 +268,7 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
 // PUT /workspaces/:ws/secrets/:name  {"value": "..."}
 fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -287,7 +299,7 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
 
 fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   // Home runs automations and keeps secrets; a synced device asks it.
-  if on_device(app) {
+  if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
     return
   }
@@ -306,12 +318,79 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
   try send_json(res, 200, "{\"ok\":true}")
 }
 
+// --- Preview ---
+
+// POST /workspaces/:ws/automations/preview  {"collectionBlock":n | "containerId":n,
+//   "directChildren":bool, "filters":[..], "limit":n}
+//   -> {"items":[{"id":n,"title":".."}],"total":n,"templated":n}
+// The pages a trigger's or a step's scope and filters pick right now. Read
+// only: it changes nothing and runs nothing. Rows whose value uses {{..}}
+// are filled in at run time, so they are left out here (counted in
+// templated).
+fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  arena := evented.arena(res)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  body := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  limit := json.get<i64>(body, "limit") catch 50
+  if limit < 1 { limit = 1 }
+  if limit > core.TargetLimitMax { limit = core.TargetLimitMax }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  clock := core.system_clock(arena)
+  got := core.preview_matches(arena, app.engine, ws_id, body, &clock, limit) catch {
+    try send_json(res, 500, encode_error(arena, "failed to preview"))
+    return
+  }
+  size: usize = 128
+  for it in got.items { size += it.title.len * 6 + 64 }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.key(&w, "items")
+  json.array_begin(&w)
+  for it in got.items {
+    json.object_begin(&w)
+    json.field(&w, "id", it.id)
+    json.field(&w, "title", it.title)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.field(&w, "total", got.total)
+  json.field(&w, "templated", got.templated)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch "{\"items\":[],\"total\":0,\"templated\":0}")
+}
+
 // --- Background worker ---
 
-// Every second: run item_created / prop_changed automations for new events.
-// Every 30 seconds: run due schedules. Each pass gets its own arena.
+// How often (seconds) the worker checks items_match automations on its own,
+// for matches time makes (an event a month old, Done for a day). Changes
+// check them at once. TRACKR_AUTOMATION_TICK sets it (tests use 1).
+fn match_tick_seconds(arena: *mem.Arena) i64 {
+  raw := process.environment_or(arena, "TRACKR_AUTOMATION_TICK", "")
+  n := parse.value<i64>(bytes.trim(raw)) catch 60
+  if n < 1 { return 60 }
+  return n
+}
+
+// Every second: run item_created / prop_changed automations (and
+// items_match ones, after a change) for new events. Every 30 seconds: run
+// due schedules. Every match tick: items_match automations. Each pass gets
+// its own arena.
 fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
+  setup := mem.arena_alloc(0)
+  match_every := match_tick_seconds(setup)
+  mem.arena_release(setup)
   for {
     arena := mem.arena_alloc(0)
     sync.lock(&app.lock)
@@ -322,6 +401,10 @@ fn automation_worker(app: *ServerApp) {
       _ = core.dispatch_events(arena, app.engine, &app.lock, ws.id)
       if ticks % 30 == 0 {
         _ = core.dispatch_schedules(arena, app.engine, &app.lock, ws.id, now)
+      }
+      if ticks % match_every == 0 {
+        clock := core.system_clock(arena)
+        _ = core.dispatch_matches(arena, app.engine, &app.lock, ws.id, &clock)
       }
     }
     mem.arena_release(arena)

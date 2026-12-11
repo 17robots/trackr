@@ -22,6 +22,8 @@ export interface AutomationsPageProps {
   onDelete: (a: Automation) => void;
   onOpenForm: (a: Automation) => void;
   onOpenItem: (id: number) => void;
+  /** A page's title, for the pages a run touched. */
+  pageTitle: (id: number) => string | undefined;
   onSaveSecret: (name: string, value: string) => Promise<boolean>;
   onDeleteSecret: (name: string) => void;
   onNotify: (msg: string) => void;
@@ -89,7 +91,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
       </Show>
 
       <Show when={tab() === "history"}>
-        <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} />
+        <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} pageTitle={props.pageTitle} />
       </Show>
 
       <Show when={tab() === "secrets"}>
@@ -174,8 +176,8 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
           </div>
           <Show when={lastRun()}>
             {(r) => (
-              <div class={r().status === "ok" ? "auto-row-last" : "auto-row-last error"}>
-                {r().status === "ok" ? "✓" : "✕"} {formatWhen(r().started_at)} · {r().summary}
+              <div class={r().status === "error" ? "auto-row-last error" : "auto-row-last"}>
+                {r().status === "error" ? "✕" : "✓"} {formatWhen(r().started_at)} · {r().summary}
               </div>
             )}
           </Show>
@@ -250,7 +252,13 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
   );
 }
 
-function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; fileUrl: (url: string) => string; onOpenItem: (id: number) => void }) {
+function RunHistory(props: {
+  runs: AutomationRun[];
+  automations: Automation[];
+  fileUrl: (url: string) => string;
+  onOpenItem: (id: number) => void;
+  pageTitle: (id: number) => string | undefined;
+}) {
   const [filter, setFilter] = createSignal("");
   const [open, setOpen] = createSignal<number | null>(null);
   const shown = () => (filter() ? props.runs.filter((r) => String(r.automation_id) === filter()) : props.runs);
@@ -261,6 +269,7 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; f
     item_created: "page created",
     prop_changed: "property changed",
     schedule: "schedule",
+    items_match: "pages matched",
   };
 
   return (
@@ -278,7 +287,9 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; f
             {(r) => (
               <div class="run-log-entry">
                 <button type="button" class="run-log-row" onClick={() => setOpen(open() === r.id ? null : r.id)}>
-                  <span class={r.status === "ok" ? "npill npill-green" : "npill npill-red"}>{r.status === "ok" ? "✓ OK" : "✕ Failed"}</span>
+                  <span class={r.status === "ok" ? "npill npill-green" : r.status === "capped" ? "npill npill-yellow" : "npill npill-red"}>
+                    {r.status === "ok" ? "✓ OK" : r.status === "capped" ? "✓ Capped" : "✕ Failed"}
+                  </span>
                   <strong>{r.automation_name}</strong>
                   <span class="muted">{triggerLabel[r.trigger] ?? r.trigger}</span>
                   <span class="run-log-summary">{r.summary}</span>
@@ -294,6 +305,20 @@ function RunHistory(props: { runs: AutomationRun[]; automations: Automation[]; f
                             {i() + 1}. {STEP_META[st.kind as StepKind]?.label ?? st.kind}
                           </span>
                           <span>{st.message}</span>
+                          <Show when={st.items && st.items.length > 0}>
+                            <span class="run-log-items" data-testid="run-log-items">
+                              <For each={(st.items ?? []).slice(0, 12)}>
+                                {(id) => (
+                                  <button type="button" class="auto-var" title="Open" onClick={() => props.onOpenItem(id)}>
+                                    {props.pageTitle(id) ?? `#${id}`}
+                                  </button>
+                                )}
+                              </For>
+                              <Show when={(st.items?.length ?? 0) > 12}>
+                                <span class="muted">+{(st.items?.length ?? 0) - 12} more</span>
+                              </Show>
+                            </span>
+                          </Show>
                           <Show when={st.file}>
                             {(f) => (
                               <a class="ghost-tool run-log-file" href={props.fileUrl(f().url)} download={f().filename}>

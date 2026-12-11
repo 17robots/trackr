@@ -23,6 +23,60 @@ export interface TrashStep {
   nodes: TrackrNode[];
 }
 
+/** A new page (createPage). */
+export interface NewPageInput {
+  title: string;
+  parent_id?: number | null;
+  body_md?: string;
+  view_mode?: string;
+  models?: string[];
+  props?: Record<string, PropValue | null>;
+  /** Make it a row of this collection block. */
+  collection_block?: number;
+  /** A template page to fill it from; -1: none (not even its collection's default). */
+  template?: number;
+  /** The caller copies its blocks itself: no table is made for a collection page. */
+  own_blocks?: boolean;
+  /** A collection page's table: its model and how its rows open. */
+  table?: { model?: string; open_in?: string };
+}
+
+/** A page made by createPage, and the blocks and pages made with it. */
+export interface MadePage {
+  node: TrackrNode;
+  blocks: PageBlock[];
+  pages: TrackrNode[];
+}
+
+/** Where movePages takes pages. */
+export type MoveTo =
+  | { collection_block: number }
+  | { page: number; section?: number; tile?: boolean };
+
+/** A page as it was before a move. */
+export interface PageBeforeMove {
+  id: number;
+  parent_id: number | null;
+  models: string[];
+  props: Record<string, PropValue>;
+}
+
+/** What movePages did. */
+export interface MovedPages {
+  pages: PageBeforeMove[];
+  steps: TrashStep[];
+  made: PageBlock[];
+  /** The pages moved, and the pages whose text changed, as they are now. */
+  nodes: TrackrNode[];
+}
+
+/** previewMatches: the pages picked now (at most the limit), how many in all, and rows left out for using {{..}}. */
+export interface MatchPreview {
+  items: { id: number; title: string }[];
+  total: number;
+  templated: number;
+}
+
 /** What came back from Trash (restoreTrash). */
 /** A block in Trash that comes back on its own (listTrash), with its host page. */
 export interface TrashedBlock {
@@ -247,20 +301,45 @@ export class TrackrClient {
     return this.request<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`);
   }
 
-  createNode(
-    wsId: number,
-    input: {
-      title: string;
-      parent_id?: number | null;
-      body_md?: string;
-      view_mode?: string;
-      models?: string[];
-      props?: Record<string, PropValue | null>;
-    },
-  ) {
-    return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes`, {
+  /** Makes a page (core create_page) and answers it; createPage also answers what was made with it. */
+  async createNode(wsId: number, input: NewPageInput): Promise<TrackrNode> {
+    return (await this.createPage(wsId, input)).node;
+  }
+
+  /**
+   * Makes a page with the defaults every client gets (core/page_ops.dyn): a
+   * row of collection_block gets its collection's tag, model, row view, host
+   * page and default row template; a canvas starts with an empty diagram; a
+   * collection page gets its table of rows (unless own_blocks). Answers the
+   * page and the blocks and pages made with it.
+   */
+  async createPage(wsId: number, input: NewPageInput): Promise<MadePage> {
+    const res = await this.request<TrackrNode & { made?: { blocks: PageBlock[]; pages: TrackrNode[] } }>(
+      `/api/v1/workspaces/${wsId}/nodes`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+    const { made, ...node } = res;
+    return { node: node as TrackrNode, blocks: made?.blocks ?? [], pages: made?.pages ?? [] };
+  }
+
+  /**
+   * Moves pages into a collection (collection_block) or out to a page (page,
+   * 0 for the top level; with section or tile it gets a tile there), as one
+   * step (core move_pages). Answers each page as it was, the Trash step of
+   * the tiles that showed them, the tiles made, and the pages as they are now.
+   */
+  movePages(wsId: number, ids: number[], to: MoveTo) {
+    return this.request<MovedPages>(`/api/v1/workspaces/${wsId}/move-pages`, {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ids, ...to }),
+    });
+  }
+
+  /** The pages an automation's scope and filters pick now (read only). */
+  previewMatches(wsId: number, spec: Record<string, unknown>) {
+    return this.request<MatchPreview>(`/api/v1/workspaces/${wsId}/automations/preview`, {
+      method: "POST",
+      body: JSON.stringify(spec),
     });
   }
 

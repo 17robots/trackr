@@ -1,0 +1,379 @@
+// The one filter evaluator, as core/filters.dyn has it: collection views
+// (collectionEngine.matchesFilters) and the automation builder's summaries
+// read rows the same way the server does for automations. Both sides run the
+// vectors in core/testdata/filter_vectors.json.
+//
+// A row is { field, op, value, disabled? }; every enabled row must hold.
+//   is, is_not, contains, gt, lt: text compares trimmed, ignoring case, with
+//     yes / true / checked and no / false / unchecked one value each (a
+//     missing checkbox is "no"); an empty value leaves the row out; numbers
+//     compare as numbers; a blank field never compares.
+//   is_empty, is_not_empty, is_today, is_overdue, this_week: no value.
+//   ago_more, within_last, within_next, unchanged_for: an amount "N unit"
+//     (minutes, hours, days, weeks, months, years).
+//   before, after: a date expression (today, now, YYYY-MM-DD or a time, then
+//     optionally + or - an amount).
+// Days, weeks, months and years count on the local calendar (a month from
+// Jan 31 is the last day of February); minutes and hours exactly.
+
+export type FilterUnit = "minute" | "hour" | "day" | "week" | "month" | "year";
+
+export interface Amount {
+  n: number;
+  unit: FilterUnit;
+}
+
+/** The time filters are read at (unix seconds), and the zone that says what "today" is. */
+export interface FilterClock {
+  now: number;
+  /** Seconds east of UTC at a unix time. */
+  offset: (at: number) => number;
+}
+
+export interface Moment {
+  dateOnly: boolean;
+  /** Days since 1970-01-01 (the local day). */
+  day: number;
+  /** Unix seconds (a whole day: its local midnight). */
+  at: number;
+}
+
+export interface FilterRowLike {
+  field: string;
+  op: string;
+  value: string;
+  disabled?: boolean;
+}
+
+/** What a filter reads about a page: text per field, and when each property last changed. */
+export interface FilterFacts {
+  id?: number;
+  title: string;
+  created_at?: string;
+  updated_at: string;
+  props: Record<string, unknown>;
+  times?: Record<string, string>;
+}
+
+const DAY = 86400;
+
+/** Now, in this browser's zone. */
+export function systemClock(): FilterClock {
+  return {
+    now: Math.floor(Date.now() / 1000),
+    offset: (at) => -new Date(at * 1000).getTimezoneOffset() * 60,
+  };
+}
+
+/** A clock at a fixed offset from UTC (tests and the vectors). */
+export function fixedClock(now: number, offsetSeconds: number): FilterClock {
+  return { now, offset: () => offsetSeconds };
+}
+
+export function daysFromCivil(y: number, m: number, d: number): number {
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+function civil(day: number): { y: number; m: number; d: number } {
+  const t = new Date(day * 86400000);
+  return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+}
+
+/** Local wall-clock seconds (as if UTC) at a unix time. */
+function localSecs(clock: FilterClock, at: number): number {
+  return at + clock.offset(at);
+}
+
+function instantOfLocal(clock: FilterClock, local: number): number {
+  const guess = local - clock.offset(local);
+  return local - clock.offset(guess);
+}
+
+function dayOfLocal(local: number): number {
+  return Math.floor(local / DAY);
+}
+
+export function todayOf(clock: FilterClock): number {
+  return dayOfLocal(localSecs(clock, clock.now));
+}
+
+function localMidnight(clock: FilterClock, day: number): number {
+  return instantOfLocal(clock, day * DAY);
+}
+
+function unitOf(word: string): FilterUnit | null {
+  let w = word.toLowerCase();
+  if (w.length > 1 && w.endsWith("s")) w = w.slice(0, -1);
+  if (w === "minute" || w === "min") return "minute";
+  if (w === "hour" || w === "day" || w === "week" || w === "month" || w === "year") return w;
+  return null;
+}
+
+/** "N unit" ("1 month", "7 days", "90 minutes"), else null. */
+export function parseAmount(text: string): Amount | null {
+  const t = text.trim();
+  const m = /^(\d{1,9})(.*)$/.exec(t);
+  if (!m) return null;
+  const unit = unitOf(m[2].trim());
+  if (!unit) return null;
+  return { n: Number(m[1]), unit };
+}
+
+function daysInMonth(y: number, m: number): number {
+  if (m === 2) return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28;
+  return m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31;
+}
+
+function addMonths(day: number, months: number): number {
+  const c = civil(day);
+  const total = c.y * 12 + c.m - 1 + months;
+  const y = Math.floor(total / 12);
+  const m = total - y * 12 + 1;
+  return daysFromCivil(y, m, Math.min(c.d, daysInMonth(y, m)));
+}
+
+function wholeDays(unit: FilterUnit): boolean {
+  return unit === "day" || unit === "week" || unit === "month" || unit === "year";
+}
+
+/** A local day moved n units (day, week, month or year; others leave it). */
+export function shiftDay(day: number, n: number, unit: FilterUnit): number {
+  if (unit === "day") return day + n;
+  if (unit === "week") return day + n * 7;
+  if (unit === "month") return addMonths(day, n);
+  if (unit === "year") return addMonths(day, n * 12);
+  return day;
+}
+
+/** A time moved n units: minutes and hours exactly, the rest on the local calendar at the same time of day. */
+export function shiftAt(clock: FilterClock, at: number, n: number, unit: FilterUnit): number {
+  if (unit === "minute") return at + n * 60;
+  if (unit === "hour") return at + n * 3600;
+  const local = localSecs(clock, at);
+  const day = dayOfLocal(local);
+  const tod = local - day * DAY;
+  return instantOfLocal(clock, shiftDay(day, n, unit) * DAY + tod);
+}
+
+/** The moment a field's text names, or null. */
+export function parseMoment(text: string, clock: FilterClock): Moment | null {
+  const t = text.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+  const day = daysFromCivil(y, mo, d);
+  const tm = /^[Tt ](\d{2}):(\d{2})/.exec(t.slice(10));
+  if (!tm) return { dateOnly: true, day, at: localMidnight(clock, day) };
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  let second = 0;
+  let rest = t.slice(16);
+  const sm = /^:(\d{2})/.exec(rest);
+  if (sm) {
+    second = Number(sm[1]);
+    rest = rest.slice(3);
+  }
+  const frac = /^\.\d*/.exec(rest);
+  if (frac) rest = rest.slice(frac[0].length);
+  if (hour > 23 || minute > 59 || second > 60) return null;
+  const wall = day * DAY + hour * 3600 + minute * 60 + second;
+  let at: number;
+  if (rest === "") at = instantOfLocal(clock, wall);
+  else if (rest === "Z" || rest === "z") at = wall;
+  else {
+    const zm = /^([+-])(\d{2}):(\d{2})$/.exec(rest);
+    if (zm) {
+      const off = Number(zm[2]) * 3600 + Number(zm[3]) * 60;
+      at = wall - (zm[1] === "-" ? -off : off);
+    } else {
+      // Anything after the time but a zone (a range's " -> ...") reads as local.
+      if (rest[0] !== " ") return null;
+      at = instantOfLocal(clock, wall);
+    }
+  }
+  return { dateOnly: false, day: dayOfLocal(localSecs(clock, at)), at };
+}
+
+/** A moment moved by an amount: a whole day by whole days stays a day. */
+export function shiftMoment(clock: FilterClock, m: Moment, n: number, unit: FilterUnit): Moment {
+  if (m.dateOnly && wholeDays(unit)) {
+    const day = shiftDay(m.day, n, unit);
+    return { dateOnly: true, day, at: localMidnight(clock, day) };
+  }
+  const at = shiftAt(clock, m.at, n, unit);
+  return { dateOnly: false, day: dayOfLocal(localSecs(clock, at)), at };
+}
+
+function wordThen(t: string, word: string): boolean {
+  if (t.length < word.length || t.slice(0, word.length).toLowerCase() !== word) return false;
+  const next = t[word.length];
+  return next === undefined || next === " " || next === "+" || next === "-";
+}
+
+/** BASE [(+|-) N unit] with BASE today, now, a date or a time, else null. */
+export function parseDateExpr(text: string, clock: FilterClock): Moment | null {
+  const t = text.trim();
+  let base: Moment | null;
+  let rest: string;
+  if (wordThen(t, "today")) {
+    const day = todayOf(clock);
+    base = { dateOnly: true, day, at: localMidnight(clock, day) };
+    rest = t.slice(5).trim();
+  } else if (wordThen(t, "now")) {
+    base = { dateOnly: false, day: todayOf(clock), at: clock.now };
+    rest = t.slice(3).trim();
+  } else {
+    let cut = t.length;
+    for (let i = 1; i + 1 < t.length; i++) {
+      if (t[i] === " " && (t[i + 1] === "+" || t[i + 1] === "-") && parseAmount(t.slice(i + 2))) cut = i;
+    }
+    base = parseMoment(t.slice(0, cut), clock);
+    rest = t.slice(cut).trim();
+  }
+  if (!base || rest === "") return base;
+  if (rest[0] !== "+" && rest[0] !== "-") return null;
+  const amt = parseAmount(rest.slice(1));
+  if (!amt) return null;
+  return shiftMoment(clock, base, rest[0] === "-" ? -amt.n : amt.n, amt.unit);
+}
+
+const two = (v: number) => String(v).padStart(2, "0");
+
+/** A moment as a field stores it: YYYY-MM-DD, or a local YYYY-MM-DDTHH:MM. */
+export function formatMoment(clock: FilterClock, m: Moment): string {
+  if (m.dateOnly) {
+    const c = civil(m.day);
+    return `${c.y}-${two(c.m)}-${two(c.d)}`;
+  }
+  const local = localSecs(clock, m.at);
+  const c = civil(dayOfLocal(local));
+  const tod = local - dayOfLocal(local) * DAY;
+  return `${c.y}-${two(c.m)}-${two(c.d)}T${two(Math.floor(tod / 3600))}:${two(Math.floor((tod % 3600) / 60))}`;
+}
+
+/** A value an automation sets: "today + 7 days" and the like become the date they name; anything else stays. */
+export function resolveDateValue(text: string, clock: FilterClock): string {
+  const t = text.trim();
+  const relative = wordThen(t, "today") || wordThen(t, "now");
+  if (!relative) {
+    if (!parseMoment(t, clock)) return text;
+    if (!t.includes(" +") && !t.includes(" -")) return text;
+  }
+  const m = parseDateExpr(t, clock);
+  return m ? formatMoment(clock, m) : text;
+}
+
+/** Lowercased and trimmed, with the yes / no spellings made one. */
+export function canonValue(text: string): string {
+  const t = text.trim().toLowerCase();
+  if (t === "yes" || t === "true" || t === "checked") return "true";
+  if (t === "no" || t === "false" || t === "unchecked") return "false";
+  return t;
+}
+
+function numberOf(text: string): number | null {
+  const t = text.trim().replace(/%$/, "");
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isNaN(n) ? null : n;
+}
+
+const DAY_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
+/** Ops that read no value. */
+export const NO_VALUE_OPS = new Set(["is_empty", "is_not_empty", "is_today", "is_overdue", "this_week"]);
+/** Ops whose value is an amount ("N unit"). */
+export const AMOUNT_OPS = new Set(["ago_more", "within_last", "within_next", "unchanged_for"]);
+/** Ops whose value is a date expression. */
+export const DATE_EXPR_OPS = new Set(["before", "after"]);
+
+/**
+ * Whether one row holds for a field's text. `changedAt` is when the field
+ * last changed value (unchanged_for), and `hasField` whether the page has it.
+ */
+export function rowHolds(raw: string, row: FilterRowLike, clock: FilterClock, changedAt = "", hasField = true): boolean {
+  const actual = canonValue(raw);
+  const op = row.op;
+  if (op === "is_empty") return actual === "";
+  if (op === "is_not_empty") return actual !== "";
+  if (op === "is_today" || op === "is_overdue" || op === "this_week") {
+    const p = DAY_PREFIX.exec(raw.trim());
+    const m = p ? parseMoment(p[0], clock) : null;
+    if (!m) return false;
+    const today = todayOf(clock);
+    if (op === "is_today") return m.day === today;
+    if (op === "is_overdue") return m.day < today;
+    return m.day >= today && m.day <= today + 7;
+  }
+  if (AMOUNT_OPS.has(op)) {
+    const amt = parseAmount(row.value);
+    if (!amt) return false;
+    if (op === "unchanged_for") {
+      if (!hasField) return false;
+      const since = parseMoment(changedAt, clock);
+      if (!since) return false;
+      return since.at <= shiftAt(clock, clock.now, -amt.n, amt.unit);
+    }
+    const m = parseMoment(raw, clock);
+    if (!m) return false;
+    const days = m.dateOnly && wholeDays(amt.unit);
+    const today = todayOf(clock);
+    if (op === "ago_more") {
+      return days ? m.day <= shiftDay(today, -amt.n, amt.unit) : m.at <= shiftAt(clock, clock.now, -amt.n, amt.unit);
+    }
+    if (op === "within_last") {
+      return days
+        ? m.day >= shiftDay(today, -amt.n, amt.unit) && m.day <= today
+        : m.at >= shiftAt(clock, clock.now, -amt.n, amt.unit) && m.at <= clock.now;
+    }
+    return days
+      ? m.day >= today && m.day <= shiftDay(today, amt.n, amt.unit)
+      : m.at >= clock.now && m.at <= shiftAt(clock, clock.now, amt.n, amt.unit);
+  }
+  if (op === "before" || op === "after") {
+    const m = parseMoment(raw, clock);
+    const x = parseDateExpr(row.value, clock);
+    if (!m || !x) return false;
+    const c = m.dateOnly && x.dateOnly ? m.day - x.day : m.at - x.at;
+    return op === "before" ? c < 0 : c > 0;
+  }
+  const expected = canonValue(row.value);
+  if (expected === "") return true;
+  if (op === "is") return (expected === "false" && actual === "") || actual === expected;
+  if (op === "is_not") return !(expected === "false" && actual === "") && actual !== expected;
+  if (op === "contains") return raw.trim().toLowerCase().includes(row.value.trim().toLowerCase());
+  if (op === "gt" || op === "lt") {
+    if (actual === "") return false;
+    const al = raw.trim().toLowerCase();
+    const bl = row.value.trim().toLowerCase();
+    const a = numberOf(al);
+    const b = numberOf(bl);
+    const cmp = a !== null && b !== null ? a - b : al < bl ? -1 : al > bl ? 1 : 0;
+    return op === "gt" ? cmp > 0 : cmp < 0;
+  }
+  // An op this version does not know never matches.
+  return false;
+}
+
+function factText(f: FilterFacts, field: string): string {
+  if (field === "title") return f.title;
+  if (field === "created_at") return f.created_at ?? "";
+  if (field === "updated_at") return f.updated_at;
+  const v = f.props[field];
+  if (v !== undefined && v !== null) return String(v);
+  if (field === "id" && f.id !== undefined) return String(f.id);
+  return "";
+}
+
+/** Whether every enabled row holds for a page's facts (as core/filters.dyn item_matches). */
+export function factsMatch(f: FilterFacts, rows: readonly FilterRowLike[], clock: FilterClock): boolean {
+  for (const row of rows) {
+    if (row.disabled || !row.field.trim() || !row.op.trim()) continue;
+    const has = row.field in f.props || row.field === "title" || row.field === "created_at" || row.field === "updated_at";
+    if (!rowHolds(factText(f, row.field), row, clock, f.times?.[row.field] ?? f.updated_at, has)) return false;
+  }
+  return true;
+}

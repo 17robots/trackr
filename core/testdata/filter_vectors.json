@@ -1,0 +1,1449 @@
+{
+ "clocks": {
+  "utc": {
+   "now": 1774951200,
+   "offset": 0,
+   "posix": "UTC0",
+   "note": "2026-03-31 10:00 local"
+  },
+  "tokyo": {
+   "now": 1774987200,
+   "offset": 32400,
+   "posix": "JST-9",
+   "note": "2026-04-01 05:00 local"
+  },
+  "newyork": {
+   "now": 1772334000,
+   "offset": -18000,
+   "posix": "EST5",
+   "note": "2026-02-28 22:00 local"
+  }
+ },
+ "cases": [
+  {
+   "name": "is: yes and true are one value",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done": "Yes"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "true"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is: checked is yes",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done": "checked"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "yes"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is: a missing checkbox is no",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "no"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_not: a missing checkbox is no",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is_not",
+     "value": "no"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_not: other value",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Doing"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is_not",
+     "value": "Done"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is: ignores case and spaces",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": " Done "
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is",
+     "value": "done"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is: different value",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Doing"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is",
+     "value": "Done"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is: an empty value leaves the row out",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Doing"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "contains: any case",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Weekly Review",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "title",
+     "op": "contains",
+     "value": "REVIEW"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "contains: missing text",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Weekly",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "title",
+     "op": "contains",
+     "value": "review"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "gt: numbers compare as numbers",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Points": "10"
+    }
+   },
+   "filters": [
+    {
+     "field": "Points",
+     "op": "gt",
+     "value": "9"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "lt: a trailing % is allowed",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done %": "50%"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done %",
+     "op": "lt",
+     "value": "60"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "gt: text compares as text",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Name": "b"
+    }
+   },
+   "filters": [
+    {
+     "field": "Name",
+     "op": "gt",
+     "value": "a"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "gt: a blank field never compares",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Points",
+     "op": "gt",
+     "value": "0"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "lt: a blank field never compares",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Points",
+     "op": "lt",
+     "value": "10"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_empty: missing",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_empty",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_empty: set",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_empty",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_not_empty: set",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_not_empty",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: local day in Tokyo",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: same day is tomorrow in UTC",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_overdue: yesterday in Tokyo",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-03-31"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_overdue",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_overdue: today in UTC",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-03-31"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "is_overdue",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "this_week: 7 days on",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-08"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "this_week",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "this_week: 8 days on",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-09"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "this_week",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: a date exactly 1 month ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-28"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 month"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: Mar 31 less 1 month is Feb 28",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 month"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: month end in New York (Feb 28 less 1 month)",
+   "clock": "newyork",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-01-28"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 month"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: Jan 29 is not yet a month before Feb 28",
+   "clock": "newyork",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-01-29"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 month"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: local day, not the UTC one",
+   "clock": "newyork",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-27"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 day"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: today is not 1 day ago in New York",
+   "clock": "newyork",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-28"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: weeks",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-17"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "2 weeks"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: created 30 minutes ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-03-31T09:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "created_at",
+     "op": "ago_more",
+     "value": "30 minutes"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: created less than 2 hours ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-03-31T09:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "created_at",
+     "op": "ago_more",
+     "value": "2 hours"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: edited more than 1 day ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-30T09:59:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "updated_at",
+     "op": "ago_more",
+     "value": "1 day"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: edited less than 1 day ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-30T10:01:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "updated_at",
+     "op": "ago_more",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: a local time in Tokyo",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "At": "2026-04-01T04:00"
+    }
+   },
+   "filters": [
+    {
+     "field": "At",
+     "op": "ago_more",
+     "value": "30 minutes"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "ago_more: a time with an offset",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "At": "2026-03-31T19:45:00+00:00"
+    }
+   },
+   "filters": [
+    {
+     "field": "At",
+     "op": "ago_more",
+     "value": "30 minutes"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: a malformed amount never matches",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2020-01-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "soon"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "ago_more: no date never matches",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "someday"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "ago_more",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "within_last: 7 days",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-24"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_last",
+     "value": "7 days"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "within_last: 8 days ago",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-23"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_last",
+     "value": "7 days"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "within_last: the future is not in the last days",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-02"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_last",
+     "value": "7 days"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "within_last: a range reads its first day",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-25 -> 2026-03-27"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_last",
+     "value": "7 days"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "within_next: 3 days",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-03"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_next",
+     "value": "3 days"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "within_next: 4 days on",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-04"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_next",
+     "value": "3 days"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "within_next: yesterday",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-30"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "within_next",
+     "value": "3 days"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "unchanged_for: Done for more than 1 day",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done": "true"
+    },
+    "times": {
+     "Done": "2026-03-30T09:00:00Z"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "yes"
+    },
+    {
+     "field": "Done",
+     "op": "unchanged_for",
+     "value": "1 day"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "unchanged_for: Done for less than 1 day",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done": "true"
+    },
+    "times": {
+     "Done": "2026-03-30T11:00:00Z"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "yes"
+    },
+    {
+     "field": "Done",
+     "op": "unchanged_for",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "unchanged_for: no change time reads the page's",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-29T00:00:00Z",
+    "props": {
+     "Done": "true"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "unchanged_for",
+     "value": "1 day"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "unchanged_for: a field the page lacks",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "unchanged_for",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "unchanged_for: Done is no",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Done": "false"
+    },
+    "times": {
+     "Done": "2026-03-01T00:00:00Z"
+    }
+   },
+   "filters": [
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "yes"
+    },
+    {
+     "field": "Done",
+     "op": "unchanged_for",
+     "value": "1 day"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "before: today",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-30"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "before",
+     "value": "today"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "before: today is not before today",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-31"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "before",
+     "value": "today"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "after: today + 7 days",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-08"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "after",
+     "value": "today + 7 days"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "after: the day itself is not after",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-07"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "after",
+     "value": "today + 7 days"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "before: a time before now",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "At": "2026-03-31T09:59"
+    }
+   },
+   "filters": [
+    {
+     "field": "At",
+     "op": "before",
+     "value": "now"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "after: a date plus a month",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "after",
+     "value": "2026-01-31 + 1 month"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "before: today - 1 month in Tokyo",
+   "clock": "tokyo",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-28"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "before",
+     "value": "today - 1 month"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "before: a bad expression never matches",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "before",
+     "value": "next tuesday"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "an op this version does not know never matches",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Done"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "sounds_like",
+     "value": "Done"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "a disabled row is left out",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Doing"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is",
+     "value": "Done",
+     "disabled": true
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "every row must hold",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Done",
+     "Points": "3"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is",
+     "value": "Done"
+    },
+    {
+     "field": "Points",
+     "op": "gt",
+     "value": "5"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "the id field",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {}
+   },
+   "filters": [
+    {
+     "field": "id",
+     "op": "is",
+     "value": "7"
+    }
+   ],
+   "match": true
+  }
+ ],
+ "dates": [
+  {
+   "clock": "utc",
+   "expr": "today",
+   "value": "2026-03-31"
+  },
+  {
+   "clock": "utc",
+   "expr": "today + 7 days",
+   "value": "2026-04-07"
+  },
+  {
+   "clock": "utc",
+   "expr": "today + 1 month",
+   "value": "2026-04-30"
+  },
+  {
+   "clock": "utc",
+   "expr": "today - 1 year",
+   "value": "2025-03-31"
+  },
+  {
+   "clock": "utc",
+   "expr": "today + 2 weeks",
+   "value": "2026-04-14"
+  },
+  {
+   "clock": "utc",
+   "expr": "2026-01-31 + 1 month",
+   "value": "2026-02-28"
+  },
+  {
+   "clock": "utc",
+   "expr": "2024-01-31 + 1 month",
+   "value": "2024-02-29"
+  },
+  {
+   "clock": "utc",
+   "expr": "2026-12-31 + 1 day",
+   "value": "2027-01-01"
+  },
+  {
+   "clock": "utc",
+   "expr": "now + 2 hours",
+   "value": "2026-03-31T12:00"
+  },
+  {
+   "clock": "utc",
+   "expr": "2026-03-31T10:00 + 1 day",
+   "value": "2026-04-01T10:00"
+  },
+  {
+   "clock": "tokyo",
+   "expr": "today",
+   "value": "2026-04-01"
+  },
+  {
+   "clock": "tokyo",
+   "expr": "now",
+   "value": "2026-04-01T05:00"
+  },
+  {
+   "clock": "tokyo",
+   "expr": "now - 6 hours",
+   "value": "2026-03-31T23:00"
+  },
+  {
+   "clock": "newyork",
+   "expr": "today",
+   "value": "2026-02-28"
+  },
+  {
+   "clock": "newyork",
+   "expr": "today + 1 day",
+   "value": "2026-03-01"
+  },
+  {
+   "clock": "newyork",
+   "expr": "today + 1 month",
+   "value": "2026-03-28"
+  },
+  {
+   "clock": "utc",
+   "expr": "Done",
+   "value": "Done"
+  },
+  {
+   "clock": "utc",
+   "expr": "2026-05-01",
+   "value": "2026-05-01"
+  },
+  {
+   "clock": "utc",
+   "expr": "today + soon",
+   "value": "today + soon"
+  }
+ ]
+}

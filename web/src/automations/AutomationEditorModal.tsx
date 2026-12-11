@@ -3,6 +3,8 @@ import {
   blankAutomation,
   blankStep,
   DAY_KEYS,
+  describeRule,
+  itemTrigger,
   misplacedSecretSteps,
   reportStepIssues,
   secretRefs,
@@ -23,6 +25,8 @@ import { writeClipboardText } from "../clipboardText";
 import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
 import { StepFields } from "./StepFields";
+import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
+import type { MatchPreview } from "../api";
 
 export interface AutomationEditorProps {
   initial: Automation | null;
@@ -34,6 +38,12 @@ export interface AutomationEditorProps {
   reports: ReportOption[];
   /** Pages a report file can be attached to. */
   pages: PickOption[];
+  /** Collection blocks (value: block id) a trigger or step can pick pages from. */
+  collectionBlocks: PickOption[];
+  /** Field names filters can read. */
+  fields: string[];
+  /** The pages a scope and filters pick now (read only). */
+  preview: (spec: Record<string, unknown>) => Promise<MatchPreview>;
   onClose: () => void;
   onSave: (draft: AutomationDraft, existing: Automation | null) => Promise<boolean>;
   onNotify: (msg: string) => void;
@@ -45,7 +55,15 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const [saving, setSaving] = createSignal(false);
 
   const asksInputs = () => s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
-  const itemScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
+  /** A page starts every run (steps can act on it). */
+  const itemScoped = () => itemTrigger(s.trigger.kind);
+  /** The trigger's own scope pickers (container, collection tag, model). */
+  const eventScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
+  const [onlyIfOpen, setOnlyIfOpen] = createSignal((props.initial?.trigger.filters?.length ?? 0) > 0);
+  const ruleNames = {
+    page: (id: number) => props.containers.find((c) => c.value === String(id))?.label ?? props.pages.find((c) => c.value === String(id))?.label,
+    collectionBlock: (id: number) => props.collectionBlocks.find((c) => c.value === String(id))?.label,
+  };
 
   const anywhere = (label: string): PickOption[] => [{ value: "", label }];
   const pageOptions = (empty: string) => [...anywhere(empty), ...props.containers];
@@ -54,6 +72,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
 
   // Read the store itself (not snapshot(), which does not track) so these follow every edit.
   const liveDraft = createMemo(() => fromEditorState(s));
+  const ruleSummary = createMemo(() => describeRule(liveDraft(), ruleNames));
 
   const missingSecrets = createMemo(() => {
     const used = new Set<string>(secretRefs(JSON.stringify(liveDraft().steps)));
@@ -81,9 +100,10 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
     setS((st) => {
       fn(st.trigger);
       // Without an item trigger there is no "item that started the run".
-      if (st.trigger.kind !== "item_created" && st.trigger.kind !== "prop_changed") {
+      if (!itemTrigger(st.trigger.kind)) {
         for (const step of st.steps) {
-          if (step.kind === "update_item" && (step.target ?? "item") === "item") step.target = "created";
+          const targeted = step.kind === "update_item" || step.kind === "trash_item" || step.kind === "move_item";
+          if (targeted && (step.target ?? "item") === "item") step.target = "created";
           if (step.kind === "generate_report" && step.saveTo === "item") step.saveTo = "download";
         }
       }
@@ -107,7 +127,9 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   function addStep(kind: StepKind) {
     setS((st) => {
       const step = blankStep(kind);
-      if (kind === "update_item") step.target = itemScoped() ? "item" : "created";
+      if (kind === "update_item" || kind === "trash_item" || kind === "move_item") {
+        step.target = itemScoped() ? "item" : "created";
+      }
       if (kind === "create_item" && asksInputs() && st.inputs.length > 0) step.title = `{{input.${st.inputs[0].id}}}`;
       if (kind === "generate_report" && itemScoped()) step.saveTo = "item";
       st.steps.push(toEditStep(step));
@@ -197,7 +219,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
           </div>
           <div class="muted auto-hint">{TRIGGER_META[s.trigger.kind].hint}</div>
 
-          <Show when={itemScoped()}>
+          <Show when={eventScoped()}>
             <div class="field-grid">
               <Select
                 label="Only pages in"
@@ -214,6 +236,36 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                 <span>Only pages directly in it (not deeper)</span>
               </label>
             </Show>
+          </Show>
+          <Show when={s.trigger.kind === "items_match"}>
+            <div class="field-grid">
+              <ScopePicker
+                scope={s.trigger}
+                collectionBlocks={props.collectionBlocks}
+                pages={props.containers}
+                label="Pages from"
+                anyLabel="Any page"
+                set={(fn) => setTrigger((t) => fn(t))}
+              />
+            </div>
+            <div class="auto-subhead">Pages that match</div>
+            <FilterRows
+              rows={s.trigger.filters ?? []}
+              fields={props.fields}
+              addLabel="Filter"
+              set={(fn) =>
+                setTrigger((t) => {
+                  if (!t.filters) t.filters = [];
+                  fn(t.filters);
+                })
+              }
+            />
+            <label class="req-toggle auto-direct-toggle">
+              <input type="checkbox" checked={Boolean(s.trigger.runExisting)} onChange={(e) => setTrigger((t) => void (t.runExisting = e.currentTarget.checked))} />
+              <span>Also run for pages that match now</span>
+            </label>
+            <div class="muted auto-hint">Off: pages that already match when you save are noted and skipped; it runs for pages that start matching from now on.</div>
+            <PreviewMatches spec={() => ({ ...liveDraft().trigger })} preview={props.preview} />
           </Show>
           <Show when={s.trigger.kind === "prop_changed"}>
             <div class="field-grid">
@@ -289,6 +341,43 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             </Show>
           </Show>
         </div>
+
+        <Show when={s.trigger.kind !== "items_match"}>
+          <div class="auto-only-if">
+            <Show
+              when={onlyIfOpen() || (s.trigger.filters?.length ?? 0) > 0}
+              fallback={
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  onClick={() => {
+                    setOnlyIfOpen(true);
+                    setTrigger((t) => {
+                      if (!t.filters) t.filters = [];
+                      if (t.filters.length === 0) t.filters.push({ field: "", op: "is", value: "" });
+                    });
+                  }}
+                >
+                  + Only if…
+                </button>
+              }
+            >
+              <div class="auto-subhead">Only if</div>
+              <FilterRows
+                rows={s.trigger.filters ?? []}
+                fields={props.fields}
+                addLabel="Condition"
+                hint={itemScoped() ? "The page that started the run must match." : "Runs only when a page matches."}
+                set={(fn) =>
+                  setTrigger((t) => {
+                    if (!t.filters) t.filters = [];
+                    fn(t.filters);
+                  })
+                }
+              />
+            </Show>
+          </div>
+        </Show>
 
         {/* ASK FOR */}
         <Show when={asksInputs()}>
@@ -394,6 +483,9 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   step={step}
                   itemScoped={itemScoped()}
                   stepPages={stepPages(i())}
+                  collectionBlocks={props.collectionBlocks}
+                  fields={props.fields}
+                  preview={props.preview}
                   containers={props.containers}
                   collections={props.collections}
                   models={props.models}
@@ -424,6 +516,10 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
               )}
             </For>
           </div>
+        </div>
+
+        <div class="auto-rule-summary" data-testid="auto-rule-summary">
+          {ruleSummary()}
         </div>
 
         <Show when={misplacedSecrets().length > 0}>

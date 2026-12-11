@@ -1,0 +1,657 @@
+// One way to make a page (create_page) and one way to move pages
+// (move_pages), for every client: the web app (POST /nodes, POST
+// /move-pages), the MCP server, the CLI and automations.
+//
+// create_page gives a page the same defaults wherever it is made:
+//   - a row of a collection block (collection_block) gets the collection's
+//     tag (_collection), its first model when none is given, its row view
+//     (item_surface: canvas or collection), the host page as parent when
+//     none is given, and the collection's default row template
+//     (default_template_id) unless template says otherwise;
+//   - a page from a template page gets its title (when none is given), view,
+//     text (when none is given), properties (but the template markers) and
+//     models, and copies of its blocks: a tile of a page that lives on the
+//     template gets a copy of that page, a collection of its own rows gets a
+//     fresh tag, section and source references follow the copies, and the
+//     row templates of a copied collection are copied for the copy;
+//   - a canvas page with no text starts with an empty diagram;
+//   - a collection page gets its table of rows (one Table view of its child
+//     pages) unless a template brought one or the caller copies the page's
+//     blocks itself (own_blocks).
+//
+// move_pages moves pages into a collection or out to a page:
+//   - into a collection block: the page joins it: the collection's tag is set
+//     (an untagged collection clears the key), its first model is added when
+//     the page has none of its models (with the model's defaults), and the
+//     page moves under the collection's page, except for a global collection,
+//     which only tags it;
+//   - to a page (or the top level): the page leaves any collection (the key
+//     is cleared) and moves under it; with a section it also gets a tile in
+//     that section, with tile a tile on the page.
+// Either way the tiles that showed a moved page go to Trash as one step.
+// The result says what each page was before, the Trash step and the tiles
+// made, which is what an undo needs.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use "heap/container/array"
+use "heap/container/map"
+use "heap/mem"
+use "heap/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub const EmptyCanvas: str = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
+const MaxCopyDepth: i64 = 8
+
+pub struct NewPage {
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  title: str,
+  body_md: str,
+  view: str,
+  models: []const str,
+  props: []const PropInput,
+  actor: str,
+  // > 0: the page is a row of this collection block.
+  collection_block: i64,
+  // > 0: fill the page from this template page; 0: a row's collection
+  // default template, else none; -1: none.
+  template: i64,
+  // The caller copies the page's blocks itself: no table is made for it.
+  own_blocks: bool,
+  // A collection page's table: its model (empty: none) and how rows open
+  // (empty: center).
+  table_model: str,
+  table_open_in: str,
+}
+
+pub struct MadePage {
+  node: Node,
+  // Blocks made on the page and on pages made with it.
+  blocks: []ContainerBlock,
+  // Pages made with it (copies of a template's pages and row templates).
+  pages: []Node,
+}
+
+// The template markers a copy never takes.
+const marker_props: [5]str = ["_page_template", "_template_collection", "_collection", "_trashed", "_trashed_at"]
+
+fn is_marker_prop(key: str) bool {
+  for m in marker_props {
+    if bytes.equal(m, key) { return true }
+  }
+  return false
+}
+
+// The non-empty, trimmed entries of a comma-separated list.
+pub fn csv_list(arena: *mem.Arena, text: str) []str {
+  out := array.make_borrowing<str>(arena)
+  for raw in strings.split(arena, text, ",") {
+    s := bytes.trim(raw)
+    if s.len > 0 { array.push(&out, s) }
+  }
+  return out.items
+}
+
+fn has_name(list: []const str, name: str) bool {
+  for n in list {
+    if bytes.equal(n, name) { return true }
+  }
+  return false
+}
+
+// A collection block's models: `models`, else `model`.
+pub fn block_models(arena: *mem.Arena, config_dcf: str) []str {
+  models := csv_list(arena, config_text(arena, config_dcf, "models"))
+  if models.len > 0 { return models }
+  return csv_list(arena, config_text(arena, config_dcf, "model"))
+}
+
+fn live_page(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) Node!io.IoErr {
+  n := try get_node(arena, eng, workspace_id, id)
+  if is_trashed_node(arena, eng, workspace_id, id) { fail .NotFound }
+  return n
+}
+
+// The template page a collection makes its rows from (default_template_id
+// "node_N"), or 0.
+fn default_row_template(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, config_dcf: str) i64 {
+  raw := bytes.trim(config_text(arena, config_dcf, "default_template_id"))
+  if !bytes.starts_with(raw, "node_") { return 0 }
+  id := parse.value<i64>(raw[5..]) catch 0
+  if id <= 0 { return 0 }
+  _ = live_page(arena, eng, workspace_id, id) catch { return 0 }
+  if !is_template_page(arena, eng, id) { return 0 }
+  return id
+}
+
+fn flat_line(arena: *mem.Arena, key: str, value: str) str {
+  return strings.format(arena, "{} = {}", key, dcf_str_lit(arena, value))
+}
+
+// A new collection page's table: its child pages, one Table view.
+pub fn page_table_config(arena: *mem.Arena, title: str, model: str, open_in: str) str {
+  lines := array.make_borrowing<str>(arena)
+  array.push(&lines, flat_line(arena, "title", title))
+  array.push(&lines, flat_line(arena, "scope", "local"))
+  array.push(&lines, flat_line(arena, "view", "table"))
+  array.push(&lines, flat_line(arena, "active_view", "default"))
+  where := open_in
+  if where.len == 0 { where = "center" }
+  array.push(&lines, flat_line(arena, "open_in", where))
+  array.push(&lines, flat_line(arena, "views_json", "[{\"id\":\"default\",\"name\":\"Table\",\"type\":\"table\",\"filters\":[],\"sortField\":\"title\",\"sortDir\":\"asc\"}]"))
+  if model.len > 0 {
+    array.push(&lines, flat_line(arena, "model", model))
+    array.push(&lines, flat_line(arena, "models", model))
+  }
+  return strings.join(arena, lines.items, "\n")
+}
+
+fn has_collection_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) bool {
+  for b in list_blocks(arena, eng, workspace_id, page_id) catch [] {
+    if bytes.equal(b.kind, "collection") || bytes.equal(b.kind, "hoist") { return true }
+  }
+  return false
+}
+
+// Makes a page with the defaults above.
+pub fn create_page(arena: *mem.Arena, eng: *Engine, in: NewPage) MadePage!io.IoErr {
+  clear_last_error(eng)
+  parent := in.parent_id
+  view := normalize_view(in.view)
+  template := in.template
+  props := array.make_borrowing<PropInput>(arena)
+  for p in in.props { array.push(&props, p) }
+  models := array.make_borrowing<str>(arena)
+  for m in in.models {
+    if bytes.trim(m).len > 0 && !has_name(models.items, m) { array.push(&models, m) }
+  }
+
+  if in.collection_block > 0 {
+    blk := get_block(arena, eng, in.workspace_id, in.collection_block) catch {
+      set_last_error(eng, "collection not found")
+      fail .InvalidInput
+    }
+    if !bytes.equal(blk.kind, "collection") && !bytes.equal(blk.kind, "hoist") {
+      set_last_error(eng, "that block is not a collection")
+      fail .InvalidInput
+    }
+    if !parent.valid { parent = orm.some<i64>(blk.container_id) }
+    tag := bytes.trim(config_text(arena, blk.config_dcf, "collection_tag"))
+    if tag.len > 0 && !prop_inputs_have(props.items, "_collection") {
+      array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
+    }
+    own_models := block_models(arena, blk.config_dcf)
+    if models.items.len == 0 && own_models.len > 0 { array.push(&models, own_models[0]) }
+    if view.len == 0 {
+      row_view := normalize_view(config_text(arena, blk.config_dcf, "item_surface"))
+      if bytes.equal(row_view, "canvas") || bytes.equal(row_view, "collection") { view = row_view }
+    }
+    if template == 0 { template = default_row_template(arena, eng, in.workspace_id, blk.config_dcf) }
+  }
+
+  title := bytes.trim(in.title)
+  body := in.body_md
+  tpl := Node{}
+  if template > 0 {
+    tpl = live_page(arena, eng, in.workspace_id, template) catch {
+      set_last_error(eng, "template not found")
+      fail .InvalidInput
+    }
+    if title.len == 0 { title = tpl.title }
+    if view.len == 0 { view = normalize_view(tpl.view_mode) }
+    if bytes.trim(body).len == 0 { body = tpl.body_md }
+    for p in try list_props(arena, eng, tpl.id) {
+      if is_marker_prop(p.key) || prop_inputs_have(props.items, p.key) { continue }
+      array.push(&props, stored_prop_to_input(p))
+    }
+    for m in try list_node_models(arena, eng, tpl.id) {
+      if !has_name(models.items, m) { array.push(&models, m) }
+    }
+  }
+  if bytes.equal(view, "canvas") && bytes.trim(body).len == 0 { body = EmptyCanvas }
+
+  node := try create_node(arena, eng, CreateNode{
+    workspace_id: in.workspace_id,
+    parent_id: parent,
+    title: title,
+    body_md: body,
+    view_mode: view,
+    models: models.items,
+    props: props.items,
+    actor: in.actor,
+  })
+  ctx := CloneCtx{
+    workspace_id: in.workspace_id,
+    actor: in.actor,
+    ids: map.make_in<i64, i64>(arena),
+    blocks: array.make_borrowing<ContainerBlock>(arena),
+    pages: array.make_borrowing<Node>(arena),
+  }
+  if template > 0 {
+    try copy_blocks(arena, eng, &ctx, tpl.id, node.id, 0)
+    node = try point_markers(arena, eng, &ctx, node)
+  }
+  if bytes.equal(view, "collection") && !in.own_blocks && !has_collection_block(arena, eng, in.workspace_id, node.id) {
+    table := try upsert_block(arena, eng, UpsertBlock{
+      workspace_id: in.workspace_id,
+      container_id: node.id,
+      kind: "collection",
+      config_dcf: page_table_config(arena, node.title, in.table_model, in.table_open_in),
+      w: 12,
+      h: 8,
+    }, in.actor)
+    array.push(&ctx.blocks, table)
+  }
+  return MadePage{ node: node, blocks: ctx.blocks.items, pages: ctx.pages.items }
+}
+
+// --- Copying a template's blocks ---
+
+struct CloneCtx {
+  workspace_id: i64,
+  actor: str,
+  // Each copied block's id -> its copy's.
+  ids: map.Map<i64, i64>,
+  blocks: array.Array<ContainerBlock>,
+  pages: array.Array<Node>,
+}
+
+// Sections first, then by place.
+fn copy_order_less(a: ContainerBlock, b: ContainerBlock) bool {
+  a_sec := bytes.equal(a.kind, "section")
+  b_sec := bytes.equal(b.kind, "section")
+  if a_sec != b_sec { return a_sec }
+  if a.y != b.y { return a.y < b.y }
+  return a.x < b.x
+}
+
+fn sort_for_copy(list: []ContainerBlock) {
+  for i in 1..list.len {
+    j := i
+    for j > 0 && copy_order_less(list[j], list[j - 1]) {
+      t := list[j]
+      list[j] = list[j - 1]
+      list[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+// The body with each block marker pointing at that block's copy; text
+// cells stay as they are.
+fn remap_body_markers(arena: *mem.Arena, body: str, ids: *const map.Map<i64, i64>) str {
+  if map.len(ids) == 0 { return body }
+  parts := parse_body(arena, body)
+  changed := map.make_in<usize, bool>(arena)
+  for pi in 0..parts.len {
+    if !parts[pi].is_row { continue }
+    cols := parts[pi].cols
+    for ci in 0..cols.len {
+      for j in 0..cols[ci].items.len {
+        item := cols[ci].items[j]
+        if item.is_text || !map.contains(ids, item.block) { continue }
+        cols[ci].items[j].block = map.get_or(ids, item.block, item.block)
+        map.insert(&changed, pi, true)
+      }
+    }
+  }
+  if map.len(&changed) == 0 { return body }
+  return rewrite_parts(arena, parts, &changed)
+}
+
+fn point_markers(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, page: Node) Node!io.IoErr {
+  body := remap_body_markers(arena, page.body_md, &ctx.ids)
+  if bytes.equal(body, page.body_md) { return page }
+  return try update_node(arena, eng, UpdateNode{ workspace_id: ctx.workspace_id, id: page.id, body_md: orm.some<str>(body), actor: ctx.actor })
+}
+
+// source_containers naming the source page name the target instead.
+fn remap_source_page(arena: *mem.Arena, config_dcf: str, source_id: i64, target_id: i64) str {
+  raw := config_raw(config_dcf, "source_containers")
+  if raw.len == 0 { return config_dcf }
+  parts := array.make_borrowing<str>(arena)
+  changed := false
+  for s in csv_list(arena, raw) {
+    if all_digits(s) && (parse.value<i64>(s) catch 0) == source_id {
+      array.push(&parts, strings.format(arena, "{}", target_id))
+      changed = true
+    } else {
+      array.push(&parts, s)
+    }
+  }
+  if !changed { return config_dcf }
+  return config_with(arena, config_dcf, "source_containers", dcf_str_lit(arena, strings.join(arena, parts.items, ",")))
+}
+
+struct TemplateOfRow {
+  node_id: i64,
+}
+
+// A copy of page under parent_id, with its blocks.
+fn copy_page(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, page: Node, parent_id: i64, props: []const PropInput, depth: i64) Node!io.IoErr {
+  title := page.title
+  if bytes.trim(title).len == 0 { title = "Page" }
+  models: []const str
+  if page.id > 0 { models = try list_node_models(arena, eng, page.id) }
+  created := try create_node(arena, eng, CreateNode{
+    workspace_id: ctx.workspace_id,
+    parent_id: orm.some<i64>(parent_id),
+    title: title,
+    body_md: page.body_md,
+    view_mode: page.view_mode,
+    models: models,
+    props: props,
+    actor: ctx.actor,
+  })
+  if page.id > 0 {
+    try copy_blocks(arena, eng, ctx, page.id, created.id, depth + 1)
+    created = try point_markers(arena, eng, ctx, created)
+  }
+  array.push(&ctx.pages, created)
+  return created
+}
+
+// Copies every block of page source_id onto page target_id (see the top of
+// this file), recording each copy in ctx.
+fn copy_blocks(arena: *mem.Arena, eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, depth: i64) !io.IoErr {
+  if depth > MaxCopyDepth { return }
+  sources := array.make_borrowing<ContainerBlock>(arena)
+  for b in try list_blocks(arena, eng, ctx.workspace_id, source_id) {
+    if bytes.equal(b.kind, "automation") || bytes.equal(b.kind, "report") { continue }
+    array.push(&sources, b)
+  }
+  if sources.items.len == 0 { return }
+  sort_for_copy(sources.items)
+
+  made := array.make_borrowing<ContainerBlock>(arena)
+  for src in sources.items {
+    cfg := src.config_dcf
+    if bytes.equal(src.kind, "collection") {
+      scope := bytes.trim(config_text(arena, cfg, "scope"))
+      if bytes.trim(config_text(arena, cfg, "collection_tag")).len > 0 && !bytes.equal(scope, "global") {
+        cfg = config_with(arena, cfg, "collection_tag", dcf_str_lit(arena, strings.format(arena, "col_{}_{}", target_id, src.id)))
+      }
+    }
+    if bytes.equal(src.kind, "page") {
+      shown := get_node(arena, eng, ctx.workspace_id, config_int(cfg, "node_id")) catch { break Node{} }
+      lives_elsewhere := shown.id > 0 && (!shown.parent_id.valid || shown.parent_id.value != source_id)
+      if !lives_elsewhere {
+        page := shown
+        if page.id == 0 {
+          page = Node{ workspace_id: ctx.workspace_id, title: config_text(arena, cfg, "title") }
+        }
+        icon := ""
+        if page.id > 0 { icon = bytes.trim(current_prop_text(arena, eng, page.id, "icon")) }
+        icon_props := array.make_borrowing<PropInput>(arena)
+        if icon.len > 0 { array.push(&icon_props, PropInput{ key: "icon", val_type: .String, val_text: icon, val_dcf: icon }) }
+        copy := try copy_page(arena, eng, ctx, page, target_id, icon_props.items, depth)
+        cfg = config_with(arena, cfg, "node_id", strings.format(arena, "{}", copy.id))
+      }
+    }
+    created := try upsert_block(arena, eng, UpsertBlock{
+      workspace_id: ctx.workspace_id,
+      container_id: target_id,
+      kind: src.kind,
+      config_dcf: cfg,
+      x: src.x,
+      y: src.y,
+      w: src.w,
+      h: src.h,
+    }, ctx.actor)
+    map.insert(&ctx.ids, src.id, created.id)
+    array.push(&made, created)
+  }
+
+  for i in 0..made.items.len {
+    blk := made.items[i]
+    next := remap_spec_refs(arena, blk.config_dcf, &ctx.ids)
+    next = remap_source_page(arena, next, source_id, target_id)
+    if bytes.equal(next, blk.config_dcf) { continue }
+    made.items[i] = try upsert_block(arena, eng, UpsertBlock{
+      id: blk.id,
+      workspace_id: ctx.workspace_id,
+      container_id: target_id,
+      kind: blk.kind,
+      config_dcf: next,
+      x: blk.x,
+      y: blk.y,
+      w: blk.w,
+      h: blk.h,
+    }, ctx.actor)
+  }
+  for b in made.items { array.push(&ctx.blocks, b) }
+
+  // A copied collection's row templates, scoped to the copy.
+  for src in sources.items {
+    if !bytes.equal(src.kind, "collection") { continue }
+    copy_id := map.get_or(&ctx.ids, src.id, 0)
+    if copy_id == 0 { continue }
+    rows := try orm.query_sql<TemplateOfRow>(
+      arena,
+      &eng.db,
+      "SELECT node_id FROM node_props WHERE workspace_id = {} AND key = '_template_collection' AND trim(val_text) = {} ORDER BY node_id",
+      ctx.workspace_id,
+      strings.format(arena, "{}", src.id),
+    )
+    for row in rows {
+      tpl := live_page(arena, eng, ctx.workspace_id, row.node_id) catch { continue }
+      if !is_template_page(arena, eng, tpl.id) { continue }
+      tpl_props := array.make_borrowing<PropInput>(arena)
+      for p in try list_props(arena, eng, tpl.id) {
+        if bytes.equal(p.key, "_template_collection") { continue }
+        array.push(&tpl_props, stored_prop_to_input(p))
+      }
+      id_text := strings.format(arena, "{}", copy_id)
+      array.push(&tpl_props, PropInput{ key: "_template_collection", val_type: .String, val_text: id_text, val_dcf: id_text })
+      _ = try copy_page(arena, eng, ctx, tpl, target_id, tpl_props.items, depth)
+    }
+  }
+}
+
+// --- Moving pages ---
+
+pub struct MoveTarget {
+  // > 0: into this collection block.
+  collection_block: i64,
+  // Else under this page (0: the top level).
+  page: i64,
+  // With page: a tile in this section of it.
+  section: i64,
+  // With page: a tile on it.
+  tile: bool,
+}
+
+// A page as it was before a move.
+pub struct PageBefore {
+  id: i64,
+  parent_id: orm.Null<i64>,
+  models: []str,
+  props: []NodeProp,
+}
+
+pub struct MoveResult {
+  pages: []PageBefore,
+  // The tiles that showed a moved page, taken to Trash ("" stamp: none).
+  step: TrashStep,
+  // The tiles the move made.
+  made: []ContainerBlock,
+}
+
+fn is_inside(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64, root: i64) bool {
+  cur := id
+  hops := 0
+  for cur > 0 && hops < 128 {
+    if cur == root { return true }
+    n := get_node(arena, eng, workspace_id, cur) catch { return false }
+    if !n.parent_id.valid { return false }
+    cur = n.parent_id.value
+    hops += 1
+  }
+  return false
+}
+
+struct TileRow {
+  id: i64,
+  config_dcf: str,
+}
+
+// The live tiles that show one of these pages.
+fn tiles_showing(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, ids: []const i64) []i64 {
+  wanted := map.make_in<i64, bool>(arena)
+  for id in ids { map.insert(&wanted, id, true) }
+  out := array.make_borrowing<i64>(arena)
+  rows := orm.query_sql<TileRow>(
+    arena,
+    &eng.db,
+    "SELECT id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'page' AND trashed = ''",
+    workspace_id,
+  ) catch []
+  for r in rows {
+    if map.contains(&wanted, config_int(r.config_dcf, "node_id")) { array.push(&out, r.id) }
+  }
+  return out.items
+}
+
+// The defaults model `name` gives fields the page does not have.
+fn model_defaults(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, name: str, have: []const NodeProp) []PropInput {
+  out := array.make_borrowing<PropInput>(arena)
+  form := describe_model_form_scoped(arena, eng, workspace_id, orm.some<i64>(node_id), name) catch { return out.items }
+  for f in form.fields {
+    if f.default_text.len == 0 { continue }
+    taken := false
+    for p in have {
+      if bytes.equal(p.key, f.name) { taken = true }
+    }
+    if !taken { array.push(&out, prop_from_text(f.name, f.default_text)) }
+  }
+  return out.items
+}
+
+fn max_block_y(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) i64 {
+  y: i64 = 0
+  for b in list_blocks(arena, eng, workspace_id, page_id) catch [] {
+    if bytes.equal(b.kind, "automation") || bytes.equal(b.kind, "report") { continue }
+    h := b.h
+    if h < 1 { h = 1 }
+    if b.y + h > y { y = b.y + h }
+  }
+  return y
+}
+
+// Moves pages (see the top of this file). Pages that are gone, are the
+// target itself or hold it are left out.
+pub fn move_pages(arena: *mem.Arena, eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTarget, actor: str) MoveResult!io.IoErr {
+  clear_last_error(eng)
+  host: i64 = to.page
+  tag: str = ""
+  models: []str
+  global := false
+  if to.collection_block > 0 {
+    blk := get_block(arena, eng, workspace_id, to.collection_block) catch {
+      set_last_error(eng, "collection not found")
+      fail .InvalidInput
+    }
+    host = blk.container_id
+    tag = bytes.trim(config_text(arena, blk.config_dcf, "collection_tag"))
+    models = block_models(arena, blk.config_dcf)
+    global = bytes.equal(bytes.trim(config_text(arena, blk.config_dcf, "scope")), "global")
+  } else if host > 0 {
+    _ = live_page(arena, eng, workspace_id, host) catch {
+      set_last_error(eng, "target page not found")
+      fail .InvalidInput
+    }
+  }
+
+  going := array.make_borrowing<i64>(arena)
+  seen := map.make_in<i64, bool>(arena)
+  for id in ids {
+    if map.contains(&seen, id) || id == host { continue }
+    map.insert(&seen, id, true)
+    _ = get_node(arena, eng, workspace_id, id) catch { continue }
+    if host > 0 && is_inside(arena, eng, workspace_id, host, id) { continue }
+    array.push(&going, id)
+  }
+  if going.items.len == 0 {
+    set_last_error(eng, "nothing to move (a page cannot move inside itself)")
+    fail .InvalidInput
+  }
+
+  befores := array.make_borrowing<PageBefore>(arena)
+  for id in going.items {
+    n := try get_node(arena, eng, workspace_id, id)
+    array.push(&befores, PageBefore{
+      id: id,
+      parent_id: n.parent_id,
+      models: try list_node_models(arena, eng, id),
+      props: try list_props(arena, eng, id),
+    })
+  }
+  step := try trash_items(arena, eng, workspace_id, [], tiles_showing(arena, eng, workspace_id, going.items), actor)
+
+  made := array.make_borrowing<ContainerBlock>(arena)
+  for b in befores.items {
+    upd := UpdateNode{ workspace_id: workspace_id, id: b.id, actor: actor }
+    want_parent := orm.none<i64>()
+    if host > 0 { want_parent = orm.some<i64>(host) }
+    same_parent := want_parent.valid == b.parent_id.valid && (!want_parent.valid || want_parent.value == b.parent_id.value)
+    if !same_parent && !(to.collection_block > 0 && global) {
+      upd.set_parent = true
+      upd.parent_id = want_parent
+    }
+    patch := PatchNode{ update: upd }
+    sets := array.make_borrowing<PropInput>(arena)
+    deletes := array.make_borrowing<str>(arena)
+    had_tag := false
+    for p in b.props {
+      if bytes.equal(p.key, "_collection") { had_tag = true }
+    }
+    if tag.len > 0 {
+      array.push(&sets, PropInput{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
+    } else if had_tag {
+      array.push(&deletes, "_collection")
+    }
+    if models.len > 0 {
+      has_one := false
+      for m in models {
+        if has_name(b.models, m) { has_one = true }
+      }
+      if !has_one {
+        next := array.make_borrowing<str>(arena)
+        for m in b.models { array.push(&next, m) }
+        array.push(&next, models[0])
+        patch.set_models = true
+        patch.models = next.items
+        for d in model_defaults(arena, eng, workspace_id, b.id, models[0], b.props) { array.push(&sets, d) }
+      }
+    }
+    patch.props = sets.items
+    patch.delete_keys = deletes.items
+    moved := try patch_node(arena, eng, patch)
+
+    if to.collection_block == 0 && host > 0 && (to.section > 0 || to.tile) {
+      cfg := array.make_borrowing<str>(arena)
+      array.push(&cfg, flat_line(arena, "title", moved.title))
+      array.push(&cfg, strings.format(arena, "node_id = {}", moved.id))
+      h: i64 = 5
+      if to.section > 0 {
+        array.push(&cfg, strings.format(arena, "section_id = {}", to.section))
+        h = 2
+      } else {
+        array.push(&cfg, flat_line(arena, "inline", "true"))
+      }
+      tile := try upsert_block(arena, eng, UpsertBlock{
+        workspace_id: workspace_id,
+        container_id: host,
+        kind: "page",
+        config_dcf: strings.join(arena, cfg.items, "\n"),
+        y: max_block_y(arena, eng, workspace_id, host),
+        w: 12,
+        h: h,
+      }, actor)
+      array.push(&made, tile)
+    }
+  }
+  return MoveResult{ pages: befores.items, step: step, made: made.items }
+}

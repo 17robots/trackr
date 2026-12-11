@@ -21,8 +21,7 @@ import type { ModelEditorModal } from "../modals/ModelEditorModal";
 import type { NewPageModalState, CreateModalState, ModelModalState } from "./modalState";
 import type { createTemplateActions } from "./templateActions";
 import type { NodesUpdate } from "./workspaceHelpers";
-import { emptyCanvasJson } from "../canvasDiagram";
-import { addRowsTable, bodyForView, fullPageCollectionConfig, newRowView } from "./rowViews";
+import { newRowView } from "./rowViews";
 
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
 type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
@@ -78,30 +77,17 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       }
       const isDb = opts.view === "collection";
       const canvas = opts.view === "canvas";
-      const created = await client().createNode(ws.id, {
+      // The server makes a canvas's empty diagram and a collection page's table.
+      const made = await client().createPage(ws.id, {
         title,
         parent_id: parentId,
-        body_md: canvas ? emptyCanvasJson() : "",
-        ...(isDb ? { view_mode: "collection" } : {}),
+        body_md: "",
+        ...(isDb ? { view_mode: "collection", table: { model: opts.model ?? "", open_in: opts.openIn ?? "center" } } : {}),
         ...(canvas ? { view_mode: "canvas", props: { source_format: "obsidian_canvas", icon: "❖" } } : {}),
       });
-      setNodes((prev) => [...prev, created]);
-      if (isDb) {
-        const table = await client().upsertBlock(ws.id, created.id, {
-          kind: "collection",
-          config_dcf: encodeFlatDcf({
-            ...fullPageCollectionConfig(title),
-            model: opts.model ?? "",
-            models: opts.model ?? "",
-            open_in: opts.openIn ?? "center",
-          }),
-          x: 0,
-          y: 0,
-          w: 12,
-          h: 8,
-        });
-        setAllBlocks((prev) => [...prev, table]);
-      }
+      const created = made.node;
+      setNodes((prev) => [...prev, created, ...made.pages]);
+      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));
       setNewPageModal(null);
       openNode(created);
@@ -142,20 +128,20 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           allBlocks(),
           cm().collectionBlockId,
         );
-      const created = await client().createNode(ws.id, {
+      // The form chose the template (none here), so the collection's default doesn't apply.
+      const colId = cm().collectionBlockId;
+      const made = await client().createPage(ws.id, {
         title: data.title,
         parent_id: cm().parentId,
-        body_md: bodyForView(view, data.body_md),
+        body_md: data.body_md,
         ...(view ? { view_mode: view } : {}),
         models: finalModels,
         props: finalProps,
+        ...(colId ? { collection_block: colId, template: -1 } : {}),
       });
-      setNodes((prev) => [...prev, created]);
-      // A row made as a collection holds its own table of child pages.
-      if (view === "collection") {
-        const colBlock = await addRowsTable(client(), ws.id, created);
-        setAllBlocks((prev) => [...prev, colBlock]);
-      }
+      const created = made.node;
+      setNodes((prev) => [...prev, created, ...made.pages]);
+      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       if (!opts?.keepOpen) setCreateModal(null);
       showToast(`Created "${created.title}"`);
     } catch (e) {

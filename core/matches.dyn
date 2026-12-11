@@ -1,0 +1,604 @@
+// Which pages a filter list picks: the items_match trigger, "Only if", step
+// targets and Preview all read the vault through one snapshot (Graph) and
+// one evaluator (filters.dyn).
+//
+// A scope (on a trigger, or a step's "match") says where to look:
+//   collectionBlock  the rows of that collection block, by the same rules as
+//                    the web app's collections (web/src/api/graph.ts,
+//                    resolveCollectionNodes): its own pages (local, subtree,
+//                    global, source pages), its tag, its models, linked
+//                    collections; pages shown as tiles elsewhere are not rows
+//   containerId      pages inside that page at any depth, or only its
+//                    direct children with directChildren: true
+//   collection       pages tagged with that collection (_collection)
+//   model            pages with that model
+// Saved templates and pages in Trash are never picked.
+//
+// items_match fires once when a page starts matching: the pages that match
+// each automation are kept in automation_matches, and a page that stops
+// matching (or leaves the scope) loses its row, so it fires again if it
+// matches again later. A page in Trash keeps its row, so a page restored
+// from Trash does not fire again by itself. An automation made, edited or
+// turned on again first notes what matches already without running for it,
+// unless the trigger asks to (runExisting). Passes run on new events and on
+// a tick (dispatch_matches), so time passing alone fires a trigger.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/container/map"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/sync"
+use orm "../deps/dyn_orm/orm"
+
+pub const MatchFiresPerPass: i64 = 200
+pub const TargetLimitDefault: i64 = 100
+pub const TargetLimitMax: i64 = 1000
+
+// Whether this vault runs automations: only its home does. An offline copy
+// or a synced device never runs them; it syncs with home instead.
+pub fn runs_automations(eng: *const Engine) bool {
+  return !is_device(eng)
+}
+
+pub fn ensure_match_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS automation_matches (automation_id INTEGER NOT NULL, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, since TEXT NOT NULL, PRIMARY KEY (automation_id, node_id))",
+  )
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS automation_rules (automation_id INTEGER PRIMARY KEY, rule TEXT NOT NULL)",
+  )
+}
+
+// --- Snapshot ---
+
+pub struct GraphNode {
+  node: Node,
+  props: []NodeProp,
+  models: []str,
+  times: []PropTime,
+  created_at: str,
+  trashed: bool,
+  template: bool,
+  tag: str,
+  // Shown as a tile on some page.
+  tiled: bool,
+}
+
+pub struct Graph {
+  nodes: []GraphNode,
+  index: map.Map<i64, usize>,
+  blocks: []ContainerBlock,
+}
+
+struct TimeRow {
+  node_id: i64,
+  key: str,
+  changed_at: str,
+}
+
+struct CreatedRow {
+  node_id: i64,
+  at: str,
+}
+
+// Every page of a workspace with its props, models, change times and when it
+// was made (its node.created event, else its updated_at); text is left out.
+pub fn load_graph(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) Graph!io.IoErr {
+  rows := try orm.query_sql<Node>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, parent_id, kind, title, '' AS body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} ORDER BY id",
+    workspace_id,
+  )
+  props := try list_workspace_props(arena, eng, workspace_id)
+  models := try list_workspace_node_models(arena, eng, workspace_id)
+  times := try orm.query_sql<TimeRow>(
+    arena,
+    &eng.db,
+    "SELECT t.node_id AS node_id, t.key AS key, t.changed_at AS changed_at FROM prop_times t JOIN nodes n ON n.id = t.node_id WHERE n.workspace_id = {} ORDER BY t.node_id",
+    workspace_id,
+  )
+  created := try orm.query_sql<CreatedRow>(
+    arena,
+    &eng.db,
+    "SELECT node_id, MIN(created_at) AS at FROM events_log WHERE workspace_id = {} AND event_type = 'node.created' AND node_id IS NOT NULL GROUP BY node_id ORDER BY node_id",
+    workspace_id,
+  )
+  blocks := try list_all_blocks(arena, eng, workspace_id)
+
+  g := Graph{ nodes: mem.push_array<GraphNode>(arena, rows.len), index: map.make_in<i64, usize>(arena), blocks: blocks }
+  for i in 0..rows.len {
+    g.nodes[i] = GraphNode{ node: rows[i], created_at: rows[i].updated_at }
+    map.insert(&g.index, rows[i].id, i)
+  }
+  pi: usize = 0
+  for pi < props.len {
+    start := pi
+    id := props[pi].node_id
+    for pi < props.len && props[pi].node_id == id { pi += 1 }
+    at := map.get_or(&g.index, id, rows.len)
+    if at >= rows.len { continue }
+    gn := &g.nodes[at]
+    gn.props = props[start..pi]
+    for p in gn.props {
+      if bytes.equal(p.key, "_trashed") && (bytes.equal(p.val_text, "true") || bytes.equal(p.val_text, "1")) { gn.trashed = true }
+      if bytes.equal(p.key, "_page_template") && bytes.equal(p.val_text, "true") { gn.template = true }
+      if bytes.equal(p.key, "_collection") { gn.tag = bytes.trim(p.val_text) }
+    }
+  }
+  mi: usize = 0
+  for mi < models.len {
+    start := mi
+    id := models[mi].node_id
+    for mi < models.len && models[mi].node_id == id { mi += 1 }
+    at := map.get_or(&g.index, id, rows.len)
+    if at >= rows.len { continue }
+    names := mem.push_array<str>(arena, mi - start)
+    for k in start..mi { names[k - start] = models[k].name }
+    g.nodes[at].models = names
+  }
+  ti: usize = 0
+  for ti < times.len {
+    start := ti
+    id := times[ti].node_id
+    for ti < times.len && times[ti].node_id == id { ti += 1 }
+    at := map.get_or(&g.index, id, rows.len)
+    if at >= rows.len { continue }
+    list := mem.push_array<PropTime>(arena, ti - start)
+    for k in start..ti { list[k - start] = PropTime{ key: times[k].key, at: times[k].changed_at } }
+    g.nodes[at].times = list
+  }
+  for c in created {
+    at := map.get_or(&g.index, c.node_id, rows.len)
+    if at < rows.len && c.at.len > 0 { g.nodes[at].created_at = c.at }
+  }
+  for b in blocks {
+    if !bytes.equal(b.kind, "page") { continue }
+    at := map.get_or(&g.index, config_int(b.config_dcf, "node_id"), rows.len)
+    if at < rows.len { g.nodes[at].tiled = true }
+  }
+  return #take(&g)
+}
+
+pub fn facts_of(gn: *const GraphNode) ItemFacts {
+  return ItemFacts{
+    id: gn.node.id,
+    title: gn.node.title,
+    created_at: gn.created_at,
+    updated_at: gn.node.updated_at,
+    props: gn.props,
+    times: gn.times,
+  }
+}
+
+// What a filter reads about one page, straight from the database.
+pub fn item_facts(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) ItemFacts!io.IoErr {
+  n := try get_node(arena, eng, workspace_id, id)
+  created := n.updated_at
+  rows := orm.query_sql<CreatedRow>(
+    arena,
+    &eng.db,
+    "SELECT node_id, MIN(created_at) AS at FROM events_log WHERE workspace_id = {} AND event_type = 'node.created' AND node_id = {} GROUP BY node_id",
+    workspace_id,
+    id,
+  ) catch []
+  if rows.len > 0 && rows[0].at.len > 0 { created = rows[0].at }
+  return ItemFacts{
+    id: n.id,
+    title: n.title,
+    created_at: created,
+    updated_at: n.updated_at,
+    props: try list_props(arena, eng, id),
+    times: prop_times_of(arena, eng, id),
+  }
+}
+
+fn node_at(g: *const Graph, id: i64) *const GraphNode {
+  at := map.get_or(&g.index, id, g.nodes.len)
+  if at >= g.nodes.len { return nil }
+  return &g.nodes[at]
+}
+
+fn under(g: *const Graph, gn: *const GraphNode, root: i64) bool {
+  cur := gn.node.parent_id
+  hops := 0
+  for cur.valid && hops < 128 {
+    if cur.value == root { return true }
+    p := node_at(g, cur.value)
+    if p == nil { return false }
+    cur = p.node.parent_id
+    hops += 1
+  }
+  return false
+}
+
+fn child_of(gn: *const GraphNode, parent: i64) bool {
+  return gn.node.parent_id.valid && gn.node.parent_id.value == parent
+}
+
+fn ids_of_csv(arena: *mem.Arena, text: str) []i64 {
+  out := array.make_borrowing<i64>(arena)
+  for s in csv_list(arena, text) {
+    if !all_digits(s) { continue }
+    id := parse_int(s)
+    if id > 0 { array.push(&out, id) }
+  }
+  return out.items
+}
+
+fn parse_int(s: str) i64 {
+  v: i64 = 0
+  for c in s {
+    if c < '0' || c > '9' { return 0 }
+    v = v * 10 + #cast(i64, c - '0')
+  }
+  return v
+}
+
+fn find_block(g: *const Graph, id: i64) *const ContainerBlock {
+  for i in 0..g.blocks.len {
+    if g.blocks[i].id == id { return &g.blocks[i] }
+  }
+  return nil
+}
+
+// Whether a collection that names no models lists this page (rows always;
+// a collection page only when the collection makes its rows collections).
+fn lists_untagged(gn: *const GraphNode, row_view: str) bool {
+  page_view := normalize_view(gn.node.view_mode)
+  if bytes.equal(row_view, "collection") && bytes.equal(page_view, "collection") { return true }
+  return gn.tag.len > 0 || !bytes.equal(page_view, "collection")
+}
+
+fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, visited: *map.Map<i64, bool>, out: *map.Map<i64, bool>) {
+  if map.contains(visited, blk.id) { return }
+  map.insert(visited, blk.id, true)
+  cfg := blk.config_dcf
+  linked := ids_of_csv(arena, config_raw(cfg, "source_collections"))
+  for bid in linked {
+    src := find_block(g, bid)
+    if src == nil { continue }
+    branch := map.make_in<i64, bool>(arena)
+    walk := map.walk(visited)
+    for map.next(&walk) { map.insert(&branch, walk.item.key, true) }
+    add_members(arena, g, src, &branch, out)
+  }
+  explicit := ids_of_csv(arena, config_raw(cfg, "source_containers"))
+  scope := bytes.trim(config_text(arena, cfg, "scope"))
+  if scope.len == 0 {
+    if bytes.equal(blk.kind, "hoist") { scope = "subtree" } else { scope = "local" }
+  }
+  own := linked.len == 0 || explicit.len > 0 || !bytes.equal(scope, "none")
+  if !own { return }
+  if linked.len > 0 && bytes.equal(bytes.trim(config_text(arena, cfg, "include_own")), "false") { return }
+  subtrees := bytes.equal(bytes.trim(config_text(arena, cfg, "include_subtrees")), "true")
+  models := block_models(arena, cfg)
+  tag := bytes.trim(config_text(arena, cfg, "collection_tag"))
+  row_view := normalize_view(config_text(arena, cfg, "item_surface"))
+  for i in 0..g.nodes.len {
+    gn := &g.nodes[i]
+    picked := false
+    if explicit.len > 0 {
+      for page in explicit {
+        if subtrees {
+          if gn.node.id != page && under(g, gn, page) { picked = true }
+        } else if child_of(gn, page) {
+          picked = true
+        }
+      }
+    } else if bytes.equal(scope, "global") {
+      picked = true
+    } else if bytes.equal(scope, "subtree") {
+      picked = gn.node.id != blk.container_id && under(g, gn, blk.container_id)
+    } else {
+      picked = child_of(gn, blk.container_id)
+    }
+    if !picked || gn.template || gn.trashed || gn.tiled { continue }
+    if models.len == 0 && !lists_untagged(gn, row_view) { continue }
+    if models.len > 0 {
+      has := false
+      for m in models {
+        if has_name(gn.models, m) { has = true }
+      }
+      if !has { continue }
+    }
+    if tag.len > 0 && bytes.equal(scope, "local") && explicit.len == 0 && !bytes.equal(gn.tag, tag) { continue }
+    map.insert(out, gn.node.id, true)
+  }
+}
+
+// The pages a collection block lists.
+pub fn collection_members(arena: *mem.Arena, g: *const Graph, block_id: i64) map.Map<i64, bool> {
+  out := map.make_in<i64, bool>(arena)
+  blk := find_block(g, block_id)
+  if blk == nil { return #take(&out) }
+  visited := map.make_in<i64, bool>(arena)
+  add_members(arena, g, blk, &visited, &out)
+  return #take(&out)
+}
+
+// A scope (see the top of this file) read from a trigger or a step's match.
+pub struct PickScope {
+  collection_block: i64,
+  members: map.Map<i64, bool>,
+  container_id: i64,
+  direct: bool,
+  tag: str,
+  model: str,
+}
+
+pub fn read_scope(arena: *mem.Arena, g: *const Graph, v: *const json.Value) PickScope {
+  s := PickScope{
+    collection_block: json.get<i64>(v, "collectionBlock") catch 0,
+    container_id: json.get<i64>(v, "containerId") catch 0,
+    direct: json.get<bool>(v, "directChildren") catch false,
+    tag: bytes.trim(json.get<str>(v, "collection") catch ""),
+    model: bytes.trim(json.get<str>(v, "model") catch ""),
+  }
+  if s.collection_block > 0 { s.members = collection_members(arena, g, s.collection_block) }
+  return #take(&s)
+}
+
+pub fn in_scope(g: *const Graph, s: *const PickScope, gn: *const GraphNode) bool {
+  if gn.template || gn.trashed { return false }
+  if s.collection_block > 0 && !map.contains(&s.members, gn.node.id) { return false }
+  if s.container_id > 0 {
+    if s.direct {
+      if !child_of(gn, s.container_id) { return false }
+    } else if !under(g, gn, s.container_id) {
+      return false
+    }
+  }
+  if s.tag.len > 0 && !bytes.equal(gn.tag, s.tag) { return false }
+  if s.model.len > 0 && !has_name(gn.models, s.model) { return false }
+  return true
+}
+
+// The ids of the pages in scope that match rows, in id order, at most
+// limit of them (0: all); capped says more matched.
+pub struct Picked {
+  ids: []i64,
+  capped: bool,
+  total: i64,
+}
+
+pub fn pick_items(arena: *mem.Arena, g: *const Graph, s: *const PickScope, rows: []const FilterRow, clock: *const Clock, limit: i64) Picked {
+  out := array.make_borrowing<i64>(arena)
+  total: i64 = 0
+  for i in 0..g.nodes.len {
+    gn := &g.nodes[i]
+    if !in_scope(g, s, gn) { continue }
+    facts := facts_of(gn)
+    if !item_matches(arena, &facts, rows, clock) { continue }
+    total += 1
+    if limit > 0 && #cast(i64, out.items.len) >= limit { continue }
+    array.push(&out, gn.node.id)
+  }
+  return Picked{ ids: out.items, capped: limit > 0 && total > limit, total: total }
+}
+
+// --- items_match passes ---
+
+struct MatchRow {
+  node_id: i64,
+}
+
+struct RuleRow {
+  rule: str,
+}
+
+fn stored_rule(arena: *mem.Arena, eng: *const Engine, automation_id: i64) str {
+  row := orm.one_sql<RuleRow>(arena, &eng.db, "SELECT rule FROM automation_rules WHERE automation_id = {}", automation_id) catch { return "" }
+  return row.rule
+}
+
+fn set_rule(arena: *mem.Arena, eng: *Engine, automation_id: i64, rule: str) {
+  _ = orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO automation_rules (automation_id, rule) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET rule = excluded.rule",
+    automation_id,
+    rule,
+  ) catch 0
+}
+
+fn forget_rule(arena: *mem.Arena, eng: *Engine, automation_id: i64) {
+  _ = orm.exec_sql(arena, &eng.db, "DELETE FROM automation_rules WHERE automation_id = {}", automation_id) catch 0
+}
+
+// An automation deleted or in Trash keeps no match state (back from Trash,
+// it starts again as a new one).
+fn forget_gone_automations(arena: *mem.Arena, eng: *Engine) {
+  live := "SELECT id FROM container_blocks WHERE kind = 'automation' AND trashed = ''"
+  _ = orm.exec_sql(arena, &eng.db, strings.format(arena, "DELETE FROM automation_matches WHERE automation_id NOT IN ({})", live)) catch 0
+  _ = orm.exec_sql(arena, &eng.db, strings.format(arena, "DELETE FROM automation_rules WHERE automation_id NOT IN ({})", live)) catch 0
+}
+
+fn note_match(arena: *mem.Arena, eng: *Engine, automation_id: i64, node_id: i64) {
+  _ = orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT OR IGNORE INTO automation_matches (automation_id, node_id, since) VALUES ({}, {}, {})",
+    automation_id,
+    node_id,
+    now_iso(arena),
+  ) catch 0
+}
+
+fn drop_match(arena: *mem.Arena, eng: *Engine, automation_id: i64, node_id: i64) {
+  _ = orm.exec_sql(arena, &eng.db, "DELETE FROM automation_matches WHERE automation_id = {} AND node_id = {}", automation_id, node_id) catch 0
+}
+
+// The pages an items_match automation has noted as matching.
+pub fn noted_matches(arena: *mem.Arena, eng: *const Engine, automation_id: i64) []i64 {
+  rows := orm.query_sql<MatchRow>(arena, &eng.db, "SELECT node_id FROM automation_matches WHERE automation_id = {} ORDER BY node_id", automation_id) catch []
+  out := mem.push_array<i64>(arena, rows.len)
+  for i in 0..rows.len { out[i] = rows[i].node_id }
+  return out
+}
+
+// What a trigger's rule is, for telling an edit: the trigger as stored, but
+// runExisting, which only says what the first pass does.
+fn rule_text(arena: *mem.Arena, trigger: *const json.Value) str {
+  w := json.writer(mem.push_bytes(arena, json.encode(arena, trigger).len + 64))
+  json.object_begin(&w)
+  ch := trigger.first
+  for ch != nil {
+    if !bytes.equal(ch.key, "runExisting") {
+      json.key(&w, ch.key)
+      json.raw(&w, json.encode(arena, ch))
+    }
+    ch = ch.next
+  }
+  json.object_end(&w)
+  return json.finish(&w) catch ""
+}
+
+// One items_match pass over a workspace at clock: runs each enabled
+// items_match automation for the pages that started matching. Returns how
+// many runs happened. Only home runs it (runs_automations).
+pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, clock: *const Clock) i64 {
+  if !runs_automations(eng) { return 0 }
+  sync.lock(lock)
+  forget_gone_automations(arena, eng)
+  autos := list_automations(arena, eng, workspace_id)
+  wanted := false
+  for def in autos {
+    if !bytes.equal(def.trigger_kind, "items_match") { continue }
+    if def.enabled {
+      wanted = true
+    } else {
+      forget_rule(arena, eng, def.block_id)
+    }
+  }
+  if !wanted {
+    sync.unlock(lock)
+    return 0
+  }
+  g := load_graph(arena, eng, workspace_id) catch {
+    sync.unlock(lock)
+    return 0
+  }
+  sync.unlock(lock)
+
+  runs: i64 = 0
+  for def in autos {
+    if !def.enabled || !bytes.equal(def.trigger_kind, "items_match") { continue }
+    rule := rule_text(arena, def.trigger)
+    rows := parse_filters(arena, json.object_get(def.trigger, "filters"))
+    scope := read_scope(arena, &g, def.trigger)
+    fires := array.make_borrowing<i64>(arena)
+
+    sync.lock(lock)
+    first := !bytes.equal(stored_rule(arena, eng, def.block_id), rule)
+    run_existing := json.get<bool>(def.trigger, "runExisting") catch false
+    noted := map.make_in<i64, bool>(arena)
+    for id in noted_matches(arena, eng, def.block_id) { map.insert(&noted, id, true) }
+    seen := map.make_in<i64, bool>(arena)
+    for i in 0..g.nodes.len {
+      gn := &g.nodes[i]
+      if gn.trashed { continue }
+      if !in_scope(&g, &scope, gn) { continue }
+      facts := facts_of(gn)
+      if !item_matches(arena, &facts, rows, clock) { continue }
+      map.insert(&seen, gn.node.id, true)
+      if map.contains(&noted, gn.node.id) { continue }
+      if first && !run_existing {
+        note_match(arena, eng, def.block_id, gn.node.id)
+        continue
+      }
+      // Past the cap a page is left unnoted, so the next pass fires it.
+      if #cast(i64, fires.items.len) >= MatchFiresPerPass { continue }
+      note_match(arena, eng, def.block_id, gn.node.id)
+      array.push(&fires, gn.node.id)
+    }
+    walk := map.walk(&noted)
+    for map.next(&walk) {
+      id := walk.item.key
+      if map.contains(&seen, id) { continue }
+      gn := node_at(&g, id)
+      // A page in Trash keeps its row; a page gone for good loses it by cascade.
+      if gn != nil && gn.trashed { continue }
+      drop_match(arena, eng, def.block_id, id)
+    }
+    set_rule(arena, eng, def.block_id, rule)
+    sync.unlock(lock)
+
+    for id in fires.items {
+      _ = run_automation(arena, eng, lock, RunRequest{
+        workspace_id: workspace_id,
+        def: def,
+        trigger_kind: "items_match",
+        item_id: id,
+        clock: clock,
+      })
+      runs += 1
+    }
+  }
+  return runs
+}
+
+// --- Only if ---
+
+// Whether an automation's "Only if" filters (trigger.filters) hold for a
+// run: the page that started it must match; a run no page started needs
+// one page in the trigger's scope to match. No filters always hold.
+pub fn only_if_holds(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, def: *const AutomationDef, item_id: i64, clock: *const Clock) bool {
+  if bytes.equal(def.trigger_kind, "items_match") { return true }
+  rows := parse_filters(arena, json.object_get(def.trigger, "filters"))
+  if rows.len == 0 { return true }
+  if item_id > 0 {
+    facts := item_facts(arena, eng, workspace_id, item_id) catch { return false }
+    return item_matches(arena, &facts, rows, clock)
+  }
+  g := load_graph(arena, eng, workspace_id) catch { return false }
+  scope := read_scope(arena, &g, def.trigger)
+  return pick_items(arena, &g, &scope, rows, clock, 1).ids.len > 0
+}
+
+// --- Preview ---
+
+pub struct PreviewItem {
+  id: i64,
+  title: str,
+}
+
+pub struct Preview {
+  items: []PreviewItem,
+  total: i64,
+  // Rows whose value uses {{...}}: filled in at run time, left out here.
+  templated: i64,
+}
+
+// The pages a scope and filter list (a trigger, or a step's match) pick
+// right now, at most limit of them. Read only.
+pub fn preview_matches(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, spec: *const json.Value, clock: *const Clock, limit: i64) Preview!io.IoErr {
+  g := try load_graph(arena, eng, workspace_id)
+  scope := read_scope(arena, &g, spec)
+  all := parse_filters(arena, json.object_get(spec, "filters"))
+  rows := array.make_borrowing<FilterRow>(arena)
+  templated: i64 = 0
+  for r in all {
+    if bytes.contains(r.value, "{{") {
+      templated += 1
+      continue
+    }
+    array.push(&rows, r)
+  }
+  picked := pick_items(arena, &g, &scope, rows.items, clock, limit)
+  items := mem.push_array<PreviewItem>(arena, picked.ids.len)
+  for i in 0..picked.ids.len {
+    gn := node_at(&g, picked.ids[i])
+    title: str = ""
+    if gn != nil { title = gn.node.title }
+    items[i] = PreviewItem{ id: picked.ids[i], title: title }
+  }
+  return Preview{ items: items, total: picked.total, templated: templated }
+}

@@ -527,7 +527,7 @@ fn import_markdown_file(
     }
     report.nodes_updated += 1
   } else {
-    _ = try create_node(arena, eng, CreateNode{
+    _ = try create_page(arena, eng, NewPage{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
       title: title,
@@ -558,15 +558,15 @@ fn ensure_container_by_title(
   for n in siblings {
     if bytes.equal(n.title, title) { return n }
   }
-  created := try create_node(arena, eng, CreateNode{
+  created := try create_page(arena, eng, NewPage{
     workspace_id: workspace_id,
     parent_id: parent_id,
     title: title,
-    view_mode: view,
+    view: view,
     actor: "sync",
   })
   report.nodes_created += 1
-  return created
+  return created.node
 }
 
 struct ContainerMeta {

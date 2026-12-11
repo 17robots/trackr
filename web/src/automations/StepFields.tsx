@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
-import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type ReportOption, type ReportSaveTo } from "./model";
+import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type ReportOption, type ReportSaveTo, type StepTarget } from "./model";
+import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
+import type { MatchPreview } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
 import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
 import type { EditStep } from "./editorState";
@@ -14,6 +16,9 @@ export function StepFields(props: {
   models: string[];
   reports: ReportOption[];
   pages: PickOption[];
+  collectionBlocks: PickOption[];
+  fields: string[];
+  preview: (spec: Record<string, unknown>) => Promise<MatchPreview>;
   set: (fn: (s: EditStep) => void) => void;
   applyPreset: (p: Partial<AutomationStep>) => void;
 }) {
@@ -75,6 +80,79 @@ export function StepFields(props: {
     />
   );
 
+  const targetValue = () => (st().target === "step" ? `step:${st().targetStep ?? ""}` : (st().target ?? "item"));
+  const targetPicker = () => (
+    <>
+      <Select
+        label="Which pages"
+        value={targetValue()}
+        options={[
+          ...(props.itemScoped ? [{ value: "item", label: "The page that started the run" }] : []),
+          { value: "created", label: "The page an earlier step created" },
+          ...props.stepPages,
+          { value: "matches", label: "Pages that match…" },
+        ]}
+        onChange={(v) =>
+          props.set((s) => {
+            if (v.startsWith("step:")) {
+              s.target = "step";
+              s.targetStep = Number(v.slice(5));
+            } else {
+              s.target = v as StepTarget;
+              s.targetStep = undefined;
+            }
+            if (s.target === "matches" && !s.match) s.match = { filters: [] };
+          })
+        }
+      />
+      <Show when={st().target === "matches"}>
+        <div class="auto-match">
+          <div class="field-grid">
+            <ScopePicker
+              scope={st().match ?? {}}
+              collectionBlocks={props.collectionBlocks}
+              pages={props.containers}
+              label="From"
+              anyLabel="Any page"
+              set={(fn) =>
+                props.set((s) => {
+                  if (!s.match) s.match = {};
+                  fn(s.match);
+                })
+              }
+            />
+            <TextField
+              label="At most"
+              hint="pages per run"
+              type="number"
+              value={String(st().match?.limit ?? 100)}
+              onInput={(v) =>
+                props.set((s) => {
+                  if (!s.match) s.match = {};
+                  s.match.limit = Math.min(1000, Math.max(1, Number(v) || 100));
+                })
+              }
+            />
+          </div>
+          <FilterRows
+            rows={st().match?.filters ?? []}
+            fields={props.fields}
+            addLabel="Filter"
+            hint="Values may use {{item.id}}, {{item.title}} or {{item.<property>}}: e.g. Project is {{item.id}} picks the pages that name the page that started the run."
+            set={(fn) =>
+              props.set((s) => {
+                if (!s.match) s.match = {};
+                if (!s.match.filters) s.match.filters = [];
+                fn(s.match.filters);
+              })
+            }
+          />
+          <PreviewMatches spec={() => ({ ...(st().match ?? {}) })} preview={props.preview} />
+        </div>
+      </Show>
+    </>
+  );
+
   return (
     <div class="auto-step-body">
       <Show when={st().kind === "create_item"}>
@@ -93,17 +171,46 @@ export function StepFields(props: {
       </Show>
 
       <Show when={st().kind === "update_item"}>
-        <Select
-          label="Which page"
-          value={st().target ?? "item"}
-          options={[
-            ...(props.itemScoped ? [{ value: "item", label: "The page that started the run" }] : []),
-            { value: "created", label: "The page an earlier step created" },
-          ]}
-          onChange={(v) => props.set((s) => void (s.target = v as "item" | "created"))}
-        />
+        {targetPicker()}
         <TextField label="New title" hint="optional" value={st().title ?? ""} onInput={(v) => props.set((s) => void (s.title = v))} />
-        {propsEditor("New value (empty removes it)")}
+        {propsEditor("New value (empty clears it)")}
+        <div class="muted auto-hint">Dates can be relative: today, today + 7 days, now + 2 hours, {"{{item.Date}}"} + 1 month.</div>
+      </Show>
+
+      <Show when={st().kind === "trash_item"}>
+        {targetPicker()}
+        <div class="muted auto-hint">They go to Trash as one step and can be restored from there.</div>
+      </Show>
+
+      <Show when={st().kind === "move_item"}>
+        {targetPicker()}
+        <div class="field-grid">
+          <div class="field">
+            <label>
+              <span>Move to</span>
+            </label>
+            <select
+              class="input compact"
+              aria-label="Move to"
+              value={st().toCollection ? `col:${st().toCollection}` : st().toPage ? `page:${st().toPage}` : ""}
+              onChange={(e) => {
+                const v = e.currentTarget.value;
+                props.set((s) => {
+                  s.toCollection = v.startsWith("col:") ? Number(v.slice(4)) : undefined;
+                  s.toPage = v.startsWith("page:") ? Number(v.slice(5)) : undefined;
+                });
+              }}
+            >
+              <option value="">Choose…</option>
+              <optgroup label="Into a collection">
+                <For each={props.collectionBlocks}>{(o) => <option value={`col:${o.value}`}>{o.label}</option>}</For>
+              </optgroup>
+              <optgroup label="Under a page">
+                <For each={props.containers}>{(o) => <option value={`page:${o.value}`}>{o.label}</option>}</For>
+              </optgroup>
+            </select>
+          </div>
+        </div>
       </Show>
 
       <Show when={st().kind === "send_webhook"}>

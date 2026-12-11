@@ -152,7 +152,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         cfg.fields_json = JSON.stringify(col.fields);
       }
       step(`Creating collection "${col.title}"`);
-      await props.client.upsertBlock(props.workspaceId, hostNodeId, {
+      const colBlock = await props.client.upsertBlock(props.workspaceId, hostNodeId, {
         kind: "collection",
         config_dcf: encodeFlatDcf(cfg),
         x: 0,
@@ -171,7 +171,9 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
           parent_id: hostNodeId,
           body_md: body,
           ...(item.view ? { view_mode: item.view } : {}),
-          props: { ...item.props, _collection: colTag },
+          props: item.props,
+          // A row of the new collection (its tag, as the app's rows get it).
+          collection_block: colBlock.id,
         });
         let nestedY = 0;
         for (const emb of item.embeddedCollections ?? []) {

@@ -408,6 +408,9 @@ export function templatePageInput(opts: {
       _page_template: "true",
       ...(collection ? { _template_collection: String(collection.id) } : {}),
     },
+    // A template's blocks are its own (copied from the page saved, or added
+    // by its author): no table is made for it.
+    own_blocks: true,
   };
 }
 

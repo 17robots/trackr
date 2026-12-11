@@ -17,12 +17,11 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { emptyCanvasJson } from "../canvasDiagram";
 import type { CaptureCollectionTarget } from "../QuickCaptureModal";
 import type { createTemplateActions } from "./templateActions";
 import type { NodesUpdate } from "./workspaceHelpers";
 import type { PageView } from "../pageView";
-import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import { newRowView } from "./rowViews";
 
 export interface QuickCaptureDeps {
   currentPageId: () => number | null;
@@ -185,19 +184,19 @@ export function createQuickCaptureActions(deps: QuickCaptureDeps) {
         : targetCol
           ? newRowView({ parent_id: destParentId, models: modelsToAttach, props: mergedProps }, allBlocks(), targetCol.block.id)
           : null;
-    const made = await client().createNode(ws.id, {
+    // The modal chose the template (none here), so the collection's default doesn't apply.
+    const made = await client().createPage(ws.id, {
       title: opts.title,
       parent_id: destParentId,
-      body_md: isCanvas ? emptyCanvasJson() : bodyForView(viewMode, opts.body_md),
+      body_md: opts.body_md,
       ...(viewMode ? { view_mode: viewMode } : {}),
       models: modelsToAttach,
       props: mergedProps,
+      ...(targetCol ? { collection_block: targetCol.block.id, template: -1 } : {}),
     });
-    const created = made;
-    if (viewMode === "collection") {
-      const colBlock = await addRowsTable(client(), ws.id, created);
-      setAllBlocks((prev) => [...prev, colBlock]);
-    }
+    const created = made.node;
+    if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
+    if (made.pages.length > 0) setNodes((prev) => [...prev, ...made.pages]);
     setNodes((prev) => [...prev, created]);
     recordRecent(created.id);
 

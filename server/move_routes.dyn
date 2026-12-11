@@ -1,0 +1,100 @@
+// Moving pages: the one move every client uses (core/page_ops.dyn).
+//
+//   POST /api/v1/workspaces/:ws/move-pages
+//     {"ids":[..], "collection_block":n}                      into a collection
+//     {"ids":[..], "page":n, "section":n, "tile":bool}        out to a page (0: the top level)
+//     -> {"pages":[{"id":n,"parent_id":n|null,"models":[..],"props":{..}}],  each page before
+//         "steps":[{"stamp":"..","blocks":[ids],"hosts":[ids],"nodes":[..]}], the tiles taken to Trash
+//         "made":[blocks], the tiles made
+//         "nodes":[pages moved, and pages whose text changed]}
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/net/http"
+use "std/sync"
+use core "../core"
+
+fn page_befores_json(arena: *mem.Arena, pages: []const core.PageBefore) []const u8 {
+  size: usize = 64
+  for p in pages {
+    size += 4 * core.JsonMemberSize
+    for m in p.models { size += core.json_text_size(m) }
+    for q in p.props { size += core.prop_json_size(q) }
+  }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.array_begin(&w)
+  for p in pages {
+    json.object_begin(&w)
+    json.field(&w, "id", p.id)
+    json.key(&w, "parent_id")
+    if p.parent_id.valid { json.integer(&w, p.parent_id.value) } else { json.null(&w) }
+    json.key(&w, "models")
+    json.array_begin(&w)
+    for m in p.models { json.text(&w, m) }
+    json.array_end(&w)
+    json.key(&w, "props")
+    json.object_begin(&w)
+    for q in p.props { core.write_prop_entry(&w, q) }
+    json.object_end(&w)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  return json.finish(&w) catch "[]"
+}
+
+fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  ids := ids_field(arena, doc, "ids")
+  if ids.len == 0 {
+    try send_json(res, 400, encode_error(arena, "ids is required"))
+    return
+  }
+  to := core.MoveTarget{
+    collection_block: json.get<i64>(doc, "collection_block") catch 0,
+    page: json.get<i64>(doc, "page") catch 0,
+    section: json.get<i64>(doc, "section") catch 0,
+    tile: json.get<bool>(doc, "tile") catch false,
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  moved := core.move_pages(arena, app.engine, ws_id, ids, to, request_actor(req)) catch {
+    msg := core.last_error(app.engine)
+    if msg.len == 0 { msg = "failed to move" }
+    try send_json(res, 422, encode_error(arena, msg))
+    return
+  }
+  steps: str = "[]"
+  if moved.step.stamp.len > 0 {
+    steps = strings.format(
+      arena,
+      "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
+      json.write_string(arena, moved.step.stamp),
+      ids_json(arena, moved.step.blocks),
+      ids_json(arena, moved.step.hosts),
+      nodes_member(arena, app.engine, ws_id, moved.step.nodes, moved.step.hosts),
+    )
+  }
+  page_ids := array.make_borrowing<i64>(arena)
+  for p in moved.pages { array.push(&page_ids, p.id) }
+  try send_json(res, 200, strings.format(
+    arena,
+    "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
+    page_befores_json(arena, moved.pages),
+    steps,
+    member_array(encode_blocks(arena, moved.made)),
+    nodes_member(arena, app.engine, ws_id, page_ids.items, moved.step.hosts),
+  ))
+}

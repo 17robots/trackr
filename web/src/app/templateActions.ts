@@ -218,6 +218,9 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         models,
         props: Object.keys(props).length > 0 ? props : undefined,
         body_md: bodyForView(view, opts.body ?? (tplNode ? tplNode.body_md : tpl.body_md)),
+        // The template's blocks are copied below (fillFromTemplate), and a
+        // table is added only when it brought none.
+        own_blocks: true,
       });
       const filled = await fillFromTemplate({
         client: client(),

@@ -168,6 +168,11 @@ fn parse_prop_flags(arena: *mem.Arena, args: [][]const u8) []core.PropInput {
   return out.items
 }
 
+fn seed_page(arena: *mem.Arena, eng: *core.Engine, in: core.NewPage) core.Node {
+  made := core.create_page(arena, eng, in) catch { return core.Node{} }
+  return made.node
+}
+
 fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
   existing := core.query_collection(arena, eng, core.CollectionQuery{
     workspace_id: ws_id,
@@ -183,28 +188,28 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
     schema_dcf: "/// Current workflow state\nstatus: todo | in_progress | done = todo\n/// Urgency level\npriority: low | medium | high = medium\n/// Optional target date (YYYY-MM-DD)\ndue?: string format date",
   }) catch core.Model{}
 
-  home := core.create_node(arena, eng, core.CreateNode{
+  home := seed_page(arena, eng, core.NewPage{
     workspace_id: ws_id,
     title: "Home",
     body_md: "# Welcome to Trackr\n\nDrag a block beside another to put them in a row, or between paragraphs to move it in the text.",
     actor: "cli",
-  }) catch core.Node{}
+  })
 
   if home.id > 0 {
-    notes_doc := core.create_node(arena, eng, core.CreateNode{
+    notes_doc := seed_page(arena, eng, core.NewPage{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Notes",
       body_md: "# Welcome to Trackr\n\nWrite Markdown like **Obsidian** — toggle preview with the eye icon or `Cmd+E`.\n\n- [x] Scaffold Trackr on Dyn + DCF 0.6\n- [ ] Drag a block's edge onto another to make rows and columns\n- [ ] Try filtering and switching views in **All Tasks**",
       actor: "cli",
-    }) catch core.Node{}
+    })
 
-    projects_sub := core.create_node(arena, eng, core.CreateNode{
+    projects_sub := seed_page(arena, eng, core.NewPage{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Projects",
       actor: "cli",
-    }) catch core.Node{}
+    })
 
     doc_cfg: str = "title = Notes"
     if notes_doc.id > 0 {
@@ -578,7 +583,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
   if bytes.equal(sub, "add") {
     title := flag_value(rest, "--title", "")
     if title.len == 0 {
-      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--model NAME] [--prop K=V]")
+      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--collection BLOCK_ID] [--template PAGE_ID] [--model NAME] [--prop K=V]")
       return 2
     }
     view_f := flag_value(rest, "--view", "")
@@ -586,6 +591,8 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     parent_f := flag_value(rest, "--parent", "")
     model_f := flag_value(rest, "--model", "")
     actor_f := flag_value(rest, "--actor", "cli")
+    collection_f := flag_value(rest, "--collection", "")
+    template_f := flag_value(rest, "--template", "")
 
     parent_id := orm.none<i64>()
     if parent_f.len > 0 {
@@ -597,15 +604,17 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     if model_f.len > 0 { array.push(&models_arr, model_f) }
     props := parse_prop_flags(arena, rest)
 
-    node := core.create_node(arena, eng, core.CreateNode{
+    made := core.create_page(arena, eng, core.NewPage{
       workspace_id: ws.id,
       parent_id: parent_id,
       title: title,
       body_md: body_f,
-      view_mode: view_f,
+      view: view_f,
       models: models_arr.items,
       props: props,
       actor: actor_f,
+      collection_block: parse.value<i64>(collection_f) catch 0,
+      template: parse.value<i64>(template_f) catch 0,
     }) catch {
       msg := core.last_error(eng)
       if msg.len > 0 {
@@ -615,6 +624,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
       }
       return 1
     }
+    node := made.node
     if as_json {
       console.println("{}", srv.encode_node(arena, eng, node))
       return 0

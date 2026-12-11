@@ -333,6 +333,7 @@ export function App() {
     confirmAndEmptyTrash,
     emptyTrash,
     trashAlong,
+    moveAlong,
     untrash,
     deleteBlocks,
     deletePages,
@@ -347,7 +348,7 @@ export function App() {
   });
   // Moves of pages: their stale tiles go to Trash, and one undo puts it all back.
   const moveUndo = createMoveUndo({
-    workspace, allBlocks, nodesById, setNodes, pushHistory, trashAlong, untrash,
+    workspace, allBlocks, nodesById, setNodes, pushHistory, trashAlong, untrash, moveAlong,
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
@@ -553,10 +554,11 @@ export function App() {
 
   const {
     automationCollections, automationPageOptions, openAutomationEditor, automationPages,
+    automationCollectionBlocks, automationFields, automationPreview,
     automationPageProps,
   } = createAutomationViews({
     allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
-    automations, openIntakeForm, openNode, showToast,
+    automations, openIntakeForm, openNode, showToast, client,
   });
 
   const {
@@ -599,17 +601,10 @@ export function App() {
     handleDropNodesToHostPage,
   } = createNodeDropActions({
     workspace,
-    client,
     nodesById,
-    setNodes,
     allBlocks,
-    setAllBlocks,
-    formsByModel,
     markLocalMutation,
-    updateNodeClearProps,
-    handleAddDocNode,
     showToast,
-    setGlobalError,
     moveUndo,
   });
 
@@ -731,7 +726,8 @@ export function App() {
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
-    automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
+    automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
+    setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,

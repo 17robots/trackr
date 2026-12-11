@@ -42,6 +42,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     showToast,
     setGlobalError,
     moveUndo,
+    setAllBlocks,
   } = deps;
 
   const [itemClipboard, setItemClipboard] = createSignal<{
@@ -133,10 +134,13 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
 
     try {
       const createdList: TrackrNode[] = [];
+      const madeBlocks: PageBlock[] = [];
       for (const p of payloads) {
-        const created = await client().createNode(ws.id, p.input);
-        createdList.push(created);
+        const made = await client().createPage(ws.id, p.input);
+        createdList.push(made.node);
+        madeBlocks.push(...made.blocks);
       }
+      if (madeBlocks.length > 0) setAllBlocks((prev) => [...prev, ...madeBlocks]);
 
       setNodes((prev) => [...prev.filter((n) => !tempIds.has(n.id)), ...createdList]);
       const pastedIds = createdList.map((n) => n.id);
@@ -264,7 +268,7 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     const ws = workspace();
     if (!ws) return;
     try {
-      const created = await client().createNode(ws.id, {
+      const made = await client().createPage(ws.id, {
         title: `${node.title} (copy)`,
         parent_id: node.parent_id,
         body_md: node.body_md,
@@ -272,27 +276,24 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
         models: node.models,
         props: { ...node.props },
       });
+      const created = made.node;
       setNodes((prev) => [...prev, created]);
+      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       showToast(`Duplicated "${node.title}"`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
 
+  /** Moves a page under another page with the one server move (core move_pages): it leaves any collection. */
   async function handleMoveNode(node: TrackrNode, targetPageId: number) {
-    const ws = workspace();
-    if (!ws || node.parent_id === targetPageId) return;
-    try {
-      const updated = await client().updateNode(ws.id, node.id, {
-        parent_id: targetPageId,
-        props: { _collection: "" },
-      });
-      setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      const targetPage = nodes().find((n) => n.id === targetPageId);
-      showToast(`Moved "${node.title}" to ${targetPage?.title ?? "page"}`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    if (!workspace() || node.parent_id === targetPageId) return;
+    const move = () => moveUndo.movePages([node.id], { page: targetPageId });
+    const rec = await move();
+    if (!rec) return;
+    moveUndo.record(`Move "${node.title}"`, rec, move);
+    const targetPage = nodes().find((n) => n.id === targetPageId);
+    showToast(`Moved "${node.title}" to ${targetPage?.title ?? "page"}`, true);
   }
 
   return {

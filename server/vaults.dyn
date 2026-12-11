@@ -242,7 +242,9 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     core.set_member(arena, accounts, slot.name, creator.id, "owner") catch {}
     sync.unlock(&accounts_lock)
   }
-  start_automation_worker(slot.arena, &slot.app) catch {}
+  if core.runs_automations(slot.app.engine) {
+    start_automation_worker(slot.arena, &slot.app) catch {}
+  }
   console.println("trackr: created vault {} at /v/{}", slot.title, slot.name)
   w := json.writer(mem.push_bytes(arena, 256 + 6 * (2 * name.len + slot.title.len)))
   json.object_begin(&w)
@@ -633,14 +635,16 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]
     ensure_daily_backup_today(&slot.app)
-    // Only home runs automations; an offline copy syncs with home instead.
+    // An offline copy syncs with home; only home runs automations.
+    if core.runs_automations(slot.app.engine) {
+      try start_automation_worker(slot.arena, &slot.app)
+    }
     if core.is_device(slot.app.engine) {
       try start_sync_worker(slot.arena, &slot.app)
       me := core.sync_self(arena, slot.app.engine)
       console.println("trackr: vault {} at /v/{}/ (offline copy of {})", slot.title, slot.name, me.remote)
       continue
     }
-    try start_automation_worker(slot.arena, &slot.app)
     console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
   }
   try start_parent_watch(arena, &vault_host.slots[0].app)

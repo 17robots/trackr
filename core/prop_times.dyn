@@ -1,0 +1,67 @@
+// When each property last changed value (prop_times, made by migration 11).
+//
+// Triggers on node_props keep it: a property that is added or whose text
+// changes gets the time now; a removed one loses its row. Rows applied from
+// home on a synced device are not stamped again (they carry home's time),
+// and prop_times syncs like node_props (replica.dyn). A change made offline
+// reaches home as a change at the time home merges it.
+
+use "core/io"
+use "heap/mem"
+use "heap/strings"
+use orm "../deps/dyn_orm/orm"
+
+const NotApplying: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
+const StampNow: str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+
+// (Re)creates the triggers that keep prop_times; safe on every open.
+pub fn ensure_prop_time_triggers(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(arena, db, "DROP TRIGGER IF EXISTS prop_times_ai")
+  _ = try orm.exec_sql(arena, db, "DROP TRIGGER IF EXISTS prop_times_au")
+  _ = try orm.exec_sql(arena, db, "DROP TRIGGER IF EXISTS prop_times_ad")
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER prop_times_ai AFTER INSERT ON node_props WHEN {} BEGIN INSERT INTO prop_times (node_id, key, changed_at) VALUES (NEW.node_id, NEW.key, {}) ON CONFLICT (node_id, key) DO UPDATE SET changed_at = excluded.changed_at; END",
+    NotApplying,
+    StampNow,
+  ))
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER prop_times_au AFTER UPDATE OF val_text ON node_props WHEN OLD.val_text IS NOT NEW.val_text AND {} BEGIN INSERT INTO prop_times (node_id, key, changed_at) VALUES (NEW.node_id, NEW.key, {}) ON CONFLICT (node_id, key) DO UPDATE SET changed_at = excluded.changed_at; END",
+    NotApplying,
+    StampNow,
+  ))
+  _ = try orm.exec_sql(arena, db, strings.format(
+    arena,
+    "CREATE TRIGGER prop_times_ad AFTER DELETE ON node_props WHEN {} BEGIN DELETE FROM prop_times WHERE node_id = OLD.node_id AND key = OLD.key; END",
+    NotApplying,
+  ))
+}
+
+struct PropTimeRow {
+  node_id: i64,
+  key: str,
+  changed_at: str,
+}
+
+// When each property of one page last changed value.
+pub fn prop_times_of(arena: *mem.Arena, eng: *const Engine, node_id: i64) []PropTime {
+  rows := orm.query_sql<PropTimeRow>(arena, &eng.db, "SELECT node_id, key, changed_at FROM prop_times WHERE node_id = {}", node_id) catch []
+  out := mem.push_array<PropTime>(arena, rows.len)
+  for i in 0..rows.len {
+    out[i] = PropTime{ key: rows[i].key, at: rows[i].changed_at }
+  }
+  return out
+}
+
+// Sets when a property last changed value (tests, and imports that know it).
+pub fn set_prop_time(arena: *mem.Arena, eng: *Engine, node_id: i64, key: str, at: str) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO prop_times (node_id, key, changed_at) VALUES ({}, {}, {}) ON CONFLICT (node_id, key) DO UPDATE SET changed_at = excluded.changed_at",
+    node_id,
+    key,
+    at,
+  )
+}

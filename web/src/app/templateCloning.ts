@@ -182,6 +182,7 @@ async function copyPage(
     view_mode: page.view_mode,
     models: page.models,
     props,
+    own_blocks: true,
   });
   const saved = await cloneBlocksOnto(ctx, page.id, created, depth + 1);
   ctx.createdNodes.push(saved);

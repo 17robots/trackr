@@ -13,7 +13,7 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -16000")
     _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
   }
-  migrations: [10]orm.Migration = [
+  migrations: [11]orm.Migration = [
     orm.Migration{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
     orm.Migration{ version: 2, name: "page_views", sql: #load("migrations/002_page_views.sql") },
     orm.Migration{ version: 3, name: "pages", sql: #load("migrations/003_pages.sql") },
@@ -24,6 +24,7 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     orm.Migration{ version: 8, name: "one_template", sql: #load("migrations/008_one_template.sql") },
     orm.Migration{ version: 9, name: "legacy_blocks", sql: #load("migrations/009_legacy_blocks.sql") },
     orm.Migration{ version: 10, name: "v1_reports", sql: #load("migrations/010_v1_reports.sql") },
+    orm.Migration{ version: 11, name: "prop_times", sql: #load("migrations/011_prop_times.sql") },
   ]
   _ = try orm.migrate(arena, db, migrations[..])
 
@@ -125,5 +126,6 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     try add_column_if_missing(arena, db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
     try add_column_if_missing(arena, db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
     try ensure_sync_tables(arena, db)
+    try ensure_prop_time_triggers(arena, db)
   }
 }

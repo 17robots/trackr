@@ -5,10 +5,16 @@
 //
 //   {
 //     "version": 2, "name": "...", "description": "...", "enabled": true,
-//     "trigger": { "kind": "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule", ... },
+//     "trigger": { "kind": "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule" | "items_match", ...,
+//                  "filters": [ { "field": "Status", "op": "is", "value": "Done" } ] },
 //     "inputs": [ { "id": "name", "label": "Name", "type": "text", "choices": [], "required": false, "default": "" } ],
-//     "steps":  [ { "kind": "create_item" | "update_item" | "send_webhook" | "import_url" | "notify" | "generate_report", ... } ]
+//     "steps":  [ { "kind": "create_item" | "update_item" | "trash_item" | "move_item" | "send_webhook" | "import_url" | "notify" | "generate_report", ... } ]
 //   }
+//
+// Filters are the one filter list of core/filters.dyn (the format views use):
+// rows of field, op and value, all of which must hold. Scopes are read by
+// core/matches.dyn: collectionBlock (a collection block's rows), containerId
+// (+ directChildren), collection (a _collection tag), model.
 //
 // Trigger fields:
 //   item_created / prop_changed: containerId (0 = anywhere, else inside that
@@ -22,10 +28,43 @@
 //   form / webhook: secret (optional): callers must send that secret's value
 //     as the X-Trackr-Token header, ?token= query or "token" body field, on
 //     both the hook URL and the app's run route.
+//   items_match: a scope (collectionBlock, or containerId + directChildren,
+//     collection, model) and filters. Runs once for each page that starts
+//     matching, checked on every change and on a tick, so time passing alone
+//     fires it ("Date ago_more 1 month"); a page that stops matching and
+//     matches again runs again. Made, edited or turned on, it first notes
+//     the pages that match already without running for them, unless
+//     runExisting is true. See core/matches.dyn.
+//   filters on any other trigger is "Only if": the page that started the run
+//     must match them; a run no page started (schedule, manual, form,
+//     webhook without item_id) runs only when a page in the trigger's scope
+//     matches. When they do not hold, nothing runs.
 //
-// Steps: create_item may set containerStep (1-based) to create the item inside
-// the container an earlier create_item step made. generate_report renders a
-// saved report into an attachment; see core/report_step.dyn.
+// Steps: create_item makes its page with create_page (core/page_ops.dyn):
+// collectionBlock (or a collection tag) makes it a row of that collection,
+// with its tag, model, row view and default row template; containerId, or
+// containerStep (1-based) for the page an earlier create_item step made, says
+// where it goes (default: the collection's page, else the automation's).
+// generate_report renders a saved report into an attachment; see
+// core/report_step.dyn.
+//
+// update_item, trash_item and move_item act on their target:
+//   target "item" (default): the page that started the run;
+//   "created": the page the last create_item step made;
+//   "step" with targetStep N: the page step N made;
+//   "matches" with match: { scope fields, filters, limit }: every page that
+//     matches, in id order, at most limit (default 100, at most 1000); a run
+//     that leaves some out is "capped". Filter values may use templates
+//     ({{item.id}} picks the pages whose relation names the triggering page).
+// update_item sets title and props: an empty value removes the property, and
+// a value that starts with today or now, or a date moved by an amount
+// ("today + 7 days", "{{item.Date}} + 1 month"), becomes that date
+// (core/filters.dyn, resolve_date_value). trash_item puts every target in
+// Trash as one step (core/trash.dyn), restorable. move_item moves every target
+// with move_pages (core/page_ops.dyn): toCollection (a collection block) or
+// toPage (a page id).
+//
+// Run history keeps each step's message and the pages it touched (items).
 //
 // Templates: every text field may use {{...}}:
 //   input.NAME, item.title / item.id / item.body / item.PROP (the item that
@@ -40,7 +79,9 @@
 //   item or a message body.
 //
 // Automation writes use the actor "automation:<id>". Events from that actor
-// never trigger automations, so automations cannot loop.
+// never trigger item_created / prop_changed automations, so those cannot
+// loop; items_match looks at pages as they are, but runs once per page per
+// match. Only a vault's home runs automations (runs_automations).
 
 use "core/bytes"
 use "core/io"
@@ -84,6 +125,7 @@ pub fn ensure_automation_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr 
     db,
     "CREATE TABLE IF NOT EXISTS automation_schedule (automation_id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL)",
   )
+  try ensure_match_tables(arena, db)
 }
 
 // --- Secrets ---
@@ -744,6 +786,8 @@ pub struct RunRequest {
   change_key: str,
   change_from: str,
   change_to: str,
+  // The time the run happens at (nil: now, in this computer's zone).
+  clock: *const Clock,
 }
 
 struct StepLog {
@@ -752,6 +796,8 @@ struct StepLog {
   message: str,
   // Set when the step stored a file (generate_report): the run history links it.
   file: FileView,
+  // The pages the step made or changed.
+  items: []i64,
 }
 
 struct Runner {
@@ -770,6 +816,9 @@ struct Runner {
   step_files: array.Array<FileView>,
   // Set when a template outside a URL or header named a secret.
   secret_blocked: bool,
+  // Set when a step left out pages past its limit.
+  capped: bool,
+  clock: Clock,
 }
 
 fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
@@ -780,6 +829,11 @@ fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
   }
   array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: msg })
   if !ok { r.failed = true }
+}
+
+fn log_items_step(r: *Runner, kind: str, ok: bool, message: str, items: []i64) {
+  log_step(r, kind, ok, message)
+  r.logs.items[r.logs.items.len - 1].items = items
 }
 
 fn log_file_step(r: *Runner, kind: str, message: str, file: FileView) {
@@ -829,20 +883,44 @@ fn step_container(r: *Runner, step: *const json.Value) i64 {
   return r.req.def.container_id
 }
 
-// The container a create_item step targets: an earlier step's item when it
-// sets containerStep, else step_container. 0 with a logged failure when that
-// step made nothing.
-fn create_parent(r: *Runner, step: *const json.Value) i64 {
+// The collection block a step names: collectionBlock, else the first live
+// collection block whose tag is the step's collection; 0 when none.
+fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 {
+  bid := json.get<i64>(step, "collectionBlock") catch 0
+  if bid > 0 { return bid }
+  if tag.len == 0 { return 0 }
+  rows := orm.query_sql<ContainerBlock>(
+    r.arena,
+    &r.eng.db,
+    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' ORDER BY id",
+    r.req.workspace_id,
+  ) catch []
+  for b in rows {
+    if bytes.equal(bytes.trim(config_text(r.arena, b.config_dcf, "collection_tag")), tag) { return b.id }
+  }
+  return 0
+}
+
+// Where a create_item step puts its page: an earlier step's page when it
+// sets containerStep, its containerId, the collection's page (0 here: the
+// collection decides), else the automation's page. -1 with a logged failure
+// when that step made nothing.
+fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 {
   n := json.get<i64>(step, "containerStep") catch 0
-  if n <= 0 { return step_container(r, step) }
+  if n <= 0 {
+    cid := json.get<i64>(step, "containerId") catch 0
+    if cid > 0 { return cid }
+    if has_collection { return 0 }
+    return r.req.def.container_id
+  }
   if n > #cast(i64, r.step_index) {
     log_step(r, "create_item", false, strings.format(r.arena, "Step {} does not come before this one", n))
-    return 0
+    return -1
   }
   made := r.step_items.items[#cast(usize, n - 1)]
   if !made.valid {
     log_step(r, "create_item", false, strings.format(r.arena, "Step {} did not create a page", n))
-    return 0
+    return -1
   }
   return made.id
 }
@@ -857,94 +935,240 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
     if p.val_text.len > 0 { array.push(&props, p) }
   }
   collection := bytes.trim(json.get<str>(step, "collection") catch "")
-  if collection.len > 0 {
-    array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
-  }
   models := array.make_in<str>(r.arena)
   model := bytes.trim(json.get<str>(step, "model") catch "")
   if model.len > 0 { array.push(&models, model) }
-  parent := create_parent(r, step)
-  if parent <= 0 { return }
 
   sync.lock(r.lock)
-  created := create_node(r.arena, r.eng, CreateNode{
+  block := step_collection_block(r, step, collection)
+  sync.unlock(r.lock)
+  if collection.len > 0 && block == 0 {
+    array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
+  }
+  parent := create_parent(r, step, block > 0)
+  if parent < 0 { return }
+  parent_id := orm.none<i64>()
+  if parent > 0 { parent_id = orm.some<i64>(parent) }
+
+  sync.lock(r.lock)
+  made := create_page(r.arena, r.eng, NewPage{
     workspace_id: r.req.workspace_id,
-    parent_id: orm.some<i64>(parent),
+    parent_id: parent_id,
     title: title,
     body_md: body,
-    view_mode: view,
+    view: view,
     models: models.items,
     props: props.items,
     actor: r.actor,
+    collection_block: block,
   }) catch {
     msg := strings.format(r.arena, "Could not create \"{}\": {}", title, last_error(r.eng))
     sync.unlock(r.lock)
     log_step(r, "create_item", false, msg)
     return
   }
-  r.scope.created = item_view(r.arena, r.eng, r.req.workspace_id, created.id)
+  r.scope.created = item_view(r.arena, r.eng, r.req.workspace_id, made.node.id)
   r.step_items.items[r.step_index] = r.scope.created
   sync.unlock(r.lock)
-  log_step(r, "create_item", true, strings.format(r.arena, "Created \"{}\" (#{})", created.title, created.id))
+  ids := mem.push_array<i64>(r.arena, 1)
+  ids[0] = made.node.id
+  log_items_step(r, "create_item", true, strings.format(r.arena, "Created \"{}\" (#{})", made.node.title, made.node.id), ids)
+}
+
+// The pages a step acts on (see the top of this file). ok is false, with a
+// logged failure, when the target names no page.
+struct Targets {
+  ok: bool,
+  ids: []i64,
+  // The target is the run's item or created page (its scope view follows).
+  single: str,
+}
+
+fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
+  target := json.get<str>(step, "target") catch "item"
+  if target.len == 0 { target = "item" }
+  if bytes.equal(target, "matches") {
+    spec := json.object_get(step, "match")
+    limit := json.get<i64>(spec, "limit") catch TargetLimitDefault
+    if limit <= 0 { limit = TargetLimitDefault }
+    if limit > TargetLimitMax { limit = TargetLimitMax }
+    rows := parse_filters(r.arena, json.object_get(spec, "filters"))
+    for i in 0..rows.len { rows[i].value = tpl(r, rows[i].value) }
+    sync.lock(r.lock)
+    g := load_graph(r.arena, r.eng, r.req.workspace_id) catch {
+      sync.unlock(r.lock)
+      log_step(r, kind, false, "Could not read the pages to match")
+      return Targets{}
+    }
+    scope := read_scope(r.arena, &g, spec)
+    picked := pick_items(r.arena, &g, &scope, rows, &r.clock, limit)
+    sync.unlock(r.lock)
+    if picked.capped { r.capped = true }
+    return Targets{ ok: true, ids: picked.ids }
+  }
+  view := ItemView{}
+  if bytes.equal(target, "created") {
+    view = r.scope.created
+    if !view.valid {
+      log_step(r, kind, false, "No page to act on: no earlier step created one")
+      return Targets{}
+    }
+  } else if bytes.equal(target, "step") {
+    n := json.get<i64>(step, "targetStep") catch 0
+    if n <= 0 || n > #cast(i64, r.step_index) || !r.step_items.items[#cast(usize, n - 1)].valid {
+      log_step(r, kind, false, strings.format(r.arena, "No page to act on: step {} did not create one before this step", n))
+      return Targets{}
+    }
+    view = r.step_items.items[#cast(usize, n - 1)]
+  } else {
+    view = r.scope.item
+    if !view.valid {
+      log_step(r, kind, false, "No page to act on: this run was not started by a page")
+      return Targets{}
+    }
+  }
+  ids := mem.push_array<i64>(r.arena, 1)
+  ids[0] = view.id
+  return Targets{ ok: true, ids: ids, single: target }
+}
+
+fn plural_pages(r: *Runner, n: usize) str {
+  if n == 1 { return "1 page" }
+  return strings.format(r.arena, "{} pages", n)
+}
+
+fn capped_note(r: *Runner, limit_hit: bool) str {
+  if !limit_hit { return "" }
+  return " (capped: more pages matched)"
 }
 
 fn step_update_item(r: *Runner, step: *const json.Value) {
-  target := json.get<str>(step, "target") catch "item"
-  view := r.scope.item
-  if bytes.equal(target, "created") { view = r.scope.created }
-  if !view.valid {
-    if bytes.equal(target, "created") {
-      log_step(r, "update_item", false, "No item to update: no earlier step created one")
-    } else {
-      log_step(r, "update_item", false, "No item to update: this run was not started by an item")
-    }
-    return
-  }
+  targets := page_targets(r, step, "update_item")
+  if !targets.ok { return }
   title_tpl := json.get<str>(step, "title") catch ""
   props := rendered_props(r, step)
-
+  for i in 0..props.len {
+    resolved := resolve_date_value(r.arena, &r.clock, props[i].val_text)
+    if !bytes.equal(resolved, props[i].val_text) { props[i] = prop_from_text(props[i].key, resolved) }
+  }
   new_title := ""
   if bytes.trim(title_tpl).len > 0 { new_title = bytes.trim(tpl(r, title_tpl)) }
 
-  sync.lock(r.lock)
   changed := 0
   failed_what: str = ""
-  if new_title.len > 0 {
-    ok := true
-    _ = update_node(r.arena, r.eng, UpdateNode{
-      workspace_id: r.req.workspace_id,
-      id: view.id,
-      title: orm.some<str>(new_title),
-      actor: r.actor,
-    }) catch {
-      ok = false
-      break Node{}
-    }
-    if ok { changed += 1 } else { failed_what = "the title" }
-  }
-  for p in props {
-    ok := true
-    if p.val_text.len == 0 {
-      delete_prop(r.arena, r.eng, r.req.workspace_id, view.id, p.key, r.actor) catch { ok = false }
-    } else {
-      set_prop(r.arena, r.eng, r.req.workspace_id, view.id, p, r.actor) catch { ok = false }
-    }
-    if ok {
-      changed += 1
-    } else if failed_what.len == 0 {
-      failed_what = p.key
-    }
-  }
+  failed_title: str = ""
   err := ""
-  if failed_what.len > 0 { err = last_error(r.eng) }
-  fresh := item_view(r.arena, r.eng, r.req.workspace_id, view.id)
-  sync.unlock(r.lock)
-  if bytes.equal(target, "created") { r.scope.created = fresh } else { r.scope.item = fresh }
+  last_title: str = ""
+  touched := array.make_borrowing<i64>(r.arena)
+  for id in targets.ids {
+    sync.lock(r.lock)
+    if new_title.len > 0 {
+      ok := true
+      _ = update_node(r.arena, r.eng, UpdateNode{
+        workspace_id: r.req.workspace_id,
+        id: id,
+        title: orm.some<str>(new_title),
+        actor: r.actor,
+      }) catch {
+        ok = false
+        break Node{}
+      }
+      if ok { changed += 1 } else if failed_what.len == 0 { failed_what = "the title" }
+    }
+    for p in props {
+      ok := true
+      if p.val_text.len == 0 {
+        delete_prop(r.arena, r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
+      } else {
+        set_prop(r.arena, r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
+      }
+      if ok {
+        changed += 1
+      } else if failed_what.len == 0 {
+        failed_what = p.key
+      }
+    }
+    if failed_what.len > 0 && err.len == 0 { err = last_error(r.eng) }
+    fresh := item_view(r.arena, r.eng, r.req.workspace_id, id)
+    sync.unlock(r.lock)
+    last_title = fresh.title
+    if failed_what.len > 0 && failed_title.len == 0 { failed_title = fresh.title }
+    array.push(&touched, id)
+    if bytes.equal(targets.single, "created") { r.scope.created = fresh }
+    if bytes.equal(targets.single, "item") { r.scope.item = fresh }
+    if failed_what.len > 0 { break }
+  }
   if failed_what.len > 0 {
-    log_step(r, "update_item", false, strings.format(r.arena, "Could not update {} of \"{}\": {}", failed_what, fresh.title, err))
+    log_items_step(r, "update_item", false, strings.format(r.arena, "Could not update {} of \"{}\": {}", failed_what, failed_title, err), touched.items)
     return
   }
-  log_step(r, "update_item", true, strings.format(r.arena, "Updated \"{}\" ({} field(s))", fresh.title, changed))
+  if targets.ids.len == 0 {
+    log_items_step(r, "update_item", true, "No pages matched", touched.items)
+    return
+  }
+  if targets.single.len > 0 {
+    log_items_step(r, "update_item", true, strings.format(r.arena, "Updated \"{}\" ({} field(s))", last_title, changed), touched.items)
+    return
+  }
+  log_items_step(r, "update_item", true, strings.format(r.arena, "Updated {}{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), touched.items)
+}
+
+fn step_trash_item(r: *Runner, step: *const json.Value) {
+  targets := page_targets(r, step, "trash_item")
+  if !targets.ok { return }
+  if targets.ids.len == 0 {
+    log_items_step(r, "trash_item", true, "No pages matched", targets.ids)
+    return
+  }
+  sync.lock(r.lock)
+  done := trash_items(r.arena, r.eng, r.req.workspace_id, targets.ids, [], r.actor) catch {
+    msg := strings.format(r.arena, "Could not move to Trash: {}", last_error(r.eng))
+    sync.unlock(r.lock)
+    log_items_step(r, "trash_item", false, msg, targets.ids)
+    return
+  }
+  sync.unlock(r.lock)
+  if done.stamp.len == 0 {
+    log_items_step(r, "trash_item", true, "Already in Trash", targets.ids)
+    return
+  }
+  log_items_step(r, "trash_item", true, strings.format(r.arena, "Moved {} to Trash{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), targets.ids)
+}
+
+fn step_move_item(r: *Runner, step: *const json.Value) {
+  to := MoveTarget{
+    collection_block: json.get<i64>(step, "toCollection") catch 0,
+    page: json.get<i64>(step, "toPage") catch 0,
+  }
+  if to.collection_block <= 0 && to.page <= 0 {
+    log_step(r, "move_item", false, "Choose where to move the pages")
+    return
+  }
+  targets := page_targets(r, step, "move_item")
+  if !targets.ok { return }
+  if targets.ids.len == 0 {
+    log_items_step(r, "move_item", true, "No pages matched", targets.ids)
+    return
+  }
+  sync.lock(r.lock)
+  _ = move_pages(r.arena, r.eng, r.req.workspace_id, targets.ids, to, r.actor) catch {
+    msg := strings.format(r.arena, "Could not move: {}", last_error(r.eng))
+    sync.unlock(r.lock)
+    log_items_step(r, "move_item", false, msg, targets.ids)
+    return
+  }
+  where: str = ""
+  if to.collection_block > 0 {
+    blk := get_block(r.arena, r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
+    where = bytes.trim(config_text(r.arena, blk.config_dcf, "title"))
+    if where.len == 0 { where = "the collection" }
+  } else {
+    n := get_node(r.arena, r.eng, r.req.workspace_id, to.page) catch { break Node{} }
+    where = n.title
+  }
+  if bytes.equal(targets.single, "item") { r.scope.item = item_view(r.arena, r.eng, r.req.workspace_id, targets.ids[0]) }
+  sync.unlock(r.lock)
+  log_items_step(r, "move_item", true, strings.format(r.arena, "Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
 fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header {
@@ -1067,6 +1291,9 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
   if limit <= 0 || limit > ImportLimitMax { limit = ImportLimitDefault }
   container_id := step_container(r, step)
   mapping := json.object_get(step, "props")
+  sync.lock(r.lock)
+  import_block := step_collection_block(r, step, collection)
+  sync.unlock(r.lock)
 
   created := 0
   updated := 0
@@ -1130,16 +1357,17 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
       models := array.make_in<str>(r.arena)
       if model.len > 0 { array.push(&models, model) }
       ok := true
-      _ = create_node(r.arena, r.eng, CreateNode{
+      _ = create_page(r.arena, r.eng, NewPage{
         workspace_id: r.req.workspace_id,
         parent_id: orm.some<i64>(container_id),
         title: title,
         models: models.items,
         props: props.items,
         actor: r.actor,
+        collection_block: import_block,
       }) catch {
         ok = false
-        break Node{}
+        break MadePage{}
       }
       if ok {
         created += 1
@@ -1164,23 +1392,15 @@ fn step_notify(r: *Runner, step: *const json.Value) {
   log_step(r, "notify", true, msg)
 }
 
-fn local_today_and_now(arena: *mem.Arena) [2]str {
-  instant := time.realtime_now()
-  tz := zone.system(arena) catch zone.utc()
-  local := zone.local(&tz, instant)
-  today := strings.format(arena, "{}-{}-{}", local.value.year, two(arena, local.value.month), two(arena, local.value.day))
-  utc := time.date_time(instant, 0)
+fn local_today_and_now(arena: *mem.Arena, clock: *const Clock) [2]str {
+  today := format_moment(arena, clock, Moment{ valid: true, date_only: true, day: today_of(clock) })
+  utc := time.date_time(time.Instant{ seconds: clock.now }, 0)
   return [today, time.format_iso8601(arena, &utc)]
-}
-
-fn two(arena: *mem.Arena, v: u8) str {
-  if v < 10 { return strings.format(arena, "0{}", v) }
-  return strings.format(arena, "{}", v)
 }
 
 fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
   size: usize = 64
-  for l in logs { size += l.message.len * 2 + l.file.url.len * 2 + l.file.filename.len * 6 + l.file.mime.len * 2 + 256 }
+  for l in logs { size += l.message.len * 2 + l.file.url.len * 2 + l.file.filename.len * 6 + l.file.mime.len * 2 + l.items.len * 24 + 256 }
   w := json.writer(mem.push_bytes(arena, size))
   json.array_begin(&w)
   for l in logs {
@@ -1198,6 +1418,12 @@ fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
       json.field(&w, "size", l.file.size)
       json.object_end(&w)
     }
+    if l.items.len > 0 {
+      json.key(&w, "items")
+      json.array_begin(&w)
+      for id in l.items { json.integer(&w, id) }
+      json.array_end(&w)
+    }
     json.object_end(&w)
   }
   json.array_end(&w)
@@ -1207,7 +1433,9 @@ fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
 // Runs every step of an automation and records the run. The caller must not
 // hold lock: steps take it around database work and release it for network calls.
 pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: RunRequest) AutomationRun {
-  clock := local_today_and_now(arena)
+  run_clock := system_clock(arena)
+  if req.clock != nil { run_clock = req.clock.* }
+  clock := local_today_and_now(arena, &run_clock)
   sync.lock(lock)
   secrets := load_secrets(arena, eng, req.workspace_id)
   item := item_view(arena, eng, req.workspace_id, req.item_id)
@@ -1236,6 +1464,7 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
     notices: array.make_in<str>(arena),
     step_items: array.make_borrowing<ItemView>(arena),
     step_files: array.make_borrowing<FileView>(arena),
+    clock: run_clock,
   }
 
   steps := req.def.steps
@@ -1253,6 +1482,8 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
       kind := json.get<str>(step, "kind") catch ""
       if bytes.equal(kind, "create_item") { step_create_item(&r, step) }
       else if bytes.equal(kind, "update_item") { step_update_item(&r, step) }
+      else if bytes.equal(kind, "trash_item") { step_trash_item(&r, step) }
+      else if bytes.equal(kind, "move_item") { step_move_item(&r, step) }
       else if bytes.equal(kind, "send_webhook") { step_send_webhook(&r, step) }
       else if bytes.equal(kind, "import_url") { step_import_url(&r, step) }
       else if bytes.equal(kind, "notify") { step_notify(&r, step) }
@@ -1262,7 +1493,11 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
   }
 
   status: str = "ok"
-  if r.failed { status = "error" }
+  if r.failed {
+    status = "error"
+  } else if r.capped {
+    status = "capped"
+  }
   summary: str = ""
   if r.notices.items.len > 0 {
     summary = r.notices.items[r.notices.items.len - 1]
@@ -1315,8 +1550,12 @@ fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
 }
 
 // Handles new events for one workspace: runs every enabled automation whose
-// item_created / prop_changed trigger matches. Returns how many runs happened.
+// item_created / prop_changed trigger matches (and whose Only if holds), then,
+// when a change came from anyone but an automation, an items_match pass.
+// Returns how many runs happened.
 pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 {
+  if !runs_automations(eng) { return 0 }
+  clock := system_clock(arena)
   sync.lock(lock)
   since := automation_cursor(arena, eng, workspace_id)
   events := list_events(arena, eng, workspace_id, since, 200) catch []
@@ -1326,9 +1565,11 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
 
   runs: i64 = 0
   last := since
+  changed := false
   for ev in events {
     last = ev.seq
     if bytes.starts_with(ev.actor, "automation") || !ev.node_id.valid { continue }
+    changed = true
     is_created := bytes.equal(ev.event_type, "node.created")
     is_prop := bytes.equal(ev.event_type, "prop.updated")
     if !is_created && !is_prop { continue }
@@ -1346,7 +1587,7 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
         if bytes.equal(change.from, change.to) { continue }
       }
       sync.lock(lock)
-      in_scope := item_in_scope(arena, eng, workspace_id, def.trigger, ev.node_id.value)
+      in_scope := item_in_scope(arena, eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds(arena, eng, workspace_id, &def, ev.node_id.value, &clock)
       sync.unlock(lock)
       if !in_scope { continue }
       _ = run_automation(arena, eng, lock, RunRequest{
@@ -1364,13 +1605,16 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
   sync.lock(lock)
   set_automation_cursor(arena, eng, workspace_id, last)
   sync.unlock(lock)
+  if changed { runs += dispatch_matches(arena, eng, lock, workspace_id, &clock) }
   return runs
 }
 
 // Runs every enabled schedule trigger that is due. A schedule seen for the
 // first time starts counting from now instead of running at once.
 pub fn dispatch_schedules(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 {
+  if !runs_automations(eng) { return 0 }
   tz := zone.system(arena) catch zone.utc()
+  clock := Clock{ now: now_unix, tz: &tz }
   sync.lock(lock)
   autos := list_automations(arena, eng, workspace_id)
   sync.unlock(lock)
@@ -1386,7 +1630,9 @@ pub fn dispatch_schedules(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, wo
     if slot <= last { continue }
     sync.lock(lock)
     set_schedule_last_run(arena, eng, def.block_id, now_unix)
+    holds := only_if_holds(arena, eng, workspace_id, &def, 0, &clock)
     sync.unlock(lock)
+    if !holds { continue }
     _ = run_automation(arena, eng, lock, RunRequest{
       workspace_id: workspace_id,
       def: def,

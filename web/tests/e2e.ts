@@ -5,6 +5,7 @@ import { encodeFlatDcf, parseFlatDcf } from "../src/api";
 import { pageTileTarget } from "../src/pageTile";
 import { encodeReportConfig } from "../src/reports";
 import { CdpClient, findChromeBinary, waitForHttp } from "./cdp";
+import { Database } from "bun:sqlite";
 
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
 const BINARY_PATH = join(TRACKR_ROOT, "build", "trackr");
@@ -99,7 +100,7 @@ const SHARD_COUNT = Math.max(1, Number(process.env.E2E_SHARDS ?? 8) || 8);
 const SLOW_TESTS: Record<number, number> = {
   19: 9, 27: 6, 49: 6, 61: 7, 77: 7, 78: 7, 81: 12, 82: 6, 86: 10, 87: 7, 90: 19, 98: 7, 99: 19,
   102: 7, 109: 12, 111: 7, 117: 5, 119: 7, 120: 6, 138: 11, 139: 9, 141: 12, 151: 18, 152: 31, 153: 24,
-  155: 10, 157: 6, 158: 14,
+  155: 10, 157: 6, 158: 14, 160: 11, 161: 5, 162: 5,
 };
 
 /** Which shard runs each test (by its number): the slowest first, each to the least loaded shard. */
@@ -197,9 +198,11 @@ async function run() {
   const chromeProfile = `/tmp/trackr-e2e-chrome-${process.pid}`;
   const baseUrl = `http://127.0.0.1:${serverPort}`;
 
+  // items_match automations are checked every second here (not every minute).
   const serverProc = spawn(BINARY_PATH, ["serve", dbPath, "--port", String(serverPort)], {
     cwd: TRACKR_ROOT,
     stdio: "ignore",
+    env: { ...process.env, TRACKR_AUTOMATION_TICK: "1" },
   });
   const chromeProc = spawn(
     chromeBin,
@@ -4742,7 +4745,7 @@ async function run() {
     await test("104. [Peek] A collection row peeks with its first rows", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "K104 Hub", view_mode: "text" })) as { id: number };
       await tableBlock(hub.id, "K104 Lists", hub.id, 0);
-      const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", parent_id: hub.id, view_mode: "collection", props: { _collection: "k104_lists" } })) as { id: number };
+      const wish = (await post(`${wsPath}/nodes`, { title: "K104 Lists 2", parent_id: hub.id, view_mode: "collection", own_blocks: true, props: { _collection: "k104_lists" } })) as { id: number };
       await tableBlock(wish.id, "K104 Wishes", wish.id, 3);
       const peekOf = async (keys: string[]) => {
         const trail = await pressLevels(keys);
@@ -4868,7 +4871,7 @@ async function run() {
 
     await test("109. [Keys] A collection page answers the page keys until a row is focused; j steps into the rows, N adds a row, Escape stays", async () => {
       const parent = (await post(`${wsPath}/nodes`, { title: "K109 Parent", body_md: "" })) as { id: number };
-      const list = (await post(`${wsPath}/nodes`, { title: "K109 List", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "K109 List", parent_id: parent.id, view_mode: "collection", own_blocks: true })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "K109 Next", parent_id: parent.id, body_md: "Next" });
       await tableBlock(list.id, "K109 Rows", list.id, 2);
       const press = async (k: string) => {
@@ -5306,7 +5309,7 @@ async function run() {
 
     await test("118. [Body] A collection page always shows its text as one light placeholder line; j still enters the rows and i types the text", async () => {
       const parent = (await post(`${wsPath}/nodes`, { title: "L118 Parent", body_md: "" })) as { id: number };
-      const list = (await post(`${wsPath}/nodes`, { title: "L118 List", parent_id: parent.id, view_mode: "collection" })) as { id: number };
+      const list = (await post(`${wsPath}/nodes`, { title: "L118 List", parent_id: parent.id, view_mode: "collection", own_blocks: true })) as { id: number };
       await tableBlock(list.id, "L118 Rows", list.id, 2);
       await openPage(list.id);
       assert((await waitForEditor(".notion-fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor before any key");
@@ -5398,7 +5401,7 @@ async function run() {
       assert(nested.view_mode === "collection" && own.length === 1, `a collection default makes a collection row with its own table: ${JSON.stringify({ nested, own })}`);
 
       // A collection page's own table without a tag lists the collection rows it makes.
-      const page = (await post(`${wsPath}/nodes`, { title: "C119 Page", view_mode: "collection" })) as { id: number };
+      const page = (await post(`${wsPath}/nodes`, { title: "C119 Page", view_mode: "collection", own_blocks: true })) as { id: number };
       await post(`${wsPath}/containers/${page.id}/blocks`, {
         kind: "collection",
         config_dcf: encodeFlatDcf({ title: "C119 Page", scope: "local", view: "table", item_surface: "collection" }),
@@ -5416,7 +5419,7 @@ async function run() {
 
     await test("120. [Links] Backlinks and unlinked mentions show after a canvas or collection; a text page keeps them under its text", async () => {
       const chart = (await post(`${wsPath}/nodes`, { title: "L120 Chart", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
-      const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", view_mode: "collection" })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "L120 Shelf", view_mode: "collection", own_blocks: true })) as { id: number };
       await tableBlock(shelf.id, "L120 Books", shelf.id, 1);
       const note = (await post(`${wsPath}/nodes`, { title: "L120 Note", body_md: "Note text" })) as { id: number };
       await post(`${wsPath}/nodes`, {
@@ -5648,7 +5651,7 @@ async function run() {
     await test("126. [Body] After a canvas page and a text page, an empty collection page shows no stale text", async () => {
       const chart = (await post(`${wsPath}/nodes`, { title: "S126 Chart", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
       const note = (await post(`${wsPath}/nodes`, { title: "S126 Note", body_md: "S126 note text" })) as { id: number };
-      const shelf = (await post(`${wsPath}/nodes`, { title: "S126 Shelf", view_mode: "collection" })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "S126 Shelf", view_mode: "collection", own_blocks: true })) as { id: number };
       await tableBlock(shelf.id, "S126 Books", shelf.id, 1);
       // Moves within the open app, so the page's editor is reused as it is for a user.
       const shown = async (id: number, text: string) =>
@@ -5762,7 +5765,7 @@ async function run() {
       (await listNodes()).filter((n) => n.title === title && String(n.props?._page_template ?? "") === "true");
 
     await test("128. [Templates] A collection page saved as a template makes new collection pages with their own table", async () => {
-      const shelf = (await post(`${wsPath}/nodes`, { title: "T128 Shelf", view_mode: "collection", body_md: "T128 intro" })) as { id: number };
+      const shelf = (await post(`${wsPath}/nodes`, { title: "T128 Shelf", view_mode: "collection", own_blocks: true, body_md: "T128 intro" })) as { id: number };
       await tableBlock(shelf.id, "T128 Books", shelf.id, 2);
       await openPage(shelf.id);
       for (let i = 0; i < 40 && !(await cdp.eval(`Boolean(document.querySelector('.page-header[data-view="collection"]'))`)); i++) await Bun.sleep(100);
@@ -8409,6 +8412,206 @@ async function run() {
       await expectAt("Ctrl+Y redoes the text typed last", 3, false);
       for (const l of steps) console.log(`    ${l}`);
       flushG8();
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+
+    // --- items_match automations: the two examples, a cascade, Preview, the rule summary, history ---
+    const localDay = (daysAgo: number) => {
+      const d = new Date(Date.now() - daysAgo * 86400000);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    const waitUntil = async (what: string, ok: () => Promise<boolean>, ms = 10000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (await ok()) return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      throw new Error(`Timed out waiting for: ${what}`);
+    };
+    const nodeProps = async (id: number) => ((await api("GET", `${wsPath}/nodes/${id}`)) as { props: Record<string, unknown> }).props;
+    const openAutomations = `
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
+        const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        const choose = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
+        const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await sleep(100);
+        const cmdInput = document.querySelector('.cmd-input');
+        cmdInput.value = 'Open Automations';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        const page = await waitFor('.auto-page');`;
+
+    await test("160. [Automations] An event more than 1 month old: built in the editor with a collection, a filter and a relative amount; the rule reads as one line, Preview lists what matches now, pages that matched before saving are skipped, a new one is updated, and history names it", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "E160 Hub", view_mode: "text" })) as { id: number };
+      const blk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: 'title = "E160 Events"\nscope = "local"\ncollection_tag = "e160_events"\nview = "table"\n',
+        x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      // Rows made through the one create_page get the collection's tag and page.
+      const before = (await post(`${wsPath}/nodes`, { title: "E160 Launch", collection_block: blk.id, props: { Date: localDay(60) } })) as { id: number; parent_id: number; props: Record<string, unknown> };
+      assert(before.parent_id === hub.id && before.props._collection === "e160_events", `A row made with collection_block joins it: ${JSON.stringify(before)}`);
+      await post(`${wsPath}/nodes`, { title: "E160 Soon", collection_block: blk.id, props: { Date: localDay(-3) } });
+      await openPage(hub.id);
+      const res = await cdp.eval(`(async () => {${openAutomations}
+        if (!page) return { step: 'page' };
+        button(page, 'New automation').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        type(ed.querySelector('.model-identity-grid input'), 'E160 Archive old events');
+        button(ed, 'When pages match filters').click();
+        await sleep(80);
+        choose(ed.querySelector('select[aria-label="Pages from"]'), 'col:${blk.id}');
+        await sleep(50);
+        button(ed.querySelector('.auto-filters'), '+ Filter').click();
+        await sleep(50);
+        const row = ed.querySelector('[data-testid="auto-filter-row"]');
+        type(row.querySelector('input[aria-label="Field"]'), 'Date');
+        choose(row.querySelector('select[aria-label="Condition"]'), 'ago_more');
+        await sleep(50);
+        type(row.querySelector('input[aria-label="Amount"]'), '1');
+        choose(row.querySelector('select[aria-label="Unit"]'), 'months');
+        await sleep(50);
+        ed.querySelector('.auto-step-head button[title="Remove step"]').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-add-steps'), 'Update a page').click();
+        await sleep(50);
+        button(ed.querySelector('.auto-step'), '+ Property').click();
+        await sleep(50);
+        const pair = ed.querySelectorAll('.auto-step .auto-pair-row:not(.auto-pair-head) input');
+        type(pair[0], 'Status');
+        type(pair[1], 'Archived');
+        await sleep(80);
+        const summary = ed.querySelector('[data-testid="auto-rule-summary"]')?.textContent ?? '';
+        const runExisting = ed.querySelector('.auto-direct-toggle input')?.checked;
+        button(ed, 'Preview matches').click();
+        let preview = '';
+        for (let i = 0; i < 40 && !preview; i++) { await sleep(100); preview = ed.querySelector('[data-testid="auto-preview-result"]')?.textContent ?? ''; }
+        ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && document.querySelector('.auto-editor'); i++) await sleep(100);
+        return { step: 'saved', summary, runExisting, preview, error: document.querySelector('.auto-editor .error-banner')?.textContent ?? '' };
+      })()`);
+      assert(res.step === "saved" && !res.error, `Editor flow failed: ${JSON.stringify(res)} ${cdp.errors.join("; ")}`);
+      assert(res.summary === "When Date is more than 1 month ago (pages in E160 Events · E160 Hub): set Status to Archived on it.", `Rule summary: ${JSON.stringify(res.summary)}`);
+      assert(res.runExisting === false, `"Also run for pages that match now" starts off: ${JSON.stringify(res)}`);
+      assert(res.preview.includes("1 page matches now") && res.preview.includes("E160 Launch") && !res.preview.includes("E160 Soon"), `Preview lists the page that matches now: ${JSON.stringify(res.preview)}`);
+
+      // The page that matched before saving is noted, not run for; a new one runs once.
+      await new Promise((r) => setTimeout(r, 2500));
+      assert((await nodeProps(before.id)).Status === undefined, "A page that already matched is skipped");
+      const fresh = (await post(`${wsPath}/nodes`, { title: "E160 Retro", collection_block: blk.id, props: { Date: localDay(45) } })) as { id: number };
+      await waitUntil("the new old event is archived", async () => (await nodeProps(fresh.id)).Status === "Archived");
+      const runs = ((await api("GET", `${wsPath}/automation-runs?limit=20`)) as { runs: any[] }).runs.filter((r) => r.automation_name === "E160 Archive old events");
+      assert(runs.length === 1 && runs[0].trigger === "items_match" && runs[0].item_id === fresh.id, `One run, for the new page: ${JSON.stringify(runs)}`);
+      assert(JSON.stringify(runs[0].steps[0].items) === JSON.stringify([fresh.id]), `The run lists the page it touched: ${JSON.stringify(runs[0].steps)}`);
+
+      const hist = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const tab = Array.from(document.querySelectorAll('.auto-tab')).find(b => b.textContent.includes('History'));
+        tab?.click();
+        let row = null;
+        for (let i = 0; i < 60 && !row; i++) { await sleep(100); row = Array.from(document.querySelectorAll('.run-log-row')).find(r => r.textContent.includes('E160 Archive old events')); }
+        if (!row) return { found: false };
+        const trigger = row.textContent;
+        row.click();
+        // The page's title shows once the app has the page (a page made elsewhere arrives with the next sync).
+        let items = '';
+        for (let i = 0; i < 50 && !items.includes('E160 Retro'); i++) { await sleep(100); items = row.parentElement.querySelector('[data-testid="run-log-items"]')?.textContent ?? ''; }
+        return { found: true, trigger, items };
+      })()`);
+      assert(hist.found && hist.trigger.includes("pages matched") && hist.items.includes("E160 Retro"), `History names the page the run touched: ${JSON.stringify(hist)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("161. [Automations] Done = yes for more than a day goes to Trash on the tick alone, as one restorable step that does not run again", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "E161 Tasks", view_mode: "text" })) as { id: number };
+      const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({
+        name: "E161 Clean up",
+        trigger: {
+          kind: "items_match",
+          containerId: hub.id,
+          filters: [
+            { field: "Done", op: "is", value: "yes" },
+            { field: "Done", op: "unchanged_for", value: "1 day" },
+          ],
+        },
+        steps: [{ kind: "trash_item" }],
+      }))) as { id: number };
+      const done = (await post(`${wsPath}/nodes`, { title: "E161 Shipped", parent_id: hub.id, props: { Done: true } })) as { id: number };
+      const open = (await post(`${wsPath}/nodes`, { title: "E161 Open", parent_id: hub.id, props: { Done: false } })) as { id: number };
+      await new Promise((r) => setTimeout(r, 2000));
+      assert((await nodeProps(done.id))._trashed === undefined, "Done for less than a day stays");
+      // Two days pass: only the change time moves (no event), so only the tick can see it.
+      const db = new Database(dbPath);
+      db.exec("PRAGMA busy_timeout = 5000");
+      const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString().replace(/\.\d+Z$/, "Z");
+      db.query("UPDATE prop_times SET changed_at = ? WHERE node_id = ? AND key = 'Done'").run(twoDaysAgo, done.id);
+      db.close();
+      await waitUntil("the done task goes to Trash", async () => (await nodeProps(done.id))._trashed === "true");
+      assert((await nodeProps(open.id))._trashed === undefined, "The open task stays");
+      const runs = ((await api("GET", `${wsPath}/automation-runs?automation=${auto.id}`)) as { runs: any[] }).runs;
+      assert(runs.length === 1 && runs[0].steps[0].kind === "trash_item" && JSON.stringify(runs[0].steps[0].items) === JSON.stringify([done.id]), `History: ${JSON.stringify(runs)}`);
+      await post(`${wsPath}/trash/restore`, { node_id: done.id });
+      assert((await nodeProps(done.id))._trashed === undefined, "It comes back from Trash");
+      await new Promise((r) => setTimeout(r, 2500));
+      assert((await nodeProps(done.id))._trashed === undefined, "and is not trashed again: it matched already");
+      assert(((await api("GET", `${wsPath}/automation-runs?automation=${auto.id}`)) as { runs: any[] }).runs.length === 1, "one run in all");
+    });
+
+    await test("162. [Automations] A project marked Done marks its open tasks in another collection Done (filters with {{item.id}}), stamps today, and the editor reads the rule back in one line", async () => {
+      const projectsPage = (await post(`${wsPath}/nodes`, { title: "E162 Projects", view_mode: "text" })) as { id: number };
+      const tasksPage = (await post(`${wsPath}/nodes`, { title: "E162 Tasks", view_mode: "text" })) as { id: number };
+      const projects = (await post(`${wsPath}/containers/${projectsPage.id}/blocks`, {
+        kind: "collection", config_dcf: 'title = "Projects"\nscope = "local"\ncollection_tag = "e162_projects"\n', x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      const tasks = (await post(`${wsPath}/containers/${tasksPage.id}/blocks`, {
+        kind: "collection", config_dcf: 'title = "Tasks"\nscope = "local"\ncollection_tag = "e162_tasks"\n', x: 0, y: 0, w: 12, h: 6,
+      })) as { id: number };
+      const alpha = (await post(`${wsPath}/nodes`, { title: "E162 Alpha", collection_block: projects.id })) as { id: number };
+      const beta = (await post(`${wsPath}/nodes`, { title: "E162 Beta", collection_block: projects.id })) as { id: number };
+      const a1 = (await post(`${wsPath}/nodes`, { title: "E162 A1", collection_block: tasks.id, props: { Project: String(alpha.id), Status: "Doing" } })) as { id: number };
+      const a2 = (await post(`${wsPath}/nodes`, { title: "E162 A2", collection_block: tasks.id, props: { Project: String(alpha.id) } })) as { id: number };
+      const b1 = (await post(`${wsPath}/nodes`, { title: "E162 B1", collection_block: tasks.id, props: { Project: String(beta.id), Status: "Doing" } })) as { id: number };
+      await post(`${wsPath}/containers/${projectsPage.id}/blocks`, automationBlock({
+        name: "E162 Cascade",
+        trigger: { kind: "prop_changed", prop: "Status", to: "Done", collection: "e162_projects" },
+        steps: [{
+          kind: "update_item",
+          target: "matches",
+          match: { collectionBlock: tasks.id, filters: [{ field: "Project", op: "is", value: "{{item.id}}" }, { field: "Status", op: "is_not", value: "Done" }] },
+          props: { Status: "Done", Closed: "today" },
+        }],
+      }));
+      await new Promise((r) => setTimeout(r, 1500));
+      await api("PATCH", `${wsPath}/nodes/${alpha.id}`, { props: { Status: "Done" } });
+      await waitUntil("Alpha's tasks are Done", async () => (await nodeProps(a1.id)).Status === "Done" && (await nodeProps(a2.id)).Status === "Done");
+      assert((await nodeProps(a1.id)).Closed === localDay(0), "today is stamped as a date");
+      assert((await nodeProps(b1.id)).Status === "Doing", "Beta's task is untouched");
+
+      await openPage(projectsPage.id);
+      const res = await cdp.eval(`(async () => {${openAutomations}
+        if (!page) return { step: 'page' };
+        let row = null;
+        for (let i = 0; i < 40 && !row; i++) { await sleep(100); row = Array.from(document.querySelectorAll('.auto-row')).find(r => r.textContent.includes('E162 Cascade')); }
+        if (!row) return { step: 'row' };
+        button(row, 'Edit').click();
+        const ed = await waitFor('.auto-editor');
+        if (!ed) return { step: 'editor' };
+        await sleep(100);
+        const summary = ed.querySelector('[data-testid="auto-rule-summary"]')?.textContent ?? '';
+        const target = ed.querySelector('.auto-step select')?.value;
+        button(ed, '×').click();
+        return { step: 'done', summary, target };
+      })()`);
+      assert(res.step === "done" && res.target === "matches", `Editor: ${JSON.stringify(res)}`);
+      assert(
+        res.summary === "When Status changes to “Done” in collection “e162_projects”: set Status to Done, Closed to today on every page in Tasks · E162 Tasks where Project is “{{item.id}}” and Status is not “Done”.",
+        `Rule summary: ${JSON.stringify(res.summary)}`,
+      );
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

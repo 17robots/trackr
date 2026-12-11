@@ -141,7 +141,8 @@ export type ChartKind = "bar" | "hbar" | "line" | "donut";
 export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
 export type TimelineZoom = "week" | "month" | "quarter";
 
-type BaseFilterOp =
+/** A filter row's op (core/filters.dyn and web/src/filterEval.ts read them the same). */
+export type BaseFilterOp =
   | "is"
   | "is_not"
   | "contains"
@@ -151,7 +152,13 @@ type BaseFilterOp =
   | "is_overdue"
   | "this_week"
   | "is_empty"
-  | "is_not_empty";
+  | "is_not_empty"
+  | "ago_more"
+  | "within_last"
+  | "within_next"
+  | "unchanged_for"
+  | "before"
+  | "after";
 
 export interface BaseFilter {
   id: string;
@@ -253,6 +260,8 @@ export interface AutomationRunStep {
   ok: boolean;
   message: string;
   file?: AutomationRunFile;
+  /** The pages the step touched. */
+  items?: number[];
 }
 
 /** One recorded automation run (server-side history). */
@@ -261,7 +270,8 @@ export interface AutomationRun {
   automation_id: number;
   automation_name: string;
   trigger: string;
-  status: "ok" | "error";
+  /** capped: it ran, but a step left out pages past its limit. */
+  status: "ok" | "error" | "capped";
   item_id: number | null;
   started_at: string;
   finished_at: string;

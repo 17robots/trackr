@@ -24,6 +24,8 @@ import {
   type TrackrClient,
   type TrackrNode,
   type TrashedBlock,
+  type MovedPages,
+  type MoveTo,
   type TrashStep,
   type Workspace,
 } from "../api";
@@ -266,6 +268,32 @@ export function createDeletionActions(deps: DeletionDeps) {
     const { blocks, rollback } = hideLocally(req);
     const step = await sendStep(ws.id, req, blocks, rollback);
     return step?.stamp ? step : null;
+  }
+
+  /**
+   * Moves pages on the server (core move_pages): into a collection or out to
+   * a page, with the tiles that showed them taken to Trash as one step. Their
+   * hosts' text is saved first, and the app takes the pages, tiles and text as
+   * the server left them. Answers what an undo needs, or null (it showed why).
+   */
+  async function moveAlong(ids: number[], to: MoveTo): Promise<MovedPages | null> {
+    const ws = workspace();
+    if (!ws || ids.length === 0) return null;
+    try {
+      const idSet = new Set(ids);
+      const hosts = allBlocks().filter((b) => idSet.has(pageTileTarget(b))).map((b) => b.container_id);
+      flushText();
+      await bodiesSettled([...hosts, ...("page" in to && to.page ? [to.page] : [])]);
+      const moved = await client().movePages(ws.id, ids, to);
+      const gone = new Set(moved.steps.flatMap((s) => s.blocks));
+      setAllBlocks((prev) => [...prev.filter((b) => !gone.has(b.id)), ...moved.made]);
+      takeServerNodes(moved.nodes);
+      if (gone.size > 0) void refreshTrashedBlocks();
+      return moved;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
   }
 
   async function untrash(step: TrashStep | null) {
@@ -605,7 +633,7 @@ export function createDeletionActions(deps: DeletionDeps) {
 
   return {
     handleDeleteBlock, handleDeletePageNode, handleBulkDeleteNodes, restoreTrashedNode, permanentlyDeleteNode,
-    permanentlyDeleteNodes, confirmAndEmptyTrash, emptyTrash, trashAlong, untrash, deleteBlocks, deletePages,
+    permanentlyDeleteNodes, confirmAndEmptyTrash, emptyTrash, trashAlong, moveAlong, untrash, deleteBlocks, deletePages,
     trashedBlocks, refreshTrashedBlocks, restoreTrashedBlock, purgeTrashedBlock,
   };
 }

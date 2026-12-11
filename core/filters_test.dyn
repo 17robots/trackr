@@ -1,0 +1,118 @@
+// Tests for the one filter evaluator (core/filters.dyn). The web app
+// (web/tests/filters.test.ts) runs the same vectors.
+
+use "core/bytes"
+use "heap/container/array"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/testing"
+use "std/time"
+use zone "std/time/zone"
+
+fn vector_clock(arena: *mem.Arena, clocks: *const json.Value, name: str) Clock {
+  c := json.object_get(clocks, name)
+  tz := mem.push<zone.Zone>(arena)
+  tz.* = zone.parse_posix(arena, json.get<str>(c, "posix") catch "UTC0") catch zone.utc()
+  return Clock{ now: json.get<i64>(c, "now") catch 0, tz: tz }
+}
+
+fn vector_facts(arena: *mem.Arena, v: *const json.Value) ItemFacts {
+  props := array.make_borrowing<NodeProp>(arena)
+  obj := json.object_get(v, "props")
+  if json.is_object(obj) {
+    ch := obj.first
+    for ch != nil {
+      array.push(&props, NodeProp{ key: ch.key, val_type: "string", val_text: json_value_text(arena, ch) })
+      ch = ch.next
+    }
+  }
+  times := array.make_borrowing<PropTime>(arena)
+  tobj := json.object_get(v, "times")
+  if json.is_object(tobj) {
+    ch := tobj.first
+    for ch != nil {
+      array.push(&times, PropTime{ key: ch.key, at: json_value_text(arena, ch) })
+      ch = ch.next
+    }
+  }
+  return ItemFacts{
+    id: json.get<i64>(v, "id") catch 0,
+    title: json.get<str>(v, "title") catch "",
+    created_at: json.get<str>(v, "created_at") catch "",
+    updated_at: json.get<str>(v, "updated_at") catch "",
+    props: props.items,
+    times: times.items,
+  }
+}
+
+fn test_filter_vectors_match_as_the_web_app_does() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  doc := json.parse(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
+  clocks := json.object_get(doc, "clocks")
+  cases := json.object_get(doc, "cases")
+  testing.expect(json.is_array(cases) && json.count(cases) >= 50, "the vectors load")
+  for i in 0..json.count(cases) {
+    c := json.at(cases, i)
+    name := json.get<str>(c, "name") catch ""
+    clock := vector_clock(arena, clocks, json.get<str>(c, "clock") catch "utc")
+    facts := vector_facts(arena, json.object_get(c, "item"))
+    rows := parse_filters(arena, json.object_get(c, "filters"))
+    want := json.get<bool>(c, "match") catch false
+    got := item_matches(arena, &facts, rows, &clock)
+    testing.expect(got == want, strings.format(arena, "{}: got {}", name, got))
+  }
+}
+
+fn test_date_expression_vectors_resolve_as_the_web_app_does() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  doc := json.parse(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
+  clocks := json.object_get(doc, "clocks")
+  dates := json.object_get(doc, "dates")
+  testing.expect(json.is_array(dates) && json.count(dates) >= 15, "the date vectors load")
+  for i in 0..json.count(dates) {
+    d := json.at(dates, i)
+    clock := vector_clock(arena, clocks, json.get<str>(d, "clock") catch "utc")
+    expr := json.get<str>(d, "expr") catch ""
+    want := json.get<str>(d, "value") catch ""
+    got := resolve_date_value(arena, &clock, expr)
+    testing.expect(bytes.equal(got, want), strings.format(arena, "{} -> {} (want {})", expr, got, want))
+  }
+}
+
+// Calendar steps keep the local time of day across a daylight saving change;
+// minutes and hours count exactly.
+fn test_relative_dates_across_daylight_saving() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  tz := mem.push<zone.Zone>(arena)
+  tz.* = zone.parse_posix(arena, "EST5EDT,M3.2.0,M11.1.0") catch zone.utc()
+  // 2026-03-08 12:00 EDT (16:00 UTC): clocks went forward at 02:00 that morning.
+  clock := Clock{ now: 1772985600, tz: tz }
+  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now"), "2026-03-08T12:00"), resolve_date_value(arena, &clock, "now"))
+  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now - 1 day"), "2026-03-07T12:00"), "a day back keeps noon across the change")
+  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now - 24 hours"), "2026-03-07T11:00"), "24 hours back is 11:00 the day before")
+  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "today"), "2026-03-08"), "today is the local day")
+
+  // Yesterday 12:00 local is 23 hours ago: more than 1 day ago by the calendar, not by 24 hours.
+  facts := ItemFacts{ title: "x", updated_at: "2026-03-07T12:00" }
+  day_rows: [1]FilterRow = [FilterRow{ field: "updated_at", op: "ago_more", value: "1 day" }]
+  testing.expect(item_matches(arena, &facts, day_rows[..], &clock), "a calendar day ago")
+  hour_rows: [1]FilterRow = [FilterRow{ field: "updated_at", op: "ago_more", value: "24 hours" }]
+  testing.expect(!item_matches(arena, &facts, hour_rows[..], &clock), "but not 24 hours ago")
+}
+
+fn test_month_steps_stop_at_the_month_end() {
+  testing.expect(shift_day(time_day(2026, 1, 31), 1, .Month) == time_day(2026, 2, 28), "Jan 31 + 1 month is Feb 28")
+  testing.expect(shift_day(time_day(2024, 1, 31), 1, .Month) == time_day(2024, 2, 29), "in a leap year, Feb 29")
+  testing.expect(shift_day(time_day(2026, 3, 31), -1, .Month) == time_day(2026, 2, 28), "Mar 31 - 1 month is Feb 28")
+  testing.expect(shift_day(time_day(2026, 1, 15), -1, .Month) == time_day(2025, 12, 15), "back over the year")
+  testing.expect(shift_day(time_day(2024, 2, 29), 1, .Year) == time_day(2025, 2, 28), "Feb 29 + 1 year is Feb 28")
+  testing.expect(!parse_amount("1 fortnight").valid && !parse_amount("days").valid && parse_amount(" 3 Weeks ").valid, "amounts")
+}
+
+fn time_day(y: i32, m: u8, d: u8) i64 {
+  return time.days_from_civil(y, m, d)
+}

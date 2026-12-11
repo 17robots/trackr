@@ -40,12 +40,13 @@ struct SyncedTable {
 }
 
 // Parents before children, so applied rows meet their parents first.
-synced_tables: [7]SyncedTable = [
+synced_tables: [8]SyncedTable = [
   SyncedTable{ name: "workspaces", keys: "id" },
   SyncedTable{ name: "nodes", keys: "id" },
   SyncedTable{ name: "models", keys: "id" },
   SyncedTable{ name: "node_models", keys: "node_id,model_id" },
   SyncedTable{ name: "node_props", keys: "node_id,key" },
+  SyncedTable{ name: "prop_times", keys: "node_id,key" },
   SyncedTable{ name: "container_blocks", keys: "id" },
   SyncedTable{ name: "attachments", keys: "id" },
 ]
@@ -53,7 +54,7 @@ synced_tables: [7]SyncedTable = [
 // Tables a device never gets: secrets stay on home, tokens and device
 // records are home's own, and automation state is home's because only home
 // runs automations.
-home_only_tables: [7]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "sync_log", "sync_base"]
+home_only_tables: [9]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "automation_matches", "automation_rules", "sync_log", "sync_base"]
 
 trigger_suffixes: [3]str = ["ai", "au", "ad"]
 copied_with_page: [2]str = ["node_props", "node_models"]

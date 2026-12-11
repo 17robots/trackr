@@ -23,7 +23,7 @@ import type { AddBlockKind, CreateModalState } from "./modalState";
 import { builtinCollectionConfig, makeRowTemplates } from "./templateCloning";
 import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
-import { addRowsTable, bodyForView, newRowView } from "./rowViews";
+import { bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
 
 export interface CreationDeps {
@@ -376,7 +376,7 @@ export function createCreationActions(deps: CreationDeps) {
     setNodes((prev) => [...prev, optimistic]);
     markLocalMutation();
     try {
-      const created = await client().createNode(ws.id, {
+      const made = await client().createPage(ws.id, {
         title: cleanTitle,
         parent_id: targetParent,
         models: finalModels,
@@ -384,10 +384,8 @@ export function createCreationActions(deps: CreationDeps) {
         ...(view ? { view_mode: view } : {}),
         props: finalProps,
       });
-      if (view === "collection") {
-        const table = await addRowsTable(client(), ws.id, created);
-        setAllBlocks((prev) => [...prev, table]);
-      }
+      const created = made.node;
+      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       setNodes((prev) => prev.map((n) => (n.id === tempId ? created : n)));
       showToast(`Added "${created.title}"`);
     } catch (e) {

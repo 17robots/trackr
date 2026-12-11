@@ -4,16 +4,49 @@
 // Integrations) into automations. Version-1 automations are upgraded by the
 // server when the vault opens (core/automation_v1.dyn).
 
-import { encodeFlatDcf, parseFlatDcf, type PageBlock } from "../api";
+import { encodeFlatDcf, parseFlatDcf, type BaseFilterOp, type PageBlock } from "../api";
 import type { PageView } from "../pageView";
 import type { ReportKind } from "../reports";
 import type { ReportParamDef } from "../reportStudio";
 
-export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule";
+export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule" | "items_match";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
+
+/** One filter row (core/filters.dyn; the format views use): all rows must hold. */
+export interface AutomationFilter {
+  field: string;
+  op: BaseFilterOp;
+  value: string;
+}
+
+/** The pages a trigger or a step's match looks at. */
+export interface PageScope {
+  /** A collection block's rows. */
+  collectionBlock?: number;
+  /** Pages inside this page (any depth), or only directly in it with directChildren. */
+  containerId?: number;
+  directChildren?: boolean;
+  /** Pages with this _collection tag. */
+  collection?: string;
+  /** Pages with this model. */
+  model?: string;
+}
+
+/** A step's "pages that match": a scope, filters (values may use {{...}}) and a cap. */
+export interface MatchSpec extends PageScope {
+  filters?: AutomationFilter[];
+  /** At most this many pages per run (default 100, at most 1000). */
+  limit?: number;
+}
 
 export interface AutomationTrigger {
   kind: TriggerKind;
+  /** items_match: the pages it watches (a collection block's rows). */
+  collectionBlock?: number;
+  /** items_match: what a page must match; on any other trigger, "Only if". */
+  filters?: AutomationFilter[];
+  /** items_match: also run, once saved, for pages that match already. */
+  runExisting?: boolean;
   /** item_created / prop_changed: only items inside this container (any depth). 0 = anywhere. */
   containerId?: number;
   /** With containerId: only items placed directly in it, not in containers below it. */
@@ -46,7 +79,10 @@ export interface AutomationInput {
   default?: string;
 }
 
-export type StepKind = "create_item" | "update_item" | "send_webhook" | "import_url" | "notify" | "generate_report";
+export type StepKind = "create_item" | "update_item" | "trash_item" | "move_item" | "send_webhook" | "import_url" | "notify" | "generate_report";
+
+/** The pages update_item, trash_item and move_item act on. */
+export type StepTarget = "item" | "created" | "step" | "matches";
 
 /** Where a generate_report step keeps the file: on the item that started the run, on a page, or attached to nothing. */
 export type ReportSaveTo = "item" | "page" | "download";
@@ -60,6 +96,8 @@ export interface AutomationStep {
   kind: StepKind;
   // create_item / import_url: where items go
   containerId?: number;
+  /** create_item: a row of this collection block (its tag, model, row view and row template). */
+  collectionBlock?: number;
   /** create_item: inside the page step N (1-based) created; wins over containerId. */
   containerStep?: number;
   collection?: string;
@@ -70,8 +108,15 @@ export interface AutomationStep {
   title?: string;
   body?: string;
   props?: Record<string, string>;
-  // update_item
-  target?: "item" | "created";
+  // update_item / trash_item / move_item: which pages
+  target?: StepTarget;
+  /** target "step": the page step N (1-based) created. */
+  targetStep?: number;
+  /** target "matches": the pages that match. */
+  match?: MatchSpec;
+  // move_item: into a collection block, or under a page
+  toCollection?: number;
+  toPage?: number;
   // send_webhook / import_url
   preset?: "generic" | "slack" | "discord" | "github";
   url?: string;
@@ -118,11 +163,18 @@ export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hi
   item_created: { label: "When a page is created", icon: "＋", hint: "Runs for new pages, from the app, MCP, the API or imports." },
   prop_changed: { label: "When a property changes", icon: "✎", hint: "Runs when a page's property changes, optionally to one value." },
   schedule: { label: "On a schedule", icon: "◷", hint: "Runs every few minutes, hourly, daily or on chosen weekdays." },
+  items_match: {
+    label: "When pages match filters",
+    icon: "⧩",
+    hint: "Runs once for each page that starts matching, checked on every change and every minute, so time passing counts (a date a month old, Done for a day). A page that stops matching and matches again runs again.",
+  },
 };
 
 export const STEP_META: Record<StepKind, { label: string; icon: string; hint: string }> = {
   create_item: { label: "Create a page", icon: "＋", hint: "Adds a page, in a collection or under a page." },
-  update_item: { label: "Update a page", icon: "✎", hint: "Changes the page that started the run, or the one a step created." },
+  update_item: { label: "Update a page", icon: "✎", hint: "Sets fields (dates like today + 7 days) or clears them, on the page that started the run, one a step created, or pages that match." },
+  trash_item: { label: "Move pages to Trash", icon: "🗑", hint: "Puts the pages in Trash as one step; they can be restored." },
+  move_item: { label: "Move pages", icon: "⇢", hint: "Moves the pages into a collection or under a page." },
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
   import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates pages." },
   notify: { label: "Show a notification", icon: "◉", hint: "Shows a message in Trackr and in the run history." },
@@ -136,7 +188,7 @@ export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, has
   const vars: string[] = [];
   for (const inp of a.inputs) if (inp.id) vars.push(`input.${inp.id}`);
   if (a.trigger.kind === "webhook") vars.push("input.<any JSON field>");
-  if (a.trigger.kind === "item_created" || a.trigger.kind === "prop_changed") {
+  if (a.trigger.kind === "item_created" || a.trigger.kind === "prop_changed" || a.trigger.kind === "items_match") {
     vars.push("item.title", "item.id", "item.<property>");
   }
   if (a.trigger.kind === "prop_changed") vars.push("change.from", "change.to");
@@ -213,6 +265,10 @@ export function blankStep(kind: StepKind): AutomationStep {
       return { kind, title: "", props: {} };
     case "update_item":
       return { kind, target: "item", props: {} };
+    case "trash_item":
+      return { kind, target: "item" };
+    case "move_item":
+      return { kind, target: "item" };
     case "send_webhook":
       return { kind, preset: "slack", url: "{{secret.slack_url}}", message: "", headers: [] };
     case "import_url":
@@ -360,6 +416,8 @@ export function describeTrigger(t: AutomationTrigger, containerTitle: (id: numbe
       return `When ${t.prop || "any property"} changes${t.to ? ` to “${t.to}”` : ""}${scope}`;
     case "schedule":
       return `On a schedule: ${describeSchedule(t)}`;
+    case "items_match":
+      return `When a page${scope} starts matching ${t.filters?.length ?? 0} ${t.filters?.length === 1 ? "filter" : "filters"}`;
   }
 }
 
@@ -375,7 +433,12 @@ export function needsInputs(a: Automation): boolean {
 
 /** Whether an automation can be started by hand (item triggers need an item event). */
 export function runsByHand(a: Pick<AutomationDraft, "trigger">): boolean {
-  return a.trigger.kind !== "item_created" && a.trigger.kind !== "prop_changed";
+  return !itemTrigger(a.trigger.kind);
+}
+
+/** Whether a page starts every run (so steps can act on "the page that started the run"). */
+export function itemTrigger(kind: TriggerKind): boolean {
+  return kind === "item_created" || kind === "prop_changed" || kind === "items_match";
 }
 
 /**
@@ -398,4 +461,166 @@ export function matchPickOptions<T extends { label: string }>(options: readonly 
   });
   const rank = (o: T) => (o.label.toLowerCase().startsWith(q) ? 0 : 1);
   return hits.sort((a, b) => rank(a) - rank(b) || a.label.length - b.label.length).slice(0, limit);
+}
+
+/* --- Filters and rule summaries --- */
+
+export type FilterValueKind = "none" | "text" | "amount" | "date";
+
+/** The ops a filter row offers, as the builder lists them. */
+export const FILTER_OPS: { op: BaseFilterOp; label: string; value: FilterValueKind }[] = [
+  { op: "is", label: "is", value: "text" },
+  { op: "is_not", label: "is not", value: "text" },
+  { op: "contains", label: "contains", value: "text" },
+  { op: "is_empty", label: "is empty", value: "none" },
+  { op: "is_not_empty", label: "is not empty", value: "none" },
+  { op: "gt", label: "is more than", value: "text" },
+  { op: "lt", label: "is less than", value: "text" },
+  { op: "ago_more", label: "is more than … ago", value: "amount" },
+  { op: "within_last", label: "is within the last", value: "amount" },
+  { op: "within_next", label: "is within the next", value: "amount" },
+  { op: "before", label: "is before", value: "date" },
+  { op: "after", label: "is after", value: "date" },
+  { op: "is_today", label: "is today", value: "none" },
+  { op: "is_overdue", label: "is before today", value: "none" },
+  { op: "this_week", label: "is in the next 7 days", value: "none" },
+  { op: "unchanged_for", label: "has been the same for more than", value: "amount" },
+];
+
+export function filterValueKind(op: string): FilterValueKind {
+  return FILTER_OPS.find((o) => o.op === op)?.value ?? "text";
+}
+
+export const AMOUNT_UNITS = ["minutes", "hours", "days", "weeks", "months", "years"] as const;
+
+/** A field's name as a summary reads it. */
+export function fieldLabel(field: string): string {
+  if (field === "title") return "Title";
+  if (field === "created_at") return "Created";
+  if (field === "updated_at") return "Last edited";
+  return field || "(a field)";
+}
+
+const quote = (v: string) => `“${v}”`;
+const canonYes = (v: string) => {
+  const t = v.trim().toLowerCase();
+  if (t === "yes" || t === "true" || t === "checked") return "Yes";
+  if (t === "no" || t === "false" || t === "unchecked") return "No";
+  return null;
+};
+const shownValue = (v: string) => canonYes(v) ?? quote(v.trim());
+
+/** One row in words: “Date is more than 1 month ago”. */
+export function describeFilter(f: AutomationFilter): string {
+  const name = fieldLabel(f.field);
+  const v = f.value.trim();
+  switch (f.op) {
+    case "is": return `${name} is ${shownValue(v)}`;
+    case "is_not": return `${name} is not ${shownValue(v)}`;
+    case "contains": return `${name} contains ${quote(v)}`;
+    case "gt": return `${name} is more than ${v}`;
+    case "lt": return `${name} is less than ${v}`;
+    case "is_empty": return `${name} is empty`;
+    case "is_not_empty": return `${name} is set`;
+    case "is_today": return `${name} is today`;
+    case "is_overdue": return `${name} is before today`;
+    case "this_week": return `${name} is in the next 7 days`;
+    case "ago_more": return f.field === "created_at" ? `created more than ${v} ago` : f.field === "updated_at" ? `last edited more than ${v} ago` : `${name} is more than ${v} ago`;
+    case "within_last": return `${name} is within the last ${v}`;
+    case "within_next": return `${name} is within the next ${v}`;
+    case "before": return `${name} is before ${v}`;
+    case "after": return `${name} is after ${v}`;
+    case "unchanged_for": return `${name} has not changed for more than ${v}`;
+  }
+}
+
+/** Rows in words, joined with “and”; “Done is Yes” and “Done unchanged for 1 day” read as one: “Done has been Yes for more than 1 day”. */
+export function describeFilters(rows: readonly AutomationFilter[]): string {
+  const used = new Set<number>();
+  const parts: string[] = [];
+  rows.forEach((r, i) => {
+    if (used.has(i)) return;
+    if (r.op === "is") {
+      const j = rows.findIndex((x, k) => k !== i && !used.has(k) && x.op === "unchanged_for" && x.field === r.field);
+      if (j >= 0) {
+        used.add(j);
+        parts.push(`${fieldLabel(r.field)} has been ${shownValue(r.value)} for more than ${rows[j].value.trim()}`);
+        return;
+      }
+    }
+    if (r.op === "unchanged_for") {
+      const j = rows.findIndex((x, k) => k > i && !used.has(k) && x.op === "is" && x.field === r.field);
+      if (j >= 0) {
+        used.add(j);
+        parts.push(`${fieldLabel(r.field)} has been ${shownValue(rows[j].value)} for more than ${r.value.trim()}`);
+        return;
+      }
+    }
+    parts.push(describeFilter(r));
+  });
+  return parts.join(" and ");
+}
+
+export interface RuleNames {
+  page: (id: number) => string | undefined;
+  collectionBlock: (id: number) => string | undefined;
+}
+
+function scopeWords(s: PageScope, names: RuleNames): string {
+  const where: string[] = [];
+  if (s.collectionBlock) where.push(`in ${names.collectionBlock(s.collectionBlock) ?? "a collection"}`);
+  if (s.containerId) where.push(`${s.directChildren ? "directly in" : "in"} ${names.page(s.containerId) ?? "a page"}`);
+  if (s.collection) where.push(`in collection “${s.collection}”`);
+  if (s.model) where.push(`with model ${s.model}`);
+  return where.join(" ");
+}
+
+function targetWords(st: AutomationStep, names: RuleNames): string {
+  switch (st.target ?? "item") {
+    case "created": return "the page it created";
+    case "step": return `the page step ${st.targetStep ?? "?"} created`;
+    case "matches": {
+      const m = st.match ?? {};
+      const where = scopeWords(m, names);
+      const rows = m.filters?.length ? ` where ${describeFilters(m.filters)}` : "";
+      return `every page${where ? ` ${where}` : ""}${rows}`;
+    }
+    default: return "it";
+  }
+}
+
+function stepWords(st: AutomationStep, names: RuleNames): string {
+  switch (st.kind) {
+    case "create_item": return `create “${st.title || "a page"}”`;
+    case "update_item": {
+      const sets = Object.entries(st.props ?? {}).map(([k, v]) => (v.trim() ? `${k} to ${v.trim()}` : `clear ${k}`));
+      if (st.title?.trim()) sets.unshift(`title to ${st.title.trim()}`);
+      return `set ${sets.length ? sets.join(", ") : "nothing"} on ${targetWords(st, names)}`;
+    }
+    case "trash_item": return `move ${targetWords(st, names)} to Trash`;
+    case "move_item": {
+      const to = st.toCollection ? names.collectionBlock(st.toCollection) ?? "a collection" : st.toPage ? names.page(st.toPage) ?? "a page" : "(choose where)";
+      return `move ${targetWords(st, names)} to ${to}`;
+    }
+    case "send_webhook": return st.preset === "slack" ? "post to Slack" : st.preset === "discord" ? "post to Discord" : "send a webhook";
+    case "import_url": return "import from a URL";
+    case "notify": return "show a notification";
+    case "generate_report": return "generate a report";
+  }
+}
+
+/** The whole rule in one plain-English line, for the builder. */
+export function describeRule(d: Pick<AutomationDraft, "trigger" | "steps">, names: RuleNames): string {
+  const t = d.trigger;
+  const rows = t.filters ?? [];
+  let when: string;
+  if (t.kind === "items_match") {
+    const where = scopeWords(t, names);
+    when = `When ${rows.length ? describeFilters(rows) : "(add a filter)"} (${where ? `pages ${where}` : "any page"})`;
+  } else {
+    when = describeTrigger(t, names.page);
+    if (rows.length) when += `, only if ${describeFilters(rows)}`;
+  }
+  const steps = d.steps.map((st) => stepWords(st, names));
+  return `${when}: ${steps.length ? steps.join(", then ") : "(add a step)"}.`;
 }

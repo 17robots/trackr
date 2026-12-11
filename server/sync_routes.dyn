@@ -366,8 +366,10 @@ fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp)
   try send_json(res, reply.status, body)
 }
 
-fn on_device(app: *ServerApp) bool {
-  return core.is_device(app.engine)
+// Whether automations run somewhere else: only a vault's home runs them
+// (core.runs_automations), so a synced device passes their calls to home.
+fn automations_elsewhere(app: *ServerApp) bool {
+  return !core.runs_automations(app.engine)
 }
 
 // Whether a call may change a synced copy: one whose account only views its

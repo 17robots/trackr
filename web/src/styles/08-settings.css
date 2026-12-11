@@ -1113,3 +1113,73 @@ pre.blueprint {
   gap: 2px;
   font-size: var(--fs-sm);
 }
+
+/* Automation filters, scopes, preview and the rule summary */
+.auto-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auto-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1.6fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.auto-amount {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+
+.auto-amount .input {
+  min-width: 0;
+}
+
+.auto-amount-n {
+  width: 64px;
+  flex: none;
+}
+
+.auto-subhead {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 4px;
+}
+
+.auto-only-if,
+.auto-match {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auto-only-if {
+  padding: 0 2px;
+}
+
+.auto-preview,
+.auto-preview-result,
+.run-log-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.auto-preview-result {
+  font-size: var(--fs-sm);
+}
+
+.auto-rule-summary {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-hover);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}

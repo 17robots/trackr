@@ -6,7 +6,7 @@
 // old tiles back where they were; redo makes the move again.
 
 import type { Accessor } from "solid-js";
-import type { PageBlock, PropValue, TrackrNode, TrashStep, Workspace } from "../api";
+import type { MovedPages, MoveTo, PageBlock, PropValue, TrackrNode, TrashStep, Workspace } from "../api";
 import { pageTileTarget } from "../pageTile";
 import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
@@ -56,13 +56,26 @@ export interface MoveUndoDeps {
   /** Pages and blocks to Trash as one step with no undo entry of its own (app/deletion.ts). */
   trashAlong: (items: { nodeIds?: number[]; blockIds?: number[] }) => Promise<TrashStep | null>;
   untrash: (step: TrashStep | null) => Promise<void>;
+  /** Pages moved on the server (core move_pages), the app updated (app/deletion.ts). */
+  moveAlong: (ids: number[], to: MoveTo) => Promise<MovedPages | null>;
 }
 
 export function createMoveUndo(deps: MoveUndoDeps) {
   const {
     workspace, allBlocks, nodesById, setNodes, updateNodeClearProps, pushHistory,
-    trashAlong, untrash,
+    trashAlong, untrash, moveAlong,
   } = deps;
+
+  /**
+   * Moves pages with the one server move (core move_pages): into a collection
+   * block, or out to a page (null: the top level) with an optional tile in a
+   * section or on it. Answers the move's record for its undo, or null.
+   */
+  async function movePages(ids: number[], to: MoveTo): Promise<MoveRecord | null> {
+    const moved = await moveAlong(ids, to);
+    if (!moved) return null;
+    return { pages: moved.pages, steps: moved.steps.filter((s) => s.stamp), made: moved.made };
+  }
 
   /** The tiles showing these pages (on pages `keep` doesn't spare) go to Trash as one step. */
   async function takeTiles(nodeIds: Iterable<number>, keep: (b: PageBlock) => boolean = () => false): Promise<TrashStep[]> {
@@ -110,7 +123,7 @@ export function createMoveUndo(deps: MoveUndoDeps) {
     });
   }
 
-  return { takeTiles, revert, record, untrash };
+  return { takeTiles, movePages, revert, record, untrash };
 }
 
 export type MoveUndo = ReturnType<typeof createMoveUndo>;

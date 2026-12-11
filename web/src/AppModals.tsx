@@ -16,6 +16,7 @@ import {
   type TrashedBlock,
   type VaultConnection,
   type Workspace,
+  type MatchPreview,
 } from "./api";
 import type { createAutomationActions } from "./app/automationActions";
 import { exLine } from "./app/keyboard";
@@ -154,6 +155,9 @@ export interface AppModalsCtx {
   autoActions: ReturnType<typeof createAutomationActions>;
   automationReports: Accessor<ReportOption[]>;
   automationPages: Accessor<{ value: string; label: string; }[]>;
+  automationCollectionBlocks: Accessor<{ value: string; label: string; }[]>;
+  automationFields: Accessor<string[]>;
+  automationPreview: (spec: Record<string, unknown>) => Promise<MatchPreview>;
   setAutoModal: Setter<AutoModalState | null>;
   rootPages: Accessor<TrackrNode[]>;
   showToast: (msg: string, canUndo?: boolean) => void;
@@ -307,7 +311,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
     handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
-    automationReports, automationPages, setAutoModal, rootPages, showToast, runAutoPrompt,
+    automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
+    setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
@@ -586,6 +591,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               secrets={autoActions.secrets().map((x) => x.name)}
               reports={automationReports()}
               pages={automationPages()}
+              collectionBlocks={automationCollectionBlocks()}
+              fields={automationFields()}
+              preview={automationPreview}
               onClose={() => setAutoModal(null)}
               onSave={async (draft, existing) => {
                 const saved = await autoActions.save(draft, existing, am().containerId ?? currentPageId() ?? rootPages()[0]?.id ?? 0);

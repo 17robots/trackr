@@ -1,5 +1,8 @@
 import {
+  filterValueKind,
+  itemTrigger,
   reportStepIssues,
+  type AutomationFilter,
   type AutomationDraft,
   type AutomationInput,
   type AutomationStep,
@@ -77,6 +80,18 @@ export function fromEditStep(s: EditStep): AutomationStep {
   const { uid: _uid, props, headers, ...rest } = s;
   const out: AutomationStep = { ...rest };
   if (s.kind === "create_item" || s.kind === "update_item" || s.kind === "import_url") out.props = fromPairs(props);
+  const targeted = s.kind === "update_item" || s.kind === "trash_item" || s.kind === "move_item";
+  if (!targeted) {
+    delete out.target;
+    delete out.match;
+  }
+  if (out.target !== "step") delete out.targetStep;
+  if (out.target !== "matches") delete out.match;
+  else out.match = cleanMatch(out.match ?? {});
+  if (s.kind !== "move_item") {
+    delete out.toCollection;
+    delete out.toPage;
+  } else if (out.toCollection) delete out.toPage;
   if (s.kind === "send_webhook" || s.kind === "import_url") {
     out.headers = headers.filter((h) => h.k.trim()).map((h) => ({ name: h.k.trim(), value: h.v }));
   }
@@ -86,12 +101,35 @@ export function fromEditStep(s: EditStep): AutomationStep {
   return out;
 }
 
+/** Filter rows with a field, values trimmed. */
+export function cleanFilters(rows: readonly AutomationFilter[] | undefined): AutomationFilter[] {
+  return (rows ?? [])
+    .filter((r) => r.field.trim())
+    .map((r) => ({ field: r.field.trim(), op: r.op, value: filterValueKind(r.op) === "none" ? "" : r.value.trim() }));
+}
+
+function cleanMatch(m: NonNullable<AutomationStep["match"]>): NonNullable<AutomationStep["match"]> {
+  const out: NonNullable<AutomationStep["match"]> = {};
+  if (m.collectionBlock) out.collectionBlock = m.collectionBlock;
+  else if (m.containerId) {
+    out.containerId = m.containerId;
+    if (m.directChildren) out.directChildren = true;
+  }
+  if (m.collection) out.collection = m.collection;
+  if (m.model) out.model = m.model;
+  const rows = cleanFilters(m.filters);
+  if (rows.length) out.filters = rows;
+  if (m.limit && m.limit !== 100) out.limit = Math.min(1000, Math.max(1, Math.round(m.limit)));
+  return out;
+}
+
 export function toEditorState(d: AutomationDraft): EditorState {
   return {
     name: d.name,
     description: d.description,
     enabled: d.enabled,
-    trigger: { ...d.trigger },
+    // "Also run for pages that match now" is a choice made at each save: it starts unticked.
+    trigger: { ...d.trigger, filters: (d.trigger.filters ?? []).map((f) => ({ ...f })), runExisting: false },
     inputs: d.inputs.map((i) => ({
       uid: uid(),
       id: i.id,
@@ -108,12 +146,18 @@ export function toEditorState(d: AutomationDraft): EditorState {
 
 function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
   const out: AutomationTrigger = { kind: t.kind };
-  if (t.kind === "item_created" || t.kind === "prop_changed") {
+  if (t.kind === "items_match" && t.collectionBlock) out.collectionBlock = t.collectionBlock;
+  if (t.kind === "item_created" || t.kind === "prop_changed" || (t.kind === "items_match" && !t.collectionBlock)) {
     if (t.containerId) out.containerId = t.containerId;
     if (t.containerId && t.directChildren) out.directChildren = true;
+  }
+  if (itemTrigger(t.kind)) {
     if (t.collection) out.collection = t.collection;
     if (t.model) out.model = t.model;
   }
+  const rows = cleanFilters(t.filters);
+  if (rows.length) out.filters = rows;
+  if (t.kind === "items_match" && t.runExisting) out.runExisting = true;
   if (t.kind === "prop_changed") {
     if (t.prop?.trim()) out.prop = t.prop.trim();
     if (t.to?.trim()) out.to = t.to.trim();
@@ -161,7 +205,18 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
     ids.add(inp.id);
     if (inp.type === "select" && !inp.choices?.length) return `Give “${inp.label}” some choices.`;
   }
-  const itemTrigger = d.trigger.kind === "item_created" || d.trigger.kind === "prop_changed";
+  const fromItem = itemTrigger(d.trigger.kind);
+  if (d.trigger.kind === "items_match" && !d.trigger.filters?.length) return "Add at least one filter the pages must match.";
+  const rowProblem = (rows: AutomationFilter[] | undefined, where: string): string | null => {
+    for (const r of rows ?? []) {
+      const kind = filterValueKind(r.op);
+      if (kind !== "none" && !r.value.trim()) return `${where}: give “${r.field}” a value to compare with.`;
+      if (kind === "amount" && !/^\d+\s*(minute|min|hour|day|week|month|year)s?$/i.test(r.value.trim())) return `${where}: “${r.value}” is not an amount like 1 day or 2 weeks.`;
+    }
+    return null;
+  };
+  const triggerRows = rowProblem(d.trigger.filters, d.trigger.kind === "items_match" ? "Filters" : "Only if");
+  if (triggerRows) return triggerRows;
   for (const [i, s] of d.steps.entries()) {
     const n = `Step ${i + 1}`;
     const before = d.steps.slice(0, i);
@@ -170,13 +225,22 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
       const host = before[s.containerStep - 1];
       if (!host || host.kind !== "create_item") return `${n}: step ${s.containerStep} no longer creates a page before it.`;
     }
-    if (s.kind === "update_item" && (s.target ?? "item") === "item" && !itemTrigger) return `${n}: no item starts this run; update the item an earlier step created instead.`;
-    if (s.kind === "update_item" && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates a page to update.`;
+    const targeted = s.kind === "update_item" || s.kind === "trash_item" || s.kind === "move_item";
+    if (targeted && (s.target ?? "item") === "item" && !fromItem) return `${n}: no page starts this run; act on a page an earlier step created, or on pages that match.`;
+    if (targeted && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates a page.`;
+    if (targeted && s.target === "step" && before[(s.targetStep ?? 0) - 1]?.kind !== "create_item") return `${n}: step ${s.targetStep ?? "?"} does not create a page before this one.`;
+    if (targeted && s.target === "matches") {
+      const m = s.match ?? {};
+      if (!m.collectionBlock && !m.containerId && !m.collection && !m.model && !m.filters?.length) return `${n}: say which pages: a collection, a page, or filters.`;
+      const problem = rowProblem(m.filters, n);
+      if (problem) return problem;
+    }
+    if (s.kind === "move_item" && !s.toCollection && !s.toPage) return `${n}: choose where to move the pages.`;
     if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
     if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
     if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;
     if (s.kind === "generate_report") {
-      const problem = reportStepIssues(s, reports, itemTrigger).errors[0];
+      const problem = reportStepIssues(s, reports, fromItem).errors[0];
       if (problem) return `${n}: ${problem}.`;
     }
     if (s.kind === "send_webhook" && s.preset === "generic" && s.body?.trim()) {

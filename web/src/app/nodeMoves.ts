@@ -6,7 +6,6 @@ import {
   descendantIdSet,
   encodeFlatDcf,
   parseFlatDcf,
-  resolveDefaultProps,
   type PageBlock,
   type ModelForm,
   type PropValue,
@@ -68,7 +67,7 @@ interface BlockMove {
 
 export function createNodeMoveActions(deps: NodeMoveDeps) {
   const {
-    workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
+    workspace, allBlocks, client, setAllBlocks, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
     sortBySidebarOrder, persistWorkspaceSettings, moveUndo, pushHistory, bodyOf, saveBody, bodiesSettled,
@@ -93,41 +92,15 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
       return null;
     }
-    try {
-
-      const nextModels = [...node.models];
-      if (col.models.length > 0 && !col.models.some((m) => nextModels.includes(m))) {
-        nextModels.push(col.models[0]);
-      }
-
-      const defaults =
-        col.models[0] && formsByModel()[col.models[0]]
-          ? resolveDefaultProps(formsByModel()[col.models[0]])
-          : {};
-      const nextProps: Record<string, PropValue> = {
-        ...defaults,
-        ...node.props,
-        _collection: col.tag ? col.tag : "",
-      };
-
-      // The tiles showing it go to Trash (pinnedDocNodeIds would hide it from the collection).
-      const before = pageBefore(node);
-      const steps = await moveUndo.takeTiles([node.id]);
-
-      // Move the node itself (never copy + delete): its sub-pages, embedded
-      // blocks, attachments and relations stay attached to the same id.
-      const updated = await client().updateNode(ws.id, node.id, {
-        ...(node.parent_id !== targetPageId ? { parent_id: targetPageId } : {}),
-        models: nextModels,
-        props: nextProps,
-      });
-      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      showToast(`Assigned "${node.title}" → ⊞ ${col.title}`, true);
-      return { pages: [before], steps, made: [] };
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
+    // The one move (core move_pages): the collection's tag (an untagged one
+    // clears it), its first model with its defaults when the page has none of
+    // its models, and the collection's page as parent (a global collection
+    // only tags it). The tiles showing it go to Trash (pinnedDocNodeIds would
+    // hide it from the collection). The page itself moves (never copy +
+    // delete): its sub-pages, blocks, attachments and relations stay with it.
+    const rec = await moveUndo.movePages([node.id], { collection_block: col.block.id });
+    if (rec) showToast(`Assigned "${node.title}" → ⊞ ${col.title}`, true);
+    return rec;
   }
 
   /** Moves a collection row out of its collection and under another page. */
@@ -144,40 +117,14 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
       showToast("Cannot move a page inside itself or one of its sub-pages");
       return null;
     }
-    try {
-      const nextPropsForPatch: Record<string, PropValue | null> = {
-        ...node.props,
-        _collection: null,
-      };
-
-      const before = pageBefore(node);
-      const steps = await moveUndo.takeTiles([node.id]);
-
-      // Reparent in place, like drag-and-drop: copy + delete would cascade
-      // away the page's sub-pages and embedded blocks.
-      const finalNode = await updateNodeClearProps(
-        ws.id,
-        node.id,
-        {
-          ...(node.parent_id !== targetId ? { parent_id: targetId } : {}),
-          props: nextPropsForPatch,
-        },
-        ["_collection"],
-      );
-      setNodes((prev) => prev.map((n) => (n.id === finalNode.id ? finalNode : n)));
-
-      if (target) setExpanded((prev) => ({ ...prev, [target.id]: true }));
-      showToast(
-        target
-          ? `Moved "${finalNode.title}" into ${target.title}`
-          : `Moved "${finalNode.title}" to top level`,
-        true,
-      );
-      return { pages: [before], steps, made: [] };
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
+    // The one move (core move_pages): it leaves its collection (the key is
+    // cleared) and moves under the page in place, like drag-and-drop: copy +
+    // delete would cascade away its sub-pages and blocks.
+    const rec = await moveUndo.movePages([node.id], { page: targetId ?? 0 });
+    if (!rec) return null;
+    if (target) setExpanded((prev) => ({ ...prev, [target.id]: true }));
+    showToast(target ? `Moved "${node.title}" into ${target.title}` : `Moved "${node.title}" to top level`, true);
+    return rec;
   }
 
   /** Moves a page under another page. */
@@ -197,32 +144,14 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
         return null;
       }
     }
-    try {
-      const before = pageBefore(page);
-      const updated = await client().updateNode(ws.id, page.id, {
-        parent_id: targetParentId,
-      });
-      setRawNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-
-      // The page's tiles stay with its old parent no longer: they go to Trash.
-      const steps = await moveUndo.takeTiles([page.id]);
-      const targetNode =
-        targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
-
-      if (targetParentId !== null) {
-        setExpanded((prev) => ({ ...prev, [targetParentId]: true }));
-      }
-      showToast(
-        targetNode
-          ? `Moved "${page.title}" into ${targetNode.title}`
-          : `Moved "${page.title}" to top level`,
-        true,
-      );
-      return { pages: [before], steps, made: [] };
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
+    // The one move (core move_pages); the page's tiles stay with its old
+    // parent no longer: they go to Trash.
+    const rec = await moveUndo.movePages([page.id], { page: targetParentId ?? 0 });
+    if (!rec) return null;
+    const targetNode = targetParentId !== null ? (nodesById().get(targetParentId) ?? null) : null;
+    if (targetParentId !== null) setExpanded((prev) => ({ ...prev, [targetParentId]: true }));
+    showToast(targetNode ? `Moved "${page.title}" into ${targetNode.title}` : `Moved "${page.title}" to top level`, true);
+    return rec;
   }
 
   /** Moves any page under another page, or to the top level for null. */
