@@ -62,7 +62,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["H", "L"], desc: "Move across a row's columns (or ← →)" },
       { keys: ["Alt", "J", "K"], desc: "Move the selected block down / up: through its stack, onto a row of its own, then past one paragraph or row at a time (or Alt+↓ ↑)" },
       { keys: ["Alt", "H", "L"], desc: "Move the selected block left / right across the columns; a block alone on its row joins the nearest row (or Alt+← →)" },
-      { keys: ["Del"], desc: "Delete the selected block or text cell, as its menu's Remove from page / Delete text (asks first when pages or blocks would go with it · ⌘Z brings it back); the next one in its column, else the row beside it, is selected" },
+      { keys: ["Del"], desc: "Delete the selected block or text cell, as its menu's Remove from page / Delete text (asks first when pages or blocks would go with it · ⌘Z, or u in Vim, brings it back with its place); the next one in its column, else the row beside it, is selected" },
       { keys: ["Z", "A"], desc: "Fold or unfold the focused block (also Space)" },
       { keys: ["↵"], desc: "Step into the focused block (Esc steps back out)" },
       { keys: ["¶"], desc: "A text cell moves like a block; alone it leaves the row as plain text · Add text beside from a block's menu (ready to type, Vim in Insert) · an emptied cell stays until deleted" },

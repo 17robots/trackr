@@ -1,0 +1,92 @@
+[
+  {
+    "name": "a block alone in its row takes the row and a blank line",
+    "body": "Intro\n\n:::trackr-embed 7:::\n\nOutro",
+    "remove": 7,
+    "after": "Intro\n\nOutro"
+  },
+  {
+    "name": "a block in a stack leaves the stack",
+    "body": "Intro\n\n:::trackr-row 6:12,13 6:14:::\n\nOutro",
+    "remove": 13,
+    "after": "Intro\n\n:::trackr-row 6:12 6:14:::\n\nOutro"
+  },
+  {
+    "name": "the last block of a column takes the column and the rest even out",
+    "body": ":::trackr-row 4:1 4:2 4:3:::",
+    "remove": 2,
+    "after": ":::trackr-row 6:1 6:3:::"
+  },
+  {
+    "name": "two columns become one full-width embed",
+    "body": "G143 intro\n\n:::trackr-row 6:5 6:9:::\n\nG143 tail",
+    "remove": 9,
+    "after": "G143 intro\n\n:::trackr-embed 5:::\n\nG143 tail"
+  },
+  {
+    "name": "a row left with only text is its text again",
+    "body": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it.\n\n:::\n\nOutro",
+    "remove": 12,
+    "after": "Intro\n\nNotes beside it.\n\nOutro"
+  },
+  {
+    "name": "text left at the end of the body",
+    "body": "Intro\n:::trackr-row 6:12 6:text\n\nNotes\n\n:::",
+    "remove": 12,
+    "after": "Intro\n\nNotes"
+  },
+  {
+    "name": "a block not in the body leaves it as it is",
+    "body": "Intro\n\n:::trackr-embed 7:::\n",
+    "remove": 8,
+    "after": "Intro\n\n:::trackr-embed 7:::\n"
+  },
+  {
+    "name": "the first row of a body goes with the blank line after it",
+    "body": ":::trackr-embed 7:::\n\nOutro\n",
+    "remove": 7,
+    "after": "Outro\n"
+  },
+  {
+    "name": "the last row goes with the blank line before it",
+    "body": "Intro\n\n:::trackr-embed 7:::\n",
+    "remove": 7,
+    "after": "Intro\n"
+  },
+  {
+    "name": "a row beside other rows",
+    "body": ":::trackr-embed 1:::\n\n:::trackr-embed 2:::\n\n:::trackr-embed 3:::",
+    "remove": 2,
+    "after": ":::trackr-embed 1:::\n\n:::trackr-embed 3:::"
+  },
+  {
+    "name": "a marker in a code fence is code",
+    "body": "```\n:::trackr-embed 7:::\n```\n\n:::trackr-embed 7:::",
+    "remove": 7,
+    "after": "```\n:::trackr-embed 7:::\n```"
+  },
+  {
+    "name": "a text row elsewhere is kept as text",
+    "body": ":::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\n:::trackr-embed 4:::\n\nend",
+    "remove": 4,
+    "after": "a\n\nb\n\nend"
+  },
+  {
+    "name": "a stack with text keeps the text in its column",
+    "body": ":::trackr-row 6:1,text 6:2\n\nunder one\n\n:::",
+    "remove": 1,
+    "after": ":::trackr-row 6:text 6:2\n\nunder one\n\n:::"
+  },
+  {
+    "name": "the only block of a body",
+    "body": ":::trackr-embed 3:::",
+    "remove": 3,
+    "after": ""
+  },
+  {
+    "name": "a leading blank line goes with the first row",
+    "body": "\n:::trackr-embed 3:::\n\nx",
+    "remove": 3,
+    "after": "x"
+  }
+]

@@ -1,0 +1,305 @@
+// Trash: pages and blocks go together and come back with their ids, their
+// tiles and their places in other pages' text; Trash empties for good; and
+// a step taken on one computer reaches the others.
+
+use "core/bytes"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn tile_config(arena: *mem.Arena, page: i64) str {
+  return strings.format(arena, "title = \"Tile\"\nnode_id = {}", page)
+}
+
+fn block_ids_of(arena: *mem.Arena, eng: *const Engine, ws: i64, page: i64) str {
+  blocks := list_blocks(arena, eng, ws, page) catch []
+  parts := strings.make_builder(arena, 64)
+  for i in 0..blocks.len {
+    if i > 0 { strings.push_byte(&parts, ',') }
+    strings.push_format(&parts, "{}", blocks[i].id)
+  }
+  return strings.bytes(&parts)
+}
+
+fn trashed_prop(arena: *mem.Arena, eng: *const Engine, id: i64) str {
+  return current_prop_text(arena, eng, id, "_trashed")
+}
+
+fn raw_trash_stamp(arena: *mem.Arena, eng: *const Engine, id: i64) str {
+  rows := orm.query_sql<TextRow>(arena, &eng.db, "SELECT trashed AS t FROM container_blocks WHERE id = {}", id) catch []
+  if rows.len == 0 { return "<missing>" }
+  return rows[0].t
+}
+
+// The web client (web/src/docEmbeds.ts removeBlockFromBody) runs the same
+// vectors: a block's place taken out of a body gives the same text.
+fn test_remove_vectors_take_a_place_out_as_the_web_client_does() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  doc := json.parse(arena, #load("testdata/remove_vectors.json")) catch &json.Nil
+  testing.expect(json.is_array(doc) && json.count(doc) >= 10, "the vectors load")
+  for i in 0..json.count(doc) {
+    v := json.at(doc, i)
+    name := json.get<str>(v, "name") catch ""
+    got := remove_block_from_body(arena, json.get<str>(v, "body") catch "", json.get<i64>(v, "remove") catch 0)
+    want := json.get<str>(v, "after") catch ""
+    testing.expect(bytes.equal(got, want), strings.format(arena, "{}: gives\n{}", name, got))
+  }
+}
+
+fn test_a_page_goes_to_trash_with_its_subpages_and_tiles_and_comes_back_whole() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  other := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Other" }) catch { break Node{} }
+  shown := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+  child := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Child", parent_id: orm.some<i64>(shown.id) }) catch { break Node{} }
+  board := add_block(arena, eng, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
+  tile := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, shown.id), 6, 0, 6, 2)
+  child_tile := add_block(arena, eng, ws.id, other.id, "page", tile_config(arena, child.id), 0, 0, 12, 2)
+  inside := add_block(arena, eng, ws.id, shown.id, "button", "label = Go", 0, 0, 12, 1)
+  host_body := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", board, tile)
+  other_body := strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nBottom", child_tile)
+  edit_body(arena, eng, ws.id, host.id, host_body)
+  edit_body(arena, eng, ws.id, other.id, other_body)
+
+  ids: [1]i64 = [shown.id]
+  step := trash_items(arena, eng, ws.id, ids[..], [], "test") catch {
+    testing.expect(false, "trash_items failed")
+    return
+  }
+  testing.expect(step.stamp.len > 0 && step.nodes.len == 2, "the page and its subpage go")
+  testing.expect(step.blocks.len == 2 && step.hosts.len == 2, "both tiles go, from two pages")
+  testing.expect(bytes.equal(trashed_prop(arena, eng, shown.id), "true") && bytes.equal(trashed_prop(arena, eng, child.id), "true"), "both are in Trash")
+  testing.expect(bytes.equal(current_prop_text(arena, eng, child.id, "_trashed_at"), step.stamp), "both carry the step's stamp")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n\nTail", board)), "the tile's place goes from the row")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, other.id), "Top\n\nBottom"), "the subpage's tile goes from the other page")
+  testing.expect(bytes.equal(block_ids_of(arena, eng, ws.id, host.id), strings.format(arena, "{}", board)), "nothing lists the tile")
+  missing := get_block(arena, eng, ws.id, tile) catch { break ContainerBlock{ id: -1 } }
+  testing.expect(missing.id == -1, "nothing reads the tile")
+  testing.expect(bytes.equal(block_ids_of(arena, eng, ws.id, shown.id), strings.format(arena, "{}", inside)), "the page keeps its own blocks")
+
+  // Text added to the host elsewhere meanwhile is kept.
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, "Intro, edited\n\n:::trackr-embed {}:::\n\nTail", board))
+
+  back := restore_page(arena, eng, ws.id, shown.id, "test") catch {
+    testing.expect(false, "restore_page failed")
+    return
+  }
+  testing.expect(back.nodes.len == 2 && back.blocks.len == 2, "the page, its subpage and both tiles come back")
+  testing.expect(trashed_prop(arena, eng, shown.id).len == 0 && trashed_prop(arena, eng, child.id).len == 0, "neither is in Trash")
+  testing.expect(current_prop_text(arena, eng, shown.id, "_trashed_at").len == 0, "the stamp goes")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, "Intro, edited\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", board, tile)), "the tile is back in its row, same id, with the edit kept")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, other.id), other_body), "the subpage's tile is back in its place")
+  testing.expect(bytes.equal(block_ids_of(arena, eng, ws.id, other.id), strings.format(arena, "{}", child_tile)), "with its id")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile), ""), "the tile is out of Trash")
+}
+
+// When the place's line was rewritten meanwhile, the text is left as it is
+// and the tile comes back all the same: the reader appends it.
+fn test_a_tile_whose_place_is_gone_comes_back_without_its_place() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  shown := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+  board := add_block(arena, eng, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
+  tile := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, shown.id), 6, 0, 6, 2)
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", board, tile))
+  ids: [1]i64 = [shown.id]
+  step := trash_items(arena, eng, ws.id, ids[..], [], "test") catch {
+    testing.expect(false, "trash_items failed")
+    return
+  }
+  testing.expect(step.blocks.len == 1, "the tile goes")
+  rewritten := "Intro\n\nThe board went too\n\nTail"
+  edit_body(arena, eng, ws.id, host.id, rewritten)
+  back := restore_page(arena, eng, ws.id, shown.id, "test") catch {
+    testing.expect(false, "restore_page failed")
+    return
+  }
+  testing.expect(back.nodes.len == 1 && back.blocks.len == 1, "the page and its tile come back")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), rewritten), "the rewritten text stays as it is")
+  testing.expect(back.hosts.len == 0, "the host's text isn't touched")
+  listed := block_ids_of(arena, eng, ws.id, host.id)
+  testing.expect(bytes.equal(listed, strings.format(arena, "{},{}", board, tile)), strings.format(arena, "the tile is listed again: {}", listed))
+}
+
+fn test_blocks_come_back_with_their_ids_and_whatever_names_them_still_works() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Board page" }) catch { break Node{} }
+  board := add_block(arena, eng, ws.id, page.id, "collection", "title = Board\ncollection_tag = tasks", 0, 0, 12, 2)
+  overview := add_block(arena, eng, ws.id, page.id, "collection", strings.format(arena, "title = All\nsource_collections = {}", board), 0, 2, 12, 2)
+  section := add_block(arena, eng, ws.id, page.id, "section", "title = S", 0, 4, 12, 2)
+  in_section := add_block(arena, eng, ws.id, page.id, "button", strings.format(arena, "label = Go\nsection_id = {}", section), 0, 0, 12, 1)
+  template := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Row template", parent_id: orm.some<i64>(page.id) }) catch { break Node{} }
+  set_prop(arena, eng, ws.id, template.id, PropInput{ key: "_template_collection", val_type: .String, val_text: strings.format(arena, "{}", board), val_dcf: strings.format(arena, "{}", board) }, "test") catch {}
+  body := strings.format(arena, "Top\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\nEnd", board, overview, section)
+  edit_body(arena, eng, ws.id, page.id, body)
+
+  // The collection and its template go in one step; the section takes the
+  // block inside it.
+  nodes: [1]i64 = [template.id]
+  blocks: [2]i64 = [board, section]
+  step := trash_items(arena, eng, ws.id, nodes[..], blocks[..], "test") catch {
+    testing.expect(false, "trash_items failed")
+    return
+  }
+  testing.expect(step.blocks.len == 3, "the collection, the section and the block inside it go")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, in_section), step.stamp), "the block inside the section is in the step")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, page.id), strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nEnd", overview)), "both places go")
+  testing.expect(bytes.equal(block_ids_of(arena, eng, ws.id, page.id), strings.format(arena, "{}", overview)), "only the union is listed")
+
+  // A new block never takes a trashed block's id.
+  fresh := add_block(arena, eng, ws.id, page.id, "button", "label = New", 0, 9, 12, 1)
+  testing.expect(fresh > in_section && fresh > board && fresh > section, "new ids come after trashed ones")
+
+  back := restore_trash(arena, eng, ws.id, step.stamp, 0, "test") catch {
+    testing.expect(false, "restore_trash failed")
+    return
+  }
+  testing.expect(back.blocks.len == 3 && back.nodes.len == 1, "everything in the step comes back")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, page.id), body), "the places are back as they were")
+  got := get_block(arena, eng, ws.id, board) catch { break ContainerBlock{} }
+  testing.expect(got.id == board && bytes.contains(got.config_dcf, "collection_tag = tasks"), "the collection is back with its id and config")
+  u := get_block(arena, eng, ws.id, overview) catch { break ContainerBlock{} }
+  testing.expect(bytes.contains(u.config_dcf, strings.format(arena, "source_collections = {}", board)), "the union still names it")
+  testing.expect(bytes.equal(current_prop_text(arena, eng, template.id, "_template_collection"), strings.format(arena, "{}", board)), "the template still names it")
+  testing.expect(trashed_prop(arena, eng, template.id).len == 0, "the template is back")
+  inner := get_block(arena, eng, ws.id, in_section) catch { break ContainerBlock{} }
+  testing.expect(config_int(inner.config_dcf, "section_id") == section, "the block inside the section still points at it")
+
+  // Undo of undo: the same blocks go again, and a step with nothing live is none.
+  again := trash_items(arena, eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
+  testing.expect(again.stamp.len > 0 && !bytes.equal(again.stamp, step.stamp), "a new step gets its own stamp")
+  none := trash_items(arena, eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
+  testing.expect(none.stamp.len == 0, "blocks already in Trash make no step")
+}
+
+fn test_emptying_trash_and_deleting_for_good_purge_trashed_blocks_and_tiles() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  a := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "A" }) catch { break Node{} }
+  b := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "B" }) catch { break Node{} }
+  tile_a := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, a.id), 0, 0, 12, 2)
+  tile_b := add_block(arena, eng, ws.id, host.id, "page", tile_config(arena, b.id), 0, 2, 12, 2)
+  button := add_block(arena, eng, ws.id, host.id, "button", "label = Go", 0, 4, 12, 1)
+  edit_body(arena, eng, ws.id, host.id, strings.format(arena, ":::trackr-row 4:{} 4:{} 4:{}:::", tile_a, tile_b, button))
+
+  only_a: [1]i64 = [a.id]
+  _ = trash_items(arena, eng, ws.id, only_a[..], [], "test") catch { break TrashStep{} }
+  only_button: [1]i64 = [button]
+  _ = trash_items(arena, eng, ws.id, [], only_button[..], "test") catch { break TrashStep{} }
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), strings.format(arena, ":::trackr-embed {}:::", tile_b)), "both places went")
+
+  // B is deleted for good while live: its tile and its place go too.
+  delete_node(arena, eng, ws.id, b.id, "test") catch { testing.expect(false, "delete_node failed") }
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile_b), "<missing>"), "the live tile showing B is deleted")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), ""), "and its place")
+
+  deleted := empty_trash(arena, eng, ws.id, "test") catch { break -1 }
+  testing.expect(deleted == 1, "Trash held one page")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, a.id), "<missing>"), "A is gone for good")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, tile_a), "<missing>"), "its trashed tile is gone")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, eng, button), "<missing>"), "a block deleted on its own is gone")
+  testing.expect(bytes.equal(body_of(arena, eng, ws.id, host.id), ""), "the host keeps its text")
+}
+
+// A step taken on home reaches a device as rows; undone on the device, it
+// reaches home again with the same ids and places.
+fn test_trash_steps_sync_between_home_and_a_device() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-trash-test-{}", random_token(arena) catch "x")
+  defer fs.remove_tree_in(arena, dir) catch {}
+  home := open_sqlite(arena, temp_vault(arena, dir, "home")) catch {
+    testing.expect(false, "open home failed")
+    return
+  }
+  defer close_engine(home)
+  ws := ensure_workspace(arena, home, "default", "Personal") catch { break Workspace{} }
+  host := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+  shown := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+  board := add_block(arena, home, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
+  tile := add_block(arena, home, ws.id, host.id, "page", tile_config(arena, shown.id), 6, 0, 6, 2)
+  body := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n", board, tile)
+  edit_body(arena, home, ws.id, host.id, body)
+
+  joined := add_device(arena, home, "laptop", 0) catch {
+    testing.expect(false, "add_device failed")
+    return
+  }
+  dev_path := temp_vault(arena, dir, "device")
+  write_snapshot(arena, home, dev_path) catch {
+    testing.expect(false, "write_snapshot failed")
+    return
+  }
+  dev := open_sqlite(arena, dev_path) catch {
+    testing.expect(false, "open device failed")
+    return
+  }
+  defer close_engine(dev)
+  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home), "") catch {
+    testing.expect(false, "become_device failed")
+    return
+  }
+
+  // Home trashes the page; the device gets the step.
+  ids: [1]i64 = [shown.id]
+  step := trash_items(arena, home, ws.id, ids[..], [], "test") catch { break TrashStep{} }
+  _ = sync_round(arena, home, dev)
+  testing.expect(bytes.equal(trashed_prop(arena, dev, shown.id), "true"), "the device has the page in Trash")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, dev, tile), step.stamp), "and the tile, under its id")
+  testing.expect(bytes.equal(block_ids_of(arena, dev, ws.id, host.id), strings.format(arena, "{}", board)), "the device lists only the board")
+  testing.expect(bytes.equal(body_of(arena, dev, ws.id, host.id), strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n", board)), "the device has the host's text without the tile")
+
+  // The device brings it back; home gets the same tile in the same place.
+  back := restore_page(arena, dev, ws.id, shown.id, "test") catch { break Restored{} }
+  testing.expect(back.blocks.len == 1, "the device restores the tile")
+  _ = sync_round(arena, home, dev)
+  testing.expect(trashed_prop(arena, home, shown.id).len == 0, "home has the page back")
+  testing.expect(bytes.equal(raw_trash_stamp(arena, home, tile), ""), "home has the tile back")
+  testing.expect(bytes.equal(block_ids_of(arena, home, ws.id, host.id), strings.format(arena, "{},{}", board, tile)), "home lists both, same ids")
+  testing.expect(bytes.equal(body_of(arena, home, ws.id, host.id), body), "home has the tile in its place")
+  testing.expect(pending_count(arena, dev) == 0, "nothing is left to push")
+
+  // A device's own step reaches home the same way.
+  board_only: [1]i64 = [board]
+  dev_step := trash_items(arena, dev, ws.id, [], board_only[..], "test") catch { break TrashStep{} }
+  testing.expect(dev_step.stamp.len > 0, "the device takes a step")
+  _ = sync_round(arena, home, dev)
+  testing.expect(bytes.equal(raw_trash_stamp(arena, home, board), dev_step.stamp), "home has the board in Trash")
+  testing.expect(bytes.equal(body_of(arena, home, ws.id, host.id), strings.format(arena, "Intro\n\n:::trackr-embed {}:::\n", tile)), "home has the board's place gone")
+  _ = restore_trash(arena, home, ws.id, dev_step.stamp, 0, "test") catch { break Restored{} }
+  _ = sync_round(arena, home, dev)
+  testing.expect(bytes.equal(body_of(arena, dev, ws.id, host.id), body), "the device gets the board back in its place")
+  testing.expect(bytes.equal(block_ids_of(arena, dev, ws.id, host.id), strings.format(arena, "{},{}", board, tile)), "with its id")
+}

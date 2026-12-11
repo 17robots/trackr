@@ -1,0 +1,152 @@
+// Trash routes: the one delete every client uses (the app, the MCP server,
+// any API caller), its undo, and emptying Trash. The rules live in
+// core/trash.dyn.
+//
+//   POST /api/v1/workspaces/:ws/trash          {"node_ids":[..],"block_ids":[..]}
+//     -> {"stamp":"..","blocks":[ids],"hosts":[ids],"nodes":[pages trashed and pages whose text changed]}
+//   POST /api/v1/workspaces/:ws/trash/restore  {"stamp":".."} (a whole step) or {"node_id":n} (a page from Trash)
+//     -> {"blocks":[blocks back],"hosts":[ids],"nodes":[pages back and pages whose text changed]}
+//   POST /api/v1/workspaces/:ws/trash/empty    -> {"deleted":n}
+
+use "core/io"
+use "heap/container/array"
+use "heap/container/map"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/net/http"
+use "std/sync"
+use core "../core"
+
+fn ids_field(arena: *mem.Arena, doc: *const json.Value, key: str) []i64 {
+  out := array.make_borrowing<i64>(arena)
+  list := json.object_get(doc, key)
+  if !json.is_array(list) { return out.items }
+  for i in 0..json.count(list) {
+    item := json.at(list, i)
+    if !json.is_number(item) { continue }
+    id := json.as<i64>(item) catch 0
+    if id > 0 { array.push(&out, id) }
+  }
+  return out.items
+}
+
+fn ids_json(arena: *mem.Arena, ids: []const i64) str {
+  b := strings.make_builder(arena, 16 + ids.len * 8)
+  strings.push(&b, "[")
+  for i in 0..ids.len {
+    if i > 0 { strings.push(&b, ",") }
+    strings.push_format(&b, "{}", ids[i])
+  }
+  strings.push(&b, "]")
+  return strings.bytes(&b)
+}
+
+fn push_nodes(arena: *mem.Arena, eng: *const core.Engine, ws_id: i64, ids: []const i64, seen: *map.Map<i64, bool>, out: *array.Array<core.Node>) {
+  for id in ids {
+    if map.contains(seen, id) { continue }
+    map.insert(seen, id, true)
+    n := core.get_node(arena, eng, ws_id, id) catch { continue }
+    array.push(out, n)
+  }
+}
+
+// The pages in `a` then `b` (each once) as encode_nodes writes them, without
+// its outer braces: `"nodes":[..]`.
+fn nodes_member(arena: *mem.Arena, eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const i64) str {
+  seen := map.make_in<i64, bool>(arena)
+  list := array.make_borrowing<core.Node>(arena)
+  push_nodes(arena, eng, ws_id, a, &seen, &list)
+  push_nodes(arena, eng, ws_id, b, &seen, &list)
+  whole := encode_nodes(arena, eng, list.items)
+  return whole[1..whole.len - 1]
+}
+
+fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  step := core.trash_items(arena, app.engine, ws_id, ids_field(arena, doc, "node_ids"), ids_field(arena, doc, "block_ids"), request_actor(req)) catch {
+    try send_json(res, 500, encode_error(arena, "failed to move to Trash"))
+    return
+  }
+  try send_json(res, 200, strings.format(
+    arena,
+    "{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}",
+    json.write_string(arena, step.stamp),
+    ids_json(arena, step.blocks),
+    ids_json(arena, step.hosts),
+    nodes_member(arena, app.engine, ws_id, step.nodes, step.hosts),
+  ))
+}
+
+fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  stamp := json.get<str>(doc, "stamp") catch ""
+  node_id := json.get<i64>(doc, "node_id") catch 0
+  if stamp.len == 0 && node_id <= 0 {
+    try send_json(res, 400, encode_error(arena, "stamp or node_id is required"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  back := core.Restored{}
+  if stamp.len > 0 {
+    back = core.restore_trash(arena, app.engine, ws_id, stamp, 0, request_actor(req)) catch {
+      try send_json(res, 500, encode_error(arena, "failed to restore from Trash"))
+      return
+    }
+  } else {
+    back = core.restore_page(arena, app.engine, ws_id, node_id, request_actor(req)) catch {
+      try send_json(res, 404, encode_error(arena, "node not found"))
+      return
+    }
+  }
+  blocks := array.make_borrowing<core.ContainerBlock>(arena)
+  for id in back.blocks {
+    b := core.get_block(arena, app.engine, ws_id, id) catch { continue }
+    array.push(&blocks, b)
+  }
+  blocks_json := encode_blocks(arena, blocks.items)
+  try send_json(res, 200, strings.format(
+    arena,
+    "{{{},\"hosts\":{},{}}}",
+    blocks_json[1..blocks_json.len - 1],
+    ids_json(arena, back.hosts),
+    nodes_member(arena, app.engine, ws_id, back.nodes, back.hosts),
+  ))
+}
+
+fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  deleted := core.empty_trash(arena, app.engine, ws_id, request_actor(req)) catch {
+    try send_json(res, 500, encode_error(arena, "failed to empty Trash"))
+    return
+  }
+  try send_json(res, 200, strings.format(arena, "{{\"deleted\":{}}}", deleted))
+}

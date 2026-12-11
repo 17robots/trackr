@@ -1,0 +1,457 @@
+// Trash: what one delete takes goes to Trash as one step, and comes back
+// as one step, with the same ids.
+//
+// A step is stamped with the time it was made (unique per vault). A page
+// in it gets the props _trashed = "true" and _trashed_at = the stamp, and
+// so does each page under it that is not in Trash yet. A block in it keeps
+// its row and its id, with three columns set: trashed = the stamp, and
+// trash_before / trash_after = its host page's text before and after its
+// place was taken out of it. Nothing lists or reads a trashed block
+// (list_blocks, list_all_blocks, get_block), but whatever names its id
+// (buttons, reports, automations, templates, source_collections) names it
+// again once it is back, so no id ever needs fixing.
+//
+// A step takes the pages asked for and their live subpages, the blocks
+// asked for, the blocks inside a section among them, and every tile on a
+// page outside the step that shows a page in it.
+//
+// Restoring a step brings all of it back; restoring one page from Trash
+// brings back it, the pages under it trashed with it, and the tiles showing
+// them. A block's place goes back by a three-way merge of its host's text
+// (merge3.dyn): the host's text now, against the text right after the place
+// went, toward the text before. Where the host's text changed at that spot
+// since, the block shows where the reader appends blocks the text doesn't
+// name. Emptying Trash deletes trashed pages and blocks for good; deleting
+// a page for good takes the tiles showing it, trashed or not, and their
+// places.
+//
+// Rows sync as rows (replica.dyn), so a step taken or undone on one
+// computer reaches the others as the props, block columns and page text it
+// changed.
+
+use "core/bytes"
+use "core/io"
+use "heap/container/array"
+use "heap/container/map"
+use "heap/mem"
+use "heap/strings"
+use "std/time"
+use orm "../deps/dyn_orm/orm"
+
+// SQL that holds when the nodes row `n` is in Trash.
+const TrashedNodeSql: str = "EXISTS (SELECT 1 FROM node_props tp WHERE tp.node_id = n.id AND tp.key = '_trashed' AND (tp.val_text IN ('true', '1') OR tp.val_bool = 1))"
+
+pub struct TrashStep {
+  stamp: str,
+  // Every page the step put in Trash.
+  nodes: []i64,
+  // Every block the step put in Trash.
+  blocks: []i64,
+  // Pages whose text changed (the places of the blocks that went).
+  hosts: []i64,
+}
+
+pub struct Restored {
+  nodes: []i64,
+  blocks: []i64,
+  hosts: []i64,
+}
+
+struct TrashBlockRow {
+  id: i64,
+  container_id: i64,
+  kind: str,
+  config_dcf: str,
+  trash_before: str,
+  trash_after: str,
+}
+
+struct StampRow {
+  stamp: str,
+}
+
+fn pad_ms(arena: *mem.Arena, ms: i64) str {
+  if ms < 10 { return strings.format(arena, "00{}", ms) }
+  if ms < 100 { return strings.format(arena, "0{}", ms) }
+  return strings.format(arena, "{}", ms)
+}
+
+// `ms` (since 1970) as an ISO time with milliseconds, as browsers write one.
+fn iso_ms(arena: *mem.Arena, ms: i64) str {
+  dt := time.date_time(time.Instant{ seconds: ms / 1000, nanoseconds: 0 }, 0)
+  base := time.format_iso8601(arena, &dt)
+  if base.len == 0 || base[base.len - 1] != 'Z' { return base }
+  return strings.format(arena, "{}.{}Z", base[..base.len - 1], pad_ms(arena, ms % 1000))
+}
+
+fn stamp_in_use(arena: *mem.Arena, eng: *const Engine, stamp: str) bool {
+  rows := orm.query_sql<NumRow>(
+    arena,
+    &eng.db,
+    "SELECT (SELECT COUNT(*) FROM node_props WHERE key = '_trashed_at' AND val_text = {}) + (SELECT COUNT(*) FROM container_blocks WHERE trashed = {}) AS seq",
+    stamp,
+    stamp,
+  ) catch []
+  return rows.len > 0 && rows[0].seq > 0
+}
+
+// A stamp for a new step: now, a millisecond later for each step already
+// stamped then.
+fn new_stamp(arena: *mem.Arena, eng: *const Engine) str {
+  now := time.realtime_now()
+  ms := now.seconds * 1000 + now.nanoseconds / 1000000
+  stamp := iso_ms(arena, ms)
+  for tries in 0..10000 {
+    _ = tries
+    if !stamp_in_use(arena, eng, stamp) { return stamp }
+    ms += 1
+    stamp = iso_ms(arena, ms)
+  }
+  return stamp
+}
+
+fn has_id(set: *const map.Map<i64, bool>, id: i64) bool {
+  return map.contains(set, id)
+}
+
+fn is_trashed_node(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) bool {
+  rows := orm.query_sql<IdRow>(
+    arena,
+    &eng.db,
+    strings.format(arena, "SELECT n.id AS id FROM nodes n WHERE n.workspace_id = {{}} AND n.id = {{}} AND {}", TrashedNodeSql),
+    workspace_id,
+    id,
+  ) catch []
+  return rows.len > 0
+}
+
+// The page `root` and every page under it not in Trash, through pages not
+// in Trash.
+fn live_subtree(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, root: i64) []i64!io.IoErr {
+  rows := try orm.query_sql<IdRow>(
+    arena,
+    &eng.db,
+    strings.format(
+      arena,
+      "WITH RECURSIVE sub(id) AS (SELECT {{}} UNION SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id WHERE n.workspace_id = {{}} AND NOT {}) SELECT id FROM sub",
+      TrashedNodeSql,
+    ),
+    root,
+    workspace_id,
+  )
+  out := array.make_borrowing<i64>(arena)
+  for r in rows { array.push(&out, r.id) }
+  return out.items
+}
+
+// The page `root` and every page under it, in Trash or not.
+fn whole_subtree(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, root: i64) []i64!io.IoErr {
+  rows := try orm.query_sql<IdRow>(
+    arena,
+    &eng.db,
+    "WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE workspace_id = {} AND id = {} UNION SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id) SELECT id FROM sub",
+    workspace_id,
+    root,
+  )
+  out := array.make_borrowing<i64>(arena)
+  for r in rows { array.push(&out, r.id) }
+  return out.items
+}
+
+fn set_trash_props(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, stamp: str, actor: str) !io.IoErr {
+  before := current_prop_text(arena, eng, node_id, "_trashed")
+  try upsert_prop_in_tx(arena, eng, workspace_id, node_id, PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" })
+  try upsert_prop_in_tx(arena, eng, workspace_id, node_id, PropInput{ key: "_trashed_at", val_type: .String, val_text: stamp, val_dcf: stamp })
+  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, "_trashed", before, "true"))
+}
+
+fn clear_trash_props(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, actor: str) !io.IoErr {
+  before := current_prop_text(arena, eng, node_id, "_trashed")
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "DELETE FROM node_props WHERE workspace_id = {} AND node_id = {} AND key IN ('_trashed', '_trashed_at')",
+    workspace_id,
+    node_id,
+  )
+  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, "_trashed", before, ""))
+}
+
+fn host_body(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) str {
+  rows := orm.query_sql<TextRow>(arena, &eng.db, "SELECT body_md AS t FROM nodes WHERE workspace_id = {} AND id = {}", workspace_id, id) catch []
+  if rows.len == 0 { return "" }
+  return rows[0].t
+}
+
+fn set_host_body(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, body: str, actor: str) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "UPDATE nodes SET body_md = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
+    body,
+    now_iso(arena),
+    workspace_id,
+    id,
+  )
+  try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(id), actor, "{}")
+}
+
+fn push_unique(out: *array.Array<i64>, seen: *map.Map<i64, bool>, id: i64) {
+  if map.contains(seen, id) { return }
+  map.insert(seen, id, true)
+  array.push(out, id)
+}
+
+fn sort_ids(ids: []i64) {
+  // Few ids per step: insertion sort.
+  for i in 1..ids.len {
+    j := i
+    for j > 0 && ids[j - 1] > ids[j] {
+      t := ids[j]
+      ids[j] = ids[j - 1]
+      ids[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+fn live_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) TrashBlockRow!io.IoErr {
+  return try orm.one_sql<TrashBlockRow>(
+    arena,
+    &eng.db,
+    "SELECT id, container_id, kind, config_dcf, trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND id = {} AND trashed = ''",
+    workspace_id,
+    id,
+  )
+}
+
+// Puts pages `node_ids` (each with its live subpages) and blocks `block_ids`
+// in Trash as one step (see the top of this file). Pages and blocks already
+// in Trash, or not in the workspace, are left out; a step with nothing in
+// it is not made (its stamp is "").
+pub fn trash_items(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_ids: []const i64, block_ids: []const i64, actor: str) TrashStep!io.IoErr {
+  nodes := array.make_borrowing<i64>(arena)
+  node_set := map.make_in<i64, bool>(arena)
+  for root in node_ids {
+    if map.contains(&node_set, root) { continue }
+    _ = get_node(arena, eng, workspace_id, root) catch { continue }
+    if is_trashed_node(arena, eng, workspace_id, root) { continue }
+    for id in try live_subtree(arena, eng, workspace_id, root) { push_unique(&nodes, &node_set, id) }
+  }
+
+  blocks := array.make_borrowing<i64>(arena)
+  block_set := map.make_in<i64, bool>(arena)
+  for id in block_ids {
+    blk := live_block(arena, eng, workspace_id, id) catch { continue }
+    push_unique(&blocks, &block_set, blk.id)
+    // A section takes the blocks inside it.
+    if bytes.equal(blk.kind, "section") {
+      inner := try orm.query_sql<TrashBlockRow>(
+        arena,
+        &eng.db,
+        "SELECT id, container_id, kind, config_dcf, trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' AND kind != 'section'",
+        workspace_id,
+        blk.container_id,
+      )
+      for b in inner {
+        if config_int(b.config_dcf, "section_id") == blk.id { push_unique(&blocks, &block_set, b.id) }
+      }
+    }
+  }
+  // Tiles on pages that stay, showing a page that goes.
+  if nodes.items.len > 0 {
+    tiles := try orm.query_sql<TrashBlockRow>(
+      arena,
+      &eng.db,
+      "SELECT id, container_id, kind, config_dcf, trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND kind = 'page' AND trashed = ''",
+      workspace_id,
+    )
+    for t in tiles {
+      if map.contains(&node_set, t.container_id) { continue }
+      if map.contains(&node_set, config_int(t.config_dcf, "node_id")) { push_unique(&blocks, &block_set, t.id) }
+    }
+  }
+  if nodes.items.len == 0 && blocks.items.len == 0 { return TrashStep{} }
+
+  stamp := new_stamp(arena, eng)
+  hosts := array.make_borrowing<i64>(arena)
+  host_set := map.make_in<i64, bool>(arena)
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for id in nodes.items { try set_trash_props(arena, eng, workspace_id, id, stamp, actor) }
+  sort_ids(blocks.items)
+  for id in blocks.items {
+    blk := try live_block(arena, eng, workspace_id, id)
+    before: str = ""
+    after: str = ""
+    if !map.contains(&node_set, blk.container_id) {
+      text := host_body(arena, eng, workspace_id, blk.container_id)
+      next := remove_block_from_body(arena, text, blk.id)
+      if !bytes.equal(next, text) {
+        before = text
+        after = next
+        try set_host_body(arena, eng, workspace_id, blk.container_id, next, actor)
+        push_unique(&hosts, &host_set, blk.container_id)
+      }
+    }
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE container_blocks SET trashed = {}, trash_before = {}, trash_after = {} WHERE id = {}",
+      stamp,
+      before,
+      after,
+      blk.id,
+    )
+    try emit_event(arena, eng, workspace_id, "block.deleted", orm.some<i64>(blk.container_id), actor, "{}")
+  }
+  try orm.commit(arena, &tx)
+  return TrashStep{ stamp: stamp, nodes: nodes.items, blocks: blocks.items, hosts: hosts.items }
+}
+
+// Brings back step `stamp`: with `root` 0 all of it; else page `root`, the
+// pages under it trashed in the same step, and the step's tiles showing
+// them. Blocks come back in the reverse of the order they went, each to its
+// place in its host's text where that text still has the spot.
+pub fn restore_trash(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: str, root: i64, actor: str) Restored!io.IoErr {
+  if stamp.len == 0 { return Restored{} }
+  nodes := array.make_borrowing<i64>(arena)
+  node_set := map.make_in<i64, bool>(arena)
+  if root > 0 {
+    rows := try orm.query_sql<IdRow>(
+      arena,
+      &eng.db,
+      "WITH RECURSIVE sub(id) AS (SELECT n.id FROM nodes n JOIN node_props p ON p.node_id = n.id AND p.key = '_trashed_at' AND p.val_text = {} WHERE n.workspace_id = {} AND n.id = {} UNION SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id JOIN node_props p ON p.node_id = n.id AND p.key = '_trashed_at' AND p.val_text = {}) SELECT id FROM sub",
+      stamp,
+      workspace_id,
+      root,
+      stamp,
+    )
+    for r in rows { push_unique(&nodes, &node_set, r.id) }
+  } else {
+    rows := try orm.query_sql<IdRow>(
+      arena,
+      &eng.db,
+      "SELECT n.id AS id FROM nodes n JOIN node_props p ON p.node_id = n.id AND p.key = '_trashed_at' AND p.val_text = {} WHERE n.workspace_id = {} ORDER BY n.id",
+      stamp,
+      workspace_id,
+    )
+    for r in rows { push_unique(&nodes, &node_set, r.id) }
+  }
+
+  all_blocks := try orm.query_sql<TrashBlockRow>(
+    arena,
+    &eng.db,
+    "SELECT id, container_id, kind, config_dcf, trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND trashed = {} ORDER BY id DESC",
+    workspace_id,
+    stamp,
+  )
+  blocks := array.make_borrowing<TrashBlockRow>(arena)
+  for b in all_blocks {
+    if root > 0 && !(bytes.equal(b.kind, "page") && map.contains(&node_set, config_int(b.config_dcf, "node_id"))) { continue }
+    array.push(&blocks, b)
+  }
+
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  for id in nodes.items { try clear_trash_props(arena, eng, workspace_id, id, actor) }
+  block_ids := array.make_borrowing<i64>(arena)
+  hosts := array.make_borrowing<i64>(arena)
+  host_set := map.make_in<i64, bool>(arena)
+  for b in blocks.items {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE container_blocks SET trashed = '', trash_before = '', trash_after = '' WHERE id = {}",
+      b.id,
+    )
+    array.push(&block_ids, b.id)
+    if b.trash_before.len > 0 || b.trash_after.len > 0 {
+      now := host_body(arena, eng, workspace_id, b.container_id)
+      merged := merge_text(arena, b.trash_after, now, b.trash_before)
+      if merged.clean && !bytes.equal(merged.text, now) {
+        try set_host_body(arena, eng, workspace_id, b.container_id, merged.text, actor)
+        push_unique(&hosts, &host_set, b.container_id)
+      }
+    }
+    try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(b.container_id), actor, "{}")
+  }
+  try orm.commit(arena, &tx)
+  return Restored{ nodes: nodes.items, blocks: block_ids.items, hosts: hosts.items }
+}
+
+// The step page `id` went to Trash in, or "" when it is not in Trash.
+pub fn trash_stamp_of(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) str {
+  if !is_trashed_node(arena, eng, workspace_id, id) { return "" }
+  return current_prop_text(arena, eng, id, "_trashed_at")
+}
+
+// Brings page `id` back from Trash with the pages under it trashed with it
+// and the tiles showing them (a page trashed before stamps were kept comes
+// back alone).
+pub fn restore_page(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, actor: str) Restored!io.IoErr {
+  _ = try get_node(arena, eng, workspace_id, id)
+  if !is_trashed_node(arena, eng, workspace_id, id) { return Restored{} }
+  stamp := current_prop_text(arena, eng, id, "_trashed_at")
+  if stamp.len > 0 { return try restore_trash(arena, eng, workspace_id, stamp, id, actor) }
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  try clear_trash_props(arena, eng, workspace_id, id, actor)
+  try orm.commit(arena, &tx)
+  ids := mem.push_array<i64>(arena, 1)
+  ids[0] = id
+  return Restored{ nodes: ids }
+}
+
+// Deletes the tiles (in Trash or not) on pages outside `gone` that show a
+// page in it, taking the live ones' places out of their pages' text. Runs
+// in the caller's transaction, before the pages go.
+fn drop_tiles_showing(arena: *mem.Arena, eng: *Engine, workspace_id: i64, gone: *const map.Map<i64, bool>, actor: str) !io.IoErr {
+  tiles := try orm.query_sql<TrashBlockRow>(
+    arena,
+    &eng.db,
+    "SELECT id, container_id, kind, config_dcf, trashed AS trash_before, trash_after FROM container_blocks WHERE workspace_id = {} AND kind = 'page' ORDER BY id",
+    workspace_id,
+  )
+  for t in tiles {
+    if has_id(gone, t.container_id) || !has_id(gone, config_int(t.config_dcf, "node_id")) { continue }
+    // trash_before holds the tile's trash stamp here: "" for a live tile.
+    if t.trash_before.len == 0 {
+      text := host_body(arena, eng, workspace_id, t.container_id)
+      next := remove_block_from_body(arena, text, t.id)
+      if !bytes.equal(next, text) { try set_host_body(arena, eng, workspace_id, t.container_id, next, actor) }
+    }
+    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", t.id)
+    try emit_event(arena, eng, workspace_id, "block.deleted", orm.some<i64>(t.container_id), actor, "{}")
+  }
+}
+
+// Before pages `roots` (and everything under them) are deleted for good:
+// the tiles showing any of them go (see drop_tiles_showing).
+fn drop_tiles_before_delete(arena: *mem.Arena, eng: *Engine, workspace_id: i64, roots: []const i64, actor: str) !io.IoErr {
+  gone := map.make_in<i64, bool>(arena)
+  for root in roots {
+    for id in try whole_subtree(arena, eng, workspace_id, root) { map.insert(&gone, id, true) }
+  }
+  if map.len(&gone) == 0 { return }
+  try drop_tiles_showing(arena, eng, workspace_id, &gone, actor)
+}
+
+// Deletes every page and block in Trash for good. Returns how many pages
+// went.
+pub fn empty_trash(arena: *mem.Arena, eng: *Engine, workspace_id: i64, actor: str) i64!io.IoErr {
+  rows := try orm.query_sql<IdRow>(
+    arena,
+    &eng.db,
+    strings.format(arena, "SELECT n.id AS id FROM nodes n WHERE n.workspace_id = {{}} AND {} ORDER BY n.id", TrashedNodeSql),
+    workspace_id,
+  )
+  ids := array.make_borrowing<i64>(arena)
+  for r in rows { array.push(&ids, r.id) }
+  deleted := try batch_delete_nodes(arena, eng, workspace_id, ids.items, actor)
+  tx := try orm.begin(arena, &eng.db)
+  defer orm.rollback_if_open(arena, &tx)
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE workspace_id = {} AND trashed != ''", workspace_id)
+  try orm.commit(arena, &tx)
+  return deleted
+}

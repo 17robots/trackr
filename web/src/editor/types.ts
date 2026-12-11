@@ -54,6 +54,12 @@ export interface ObsidianEditorProps {
   /** Escape let go of the text (after onBlur): a text cell's editor hands the keys back to its row. */
   onEscape?: () => void;
   /**
+   * An undo key in the text: Ctrl/⌘+Z, or u in Vim's Normal mode with no
+   * command pending. Return true when the app's undo took it; the editor then
+   * leaves it alone.
+   */
+  onUndoKey?: () => boolean;
+  /**
    * Alt+h / Alt+l with the cursor on body line `line` (0-based) of `text` (the
    * editor's text), `col` characters into it: its paragraph goes into the
    * nearest row as a text cell.

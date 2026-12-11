@@ -573,20 +573,19 @@ export function createPageBody(props: PageBodyProps) {
    * then go to the item next to it (landingAfterDelete), so they never fall to
    * the page. A viewer gets the one view-only toast and nothing changes.
    */
-  // After a delete puts the cursor in the text, the next Ctrl+Z (before any
-  // typing) is the app's undo of that delete, not the editor's: the text it
-  // left is kept here until then.
-  let undoHandoff: string | null = null;
-  function onEditorUndoKey(e: KeyboardEvent) {
-    if (undoHandoff === null) return;
-    const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z";
-    if (!undo) return;
-    const ready = editorText() === undoHandoff;
+  // After a delete puts the cursor in the text, the next undo key there before
+  // any edit (Ctrl/⌘+Z, or u in Vim's Normal mode: the editor's onUndoKey) is
+  // the app's undo of that delete, not the editor's. An edit typed meanwhile
+  // ends it (the server's own fix of the text arriving later doesn't).
+  // The page it was for: another page's undo key is the editor's.
+  let undoHandoff: number | null = null;
+  function takeUndoKey(): boolean {
+    const page = undoHandoff;
     undoHandoff = null;
-    if (!ready || !props.blockHandlers?.onUndo) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (page !== props.node.id) return false;
+    if (!props.blockHandlers?.onUndo) return false;
     props.blockHandlers.onUndo();
+    return true;
   }
 
   function deleteItem(id: number) {
@@ -601,13 +600,16 @@ export function createPageBody(props: PageBodyProps) {
     const inRow = rowOfBlock(id) !== null;
     const land = () => {
       flushSignals();
-      if (!inRow) return;
+      if (!inRow) {
+        undoHandoff = props.node.id;
+        return;
+      }
       const to = landingAfterDelete(before, editorText(), id, (x) => known.has(x));
       if ("item" in to) {
         selectBlock(to.item, "start");
         return;
       }
-      undoHandoff = editorText();
+      undoHandoff = props.node.id;
       focusLine(to.line);
     };
     if (id < 0) {
@@ -716,6 +718,11 @@ export function createPageBody(props: PageBodyProps) {
       return true;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    // u in Vim, like Ctrl+Z on a selected row: the app's undo.
+    if (e.key === "u" && !e.shiftKey && props.vimMode && props.blockHandlers?.onUndo) {
+      props.blockHandlers.onUndo();
+      return true;
+    }
     const r = rows().find((x) => x.lead === lead);
     if (!r) return false;
     const sel = rowSel();
@@ -1255,7 +1262,6 @@ export function createPageBody(props: PageBodyProps) {
             props.onFocusBody?.();
           }}
           onFocusOut={onEditorFocusOut}
-          ref={(el: HTMLDivElement) => el.addEventListener("keydown", onEditorUndoKey, true)}
         >
           <Loading fallback={<div class="muted" style="padding: 12px 0">Loading editor...</div>}>
             <ObsidianEditor
@@ -1267,6 +1273,7 @@ export function createPageBody(props: PageBodyProps) {
               onClickTag={props.onClickTag}
               vimMode={props.vimMode}
               onVimStatusChange={proseOnly() ? undefined : setVimBarInfo}
+              onUndoKey={takeUndoKey}
               placeholder="Start writing… Type / for commands, [[ to link a page, # for headings"
               allNodes={props.allNodes}
               currentNode={props.node}
@@ -1318,7 +1325,10 @@ export function createPageBody(props: PageBodyProps) {
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onModeChange={setNoteMode}
-              onChange={(next) => setDraft(next)}
+              onChange={(next) => {
+                undoHandoff = null;
+                setDraft(next);
+              }}
               onSave={(next) => save(next, undefined, proseOnly())}
             />
           </Loading>

@@ -112,7 +112,7 @@ export function App() {
 
   const {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, performUndo, performRedo,
+    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo,
   } = createFeedback({ setGlobalError });
   TrackrClient.onViewOnly = () => showToast(VIEW_ONLY_MESSAGE);
 
@@ -141,7 +141,7 @@ export function App() {
     isBodyDirty: (key) => bodySaves.isDirty(key),
   });
   const {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, replaceBlocks,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty,
   } = createPageBodyActions({
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   });
@@ -310,16 +310,15 @@ export function App() {
   const {
     handleDeleteBlock,
     handleDeletePageNode,
+    handleBulkDeleteNodes,
     restoreTrashedNode,
     permanentlyDeleteNode,
     confirmAndEmptyTrash,
     emptyTrash,
   } = createDeletionActions({
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
-    pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, currentPage,
-    refreshPageBlocks: (wsId, pageId) => refreshPageBlocks(wsId, pageId),
-    unplaceBlocks, replaceBlocks,
+    pruneNodeIdsFromHistory, client, pushHistory, dropHistory, showToast, setGlobalError, nodes, trashedNodes,
+    askConfirm, currentPage, bodiesSettled, isBodyDirty,
   });
 
   const breadcrumbs = createMemo(
@@ -428,7 +427,6 @@ export function App() {
     handlePasteNodes,
     handleDuplicateNode,
     handleMoveNode,
-    handleBulkDeleteNodes,
   } = createNodeClipboardActions({
     workspace,
     client,
@@ -438,12 +436,9 @@ export function App() {
     setNodes,
     allBlocks,
     setAllBlocks,
-    tabs,
-    setTabs,
     currentPage,
     takeOptimisticId,
     pushHistory,
-    pruneNodeIdsFromHistory,
     markLocalMutation,
     showToast,
     setGlobalError,

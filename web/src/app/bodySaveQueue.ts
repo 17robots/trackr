@@ -35,6 +35,8 @@ export interface BodySaveQueue<T> {
   isDirty: (key: string) => boolean;
   /** The newest body queued or in flight for `key`, or undefined when it is clean. */
   latestBody: (key: string) => string | undefined;
+  /** Resolves once `key` is clean: nothing queued, in flight or waiting to retry. */
+  settled: (key: string) => Promise<void>;
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
@@ -44,6 +46,14 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
   const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   const entries = new Map<string, QueueEntry<T>>();
+  const idleWaiters = new Map<string, (() => void)[]>();
+
+  function forget(key: string) {
+    entries.delete(key);
+    const waiters = idleWaiters.get(key);
+    idleWaiters.delete(key);
+    for (const w of waiters ?? []) w();
+  }
 
   function entryFor(key: string): QueueEntry<T> {
     let e = entries.get(key);
@@ -79,7 +89,7 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
       opts.onError(key, err, e.failures);
       if (opts.shouldRetry && !opts.shouldRetry(key)) {
         e.pending?.resolve(null);
-        entries.delete(key);
+        forget(key);
         return;
       }
       const delay = delays[Math.min(e.failures - 1, delays.length - 1)];
@@ -90,7 +100,7 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
       return;
     }
     if (e.pending) void pump(key);
-    else if (!e.inflight && e.timer === undefined) entries.delete(key);
+    else if (!e.inflight && e.timer === undefined) forget(key);
   }
 
   return {
@@ -110,6 +120,12 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
     isDirty(key) {
       const e = entries.get(key);
       return !!e && (e.inflight || !!e.pending || e.timer !== undefined);
+    },
+    settled(key) {
+      if (!entries.has(key)) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        idleWaiters.set(key, [...(idleWaiters.get(key) ?? []), resolve]);
+      });
     },
     latestBody(key) {
       const e = entries.get(key);

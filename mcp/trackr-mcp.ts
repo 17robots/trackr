@@ -14,7 +14,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { removeBlockFromBody } from "../web/src/docEmbeds";
 
 const SERVER_NAME = "trackr-mcp";
 const SERVER_VERSION = "0.1.0";
@@ -162,28 +161,6 @@ function encodeFlatDcf(map: Record<string, string>): string {
  * Deletes the page tiles on other pages that show page `nodeId`, and takes
  * their rows out of those pages' text, so no row names a block that is gone.
  */
-async function removeTilesShowing(wsId: number, nodeId: number): Promise<void> {
-  const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
-  const tiles = blocks.filter(
-    (b) => b.kind === "page" && b.container_id !== nodeId && Number(parseFlatDcf(b.config_dcf).node_id || 0) === nodeId,
-  );
-  const hosts = new Map<number, number[]>();
-  for (const t of tiles) hosts.set(t.container_id, [...(hosts.get(t.container_id) ?? []), t.id]);
-  for (const [hostId, ids] of hosts) {
-    const host = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`);
-    const body = ids.reduce((text, id) => removeBlockFromBody(text, id), host.body_md);
-    if (body !== host.body_md) {
-      await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${hostId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ body_md: body }),
-      });
-    }
-  }
-  for (const t of tiles) {
-    await apiRequest(`/api/v1/workspaces/${wsId}/containers/${t.container_id}/blocks/${t.id}`, { method: "DELETE" });
-  }
-}
-
 function parseFlatDcf(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
@@ -386,7 +363,7 @@ const TOOLS = [
   {
     name: "trackr_delete_node",
     description:
-      "Delete a page. Soft-trashes (_trashed=true) by default so it can be restored from Trash; set permanent=true to permanently delete. Tiles showing the page on other pages are removed, and their rows in those pages' text.",
+      "Delete a page. By default it goes to Trash with the pages under it, as the app's delete does, and can be restored from Trash (tiles and all); set permanent=true to permanently delete it and everything under it. Either way, tiles showing those pages on other pages go, and their rows in those pages' text.",
     inputSchema: {
       type: "object",
       properties: {
@@ -721,25 +698,21 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
     case "trackr_delete_node": {
       const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
       const id = Number(args.id);
-      // As the app does: the tiles showing the page on other pages go, and their rows.
-      await removeTilesShowing(wsId, id);
+      // The server's delete, the one the app uses: the tiles showing the page
+      // (or a page under it) go, and their places in those pages' text.
       if (args.permanent === true) {
         return await apiRequest<{ deleted: boolean }>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
           method: "DELETE",
         });
       }
-      const existing = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`);
-      const trashed = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          props: {
-            ...existing.props,
-            _trashed: true,
-            _trashed_at: new Date().toISOString(),
-          },
-        }),
+      const step = await apiRequest<{ stamp: string; blocks: number[]; nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/trash`, {
+        method: "POST",
+        body: JSON.stringify({ node_ids: [id] }),
       });
-      return { trashed: true, id: trashed.id, title: trashed.title };
+      if (!step.stamp) throw new Error(`Page ${id} is not in workspace ${wsId}, or is already in Trash`);
+      const root = step.nodes.find((n) => n.id === id);
+      const pages = step.nodes.filter((n) => n.props._trashed === "true").length;
+      return { trashed: true, id, title: root?.title ?? "", pages, tiles_removed: step.blocks.length, stamp: step.stamp };
     }
 
     case "trackr_query_collection": {

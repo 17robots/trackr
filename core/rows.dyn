@@ -867,6 +867,146 @@ fn swap_block_marker(arena: *mem.Arena, body: str, from: i64, to: i64) str {
   return strings.format(arena, "{}\n\n{}\n", trimmed, marker)
 }
 
+// A body being edited, as web/src/docEmbeds.ts edits one: a plain line, a
+// row, the text a row with no block left (written apart from the lines
+// around it), or a removed row.
+enum EntryKind { Line, Row, Text, Gone }
+
+struct BodyEntry {
+  kind: EntryKind,
+  text: str,
+  cols: []RowColumn,
+}
+
+fn load_entries(arena: *mem.Arena, body: str) []BodyEntry {
+  out := array.make_borrowing<BodyEntry>(arena)
+  for p in parse_body(arena, body) {
+    if !p.is_row {
+      array.push(&out, BodyEntry{ kind: .Line, text: p.text })
+      continue
+    }
+    cols := array.make_borrowing<RowColumn>(arena)
+    for c in p.cols {
+      if c.items.len > 0 { array.push(&cols, c) }
+    }
+    if row_has_block(cols.items) {
+      array.push(&out, BodyEntry{ kind: .Row, cols: cols.items })
+      continue
+    }
+    text := dissolved_text(arena, p.cols)
+    if text.len > 0 { array.push(&out, BodyEntry{ kind: .Text, text: text }) }
+  }
+  return out.items
+}
+
+// Takes block `id` out of the first row naming it: an emptied column goes
+// (the rest even out), an emptied row goes. False when no row names it.
+fn take_block(arena: *mem.Arena, entries: []BodyEntry, id: i64) bool {
+  for e in 0..entries.len {
+    if entries[e].kind != .Row { continue }
+    cols := entries[e].cols
+    for c in 0..cols.len {
+      for s in 0..cols[c].items.len {
+        x := cols[c].items[s]
+        if x.is_text || x.block != id { continue }
+        kept := array.make_borrowing<RowItem>(arena)
+        for k in 0..cols[c].items.len {
+          if k != s { array.push(&kept, cols[c].items[k]) }
+        }
+        if kept.items.len > 0 {
+          cols[c].items = kept.items
+          return true
+        }
+        left := array.make_borrowing<RowColumn>(arena)
+        for k in 0..cols.len {
+          if k != c { array.push(&left, cols[k]) }
+        }
+        if left.items.len == 0 {
+          entries[e].kind = .Gone
+          return true
+        }
+        w := even_width(left.items.len)
+        for k in 0..left.items.len { left.items[k].w = w }
+        entries[e].cols = left.items
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn is_blank_line_entry(e: BodyEntry) bool {
+  return e.kind == .Line && is_blank(e.text)
+}
+
+// The index of the first entry after i that is not removed, or entries.len.
+fn next_live_entry(entries: []const BodyEntry, i: usize) usize {
+  for k in i + 1..entries.len {
+    if entries[k].kind != .Gone { return k }
+  }
+  return entries.len
+}
+
+// The entries written back: a row left with no block is its text, set apart
+// from the lines around it; a removed row takes one blank line around it
+// with it; leading newlines go unless `original` had them.
+fn write_entries(arena: *mem.Arena, entries: []BodyEntry, original: str) str {
+  for i in 0..entries.len {
+    if entries[i].kind == .Row && !row_has_block(entries[i].cols) {
+      text := dissolved_text(arena, entries[i].cols)
+      if text.len == 0 {
+        entries[i].kind = .Gone
+      } else {
+        entries[i].kind = .Text
+        entries[i].text = text
+      }
+    } else if entries[i].kind == .Text && is_blank(entries[i].text) {
+      entries[i].kind = .Gone
+    }
+  }
+  out := array.make_borrowing<str>(arena)
+  gone_before := false
+  for i in 0..entries.len {
+    e := entries[i]
+    next := next_live_entry(entries, i)
+    if e.kind == .Gone {
+      gone_before = true
+      last_blank := out.items.len > 0 && is_blank(out.items[out.items.len - 1])
+      if last_blank && (next == entries.len || is_blank_line_entry(entries[next])) { array.truncate(&out, out.items.len - 1) }
+      continue
+    }
+    if e.kind == .Line {
+      if is_blank(e.text) && out.items.len == 0 && gone_before { continue }
+      array.push(&out, e.text)
+      continue
+    }
+    if e.kind == .Text {
+      if out.items.len > 0 && !is_blank(out.items[out.items.len - 1]) { array.push(&out, "") }
+      for line in strings.split(arena, e.text, "\n") { array.push(&out, line) }
+      if next < entries.len && !is_blank_line_entry(entries[next]) { array.push(&out, "") }
+      continue
+    }
+    for line in strings.split(arena, format_block_row(arena, e.cols), "\n") { array.push(&out, line) }
+  }
+  text := strings.join(arena, out.items, "\n")
+  if !bytes.starts_with(original, "\n") {
+    start: usize = 0
+    for start < text.len && text[start] == '\n' { start += 1 }
+    text = text[start..]
+  }
+  return text
+}
+
+// The body with block `id` taken out of its row, as the web client's
+// removeBlockFromBody does: its column goes when it was the last item in it
+// (the others even out), its row when it was the last column, and a row left
+// with no block is its text again. Unchanged when no row names it.
+pub fn remove_block_from_body(arena: *mem.Arena, body: str, id: i64) str {
+  entries := load_entries(arena, body)
+  if !take_block(arena, entries, id) { return body }
+  return write_entries(arena, entries, body)
+}
+
 struct FoldPage {
   id: i64,
   workspace_id: i64,

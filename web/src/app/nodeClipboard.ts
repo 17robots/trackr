@@ -8,7 +8,6 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
 import { writeClipboardText } from "../clipboardText";
 import type { HistoryEntry } from "./modalState";
 
@@ -21,7 +20,8 @@ import type { NodesUpdate } from "./workspaceHelpers";
 import { type PageView } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
-// Copy / cut / paste, duplicate, move and bulk delete of pages and items.
+// Copy / cut / paste, duplicate and move of pages and items (bulk delete is
+// in deletion.ts).
 // Extracted from App.tsx; App passes its state in.
 export function createNodeClipboardActions(deps: NodeClipboardDeps) {
   const {
@@ -33,12 +33,9 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     setNodes,
     allBlocks,
     setAllBlocks,
-    tabs,
-    setTabs,
     currentPage,
     takeOptimisticId,
     pushHistory,
-    pruneNodeIdsFromHistory,
     markLocalMutation,
     showToast,
     setGlobalError,
@@ -307,95 +304,12 @@ export function createNodeClipboardActions(deps: NodeClipboardDeps) {
     }
   }
 
-  async function handleBulkDeleteNodes(targets: TrackrNode[]) {
-    const ws = workspace();
-    if (!ws || targets.length === 0) return;
-    const ids = new Set(targets.map((t) => t.id));
-    const nowIso = new Date().toISOString();
-    const prevRaw = rawNodes();
-    const prevBlocks = allBlocks();
-    const prevTabs = tabs();
-    const linkedDocBlocks = prevBlocks.filter((b) => ids.has(pageTileTarget(b)));
-    const linkedIds = new Set(linkedDocBlocks.map((b) => b.id));
-
-    setRawNodes((prev) =>
-      prev.map((n) =>
-        ids.has(n.id)
-          ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-          : n,
-      ),
-    );
-    if (linkedIds.size > 0) {
-      setAllBlocks((prev) => prev.filter((b) => !linkedIds.has(b.id)));
-      unplaceBlocks(linkedDocBlocks);
-    }
-    setTabs((prev) => moveTabsOffPages(prev, ids, (id) => rawNodes().find((n) => n.id === id)?.parent_id));
-    pruneNodeIdsFromHistory(ids);
-    try {
-      await Promise.all(
-        targets.map((t) =>
-          client().updateNode(ws.id, t.id, {
-            props: { _trashed: "true", _trashed_at: nowIso },
-          }),
-        ),
-      );
-      for (const blk of linkedDocBlocks) {
-        await client().deleteBlock(ws.id, blk.container_id, blk.id);
-      }
-      pushHistory({
-        label: `Delete ${targets.length} page${targets.length === 1 ? "" : "s"}`,
-        undo: async () => {
-          setRawNodes(
-            (prev) => prev.map((n) => {
-              if (!ids.has(n.id)) return n;
-              const nextProps = { ...n.props };
-              delete nextProps._trashed;
-              delete nextProps._trashed_at;
-              return { ...n, props: nextProps };
-            }),
-          );
-          await Promise.all(
-            targets.map((t) =>
-              client().updateNode(ws.id, t.id, {
-                props: { _trashed: "", _trashed_at: "" },
-              }),
-            ),
-          );
-        },
-        redo: async () => {
-          setRawNodes(
-            (prev) => prev.map((n) =>
-              ids.has(n.id)
-                ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-                : n,
-            ),
-          );
-          await Promise.all(
-            targets.map((t) =>
-              client().updateNode(ws.id, t.id, {
-                props: { _trashed: "true", _trashed_at: nowIso },
-              }),
-            ),
-          );
-        },
-      });
-      showToast(`Moved ${targets.length} page${targets.length === 1 ? "" : "s"} to Trash`, true);
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setAllBlocks(prevBlocks);
-      setTabs(prevTabs);
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-
   return {
     itemClipboard,
     handleCopyNodes,
     handlePasteNodes,
     handleDuplicateNode,
     handleMoveNode,
-    handleBulkDeleteNodes,
   };
 }
 
@@ -408,12 +322,9 @@ interface NodeClipboardDeps {
   setNodes: (next: NodesUpdate) => void;
   allBlocks: Accessor<PageBlock[]>;
   setAllBlocks: Setter<PageBlock[]>;
-  tabs: Accessor<WorkspaceTab[]>;
-  setTabs: Setter<WorkspaceTab[]>;
   currentPage: Accessor<TrackrNode | null>;
   takeOptimisticId: () => number;
   pushHistory: (entry: HistoryEntry) => void;
-  pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   markLocalMutation: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;

@@ -12,6 +12,25 @@ import type {
 } from "./types";
 import { isViewOnlyRefusal, VIEW_ONLY_MESSAGE } from "../app/access";
 
+/** A step taken to Trash (trashItems). */
+export interface TrashStep {
+  /** "" when nothing was left to move. */
+  stamp: string;
+  blocks: number[];
+  /** Pages whose text changed. */
+  hosts: number[];
+  /** The pages moved to Trash and the pages whose text changed, as they are now. */
+  nodes: TrackrNode[];
+}
+
+/** What came back from Trash (restoreTrash). */
+export interface TrashRestored {
+  blocks: PageBlock[];
+  hosts: number[];
+  /** The pages back and the pages whose text changed, as they are now. */
+  nodes: TrackrNode[];
+}
+
 interface EventRecord {
   seq: number;
   workspace_id: number;
@@ -277,6 +296,37 @@ export class TrackrClient {
       }
       return { deleted: ids.length };
     }
+  }
+
+  /**
+   * Moves pages (each with the pages under it) and blocks to Trash as one step
+   * (core/trash.dyn): a section takes the blocks inside it, the tiles showing
+   * a page that goes go too, and every block's place leaves its page's text.
+   * Answers the step's stamp (for restoreTrash), the blocks that went, and the
+   * pages that went or whose text changed.
+   */
+  trashItems(wsId: number, items: { nodeIds?: number[]; blockIds?: number[] }) {
+    return this.request<TrashStep>(`/api/v1/workspaces/${wsId}/trash`, {
+      method: "POST",
+      body: JSON.stringify({ node_ids: items.nodeIds ?? [], block_ids: items.blockIds ?? [] }),
+    });
+  }
+
+  /**
+   * Brings back a step (by its stamp), or a page from Trash (by its id) with
+   * the pages under it and the tiles showing them, with their ids and their
+   * places in their pages' text.
+   */
+  restoreTrash(wsId: number, what: { stamp: string } | { nodeId: number }) {
+    return this.request<TrashRestored>(`/api/v1/workspaces/${wsId}/trash/restore`, {
+      method: "POST",
+      body: JSON.stringify("stamp" in what ? { stamp: what.stamp } : { node_id: what.nodeId }),
+    });
+  }
+
+  /** Deletes every page and block in Trash for good. */
+  emptyTrash(wsId: number) {
+    return this.request<{ deleted: number }>(`/api/v1/workspaces/${wsId}/trash/empty`, { method: "POST" });
   }
 
   searchNodes(wsId: number, q: string, limit = 50) {

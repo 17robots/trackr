@@ -6899,12 +6899,11 @@ async function run() {
       await expectShape("Delete takes B out of the row", "intro / [A|C|T] / Side note / tail / S");
       assert(!(await blocksOf(id)).some((x) => x.id === b), "block B is deleted");
       await expectSelected("C, below B in its column, is selected", String(c));
-      // One undo step: B is back (a new id) where it was.
+      // One undo step: B is back, the same block (same id), where it was.
       await pressUndo();
-      await expectShape("undo puts B back in its place", "intro / [A|X,C|T] / Side note / tail / S");
-      const b2 = (await blocksOf(id)).find((x) => parseFlatDcf(x.config_dcf).title === "G142 B")?.id as number;
-      assert(b2 && (await nodeBody(id)).includes(`4:${b2},${c}`), `B comes back as ${b2}`);
-      names[b2] = "B";
+      await expectShape("undo puts B back in its place", "intro / [A|B,C|T] / Side note / tail / S");
+      const b2 = b;
+      assert((await blocksOf(id)).some((x) => x.id === b && parseFlatDcf(x.config_dcf).title === "G142 B"), "B comes back with its id");
 
       // A text cell: Delete is the menu's Delete text; the column beside it takes the keys.
       await selectInRow(-1);
@@ -6933,32 +6932,32 @@ async function run() {
       await until("A's page goes to Trash", () => getNode(owned.id), (n) => isTrashed(n));
       await expectSelected("B, to A's right, is selected", String(b2));
       await pressUndo();
-      await expectShape("undo puts A back first in the row", "intro / [X|B,C|T] / Side note / tail / S");
+      await expectShape("undo puts A back first in the row", "intro / [A|B,C|T] / Side note / tail / S");
       await until("undo brings A's page back", () => getNode(owned.id), (n) => !isTrashed(n));
-      const a2 = (await blocksOf(id)).find((x) => parseFlatDcf(x.config_dcf).title === "G142 A")?.id as number;
+      const a2 = a;
+      assert((await blocksOf(id)).some((x) => x.id === a), "A comes back with its id");
       await until("A lists its page again", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${a2}"]')?.textContent ?? ''`, ""), (t) => t.includes("G142 Owned"));
 
-      // A section with a block inside asks too; undo brings both back, the block inside the new section.
+      // A section with a block inside asks too; undo brings both back, the block still inside it.
       await selectInRow(sec);
       await pressDelete();
       const askedSec = await until("Delete on a section asks first", confirmShown, (t) => t.includes("G142 S"));
       assert(askedSec.includes("1 block"), `the question counts the block inside: ${askedSec}`);
       await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
-      await expectShape("the section goes", "intro / [X|B,C|T] / Side note / tail");
+      await expectShape("the section goes", "intro / [A|B,C|T] / Side note / tail");
       const left = await blocksOf(id);
       assert(!left.some((x) => x.id === sec || x.id === inner), "the section and the block inside it are deleted");
       await until("the keys go to the text above", rowSelected, (v) => v === "none");
       assert(String(await cdp.eval(FOCUS_DESC)).startsWith("page:"), `the cursor is in the text: ${await cdp.eval(FOCUS_DESC)}`);
       await pressUndo();
-      await until("undo brings the section back", shape, (v) => v === "intro / [X|B,C|T] / Side note / tail / X");
+      await until("undo brings the section back", shape, (v) => v === "intro / [A|B,C|T] / Side note / tail / S");
       const back = await blocksOf(id);
-      const sec2 = back.find((x) => x.kind === "section")?.id;
       const inner2 = back.find((x) => x.kind === "button");
-      assert(sec2 && inner2 && parseFlatDcf(inner2.config_dcf).section_id === String(sec2), `the block inside points at the new section: ${JSON.stringify(inner2)}`);
+      assert(back.some((x) => x.id === sec) && inner2?.id === inner && parseFlatDcf(inner2.config_dcf).section_id === String(sec), `the section and the block inside it come back as they were: ${JSON.stringify(inner2)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("143. [Rows] Deleting a page whose tile sits in a row takes the tile out of the row; undo puts it back", async () => {
+    await test("143. [Rows] Deleting a page whose tile sits in a row takes the tile out of the row; undo puts the same tile back", async () => {
       const host = (await post(`${wsPath}/nodes`, { title: "G143 Host", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
       const shown = (await post(`${wsPath}/nodes`, { title: "G143 Shown", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
       const a = await collectionBlock(host.id, "G143 A", 0);
@@ -6978,9 +6977,9 @@ async function run() {
       assert(!(await blocksOf(host.id)).some((x) => x.id === tile), "the tile is deleted");
       await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
       await until("undo restores the page", () => getNode(shown.id), (n) => !isTrashed(n));
-      const tile2 = (await blocksOf(host.id)).find((x) => x.kind === "page")?.id;
-      const back = await until("undo puts the tile back in its place", () => nodeBody(host.id), (b) => b === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile2}:::\n\nG143 tail`);
-      assert(back === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile2}:::\n\nG143 tail`, `the new tile is in the old one's place: ${JSON.stringify(back)}`);
+      const back = await until("undo puts the tile back in its place", () => nodeBody(host.id), (b) => b === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG143 tail`);
+      assert(back === `G143 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG143 tail`, `the tile is back in its place: ${JSON.stringify(back)}`);
+      assert((await blocksOf(host.id)).some((x) => x.id === tile), "the tile comes back with its id");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
@@ -7006,6 +7005,272 @@ async function run() {
       const got = await until("the cell reads back after a reload", cellLines, (v) => JSON.stringify(v) === JSON.stringify(lines));
       assert(JSON.stringify(got) === JSON.stringify(lines), `cell lines: ${JSON.stringify(got)}`);
       assert((await nodeBody(id)) === want, `the reload writes nothing new: ${JSON.stringify(await nodeBody(id))}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    // Opens Trash from the palette (Ctrl+O, "trash").
+    const openTrash = () =>
+      cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await sleep(100);
+        const inp = document.querySelector('.cmd-input');
+        if (!(inp instanceof HTMLInputElement)) return 'no palette';
+        inp.value = 'trash';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(150);
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        for (let i = 0; i < 30 && !document.querySelector('.trash-list'); i++) await sleep(100);
+        return document.querySelector('.trash-list') ? 'ok' : 'no trash';
+      })()`);
+    const stampOf = (n: any) => String(n?.props?._trashed_at ?? "");
+
+    await test("145. [Trash] Selected rows' Delete puts the pages, the pages under them and a tile showing one of those in Trash as one step; one undo brings it all back, the tile in its row", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "G145 Host", body_md: "" })) as { id: number };
+      const list = await collectionBlock(host.id, "G145 List", 0);
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G145 intro\n\n:::trackr-embed ${list}:::` });
+      const r1 = (await post(`${wsPath}/nodes`, { title: "G145 One", parent_id: host.id, props: { _collection: "g145_list" } })) as { id: number };
+      const r2 = (await post(`${wsPath}/nodes`, { title: "G145 Two", parent_id: host.id, props: { _collection: "g145_list" } })) as { id: number };
+      const under = (await post(`${wsPath}/nodes`, { title: "G145 Under Two", parent_id: r2.id })) as { id: number };
+      const other = (await post(`${wsPath}/nodes`, { title: "G145 Other", body_md: "" })) as { id: number };
+      const side = await collectionBlock(other.id, "G145 Side", 0);
+      const tile = ((await post(`${wsPath}/containers/${other.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G145 Under Two", node_id: String(under.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
+      const otherBody = `G145 other\n\n:::trackr-row 6:${side} 6:${tile}:::\n\nG145 end`;
+      await api("PATCH", `${wsPath}/nodes/${other.id}`, { body_md: otherBody });
+      await openPage(host.id);
+      await until("the list shows both rows", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${list}"]')?.textContent ?? ''`, ""), (t) => t.includes("G145 One") && t.includes("G145 Two"));
+      const clicked = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const slot = document.querySelector('.cm-embed-slot [data-block-id="${list}"]');
+        const all = slot?.querySelector('.table-name-th .row-check-box');
+        if (!all) return 'no select-all box';
+        all.click();
+        await sleep(200);
+        const del = Array.from(document.querySelectorAll('.bulk-action-bar button')).find((b) => (b.textContent || '').startsWith('Delete ('));
+        if (!del) return 'no Delete button';
+        const label = del.textContent;
+        del.click();
+        return label;
+      })()`);
+      assert(clicked === "Delete (2)", `the bar deletes the two rows: ${clicked}`);
+      const gone = await until("both rows and the page under one go to Trash", async () => Promise.all([r1.id, r2.id, under.id].map(getNode)), (ns) => ns.every(isTrashed));
+      assert(new Set(gone.map(stampOf)).size === 1, `one step, one stamp: ${gone.map(stampOf)}`);
+      await until("the tile showing the page under a row leaves its row", () => nodeBody(other.id), (b) => b === `G145 other\n\n:::trackr-embed ${side}:::\n\nG145 end`);
+      assert(!(await blocksOf(other.id)).some((x) => x.id === tile), "the tile is in Trash with them");
+      await pressKey({ key: "z", code: "KeyZ", ctrlKey: true }, 900);
+      await until("one undo brings all three back", async () => Promise.all([r1.id, r2.id, under.id].map(getNode)), (ns) => ns.every((n) => !isTrashed(n)));
+      const back = await until("the tile is back in its row", () => nodeBody(other.id), (b) => b === otherBody);
+      assert(back === otherBody, `the other page's text is as it was: ${JSON.stringify(back)}`);
+      assert((await blocksOf(other.id)).some((x) => x.id === tile), "the tile comes back with its id");
+      await until("the list shows both rows again", () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${list}"]')?.textContent ?? ''`, ""), (t) => t.includes("G145 One") && t.includes("G145 Two"));
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("146. [Trash] Restoring a page from Trash brings back the page under it and its tile in its row on another page, keeping text changed since", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "G146 Host", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
+      const shown = (await post(`${wsPath}/nodes`, { title: "G146 Shown", parent_id: fixture.spaceId, view_mode: "text" })) as { id: number };
+      const child = (await post(`${wsPath}/nodes`, { title: "G146 Child", parent_id: shown.id })) as { id: number };
+      const a = await collectionBlock(host.id, "G146 A", 0);
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G146 Shown", node_id: String(shown.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G146 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG146 tail` });
+      await openPage(shown.id);
+      const del = await sidebarDelete(shown.id);
+      assert(del === "ok", `sidebar Delete: ${del}`);
+      await until("the page and the page under it go to Trash", async () => Promise.all([shown.id, child.id].map(getNode)), (ns) => ns.every(isTrashed));
+      await until("the tile leaves its row", () => nodeBody(host.id), (b) => b === `G146 intro\n\n:::trackr-embed ${a}:::\n\nG146 tail`);
+      // The host's text changes elsewhere meanwhile.
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: `G146 intro, edited\n\n:::trackr-embed ${a}:::\n\nG146 tail` });
+      await openPage(host.id);
+      assert((await openTrash()) === "ok", "Trash opens");
+      const restored = await cdp.eval(`(async () => {
+        const row = Array.from(document.querySelectorAll('.trash-row')).find((r) => r.querySelector('.trash-row-title')?.textContent === 'G146 Shown');
+        if (!row) return 'not in Trash: ' + Array.from(document.querySelectorAll('.trash-row-title')).map((t) => t.textContent).join(', ');
+        row.querySelector('button[title="Restore page"]').click();
+        await new Promise(r => setTimeout(r, 300));
+        return 'ok';
+      })()`);
+      assert(restored === "ok", `Restore: ${restored}`);
+      await until("the page and the page under it are back", async () => Promise.all([shown.id, child.id].map(getNode)), (ns) => ns.every((n) => !isTrashed(n)));
+      const want = `G146 intro, edited\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG146 tail`;
+      const body = await until("the tile is back in its row, with the edit kept", () => nodeBody(host.id), (b) => b === want);
+      assert(body === want, `host text: ${JSON.stringify(body)}`);
+      assert((await blocksOf(host.id)).some((x) => x.id === tile), "the tile comes back with its id");
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      await until("the host page draws the tile again", () => safeEval(`!!document.querySelector('.cm-embed-slot [data-block-id="${tile}"]')`, false), (v) => v);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("147. [Trash] A collection named by another collection's sources and by a report a button runs comes back with its id after undo; they still find it", async () => {
+      const page = (await post(`${wsPath}/nodes`, { title: "G147", body_md: "" })) as { id: number };
+      const col = await collectionBlock(page.id, "G147 Tasks", 0);
+      const row = (await post(`${wsPath}/nodes`, { title: "G147 Row", parent_id: page.id, props: { _collection: "g147_tasks" } })) as { id: number };
+      const overview = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({ title: "G147 Overview", scope: "local", view: "table", source_collections: String(col) }),
+        x: 0, y: 1, w: 12, h: 6,
+      })) as { id: number }).id;
+      const spec = {
+        version: 2,
+        params: [],
+        sources: [{ id: "s1", name: "tasks", collectionBlockId: col }],
+        style: r71Spec.style,
+        blocks: [{ id: "b1", kind: "items", sourceId: "s1", fields: "", showBody: false, layout: "sections" }],
+      };
+      const report = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
+        kind: "report",
+        config_dcf: encodeReportConfig({ name: "G147 Report", kind: "markdown", docSpec: spec as any }),
+        x: 0, y: 0, w: 1, h: 1,
+      })) as { id: number }).id;
+      const auto = ((await post(`${wsPath}/containers/${page.id}/blocks`, automationBlock({
+        name: "G147 Run",
+        trigger: { kind: "manual" },
+        steps: [
+          { kind: "generate_report", reportId: report, params: {}, saveTo: "page", pageId: page.id, filename: "g147" },
+          { kind: "notify", message: "{{steps.1.text}}" },
+        ],
+      }))) as { id: number }).id;
+      const button = ((await post(`${wsPath}/containers/${page.id}/blocks`, {
+        kind: "button",
+        config_dcf: encodeFlatDcf({ label: "G147 Go", action: "automation", automation_id: String(auto) }),
+        x: 0, y: 2, w: 12, h: 1,
+      })) as { id: number }).id;
+      const body = `G147 intro\n\n:::trackr-row 6:${col} 6:${overview}:::\n\n:::trackr-embed ${button}:::`;
+      await api("PATCH", `${wsPath}/nodes/${page.id}`, { body_md: body });
+      const runs = async () => ((await api("GET", `${wsPath}/automation-runs?automation=${auto}&limit=20`)) as { runs: any[] }).runs;
+      await openPage(page.id);
+      const overviewText = () => safeEval(`document.querySelector('.cm-embed-slot [data-block-id="${overview}"]')?.textContent ?? ''`, "");
+      await until("the overview lists the collection's row", overviewText, (t) => t.includes("G147 Row"));
+
+      await selectInRow(col);
+      await pressDelete();
+      await until("Delete asks first (the collection owns a page)", confirmShown, (t) => t.includes("G147 Tasks"));
+      await cdp.eval(`document.querySelector('.modal-backdrop .modal-footer .btn.danger').click()`);
+      await until("the collection leaves the row", () => nodeBody(page.id), (b) => b === `G147 intro\n\n:::trackr-embed ${overview}:::\n\n:::trackr-embed ${button}:::`);
+      await until("its row goes to Trash", () => getNode(row.id), (n) => isTrashed(n));
+
+      await pressUndo();
+      const back = await until("undo puts the collection back in its place", () => nodeBody(page.id), (b) => b === body);
+      assert(back === body, `page text: ${JSON.stringify(back)}`);
+      const blocks = await blocksOf(page.id);
+      assert(blocks.some((x) => x.id === col), "the collection comes back with its id");
+      assert(parseFlatDcf(blocks.find((x) => x.id === overview)!.config_dcf).source_collections === String(col), "the overview still names it");
+      await until("its row is back", () => getNode(row.id), (n) => !isTrashed(n));
+      await until("the overview lists the row again", overviewText, (t) => t.includes("G147 Row"));
+      // The button runs the automation, whose report reads the collection by its id.
+      const before = (await runs()).length;
+      await cdp.eval(`document.querySelector('.cm-embed-slot [data-block-id="${button}"] button')?.click()`);
+      const after = await until("the button's run reads the collection", runs, (rs) => rs.length > before && JSON.stringify(rs[0]).includes("G147 Row"));
+      assert(after[0].status === "ok", `the run is ok: ${JSON.stringify(after[0]).slice(0, 300)}`);
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("148. [Vim] u straight after a delete that put the cursor in the text is the app's undo, as Ctrl+Z is", async () => {
+      const { id, ids: [a] } = await rowPage("G148", ([a]) => `G148 intro\n\n:::trackr-embed ${a}:::\n\nG148 tail`, 1);
+      await selectInRow(a);
+      await until("A is selected", rowSelected, (v) => v === `slot:${a}`, 5000);
+      await pressDelete();
+      await until("Delete takes A", () => nodeBody(id), (b) => b === "G148 intro\n\nG148 tail");
+      await until("the cursor goes to the text", rowSelected, (v) => v === "none");
+      const mode = await until("Vim is in Normal mode", () => safeEval(`document.querySelector('.node-page-shell .vim-bottom-bar')?.textContent ?? ''`, ""), (t) => t.includes("NORMAL"));
+      assert(mode.includes("NORMAL"), `vim bar: ${mode}`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "u", code: "KeyU", windowsVirtualKeyCode: 85, text: "u" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "u", code: "KeyU", windowsVirtualKeyCode: 85 });
+      const back = await until("u brings A back in its place", () => nodeBody(id), (b) => b === `G148 intro\n\n:::trackr-embed ${a}:::\n\nG148 tail`);
+      assert(back === `G148 intro\n\n:::trackr-embed ${a}:::\n\nG148 tail`, `page text: ${JSON.stringify(back)}`);
+      assert((await blocksOf(id)).some((x) => x.id === a), "A comes back with its id");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("149. [Trash] Ctrl+Z pressed while a delete is still on its way to a slow server undoes that delete, not the one before it", async () => {
+      const { id, ids: [a, b, c] } = await rowPage("G149", ([a, b, c]) => `G149 intro\n\n:::trackr-row 4:${a} 4:${b} 4:${c}:::\n\nG149 tail`, 3);
+      await selectInRow(a);
+      await until("A is selected", rowSelected, (v) => v === String(a), 5000);
+      await pressDelete();
+      await until("A goes", () => nodeBody(id), (body) => body === `G149 intro\n\n:::trackr-row 6:${b} 6:${c}:::\n\nG149 tail`);
+      await until("B is selected", rowSelected, (v) => v === String(b), 5000);
+      // The server now answers a delete only after 1.5 s.
+      await cdp.eval(`(() => {
+        window.__g149Fetch = window.fetch;
+        window.fetch = (input, init) => {
+          const url = String(input && input.url ? input.url : input);
+          if (/\\/trash$/.test(url)) return new Promise((r) => setTimeout(r, 1500)).then(() => window.__g149Fetch(input, init));
+          return window.__g149Fetch(input, init);
+        };
+      })()`);
+      try {
+        await pressDelete();
+        const shown = await safeEval(`!!document.querySelector('.cm-embed-slot [data-block-id="${b}"]')`, true);
+        assert(!shown, "B is gone from the page at once");
+        assert((await nodeBody(id)).includes(`${b}`), "the server doesn't have the delete yet");
+        await pressUndo();
+        await Bun.sleep(2500);
+        const body = await until("the undo waits for B's delete, then brings B back", () => nodeBody(id), (x) => x === `G149 intro\n\n:::trackr-row 6:${b} 6:${c}:::\n\nG149 tail`);
+        assert(body === `G149 intro\n\n:::trackr-row 6:${b} 6:${c}:::\n\nG149 tail`, `page text: ${JSON.stringify(body)}`);
+        const ids = (await blocksOf(id)).map((x) => x.id);
+        assert(ids.includes(b) && !ids.includes(a), `B is back and A stays deleted: ${ids}`);
+        await until("the page draws B again", () => safeEval(`!!document.querySelector('.cm-embed-slot [data-block-id="${b}"]')`, false), (v) => v);
+      } finally {
+        await cdp.eval(`(() => { if (window.__g149Fetch) window.fetch = window.__g149Fetch; })()`);
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("150. [MCP] trackr_delete_node moves a page, the page under it and the tile showing it to Trash as the app does; Trash brings them back whole", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "G150 Host", body_md: "" })) as { id: number };
+      const shown = (await post(`${wsPath}/nodes`, { title: "G150 Shown" })) as { id: number };
+      const child = (await post(`${wsPath}/nodes`, { title: "G150 Child", parent_id: shown.id })) as { id: number };
+      const gone = (await post(`${wsPath}/nodes`, { title: "G150 Gone" })) as { id: number };
+      const a = await collectionBlock(host.id, "G150 A", 0);
+      const tile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Shown", node_id: String(shown.id) }), x: 0, y: 1, w: 12, h: 2 })) as { id: number }).id;
+      const goneTile = ((await post(`${wsPath}/containers/${host.id}/blocks`, { kind: "page", config_dcf: encodeFlatDcf({ title: "G150 Gone", node_id: String(gone.id) }), x: 0, y: 2, w: 12, h: 2 })) as { id: number }).id;
+      const body = `G150 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\n:::trackr-embed ${goneTile}:::\n\nG150 tail`;
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, { body_md: body });
+      const mcp = async (calls: { name: string; arguments: Record<string, unknown> }[]) => {
+        const proc = Bun.spawn([process.execPath, join(TRACKR_ROOT, "mcp", "trackr-mcp.ts")], {
+          cwd: TRACKR_ROOT,
+          env: { ...process.env, TRACKR_URL: baseUrl, TRACKR_WORKSPACE: String(fixture.wsId) },
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+        });
+        const lines = [
+          { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "1" } } },
+          ...calls.map((c, i) => ({ jsonrpc: "2.0", id: i + 2, method: "tools/call", params: c })),
+        ];
+        proc.stdin.write(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+        proc.stdin.end();
+        const out = await new Response(proc.stdout).text();
+        await proc.exited;
+        return out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l)).filter((m) => m.id >= 2);
+      };
+      const [soft] = await mcp([{ name: "trackr_delete_node", arguments: { id: shown.id } }]);
+      const softText = String(soft?.result?.content?.[0]?.text ?? JSON.stringify(soft));
+      assert(!soft?.result?.isError && /"trashed":\s*true/.test(softText), `the MCP delete answers: ${softText}`);
+      const [s1, s2] = await Promise.all([getNode(shown.id), getNode(child.id)]);
+      assert(isTrashed(s1) && isTrashed(s2) && stampOf(s1) === stampOf(s2) && stampOf(s1) !== "", `the page and the page under it go as one step: ${stampOf(s1)} ${stampOf(s2)}`);
+      const afterSoft = `G150 intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-embed ${goneTile}:::\n\nG150 tail`;
+      assert((await nodeBody(host.id)) === afterSoft, `the tile leaves its row: ${JSON.stringify(await nodeBody(host.id))}`);
+      assert(!(await blocksOf(host.id)).some((x) => x.id === tile), "the tile is in Trash");
+      // For good: the tile showing the page goes, and its place.
+      await mcp([{ name: "trackr_delete_node", arguments: { id: gone.id, permanent: true } }]);
+      assert((await nodeBody(host.id)) === `G150 intro\n\n:::trackr-embed ${a}:::\n\nG150 tail`, `a page deleted for good takes its tile's place: ${JSON.stringify(await nodeBody(host.id))}`);
+      assert(!(await blocksOf(host.id)).some((x) => x.id === goneTile), "and its tile");
+      // The app's Trash brings the soft-deleted page back whole.
+      await openPage(host.id);
+      assert((await openTrash()) === "ok", "Trash opens");
+      const restored = await cdp.eval(`(async () => {
+        const row = Array.from(document.querySelectorAll('.trash-row')).find((r) => r.querySelector('.trash-row-title')?.textContent === 'G150 Shown');
+        if (!row) return 'not in Trash';
+        row.querySelector('button[title="Restore page"]').click();
+        await new Promise(r => setTimeout(r, 300));
+        return 'ok';
+      })()`);
+      assert(restored === "ok", `Restore: ${restored}`);
+      await until("both pages are back", async () => Promise.all([shown.id, child.id].map(getNode)), (ns) => ns.every((n) => !isTrashed(n)));
+      const want = `G150 intro\n\n:::trackr-row 6:${a} 6:${tile}:::\n\nG150 tail`;
+      const back = await until("the tile is back in its row", () => nodeBody(host.id), (x) => x === want);
+      assert(back === want, `host text: ${JSON.stringify(back)}`);
+      await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

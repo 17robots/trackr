@@ -928,16 +928,6 @@ export function removeBlockFromBody(bodyMd: string, id: number): string {
   return editItem(bodyMd, id, (entries, _ctx, item) => takeItem(entries, item)).body;
 }
 
-/** The body with block `from`'s place in its row given to block `to`; unchanged when no row names `from`. */
-export function swapBlockId(bodyMd: string, from: number, to: number): string {
-  return edit(bodyMd, (entries) => {
-    const spot = findSpot(entries, from);
-    if (!spot || findSpot(entries, to)) return false;
-    (entries[spot.entry] as BlockRow)[spot.col].items[spot.stack] = to;
-    return true;
-  });
-}
-
 /** Where the keys go after a delete: an item in a row (selected), or a body line (the cursor). */
 export type Landing = { item: number } | { line: number };
 

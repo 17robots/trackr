@@ -697,6 +697,9 @@ pub fn delete_node(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, 
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
 
+  // The tiles showing it or a page under it go, and their places (trash.dyn).
+  roots: [1]i64 = [id]
+  try drop_tiles_before_delete(arena, eng, workspace_id, roots[..], actor)
   _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM nodes WHERE workspace_id = {} AND id = {}", workspace_id, id)
   try emit_event(arena, eng, workspace_id, "node.deleted", orm.some<i64>(id), actor, "{}")
   try orm.commit(arena, &tx)
@@ -892,6 +895,7 @@ pub fn batch_delete_nodes(
   if node_ids.len == 0 { return 0 }
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
+  try drop_tiles_before_delete(arena, eng, workspace_id, node_ids, actor)
 
   deleted: i64 = 0
   for nid in node_ids {
@@ -1156,7 +1160,7 @@ pub fn list_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, con
   return try orm.query_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND container_id = {} ORDER BY y ASC, x ASC, id ASC",
+    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY y ASC, x ASC, id ASC",
     workspace_id,
     container_id,
   )
@@ -1166,7 +1170,7 @@ pub fn list_all_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64)
   return try orm.query_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} ORDER BY container_id ASC, y ASC, x ASC, id ASC",
+    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND trashed = '' ORDER BY container_id ASC, y ASC, x ASC, id ASC",
     workspace_id,
   )
 }
@@ -1175,7 +1179,7 @@ pub fn get_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block
   return try orm.one_sql<ContainerBlock>(
     arena,
     &eng.db,
-    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND id = {}",
+    "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND id = {} AND trashed = ''",
     workspace_id,
     block_id,
   )

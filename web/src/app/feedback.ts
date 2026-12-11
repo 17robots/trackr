@@ -64,6 +64,12 @@ export function createFeedback(deps: FeedbackDeps) {
     setRedoStack([]);
   }
 
+  /** Takes an entry off the stacks: its change never happened (it failed on the server). */
+  function dropHistory(entry: HistoryEntry) {
+    setUndoStack((prev) => prev.filter((e) => e !== entry));
+    setRedoStack((prev) => prev.filter((e) => e !== entry));
+  }
+
   async function performUndo() {
     const stack = undoStack();
     if (stack.length === 0) return;
@@ -94,6 +100,6 @@ export function createFeedback(deps: FeedbackDeps) {
 
   return {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, performUndo, performRedo,
+    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo,
   };
 }

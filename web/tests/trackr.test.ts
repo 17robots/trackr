@@ -1023,8 +1023,8 @@ describe("Deleting in rows (docEmbeds)", () => {
     expect(at(":::trackr-embed 1:::", 1)).toEqual({ line: 0 });
   });
 
-  test("a delete leaves no id the page lost and no empty row; undo gives the new id the old place", async () => {
-    const { removeBlockFromBody: remove, swapBlockId, markedBlockIds } = await import("../src/docEmbeds");
+  test("a delete leaves no id the page lost and no empty row", async () => {
+    const { removeBlockFromBody: remove, markedBlockIds } = await import("../src/docEmbeds");
     const body = "A\n\n:::trackr-row 4:1 4:2,3 4:text\n\nNote\n\n:::\n\n:::trackr-embed 4:::\n\nB";
     // A block in a stack, a whole column, then the row's text cell.
     expect(remove(body, 2)).toBe("A\n\n:::trackr-row 4:1 4:3 4:text\n\nNote\n\n:::\n\n:::trackr-embed 4:::\n\nB");
@@ -1037,10 +1037,18 @@ describe("Deleting in rows (docEmbeds)", () => {
     expect(remove(lone, 1)).toBe("A\n\nKept\n\nB");
     expect(remove("A\n\n:::trackr-row 6:1 6:text:::\n\nB", 1)).toBe("A\n\nB");
     for (const id of [1, 2, 3, 4]) expect(markedBlockIds(remove(body, id))).not.toContain(id);
-    // Undo: the block comes back with a new id, in the old one's place.
-    expect(swapBlockId(body, 2, 9)).toBe(body.replace("4:2,3", "4:9,3"));
-    expect(swapBlockId(body, 4, 9)).toBe(body.replace("embed 4:::", "embed 9:::"));
-    expect(swapBlockId(body, 7, 9)).toBe(body);
+  });
+
+  test("the shared remove vectors take a block's place out here as in core/rows.dyn", async () => {
+    const { removeBlockFromBody } = await import("../src/docEmbeds");
+    const vectors = (await Bun.file(new URL("../../core/testdata/remove_vectors.json", import.meta.url)).json()) as {
+      name: string;
+      body: string;
+      remove: number;
+      after: string;
+    }[];
+    expect(vectors.length).toBeGreaterThanOrEqual(10);
+    for (const v of vectors) expect(`${v.name}\n${removeBlockFromBody(v.body, v.remove)}`).toBe(`${v.name}\n${v.after}`);
   });
 });
 

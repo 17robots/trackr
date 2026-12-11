@@ -1,10 +1,17 @@
-// Deleting and restoring: blocks (with a section's children and the items they
-// own), pages (cascading to their child pages), and the trash.
+// Deleting and restoring: pages (with the pages under them), blocks (with a
+// section's blocks and the pages a collection owns), and the trash.
+//
+// Every delete is one step in Trash, taken on the server (core/trash.dyn) so
+// the app, the MCP server and any API caller share it: the pages go to Trash
+// with the pages under them, the tiles showing them go too, and each block's
+// place leaves its page's text. Blocks keep their ids in Trash, so undo (or a
+// restore from Trash) brings everything back as it was, places included, and
+// whatever names a block (buttons, reports, automations, templates,
+// source_collections) still finds it.
 
 import type { Accessor, Setter } from "solid-js";
 import {
   descendantIdSet,
-  encodeFlatDcf,
   templateCollectionId,
   isCanvasBlock,
   isTrashedNode,
@@ -13,6 +20,7 @@ import {
   type PageBlock,
   type TrackrClient,
   type TrackrNode,
+  type TrashStep,
   type Workspace,
 } from "../api";
 import { moveTabsOffPages, type WorkspaceTab } from "../workspacePrefs";
@@ -20,7 +28,6 @@ import type { HistoryEntry } from "./modalState";
 import { listsInUntaggedCollection } from "../pageView";
 import { isPageTile, pageTileTarget } from "../pageTile";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
-import type { Placement } from "./pageBodies";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -33,24 +40,31 @@ export interface DeletionDeps {
   pruneNodeIdsFromHistory: (removedIds: Set<number>) => void;
   client: () => TrackrClient;
   pushHistory: (entry: HistoryEntry) => void;
+  /** Takes an entry back off the undo stack (its delete failed). */
+  dropHistory: (entry: HistoryEntry) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   nodes: Accessor<TrackrNode[]>;
   trashedNodes: Accessor<TrackrNode[]>;
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean; }) => Promise<boolean>;
   currentPage: Accessor<TrackrNode | null>;
-  refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
-  /** Takes deleted blocks' rows out of their pages' text (pageBodies). */
-  unplaceBlocks: (blocks: readonly PageBlock[]) => Placement[];
-  /** Puts them back once the blocks are made again (pageBodies). */
-  replaceBlocks: (placements: readonly Placement[], ids: ReadonlyMap<number, number>) => void;
+  /** Waits until these pages' text has no save pending (pageBodies). */
+  bodiesSettled: (nodeIds: Iterable<number>) => Promise<void>;
+  /** Whether a page's text still has a save pending (pageBodies). */
+  isBodyDirty: (nodeId: number) => boolean;
+}
+
+/** What one delete asks the server to move to Trash. */
+interface TrashRequest {
+  nodeIds: number[];
+  blockIds: number[];
 }
 
 export function createDeletionActions(deps: DeletionDeps) {
   const {
     workspace, rawNodes, allBlocks, tabs, setRawNodes, setAllBlocks, setTabs,
-    pruneNodeIdsFromHistory, client, pushHistory, showToast, setGlobalError, nodes, trashedNodes,
-    askConfirm, refreshPageBlocks, unplaceBlocks, replaceBlocks,
+    pruneNodeIdsFromHistory, client, pushHistory, dropHistory, showToast, setGlobalError, nodes,
+    trashedNodes, askConfirm, bodiesSettled, isBodyDirty,
   } = deps;
 
   // The live (not yet trashed) subtree under rootId, root included.
@@ -79,94 +93,124 @@ export function createDeletionActions(deps: DeletionDeps) {
     return allBlocks().filter((b) => !ids.has(b.container_id) && ids.has(pageTileTarget(b)));
   }
 
-  function markTrashed(ids: Set<number>, nowIso: string) {
+  // The blocks inside a section (on its page, naming it in section_id).
+  function blocksInSection(section: PageBlock): PageBlock[] {
+    if (section.kind !== "section") return [];
+    return allBlocks().filter(
+      (b) => b.container_id === section.container_id && Number(parseFlatDcf(b.config_dcf).section_id || 0) === section.id,
+    );
+  }
+
+  /** Pages as the server has them now; a page whose text still has a save pending keeps its text. */
+  function takeServerNodes(fresh: readonly TrackrNode[]) {
+    if (fresh.length === 0) return;
+    const byId = new Map(fresh.map((n) => [n.id, n]));
     setRawNodes((prev) =>
-      prev.map((n) =>
-        ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } } : n,
-      ),
+      prev.map((n) => {
+        const f = byId.get(n.id);
+        if (!f) return n;
+        return isBodyDirty(n.id) ? { ...f, body_md: n.body_md } : f;
+      }),
     );
-    setTabs((prev) => moveTabsOffPages(prev, ids, parentOf));
-    pruneNodeIdsFromHistory(ids);
   }
 
-  // Moves the nodes to Trash and removes the tiles pointing at them, and their
-  // rows in their pages' text. Returns those pages' text before and after.
-  async function trashNodes(wsId: number, ids: Set<number>, tiles: PageBlock[], nowIso: string): Promise<Placement[]> {
-    const tileIds = new Set(tiles.map((b) => b.id));
-    markTrashed(ids, nowIso);
-    if (tileIds.size > 0) setAllBlocks((prev) => prev.filter((b) => !tileIds.has(b.id)));
-    const placed = unplaceBlocks(tiles);
-    await Promise.all(
-      Array.from(ids).map((id) =>
-        client().updateNode(wsId, id, { props: { _trashed: "true", _trashed_at: nowIso } }),
-      ),
-    );
-    for (const blk of tiles) {
-      await client().deleteBlock(wsId, blk.container_id, blk.id).catch(() => undefined);
-    }
-    return placed;
-  }
-
-  // Brings the nodes back from Trash and recreates the given tiles, back in
-  // their rows of `placed` (what trashNodes returned). Returns the recreated
-  // tiles (they get new ids).
-  async function untrashNodes(wsId: number, ids: Set<number>, tiles: PageBlock[], placed: Placement[] = []): Promise<PageBlock[]> {
-    setRawNodes((prev) =>
-      prev.map((n) => (ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "", _trashed_at: "" } } : n)),
-    );
-    const restored = await Promise.all(
-      Array.from(ids).map((id) =>
-        client().updateNode(wsId, id, { props: { _trashed: "", _trashed_at: "" } }),
-      ),
-    );
-    const byId = new Map(restored.map((n) => [n.id, n]));
-    setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
-    const recreated: PageBlock[] = [];
-    for (const t of tiles) {
-      const r = await client().upsertBlock(wsId, t.container_id, {
-        kind: t.kind,
-        config_dcf: t.config_dcf,
-        x: t.x,
-        y: t.y,
-        w: t.w,
-        h: t.h,
-      });
-      recreated.push(r);
-    }
-    if (recreated.length > 0) setAllBlocks((prev) => [...prev, ...recreated]);
-    replaceBlocks(placed, new Map(tiles.map((t, i) => [t.id, recreated[i].id])));
-    return recreated;
-  }
-
-  // Trash a subtree with one undo entry. Undo restores every trashed node and
-  // tile; redo trashes them again without pushing a new history entry.
-  async function trashSubtreeWithUndo(root: TrackrNode, label: string, toast: string) {
-    const ws = workspace();
-    if (!ws) return;
-    const nowIso = new Date().toISOString();
-    const ids = liveSubtreeIds(root.id);
-    let tiles = tilesPointingAt(ids);
+  /**
+   * Shows a delete at once, before the server has it: the pages (with their
+   * live subpages) are in Trash and tabs on them move to a page that stays;
+   * the blocks, the blocks inside a section among them and the tiles showing
+   * a page that goes leave their pages (the editor stops drawing a row item
+   * whose block is gone). Returns the blocks hidden and how to put it back.
+   */
+  function hideLocally(req: TrashRequest): { blocks: PageBlock[]; rollback: () => void } {
     const prevRaw = rawNodes();
     const prevBlocks = allBlocks();
     const prevTabs = tabs();
-    try {
-      let placed = await trashNodes(ws.id, ids, tiles, nowIso);
-      pushHistory({
-        label,
-        undo: async () => {
-          tiles = await untrashNodes(ws.id, ids, tiles, placed);
-        },
-        redo: async () => {
-          placed = await trashNodes(ws.id, ids, tiles, nowIso);
-        },
-      });
-      showToast(toast, true);
-    } catch (e) {
-      setRawNodes(prevRaw);
-      setAllBlocks(prevBlocks);
-      setTabs(prevTabs);
-      setGlobalError(e instanceof Error ? e.message : String(e));
+    const ids = new Set<number>();
+    for (const id of req.nodeIds) for (const x of liveSubtreeIds(id)) ids.add(x);
+    const asked = prevBlocks.filter((b) => req.blockIds.includes(b.id));
+    const hidden = [...asked, ...asked.flatMap(blocksInSection), ...tilesPointingAt(ids)];
+    const hiddenIds = new Set(hidden.map((b) => b.id));
+    const nowIso = new Date().toISOString();
+    if (ids.size > 0) {
+      setRawNodes((prev) =>
+        prev.map((n) => (ids.has(n.id) ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } } : n)),
+      );
+      setTabs((prev) => moveTabsOffPages(prev, ids, parentOf));
+      pruneNodeIdsFromHistory(ids);
     }
+    if (hiddenIds.size > 0) {
+      setAllBlocks((prev) => prev.filter((b) => !hiddenIds.has(b.id)));
+      setTabs((prev) =>
+        prev.map((t) => (t.expandedBlockId !== null && hiddenIds.has(t.expandedBlockId) ? { ...t, expandedBlockId: null } : t)),
+      );
+    }
+    return {
+      blocks: hidden,
+      rollback: () => {
+        setRawNodes(prevRaw);
+        setAllBlocks(prevBlocks);
+        setTabs(prevTabs);
+      },
+    };
+  }
+
+  /** Takes the step on the server once the text of the pages it touches is saved; null when it failed (rolled back). */
+  async function sendStep(wsId: number, req: TrashRequest, hidden: PageBlock[], rollback: () => void): Promise<TrashStep | null> {
+    try {
+      await bodiesSettled(hidden.map((b) => b.container_id));
+      const step = await client().trashItems(wsId, req);
+      // The server's stamp, the pages under them and the hosts' text as it left them.
+      takeServerNodes(step.nodes);
+      const gone = new Set(step.blocks);
+      if (gone.size > 0) setAllBlocks((prev) => prev.filter((b) => !gone.has(b.id)));
+      return step;
+    } catch (e) {
+      rollback();
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  /** Brings a step back: the pages, the blocks (same ids) and their places in their pages' text. */
+  async function restoreStep(wsId: number, step: TrashStep) {
+    if (!step.stamp) return;
+    await bodiesSettled(step.hosts);
+    const back = await client().restoreTrash(wsId, { stamp: step.stamp });
+    const ids = new Set(back.blocks.map((b) => b.id));
+    if (ids.size > 0) setAllBlocks((prev) => [...prev.filter((b) => !ids.has(b.id)), ...back.blocks]);
+    takeServerNodes(back.nodes);
+  }
+
+  /**
+   * One delete, as one undo step: shown at once, sent to the server, and an
+   * undo entry pushed right away. Its undo waits for the server's answer to
+   * the delete before taking it back, so an undo pressed early never takes
+   * back an older change instead; a delete the server refused is put back and
+   * its entry dropped. Resolves once the server has answered.
+   */
+  async function trashWithUndo(req: TrashRequest, label: string, toast: string, shown?: () => void): Promise<boolean> {
+    const ws = workspace();
+    if (!ws) return false;
+    let { blocks, rollback } = hideLocally(req);
+    shown?.();
+    let step = sendStep(ws.id, req, blocks, rollback);
+    const entry: HistoryEntry = {
+      label,
+      undo: async () => {
+        const s = await step;
+        if (s) await restoreStep(ws.id, s);
+      },
+      redo: async () => {
+        ({ blocks, rollback } = hideLocally(req));
+        step = sendStep(ws.id, req, blocks, rollback);
+        await step;
+      },
+    };
+    pushHistory(entry);
+    showToast(toast, true);
+    const done = await step;
+    if (!done) dropHistory(entry);
+    return done !== null;
   }
 
   // The one delete for every page. A page with child pages or blocks asks
@@ -188,8 +232,8 @@ export function createDeletionActions(deps: DeletionDeps) {
       });
       if (!ok) return;
     }
-    await trashSubtreeWithUndo(
-      node,
+    await trashWithUndo(
+      { nodeIds: [node.id], blockIds: [] },
       `Move "${node.title}" to Trash`,
       nested > 0
         ? `Moved "${node.title}" + ${nested} nested page${nested === 1 ? "" : "s"} to Trash`
@@ -197,39 +241,35 @@ export function createDeletionActions(deps: DeletionDeps) {
     );
   }
 
+  /** Selected rows' Delete: the pages (each with the pages under it) go to Trash as one undo step. */
+  async function handleBulkDeleteNodes(targets: TrackrNode[]) {
+    if (targets.length === 0) return;
+    const n = targets.length;
+    await trashWithUndo(
+      { nodeIds: targets.map((t) => t.id), blockIds: [] },
+      `Delete ${n} page${n === 1 ? "" : "s"}`,
+      `Moved ${n} page${n === 1 ? "" : "s"} to Trash`,
+    );
+  }
+
   // Restores a node from Trash together with the sub-pages trashed along with
-  // it (same _trashed_at).
+  // it (same _trashed_at) and the tiles that showed them, in their places.
   async function restoreTrashedNode(node: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
-    const prevRaw = rawNodes();
-    const stamp = String(node.props?._trashed_at ?? "");
-    const ids = new Set<number>([node.id]);
-    let grew = stamp !== "";
-    while (grew) {
-      grew = false;
-      for (const n of prevRaw) {
-        if (
-          n.parent_id !== null &&
-          ids.has(n.parent_id) &&
-          !ids.has(n.id) &&
-          isTrashedNode(n) &&
-          String(n.props?._trashed_at ?? "") === stamp
-        ) {
-          ids.add(n.id);
-          grew = true;
-        }
-      }
-    }
+    const wasTrashed = new Set(rawNodes().filter(isTrashedNode).map((n) => n.id));
     try {
-      await untrashNodes(ws.id, ids, []);
+      const back = await client().restoreTrash(ws.id, { nodeId: node.id });
+      const ids = new Set(back.blocks.map((b) => b.id));
+      if (ids.size > 0) setAllBlocks((prev) => [...prev.filter((b) => !ids.has(b.id)), ...back.blocks]);
+      takeServerNodes(back.nodes);
+      const nested = back.nodes.filter((n) => n.id !== node.id && wasTrashed.has(n.id)).length;
       showToast(
-        ids.size > 1
-          ? `Restored "${node.title}" + ${ids.size - 1} nested page${ids.size - 1 === 1 ? "" : "s"}`
+        nested > 0
+          ? `Restored "${node.title}" + ${nested} nested page${nested === 1 ? "" : "s"}`
           : `Restored "${node.title}"`,
       );
     } catch (e) {
-      setRawNodes(prevRaw);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -239,10 +279,11 @@ export function createDeletionActions(deps: DeletionDeps) {
     if (!ws) return;
     const prevRaw = rawNodes();
     const prevBlocks = allBlocks();
-    // The server cascades the delete to children and their blocks.
+    // The server cascades the delete to children and their blocks, and takes
+    // the tiles showing them.
     const gone = descendantIdSet(node.id, prevRaw);
     setRawNodes((prev) => prev.filter((n) => !gone.has(n.id)));
-    setAllBlocks((prev) => prev.filter((b) => !gone.has(b.container_id)));
+    setAllBlocks((prev) => prev.filter((b) => !gone.has(b.container_id) && !gone.has(pageTileTarget(b))));
     pruneNodeIdsFromHistory(gone);
     try {
       await client().deleteNode(ws.id, node.id);
@@ -270,6 +311,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     await emptyTrash();
   }
 
+  // Every page and block in Trash goes for good.
   async function emptyTrash() {
     const ws = workspace();
     const list = trashedNodes();
@@ -279,10 +321,7 @@ export function createDeletionActions(deps: DeletionDeps) {
     setRawNodes((prev) => prev.filter((n) => !ids.has(n.id)));
     pruneNodeIdsFromHistory(ids);
     try {
-      await client().batchDeleteNodes(
-        ws.id,
-        list.map((n) => n.id),
-      );
+      await client().emptyTrash(ws.id);
       showToast(`Emptied Trash (${list.length} page${list.length === 1 ? "" : "s"})`);
     } catch (e) {
       setRawNodes(prevRaw);
@@ -296,10 +335,9 @@ export function createDeletionActions(deps: DeletionDeps) {
    * collection takes its templates and the pages it owns to Trash, and a section
    * the blocks inside it (and theirs); then it asks first. A page tile, button,
    * embed or a collection that owns nothing just goes. One undo step brings it
-   * all back: the blocks (with new ids) in their places in the text, the pages,
-   * and their templates pointed at the new collection. `done` hears whether the
-   * block went (false: view only, declined, or no such block), right after the
-   * page shows it gone.
+   * all back as it was: the blocks (same ids) in their places in the text, and
+   * the pages. `done` hears whether the block went (false: view only, declined,
+   * or no such block), right after the page shows it gone.
    */
   async function handleDeleteBlock(blockId: number, done?: (removed: boolean) => void) {
     const ws = workspace();
@@ -314,17 +352,9 @@ export function createDeletionActions(deps: DeletionDeps) {
       done?.(false);
       return;
     }
-    const hostPageId = deleted.container_id;
 
     // A section takes the blocks inside it.
-    const sectionChildBlocks =
-      deleted.kind === "section"
-        ? prevBlocks.filter(
-            (b) =>
-              b.container_id === hostPageId &&
-              Number(parseFlatDcf(b.config_dcf).section_id || 0) === blockId,
-          )
-        : [];
+    const sectionChildBlocks = blocksInSection(deleted);
     const blocksToDelete: PageBlock[] = [deleted, ...sectionChildBlocks];
     const deleteBlockIds = new Set(blocksToDelete.map((b) => b.id));
 
@@ -386,39 +416,24 @@ export function createDeletionActions(deps: DeletionDeps) {
       }
     }
 
-    // Cascade any nested descendants of trashed nodes as well
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of rawNodes()) {
-        if (n.parent_id !== null && trashIds.has(n.parent_id) && !trashIds.has(n.id) && !isTrashedNode(n)) {
-          trashIds.add(n.id);
-          grew = true;
-        }
-      }
-    }
-
-    const nodesToTrash = rawNodes().filter((n) => trashIds.has(n.id) && !isTrashedNode(n));
-    // Each template that goes, by the block it belongs to, so undo can point it at the new block.
-    const templateOwner = new Map<number, number>();
-    for (const n of nodesToTrash) {
-      const owner = templateCollectionId(n);
-      if (owner !== null && deleteBlockIds.has(owner)) templateOwner.set(n.id, owner);
-    }
+    // The pages that go with them, each with the live pages under it.
+    const goingIds = new Set<number>();
+    for (const id of trashIds) for (const x of liveSubtreeIds(id)) goingIds.add(x);
+    const pagesGoing = goingIds.size;
 
     const cfg = parseFlatDcf(deleted.config_dcf);
     const name = cfg.title || cfg.label || "";
     // Asks first when pages or other blocks would go with it, as a page delete does.
-    if (sectionChildBlocks.length > 0 || nodesToTrash.length > 0) {
+    if (sectionChildBlocks.length > 0 || pagesGoing > 0) {
       const parts: string[] = [];
       const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
       if (sectionChildBlocks.length > 0) parts.push(count(sectionChildBlocks.length, "block", "blocks"));
-      if (nodesToTrash.length > 0) parts.push(count(nodesToTrash.length, "page", "pages"));
+      if (pagesGoing > 0) parts.push(count(pagesGoing, "page", "pages"));
       const what = deleted.kind === "section" ? `section "${name || "Section"}"` : `${deleted.kind} "${name || deleted.kind}"`;
       const ok = await askConfirm({
         title: deleted.kind === "section" ? "Delete section" : `Remove ${deleted.kind}`,
-        message: `Remove ${what} and everything inside it (${parts.join(", ")})?${nodesToTrash.length > 0 ? " Its pages go to Trash." : ""}`,
-        confirmLabel: nodesToTrash.length > 0 ? "Move to Trash" : "Delete section",
+        message: `Remove ${what} and everything inside it (${parts.join(", ")})?${pagesGoing > 0 ? " Its pages go to Trash." : ""}`,
+        confirmLabel: pagesGoing > 0 ? "Move to Trash" : "Delete section",
         danger: true,
       });
       if (!ok || !allBlocks().some((b) => b.id === blockId)) {
@@ -427,114 +442,28 @@ export function createDeletionActions(deps: DeletionDeps) {
       }
     }
 
-    const nowIso = new Date().toISOString();
-    const trashLocally = () => {
-      if (trashIds.size === 0) return;
-      setRawNodes(
-        (prev) => prev.map((n) =>
-          trashIds.has(n.id)
-            ? { ...n, props: { ...n.props, _trashed: "true", _trashed_at: nowIso } }
-            : n,
-        ),
-      );
-      setTabs((prev) => moveTabsOffPages(prev, trashIds, parentOf));
-      pruneNodeIdsFromHistory(trashIds);
-    };
-    const trashOnServer = () =>
-      Promise.all(
-        nodesToTrash.map((n) =>
-          client().updateNode(ws.id, n.id, {
-            props: { _trashed: "true", _trashed_at: nowIso },
-          }),
-        ),
-      );
-
-    setAllBlocks((prev) => prev.filter((b) => !deleteBlockIds.has(b.id)));
-    setTabs((prev) =>
-      prev.map((t) => (t.expandedBlockId !== null && deleteBlockIds.has(t.expandedBlockId) ? { ...t, expandedBlockId: null } : t)),
-    );
-    let placed = unplaceBlocks(blocksToDelete);
-    trashLocally();
-    done?.(true);
-
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    let toast: string;
     if (deleted.kind === "section" && sectionChildBlocks.length > 0) {
-      showToast(`Deleted section & ${plural(sectionChildBlocks.length, "nested block")}`, true);
-    } else if (nodesToTrash.length > 0) {
-      showToast(`Removed ${deleted.kind} & moved ${plural(nodesToTrash.length, "page")} to Trash`, true);
+      toast = `Deleted section & ${plural(sectionChildBlocks.length, "nested block")}`;
+    } else if (pagesGoing > 0) {
+      toast = `Removed ${deleted.kind} & moved ${plural(pagesGoing, "page")} to Trash`;
     } else if (isPageTile(deleted)) {
       const linked = nodes().find((n) => n.id === pageTileTarget(deleted));
-      showToast(`Removed the tile for "${linked?.title ?? cfg.title ?? "page"}"`, true);
+      toast = `Removed the tile for "${linked?.title ?? cfg.title ?? "page"}"`;
     } else {
-      showToast(`Removed ${name ? `"${name}"` : `the ${deleted.kind}`}`, true);
+      toast = `Removed ${name ? `"${name}"` : `the ${deleted.kind}`}`;
     }
-
-    try {
-      await Promise.all(
-        blocksToDelete.map((b) => client().deleteBlock(ws.id, b.container_id, b.id)),
-      );
-      if (nodesToTrash.length > 0) await trashOnServer();
-      // Each deleted block's id now: undo makes them again with new ids.
-      const current = new Map(blocksToDelete.map((b) => [b.id, b.id]));
-      pushHistory({
-        label: isPageTile(deleted) ? "Remove page tile" : `Delete ${deleted.kind} block`,
-        undo: async () => {
-          const made = new Map<number, number>();
-          const recreated: PageBlock[] = [];
-          // The section first, so the blocks inside it can point at its new id.
-          for (const b of blocksToDelete) {
-            let config = b.config_dcf;
-            if (b.id !== deleted.id && deleted.kind === "section") {
-              const c = parseFlatDcf(b.config_dcf);
-              c.section_id = String(made.get(deleted.id));
-              config = encodeFlatDcf(c);
-            }
-            const r = await client().upsertBlock(ws.id, b.container_id, {
-              kind: b.kind,
-              config_dcf: config,
-              x: b.x,
-              y: b.y,
-              w: b.w,
-              h: b.h,
-            });
-            made.set(b.id, r.id);
-            recreated.push(r);
-          }
-          const madeIds = new Set(recreated.map((r) => r.id));
-          setAllBlocks((prev) => [...prev.filter((x) => !madeIds.has(x.id)), ...recreated]);
-          if (nodesToTrash.length > 0) {
-            const restoredNodes = await Promise.all(
-              nodesToTrash.map((n) => {
-                const owner = templateOwner.get(n.id);
-                return client().updateNode(ws.id, n.id, {
-                  props: {
-                    _trashed: "",
-                    _trashed_at: "",
-                    ...(owner !== undefined ? { _template_collection: String(made.get(owner)) } : {}),
-                  },
-                });
-              }),
-            );
-            const byId = new Map(restoredNodes.map((n) => [n.id, n]));
-            setRawNodes((prev) => prev.map((n) => byId.get(n.id) ?? n));
-          }
-          replaceBlocks(placed, new Map(blocksToDelete.map((b) => [current.get(b.id)!, made.get(b.id)!])));
-          for (const [orig, id] of made) current.set(orig, id);
-        },
-        redo: async () => {
-          const now = blocksToDelete.map((b) => ({ ...b, id: current.get(b.id)! }));
-          const gone = new Set(now.map((b) => b.id));
-          setAllBlocks((prev) => prev.filter((x) => !gone.has(x.id)));
-          placed = unplaceBlocks(now);
-          trashLocally();
-          await Promise.all(now.map((b) => client().deleteBlock(ws.id, b.container_id, b.id)));
-          if (nodesToTrash.length > 0) await trashOnServer();
-        },
-      });
-    } catch {
-      await refreshPageBlocks(ws.id, hostPageId);
-    }
+    await trashWithUndo(
+      { nodeIds: Array.from(trashIds), blockIds: [blockId] },
+      isPageTile(deleted) ? "Remove page tile" : `Delete ${deleted.kind} block`,
+      toast,
+      () => done?.(true),
+    );
   }
 
-  return { handleDeleteBlock, handleDeletePageNode, restoreTrashedNode, permanentlyDeleteNode, confirmAndEmptyTrash, emptyTrash };
+  return {
+    handleDeleteBlock, handleDeletePageNode, handleBulkDeleteNodes, restoreTrashedNode, permanentlyDeleteNode,
+    confirmAndEmptyTrash, emptyTrash,
+  };
 }

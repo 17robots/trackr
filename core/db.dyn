@@ -116,8 +116,14 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     }
   }
 
-  // Change-log triggers read the current columns, so they go in last.
+  // Change-log triggers read the current columns, so they go in last. Before
+  // them, blocks in Trash (trash.dyn): their step's stamp, and their host's
+  // text before and after their place went. Added only where missing, so this
+  // runs on every open; older binaries never name these columns.
   if db.dialect == .Sqlite {
+    try add_column_if_missing(arena, db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
+    try add_column_if_missing(arena, db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
+    try add_column_if_missing(arena, db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
     try ensure_sync_tables(arena, db)
   }
 }

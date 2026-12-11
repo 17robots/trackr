@@ -1,10 +1,10 @@
 // Saving page text: one save queue per page that keeps unsaved text and
 // retries, uploads that finish after their page closed, body edits with undo,
-// and the rows of deleted blocks taken out of their pages' text (and put back).
+// and the rows of blocks deleted for good taken out of their pages' text.
 
 import type { Accessor, Setter } from "solid-js";
 import type { TrackrClient, TrackrNode, Workspace } from "../api";
-import { removeBlockFromBody, swapBlockId } from "../docEmbeds";
+import { removeBlockFromBody } from "../docEmbeds";
 import { swapUploadPlaceholder } from "../markdownHelpers";
 import { createBodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
@@ -103,52 +103,44 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   }
 
   /**
-   * Takes deleted blocks out of their pages' text, so no row names a block that
-   * is gone (a row left with no block is its text again). Saved without an undo
-   * step of its own: the delete's undo puts them back with replaceBlocks.
+   * Takes blocks deleted for good (a tile left stale by a move) out of their
+   * pages' text, so no row names a block that is gone (a row left with no
+   * block is its text again). Blocks that go to Trash leave their places on
+   * the server instead (core/trash.dyn), which puts them back on undo.
    */
-  function unplaceBlocks(blocks: readonly { id: number; container_id: number }[]): Placement[] {
+  function unplaceBlocks(blocks: readonly { id: number; container_id: number }[]) {
     const ws = workspace();
-    if (!ws) return [];
+    if (!ws) return;
     const byPage = new Map<number, number[]>();
     for (const b of blocks) byPage.set(b.container_id, [...(byPage.get(b.container_id) ?? []), b.id]);
-    const out: Placement[] = [];
     for (const [nodeId, ids] of byPage) {
       const before = bodyOf(nodeId);
       if (before === undefined) continue;
       const after = ids.reduce((body, id) => removeBlockFromBody(body, id), before);
-      if (after === before) continue;
-      void saveBody(ws.id, nodeId, after);
-      out.push({ nodeId, before, after });
+      if (after !== before) void saveBody(ws.id, nodeId, after);
     }
-    return out;
   }
 
   /**
-   * Undoes unplaceBlocks once the blocks are back, `ids` mapping each id the text
-   * had to the block's new id: a page whose text is still as the delete left it
-   * gets its old text back, new ids in the old ones' places. A page changed since
-   * keeps its text, and the blocks show at its end.
+   * Resolves once none of these pages has text queued, in flight or waiting to
+   * retry (at most `maxMs`), so a change the server makes to their text starts
+   * from what the user typed.
    */
-  function replaceBlocks(placements: readonly Placement[], ids: ReadonlyMap<number, number>) {
+  async function bodiesSettled(nodeIds: Iterable<number>, maxMs = 4000): Promise<void> {
     const ws = workspace();
     if (!ws) return;
-    for (const p of placements) {
-      if (bodyOf(p.nodeId) !== p.after) continue;
-      let next = p.before;
-      for (const [from, to] of ids) next = swapBlockId(next, from, to);
-      void saveBody(ws.id, p.nodeId, next);
-    }
+    const waits = Array.from(new Set(nodeIds), (id) => bodySaves.settled(`${ws.id}:${id}`));
+    if (waits.length === 0) return;
+    await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, maxMs))]);
+  }
+
+  /** Whether a page's text has a save queued, in flight or waiting to retry. */
+  function isBodyDirty(nodeId: number): boolean {
+    const ws = workspace();
+    return !!ws && bodySaves.isDirty(`${ws.id}:${nodeId}`);
   }
 
   return {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, replaceBlocks,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, unplaceBlocks, bodiesSettled, isBodyDirty,
   };
-}
-
-/** A page's text before and after deleted blocks were taken out of it. */
-export interface Placement {
-  nodeId: number;
-  before: string;
-  after: string;
 }

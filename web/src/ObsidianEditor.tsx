@@ -682,6 +682,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       cmView.focus();
     };
     let pendingVimG = 0;
+    // Whether Vim is partway through a command (an operator, a motion or a count).
+    const vimCommandPending = () => {
+      if (!cmView) return false;
+      const vimState = getCM(cmView)?.state?.vim as
+        | { inputState?: { operator?: unknown; motion?: unknown; prefixRepeat?: unknown[] } }
+        | undefined;
+      const inp = vimState?.inputState;
+      return Boolean(inp?.operator || inp?.motion || (Array.isArray(inp?.prefixRepeat) && inp.prefixRepeat.length > 0));
+    };
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
       if (e.altKey) return;
@@ -690,6 +699,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       const mod = e.metaKey || e.ctrlKey;
       const isVimNormal = Boolean(props.vimMode && vimStatus() === "NORMAL");
+
+      // An undo key may be the app's to take (right after a delete: PageBody).
+      const undoKey = (mod && !e.shiftKey && e.key.toLowerCase() === "z") ||
+        (isVimNormal && !mod && !e.shiftKey && e.key === "u" && !vimCommandPending());
+      if (undoKey && props.onUndoKey?.()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
 
       // In clean Vim Normal mode (empty selection, no pending operator/count), Escape blurs the editor
       // so Page / Container / Peek Card Escape shortcuts work seamlessly (Insert/Visual still handled by Vim).
@@ -700,14 +718,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         e.key === "Escape" &&
         cmView.state.selection.main.empty
       ) {
-        const vimState = getCM(cmView)?.state?.vim as
-          | { inputState?: { operator?: unknown; motion?: unknown; prefixRepeat?: unknown[] } }
-          | undefined;
-        const inp = vimState?.inputState;
-        const hasPendingCmd = Boolean(
-          inp?.operator || inp?.motion || (Array.isArray(inp?.prefixRepeat) && inp.prefixRepeat.length > 0),
-        );
-        if (!hasPendingCmd) {
+        if (!vimCommandPending()) {
           if (selectionBar()) {
             setSelectionBar(null);
             e.preventDefault();
