@@ -206,7 +206,7 @@ export function App() {
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
-  } = createWorkspaceSettingsActions({ workspace, setWorkspace, client, showToast, pageTemplates });
+  } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
 
   const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush } = createBrowserSync({
     workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
@@ -451,7 +451,7 @@ export function App() {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
+    sortBySidebarOrder, persistWorkspaceSettings,
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) => updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 

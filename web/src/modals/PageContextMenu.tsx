@@ -39,8 +39,8 @@ export function PageContextMenu(props: PageContextMenuProps) {
     >
       {item("page-ctx-new-tab", "↗", "Open in new tab", props.onOpenNewTab)}
       {item("page-ctx-split", "◫", "Open in split view", props.onOpenSplitView)}
-      {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
       <Show when={canEdit()}>
+        {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
         <div class="popover-divider" />
         {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
         {item("page-ctx-rename", "✎", "Rename", props.onRename)}

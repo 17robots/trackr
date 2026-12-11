@@ -1,0 +1,109 @@
+// Vault names: the one rule for what DIR/FILE.trackr is called at /v/NAME/,
+// used by trackr serve --vaults (listing, opening, routing, new vaults and
+// offline copies) and by trackr-desktop (which vault a file opens).
+//
+// A vault's name is its file name without .trackr, in lowercase: 1-48 of
+// a-z, 0-9, '-' and '_'. Files may use capital letters (Personal.trackr is
+// the vault "personal"), but new vaults always get lowercase file names.
+// Two files that differ only in case (personal.trackr and Personal.trackr)
+// would be the same vault: the one already in lowercase is opened, else the
+// first in byte order, and the other is left alone with a message (wins).
+
+use "core/bytes"
+use "heap/mem"
+
+pub const MaxLength: usize = 48
+pub const Extension: str = ".trackr"
+
+// Whether name is a vault's name as URLs and new files use it.
+pub fn valid(name: str) bool {
+  if name.len == 0 || name.len > MaxLength { return false }
+  for ch in name {
+    ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
+    if !ok { return false }
+  }
+  return true
+}
+
+// The vault name a file stem or a URL segment stands for ("Personal" ->
+// "personal"), or "" when it can't be one.
+pub fn canonical(arena: *mem.Arena, stem: str) str {
+  if stem.len == 0 || stem.len > MaxLength { return "" }
+  out := mem.push_bytes(arena, stem.len)
+  for i in 0..stem.len {
+    c := stem[i]
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    out[i] = c
+  }
+  if !valid(out) { return "" }
+  return out
+}
+
+// The file stem of a vault file name ("Personal.trackr" -> "Personal"), or
+// "" when it isn't one.
+pub fn stem_of(file_name: str) str {
+  if !bytes.ends_with(file_name, Extension) { return "" }
+  return file_name[..file_name.len - Extension.len]
+}
+
+// The vault a file name stands for, or "" when it isn't a vault file.
+pub fn of_file(arena: *mem.Arena, file_name: str) str {
+  return canonical(arena, stem_of(file_name))
+}
+
+// Between two file stems with the same vault name, whether stem is the one
+// that opens: the lowercase one, else the first in byte order.
+pub fn wins(stem: str, other: str) bool {
+  if valid(stem) { return true }
+  if valid(other) { return false }
+  return bytes.compare(stem, other) <= 0
+}
+
+// "My Work Notes" -> "my-work-notes": the name a new vault gets from its
+// title. Lowercase letters and digits; other runs of characters become one
+// '-'.
+pub fn from_title(arena: *mem.Arena, title: str) str {
+  out := mem.push_bytes(arena, MaxLength)
+  n: usize = 0
+  dash := false
+  for ch in title {
+    c := ch
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+    if ok {
+      if dash && n > 0 && n < MaxLength {
+        out[n] = '-'
+        n += 1
+      }
+      dash = false
+      if n < MaxLength {
+        out[n] = c
+        n += 1
+      }
+    } else {
+      dash = true
+    }
+  }
+  return out[..n]
+}
+
+// For each vault file in names (directory entries), the vault name it opens
+// as, or "" when it is not a vault file or loses to another file with the
+// same name (see wins).
+pub fn pick_files(arena: *mem.Arena, names: []const str) []str {
+  out := mem.push_array<str>(arena, names.len)
+  for i in 0..names.len {
+    out[i] = of_file(arena, names[i])
+  }
+  for i in 0..names.len {
+    if out[i].len == 0 { continue }
+    for j in 0..names.len {
+      if i == j || !bytes.equal(of_file(arena, names[j]), out[i]) { continue }
+      if !wins(stem_of(names[i]), stem_of(names[j])) {
+        out[i] = ""
+        break
+      }
+    }
+  }
+  return out
+}

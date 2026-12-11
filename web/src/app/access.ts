@@ -1,8 +1,9 @@
 // What this page may do in the open vault. A viewer (a member with the
 // viewer role, or an offline copy whose account only views its home) gets a
-// read-only app: canEdit() is the one switch every editor, create, delete
-// and move control reads, and a write the server still refuses shows one
-// toast instead of a raw error.
+// read-only app: canEdit() is the one switch every editor, create, delete,
+// move, pin and sidebar-order control reads, and a write the server still
+// refuses shows one toast instead of a raw error (and a vault setting it
+// refused is put back; see persistWorkspaceSettings).
 
 import { createSignal } from "solid-js";
 

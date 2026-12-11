@@ -768,8 +768,9 @@ pub fn push_batch(arena: *mem.Arena, eng: *const Engine, limit: i64) PushBatch!i
   events := try orm.query_sql<EventRow>(
     arena,
     &eng.db,
-    "SELECT seq, workspace_id, event_type, COALESCE(node_id, 0), actor, payload_json, created_at FROM events_log WHERE seq > {} ORDER BY seq LIMIT 500",
+    "SELECT seq, workspace_id, event_type, COALESCE(node_id, 0), actor, payload_json, created_at FROM events_log WHERE seq > {} AND event_type != {} ORDER BY seq LIMIT 500",
     me.events_pushed,
+    PulledEvent,
   )
   last_event := me.events_pushed
   for i in 0..events.len {
@@ -791,15 +792,22 @@ pub fn push_batch(arena: *mem.Arena, eng: *const Engine, limit: i64) PushBatch!i
   return PushBatch{ json: strings.bytes(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
 }
 
+// The event a device records when rows from home change it, so pages open
+// on the device see them the way they see any other change: by the event
+// log they poll. It stays on the device (push_batch leaves it out).
+pub const PulledEvent: str = "sync.pulled"
+
 // Takes rows from home on a device without logging them as local changes.
 // From a push answer (pushed = true) a row replaces the local one unless it
 // changed again after it was sent; from a pull a row with a local change
-// waiting is left alone, since home merges it on the next push.
+// waiting is left alone, since home merges it on the next push. When any
+// row ends up different, each workspace gets a PulledEvent.
 pub fn apply_home_rows(arena: *mem.Arena, eng: *Engine, items: *const json.Value, pushed: bool) !io.IoErr {
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 1")
   _ = try orm.exec_sql(arena, &eng.db, "PRAGMA defer_foreign_keys = ON")
+  changed: i64 = 0
   for i in 0..json.count(items) {
     item := json.at(items, i)
     table := json.get<str>(item, "tbl") catch ""
@@ -812,15 +820,27 @@ pub fn apply_home_rows(arena: *mem.Arena, eng: *Engine, items: *const json.Value
       _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
       _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
     } else if local.len > 0 { continue }
+    was := row_json(arena, &eng.db, table, pk)
     row := json.object_get(item, "row")
     if json.kind(row) == .Object {
       try upsert_row(arena, &eng.db, table, json.encode(arena, row))
     } else {
       try delete_row(arena, &eng.db, table, pk)
     }
+    if !bytes.equal(was, row_json(arena, &eng.db, table, pk)) { changed += 1 }
   }
   try repair_foreign_keys(arena, &eng.db)
   _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0")
+  if changed > 0 {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) SELECT id, {}, NULL, 'home', {}, {} FROM workspaces",
+      PulledEvent,
+      strings.format(arena, "{{\"rows\":{}}}", changed),
+      now_iso(arena),
+    )
+  }
   try orm.commit(arena, &tx)
 }
 

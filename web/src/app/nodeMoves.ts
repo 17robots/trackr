@@ -40,7 +40,6 @@ export interface NodeMoveDeps {
   ownedLocalItemsForBlock: (block: PageBlock) => TrackrNode[];
   setTabs: Setter<WorkspaceTab[]>;
   sortBySidebarOrder: (list: TrackrNode[]) => TrackrNode[];
-  setSidebarOrderRaw: Setter<number[]>;
   persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
 }
 
@@ -49,7 +48,7 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     workspace, formsByModel, allBlocks, client, setAllBlocks, setNodes, nodes,
     showToast, setGlobalError, updateNodeClearProps, rawNodes, setRawNodes,
     nodesById, setExpanded, ownedLocalItemsForBlock, setTabs,
-    sortBySidebarOrder, setSidebarOrderRaw, persistWorkspaceSettings,
+    sortBySidebarOrder, persistWorkspaceSettings,
   } = deps;
 
   async function handleAssignNodeToCollection(node: TrackrNode, col: CaptureCollectionTarget) {
@@ -336,7 +335,6 @@ export function createNodeMoveActions(deps: NodeMoveDeps) {
     } else {
       filtered.splice(tIdx + 1, 0, srcId);
     }
-    setSidebarOrderRaw(filtered);
     persistWorkspaceSettings({ sidebarOrder: filtered });
     if (srcNode.parent_id === targetNode.parent_id) {
       showToast("Reordered page");

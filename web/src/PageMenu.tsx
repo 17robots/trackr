@@ -199,7 +199,7 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onAttach}>
                   {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
                 </Show>
-                <Show when={props.onTogglePin}>
+                <Show when={props.onTogglePin && canEdit()}>
                   {item(
                     "page-menu-pin",
                     <>{props.isPinned ? "★" : "☆"}</>,

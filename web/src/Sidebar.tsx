@@ -287,7 +287,7 @@ export function Sidebar(props: SidebarProps) {
           <Show when={!isRenaming()}>
             <span class="tree-actions">
               <span
-                class={props.isPinned(page.id) ? "tree-action pinned" : "tree-action"}
+                class={props.isPinned(page.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
                 title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -402,7 +402,7 @@ export function Sidebar(props: SidebarProps) {
                     <span class="tree-label">{fav.title}</span>
                     <span class="tree-actions">
                       <span
-                        class="tree-action pinned"
+                        class="tree-action pinned edit-only"
                         title="Unpin"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -437,7 +437,7 @@ export function Sidebar(props: SidebarProps) {
                     role="button"
                     tabindex={0}
                     data-sidebar-node-id={rec.id}
-                    draggable="true"
+                    draggable={canEdit() ? "true" : "false"}
                     onDragStart={(e) => {
                       setSidebarDragId(rec.id);
                       e.dataTransfer?.setData("text/plain", String(rec.id));
@@ -454,7 +454,7 @@ export function Sidebar(props: SidebarProps) {
                     <span class="tree-label">{rec.title}</span>
                     <span class="tree-actions">
                       <span
-                        class={props.isPinned(rec.id) ? "tree-action pinned" : "tree-action"}
+                        class={props.isPinned(rec.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
                         title={props.isPinned(rec.id) ? "Unpin" : "Pin to Favorites"}
                         onClick={(e) => {
                           e.stopPropagation();

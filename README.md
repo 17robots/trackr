@@ -8,20 +8,23 @@ A fast, local-first, page-based workspace engine written in **Dyn** (`dyn-orm` +
 - **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` so any client (desktop, browser, mobile, CLI) can connect to a local or self-hosted vault.
 - **`cli/` + `main.dyn`** — Single native `trackr` binary talking directly to `core/` or launching `server/`.
 - **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.
-- **`desktop/`** — `trackr-desktop`, the app: a native window (GTK 3 + WebKitGTK 4.1 on Linux) showing the web UI. It runs a local server only for a vault on this computer.
+- **`desktop/`** — `trackr-desktop`, the app: a native window (GTK 3 + WebKitGTK 4.1 on Linux) showing the web UI. It runs a local `--vaults` server for this computer's vaults and offline copies.
 
 ## Desktop app (Linux)
 
 Needs GTK 3 and WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
 
 ```sh
-just desktop                    # build everything, open ~/Trackr/Personal.trackr
-just desktop vault=dev.trackr   # open another vault
-just install-desktop            # install to ~/.local (bin, share/trackr/web, app menu entry)
-just test-desktop               # headless smoke test (private gamescope display)
+just desktop                          # build everything, open this computer's vaults
+just desktop vault=~/Notes            # open the vaults in another folder
+just desktop vault=~/Notes/work.trackr  # open one vault (its folder's others are listed too)
+just install-desktop                  # install to ~/.local (bin, share/trackr/web, app menu entry)
+just test-desktop                     # headless smoke test (private gamescope display)
 ```
 
-- `trackr-desktop [VAULT]` opens a vault on this computer. It starts `trackr serve` for that vault on this computer only, and stops it when the window closes. It also stops if the app crashes, because the server watches the app's process. Each vault always gets the same port, from 27000–27999, so the UI's saved settings survive restarts.
+- `trackr-desktop` opens this computer's vaults: `~/Trackr` when it holds any `.trackr` file (where earlier versions kept `Personal.trackr`), else the folder `$XDG_DATA_HOME/trackr/vaults` (`~/.local/share/trackr/vaults` when unset), made on first run. It starts `trackr serve --vaults` for that folder on this computer only, as **This computer** in the vault menu, and stops it when the window closes. It also stops if the app crashes, because the server watches the app's process. On first run the folder gets an empty `Personal` vault; **+ New vault** in the vault menu adds more, and **Keep offline copy** keeps copies of other servers' vaults there (see Offline copies below).
+- `trackr-desktop FOLDER` serves that folder instead. `trackr-desktop FOLDER/NAME.trackr` serves its folder and opens that vault; the folder's other vaults are listed too. A file it can't open (a name that can't be a vault's, say) is explained in the window.
+- Each folder always gets the same port, from 27000–27999, so the UI's saved settings (tabs, recent pages), which are kept per address, survive restarts.
 - `trackr-desktop --url URL` opens a Trackr server's UI and runs nothing locally.
 - Set `TRACKR_DEVTOOLS=1` to enable the web inspector.
 
@@ -31,7 +34,7 @@ just test-desktop               # headless smoke test (private gamescope display
 ./build/trackr serve --vaults ~/Trackr --port 7331
 ```
 
-Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`. That address opens that vault, with the same API under `/v/NAME/api/v1/...`. `/` opens the first vault, and an empty folder gets a `Personal` vault. `GET /api/v1/vaults` lists them, and `POST /api/v1/vaults` with `{"name": "Work"}` creates `work.trackr`.
+Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`, with NAME in lowercase: `Personal.trackr` is `/v/personal/` (file names use letters, digits, `-` and `_`, at most 48; new vaults get lowercase file names). Two files that differ only in case would be the same vault, so the lowercase one opens (else the first in byte order) and the server says which file it skipped. That address opens that vault, with the same API under `/v/NAME/api/v1/...`. `/` opens the first vault, and an empty folder gets a `Personal` vault. `GET /api/v1/vaults` lists them, and `POST /api/v1/vaults` with `{"name": "Work"}` creates `work.trackr`.
 
 #### Accounts
 

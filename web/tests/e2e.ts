@@ -6411,16 +6411,28 @@ async function run() {
         await cdp.eval(`document.querySelector('.sidebar [data-sidebar-node-id]').click()`);
         await until("the page's text is read only", () => safeEval(`document.querySelector('.cm-content')?.getAttribute('contenteditable') ?? ''`, ""), (v) => v === "false");
         assert(await safeEval(`document.querySelector('.page-title-input')?.readOnly ?? false`, false), "the title is read only");
-        // Renaming doesn't start, and a write the API still refuses (pinning
-        // is a vault setting) is one toast, not a raw error.
+        // Renaming doesn't start; pinning and the sidebar order are vault
+        // settings, so their controls go the way of the other edit controls.
         const treeItem = `document.querySelector('.sidebar [data-sidebar-node-id][title^="Click to open"]')`;
         await cdp.eval(`${treeItem}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
         await Bun.sleep(200);
         assert(!(await safeEval(`!!document.querySelector('.tree-rename-input')`, true)), "a viewer can't rename in the sidebar");
+        const pinControls = () =>
+          safeEval(
+            `({ header: !!document.querySelector('.page-pin-btn'), stars: Array.from(document.querySelectorAll('.sidebar .tree-action')).filter((e) => /Pin|Unpin/.test(e.title) && e.offsetParent).length, drag: Array.from(document.querySelectorAll('.sidebar [data-sidebar-node-id]')).filter((e) => e.getAttribute('draggable') === 'true').length, favorites: document.querySelector('.sidebar')?.textContent?.includes('Favorites') ?? false })`,
+            { header: true, stars: 1, drag: 1, favorites: true },
+          );
+        const noPin = await pinControls();
+        assert(!noPin.header && noPin.stars === 0 && noPin.drag === 0 && !noPin.favorites, `no pin or reorder controls: ${JSON.stringify(noPin)}`);
         await cdp.eval(`${treeItem}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 120 }))`);
-        await until("the page menu has no edit items", () => safeEval(`({ pin: !!document.querySelector('.page-ctx-pin'), del: !!document.querySelector('.page-ctx-delete'), move: !!document.querySelector('.page-ctx-move') })`, { pin: false, del: true, move: true }), (v) => v.pin && !v.del && !v.move);
-        await cdp.eval(`document.querySelector('.page-ctx-pin').click()`);
+        await until("the page menu has no edit items", () => safeEval(`({ menu: !!document.querySelector('.page-context-menu'), pin: !!document.querySelector('.page-ctx-pin'), del: !!document.querySelector('.page-ctx-delete'), move: !!document.querySelector('.page-ctx-move') })`, { menu: false, pin: true, del: true, move: true }), (v) => v.menu && !v.pin && !v.del && !v.move);
+        await cdp.eval(`document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+        await Bun.sleep(150);
+        // The pin key still asks; the refusal is one view-only toast, not a
+        // raw error, and the page doesn't stay pinned.
+        await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, cancelable: true }))`);
         await until("the refusal is one view-only toast", () => safeEval(`({ toast: document.querySelector('.toast-pill')?.textContent ?? '', banner: document.querySelector('.error-banner')?.textContent ?? '' })`, { toast: "", banner: "" }), (v) => v.toast.includes("This vault is view only") && !v.banner);
+        await until("the refused pin is rolled back", pinControls, (v) => !v.favorites && !v.header);
         await shot("copies-3-viewer-copy-view-only");
 
         // The switcher lists both copies; remove the editor's copy (it moves to .removed).
@@ -6451,6 +6463,66 @@ async function run() {
         await cdp.eval(`document.querySelector('.vault-add-server-form button[type=submit]').click()`);
         await until("the remote is back in the list", settingsServers, (s) => s.join() === `${urlL},${urlR}`);
         await shot("copies-6-settings-servers");
+      } finally {
+        remote.kill("SIGKILL");
+        local.kill("SIGKILL");
+        for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("139. [Copies] A change pulled from home shows on the copy's open page without a reload, and text being typed there is kept and merged", async () => {
+      const dirR = `/tmp/trackr-e2e-live-remote-${process.pid}`;
+      const dirL = `/tmp/trackr-e2e-live-local-${process.pid}`;
+      for (const d of [dirR, dirL]) rmSync(d, { recursive: true, force: true });
+      const portR = serverPort + 1003;
+      const portL = serverPort + 1004;
+      const urlR = `http://localhost:${portR}`;
+      const urlL = `http://127.0.0.1:${portL}`;
+      addAccount(dirR, "ann", "ann-password", ["--admin"]);
+      const remote = spawn(BINARY_PATH, ["serve", "--vaults", dirR, "--port", String(portR)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      const local = spawn(BINARY_PATH, ["serve", "--vaults", dirL, "--port", String(portL)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${urlR}/api/v1/meta`);
+        await waitForHttp(`${urlL}/api/v1/meta`);
+        const ann = ((await (await fetch(`${urlR}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "ann", password: "ann-password" }) })).json()) as { token: string }).token;
+        const asAnn = { Authorization: `Bearer ${ann}`, "Content-Type": "application/json" };
+        const homeNodes = `${urlR}/v/personal/api/v1/workspaces/1/nodes`;
+        const page = (await (await fetch(homeNodes, { method: "POST", headers: asAnn, body: JSON.stringify({ title: "S139 Live", body_md: "one\n" }) })).json()) as { id: number };
+        const homeBody = async () => ((await (await fetch(`${homeNodes}/${page.id}`, { headers: asAnn })).json()) as { body_md: string }).body_md;
+        const editHome = async (body: string) =>
+          assert((await fetch(`${homeNodes}/${page.id}`, { method: "PATCH", headers: asAnn, body: JSON.stringify({ body_md: body }) })).ok, "home takes the edit");
+        const made = await fetch(`${urlL}/api/v1/copies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: `${urlR}/v/personal`, token: ann }) });
+        assert(made.status === 201, `this computer keeps a copy: ${made.status}`);
+        const copy = ((await made.json()) as { name: string }).name;
+        const copyNode = async () => (await (await fetch(`${urlL}/v/${copy}/api/v1/workspaces/1/nodes/${page.id}`)).json()) as { body_md?: string };
+        await until("the copy has the page", copyNode, (n) => n.body_md === "one\n", 20000);
+
+        // The page is open on the copy; home changes it; it shows here, with no reload.
+        await cdp.navigate(`${urlL}/v/${copy}/#node/${page.id}`);
+        const editorText = () => safeEval(`document.querySelector('.node-page-shell .cm-content')?.textContent ?? ''`, "");
+        await until("the copy's page opens", editorText, (t) => t.includes("one"));
+        await cdp.eval(`window.__s139 = 'same page load'`);
+        await editHome("one\ntwo from home\n");
+        await until("home's edit shows on the open page", editorText, (t) => t.includes("two from home"), 20000);
+        assert((await safeEval(`window.__s139 ?? ''`, "")) === "same page load", "the page was not reloaded");
+
+        // Text being typed here is not replaced by what home sends meanwhile;
+        // once typing stops, sync merges both.
+        await cdp.eval(`(async () => {
+          document.querySelector('.obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'start' } }));
+          await new Promise(r => setTimeout(r, 150));
+        })()`);
+        await cdp.send("Input.insertText", { text: "typed here " });
+        await until("the copy saves the typed text", copyNode, (n) => (n.body_md ?? "").startsWith("typed here one"));
+        await editHome("one\ntwo from home\nthree from home\n");
+        await until("home merges the typed line with its own", homeBody, (b) => b === "typed here one\ntwo from home\nthree from home\n", 20000);
+        await until("the copy pulls the merge", copyNode, (n) => (n.body_md ?? "").includes("three from home"), 20000);
+        const whileTyping = await editorText();
+        assert(whileTyping.includes("typed here one") && !whileTyping.includes("three from home"), `the editor in use keeps its text: ${whileTyping}`);
+        await cdp.eval(`document.activeElement?.blur()`);
+        await until("after typing, the open page shows the merge", editorText, (t) => t.includes("typed here one") && t.includes("three from home"), 20000);
+        assert((await safeEval(`window.__s139 ?? ''`, "")) === "same page load", "still no reload");
       } finally {
         remote.kill("SIGKILL");
         local.kill("SIGKILL");

@@ -18,6 +18,9 @@ export interface WorkspaceSettingsPatch {
 export interface WorkspaceSettingsDeps {
   workspace: Accessor<Workspace | null>;
   setWorkspace: Setter<Workspace | null>;
+  /** The vault's sidebar order (sidebar_order); persistWorkspaceSettings sets it. */
+  sidebarOrder: Accessor<number[]>;
+  setSidebarOrderRaw: Setter<number[]>;
   client: () => TrackrClient;
   pageTemplates: () => PageTemplate[];
   showToast: (msg: string, canUndo?: boolean) => void;
@@ -26,7 +29,7 @@ export interface WorkspaceSettingsDeps {
 const RECENT_KEY = "trackr.recent.v1";
 
 export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
-  const { workspace, setWorkspace, client, pageTemplates, showToast } = deps;
+  const { workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, pageTemplates, showToast } = deps;
 
   // The vault's setting (pinned), read as it loads.
   const [pinnedIds, setPinnedIdsRaw] = createSignal<number[]>([]);
@@ -37,9 +40,17 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
   const [vimMode, setVimMode] = createSignal(loadSavedVimMode() ?? false);
 
+  // The one way to change the vault's settings: shows the change at once and
+  // saves it. When the server doesn't take it (a view-only vault, say), the
+  // settings and the pins, order and default template shown go back to what
+  // they were, unless a later change has replaced them since.
   function persistWorkspaceSettings(patch: WorkspaceSettingsPatch) {
     const ws = workspace();
     if (!ws) return;
+    const before = { pinned: pinnedIds(), order: sidebarOrder(), template: defaultPageTemplateId() };
+    if (patch.pinned !== undefined) setPinnedIdsRaw(patch.pinned);
+    if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(patch.sidebarOrder);
+    if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(patch.defaultPageTemplate);
     const curMap = parseFlatDcf(ws.settings_dcf || "");
     if (patch.pinned !== undefined) {
       curMap.pinned = patch.pinned.join(",");
@@ -56,12 +67,18 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     setWorkspace({ ...ws, settings_dcf: nextDcf });
     void client()
       .updateWorkspaceSettings(ws.id, nextDcf)
-      .catch(() => {});
+      .catch(() => {
+        const now = workspace();
+        if (!now || now.id !== ws.id || now.settings_dcf !== nextDcf) return;
+        setWorkspace({ ...now, settings_dcf: ws.settings_dcf });
+        if (patch.pinned !== undefined) setPinnedIdsRaw(before.pinned);
+        if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(before.order);
+        if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(before.template);
+      });
   }
 
   function setDefaultPageTemplate(tplId: string | null) {
     const clean = tplId?.trim() || "";
-    setDefaultPageTemplateIdRaw(clean);
     persistWorkspaceSettings({ defaultPageTemplate: clean });
     if (clean) {
       const hit = pageTemplates().find((t) => t.id === clean);
@@ -78,7 +95,6 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   function togglePin(id: number, label?: string) {
     const cur = pinnedIds();
     const next = cur.includes(id) ? cur.filter((x) => x !== id) : [id, ...cur];
-    setPinnedIdsRaw(next);
     persistWorkspaceSettings({ pinned: next });
     if (label) {
       showToast(cur.includes(id) ? `Unpinned "${label}"` : `Pinned "${label}"`);
@@ -106,7 +122,6 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
     const nextPinned = pinnedIds().filter((id) => !removedIds.has(id));
     if (nextPinned.length !== pinnedIds().length) {
-      setPinnedIdsRaw(nextPinned);
       persistWorkspaceSettings({ pinned: nextPinned });
     }
   }

@@ -273,7 +273,7 @@ export function PageHeader(props: PageHeaderProps) {
               </Show>
             </div>
           </Show>
-          <Show when={props.onTogglePin}>
+          <Show when={props.onTogglePin && canEdit()}>
             <button
               type="button"
               class={props.isPinned ? "ghost-tool active page-pin-btn" : "ghost-tool page-pin-btn"}

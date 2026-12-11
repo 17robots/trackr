@@ -42,10 +42,12 @@ build-desktop:
     {{dyn}} build desktop --output build/trackr-desktop.new
     mv -f build/trackr-desktop.new build/trackr-desktop
 
-# Open a vault in the desktop app (starts and stops its own local server)
+# (vault=FOLDER serves that folder; vault=FOLDER/NAME.trackr also opens that vault)
+# Open the desktop app on this computer's vaults (starts and stops its own --vaults server)
 desktop vault="": build-all build-desktop
     ./build/trackr-desktop {{vault}}
 
+# (fresh folder + New vault, Keep offline copy from another server, a vault file; throwaway folders)
 # Headless smoke test of the desktop app (private gamescope display; skips without gamescope)
 test-desktop: build-all build-desktop
     ./desktop/smoke.sh
@@ -57,7 +59,7 @@ install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
     rm -rf "{{prefix}}/share/trackr/web.new" && cp -r web/dist "{{prefix}}/share/trackr/web.new"
     rm -rf "{{prefix}}/share/trackr/web" && mv "{{prefix}}/share/trackr/web.new" "{{prefix}}/share/trackr/web"
     install -m 644 desktop/trackr.desktop "{{prefix}}/share/applications/trackr.desktop"
-    @echo "Installed. Launch Trackr from your app menu, or run trackr-desktop [VAULT]."
+    @echo "Installed. Launch Trackr from your app menu, or run trackr-desktop [FOLDER or VAULT]."
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).

@@ -166,3 +166,73 @@ fn test_replica_device_syncs_with_home() {
   testing.expect(bytes.equal(body_of(arena, dev, ws.id, home_page.id), "kept"), "the device gets the page back")
   testing.expect(pending_count(arena, dev) == 0, "nothing is left to push after the round")
 }
+
+fn pulled_events(arena: *mem.Arena, eng: *const Engine) i64 {
+  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT COUNT(*) AS seq FROM events_log WHERE event_type = {}", PulledEvent) catch []
+  if rows.len == 0 { return -1 }
+  return rows[0].seq
+}
+
+// Rows from home that change the device leave an event in its log, which is
+// how pages open on the device learn of them; the event never goes home.
+fn test_replica_pulled_changes_are_events_on_the_device() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-replica-test-{}", random_token(arena) catch "x")
+  defer fs.remove_tree_in(arena, dir) catch {}
+  home := open_sqlite(arena, temp_vault(arena, dir, "home")) catch {
+    testing.expect(false, "open home failed")
+    return
+  }
+  defer close_engine(home)
+  ws := ensure_workspace(arena, home, "default", "Personal") catch {
+    testing.expect(false, "workspace failed")
+    return
+  }
+  doc := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\n", view_mode: "grid" }) catch {
+    testing.expect(false, "create doc failed")
+    return
+  }
+  joined := add_device(arena, home, "laptop", 0) catch {
+    testing.expect(false, "add_device failed")
+    return
+  }
+  dev_path := temp_vault(arena, dir, "device")
+  write_snapshot(arena, home, dev_path) catch {
+    testing.expect(false, "write_snapshot failed")
+    return
+  }
+  dev := open_sqlite(arena, dev_path) catch {
+    testing.expect(false, "open device failed")
+    return
+  }
+  defer close_engine(dev)
+  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home), "") catch {
+    testing.expect(false, "become_device failed")
+    return
+  }
+
+  // The device's own change comes back from home unchanged: no event.
+  edit_body(arena, dev, ws.id, doc.id, "a\nfrom laptop\n")
+  _ = sync_round(arena, home, dev)
+  testing.expect(bytes.equal(body_of(arena, home, ws.id, doc.id), "a\nfrom laptop\n"), "home has the device's edit")
+  testing.expect(pulled_events(arena, dev) == 0, "a round that changes nothing here records no event")
+
+  // Home's change does.
+  edit_body(arena, home, ws.id, doc.id, "a\nfrom laptop\nfrom home\n")
+  _ = sync_round(arena, home, dev)
+  testing.expect(bytes.equal(body_of(arena, dev, ws.id, doc.id), "a\nfrom laptop\nfrom home\n"), "the device has home's edit")
+  testing.expect(pulled_events(arena, dev) == 1, "the pull is one event in the workspace")
+  events := list_events(arena, dev, ws.id, 0, 500) catch []
+  testing.expect(events.len > 0 && bytes.equal(events[events.len - 1].event_type, PulledEvent), "the open page's event poll sees it")
+
+  // It stays here: the next push doesn't carry it.
+  edit_body(arena, dev, ws.id, doc.id, "b\nfrom laptop\nfrom home\n")
+  batch := push_batch(arena, dev, 500) catch {
+    testing.expect(false, "push_batch failed")
+    return
+  }
+  testing.expect(!bytes.contains(batch.json, PulledEvent), "the event is not sent home")
+  _ = sync_round(arena, home, dev)
+  testing.expect(pulled_events(arena, home) == 0, "home never gets one")
+}

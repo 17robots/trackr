@@ -1,5 +1,8 @@
 // Talking to the vault's server: the cached client, the save-status pill that
-// follows its writes, and polling the event log for changes made elsewhere.
+// follows its writes, and polling the event log for changes made elsewhere
+// (on an offline copy, that includes what its sync took from home: a
+// "sync.pulled" event). While the user types, or a page's text still has a
+// save queued, the poll leaves that text alone; sync merges it at home.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
 import { TrackrClient, type PageBlock, type TrackrNode, type Workspace } from "../api";

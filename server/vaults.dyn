@@ -1,6 +1,7 @@
 // Serving a folder of vaults: trackr serve --vaults DIR.
 //
-// Each DIR/NAME.trackr is a vault at /v/NAME/, with exactly the API and UI a
+// Each DIR/NAME.trackr is a vault at /v/NAME/ (NAME in lowercase, whatever
+// the file's case; see core/vaultname), with exactly the API and UI a
 // single-vault server has at /: a request for /v/NAME/api/v1/nodes reaches
 // that vault's routes as /api/v1/nodes. The root itself answers
 //   GET  /api/v1/meta     the server and its vaults
@@ -29,15 +30,18 @@ use "std/net/http/evented"
 use "std/sync"
 use "std/thread/posix"
 use core "../core"
+use vaultname "../core/vaultname"
 
 const MaxVaults: usize = 64
-const MaxVaultName: usize = 48
 
 // One open vault. app and table live here for the whole run, so their
 // addresses stay valid for the workers that hold them; a removed copy keeps
 // its slot, marked removed, and is skipped from then on.
 struct VaultSlot {
+  // At /v/name/; always vaultname.valid.
   name: str,
+  // The file is DIR/file.trackr: name, or name with capitals in it.
+  file: str,
   title: str,
   // Lives as long as the server: the engine, names and worker threads.
   arena: *mem.Arena,
@@ -55,50 +59,14 @@ struct VaultHost {
 
 vault_host: VaultHost
 
-// A vault's URL name: 1-48 of a-z, 0-9, '-' and '_'.
-fn valid_vault_name(name: str) bool {
-  if name.len == 0 || name.len > MaxVaultName { return false }
-  for ch in name {
-    ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
-    if !ok { return false }
-  }
-  return true
-}
-
-// "My Work Notes" -> "my-work-notes": lowercase letters and digits, other
-// runs of characters become one '-'.
-fn vault_name_from_title(arena: *mem.Arena, title: str) str {
-  out := mem.push_bytes(arena, MaxVaultName)
-  n: usize = 0
-  dash := false
-  for ch in title {
-    c := ch
-    if c >= 'A' && c <= 'Z' { c = c + 32 }
-    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-    if ok {
-      if dash && n > 0 && n < MaxVaultName {
-        out[n] = '-'
-        n += 1
-      }
-      dash = false
-      if n < MaxVaultName {
-        out[n] = c
-        n += 1
-      }
-    } else {
-      dash = true
-    }
-  }
-  return out[..n]
-}
-
-// Opens DIR/name.trackr (creating it when new, with one workspace called
-// title) and adds it to the table. Call with the host lock held.
-fn open_vault_locked(name: str, title: str) *VaultSlot!io.IoErr {
+// Opens DIR/file.trackr as the vault name (creating it when new, with one
+// workspace called title) and adds it to the table. Call with the host lock
+// held.
+fn open_vault_locked(name: str, file: str, title: str) *VaultSlot!io.IoErr {
   if vault_host.count >= MaxVaults { fail .Capacity }
   // Engines and names live as long as the server, in their own arena.
   arena := mem.arena_alloc(0)
-  path := strings.format(arena, "{}/{}.trackr", vault_host.dir, name)
+  path := strings.format(arena, "{}/{}.trackr", vault_host.dir, file)
   eng := try core.open_sqlite(arena, path)
   ws_title := title
   if ws_title.len == 0 { ws_title = "Personal" }
@@ -115,6 +83,7 @@ fn open_vault_locked(name: str, title: str) *VaultSlot!io.IoErr {
   }
   slot := &vault_host.slots[vault_host.count]
   slot.name = strings.format(arena, "{}", name)
+  slot.file = strings.format(arena, "{}", file)
   slot.title = strings.format(arena, "{}", shown)
   slot.arena = arena
   slot.removed = false
@@ -248,8 +217,8 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
   }
   body := json.parse(arena, req.body) catch &json.Nil
   title := bytes.trim(json.get<str>(body, "name") catch "")
-  name := vault_name_from_title(arena, title)
-  if title.len == 0 || title.len > 120 || !valid_vault_name(name) {
+  name := vaultname.from_title(arena, title)
+  if title.len == 0 || title.len > 120 || !vaultname.valid(name) {
     try send_json(res, 400, "{\"error\":\"give the vault a name with letters or digits\"}")
     return
   }
@@ -261,7 +230,7 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
       return
     }
   }
-  slot := open_vault_locked(name, title) catch err {
+  slot := open_vault_locked(name, name, title) catch err {
     sync.unlock(&vault_host.lock)
     console.eprintln("trackr: create vault {}: {}", name, err)
     try send_json(res, 500, "{\"error\":\"could not create the vault\"}")
@@ -378,9 +347,9 @@ fn make_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena, c
     return
   }
 
-  base := vault_name_from_title(arena, title)
-  if !valid_vault_name(base) { base = vault_name_from_title(arena, core.vault_url_name(url)) }
-  if !valid_vault_name(base) { base = "copy" }
+  base := vaultname.from_title(arena, title)
+  if !vaultname.valid(base) { base = vaultname.from_title(arena, core.vault_url_name(url)) }
+  if !vaultname.valid(base) { base = "copy" }
   slot: *VaultSlot = nil
   {
     sync.lock(&vault_host.lock)
@@ -399,7 +368,7 @@ fn make_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena, c
       from := strings.format(arena, "{}{}", temp, suffix)
       if fs.exists(from) { fs.rename_exclusive(from, strings.format(arena, "{}{}", path, suffix)) catch {} }
     }
-    slot = open_vault_locked(name, "") catch err {
+    slot = open_vault_locked(name, name, "") catch err {
       console.eprintln("trackr: open the copy {}: {}", name, err)
       try send_json(res, 500, "{\"error\":\"the copy was made but could not be opened\"}")
       return
@@ -470,7 +439,7 @@ fn remove_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
     defer sync.unlock(&slot.app.lock)
     core.close_engine(slot.app.engine)
   }
-  moved := core.move_to_removed(arena, vault_host.dir, slot.name) catch err {
+  moved := core.move_to_removed(arena, vault_host.dir, slot.file) catch err {
     console.eprintln("trackr: moving the copy {} aside: {}", slot.name, err)
     try send_json(res, 500, "{\"error\":\"the copy stopped syncing but its file could not be moved\"}")
     return
@@ -526,6 +495,13 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     for end < rest.len && rest[end] != '/' { end += 1 }
     slot := find_vault(rest[..end])
     if slot == nil {
+      // /v/Personal/ is the vault personal: pages go to its address.
+      same := find_vault(vaultname.canonical(evented.arena(res), rest[..end]))
+      reads := bytes.equal(req.method, "GET") || bytes.equal(req.method, "HEAD")
+      if same != nil && reads && !bytes.starts_with(rest[end..], "/api/") {
+        try send_redirect(res, strings.format(evented.arena(res), "/v/{}{}", same.name, rest[end..]))
+        return
+      }
       defer cors_origin = ""
       _ = accept_origin(req, rest[end..], false)
       try send_json(res, 404, "{\"error\":\"no such vault\"}")
@@ -622,21 +598,32 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   accounts = try core.open_accounts(arena, strings.format(arena, "{}/.trackr-server.db", dir))
   vault_host.dir = dir
   entries := try fs.list(arena, dir)
+  files := mem.push_array<str>(arena, entries.len)
+  for i in 0..entries.len {
+    files[i] = entries[i].name
+  }
+  picked := vaultname.pick_files(arena, files)
   sync.lock(&vault_host.lock)
-  for e in entries {
-    if !bytes.ends_with(e.name, ".trackr") { continue }
-    name := e.name[..e.name.len - 7]
-    if !valid_vault_name(name) {
-      console.eprintln("trackr: skipping {}: vault file names use a-z, 0-9, - and _", e.name)
+  for i in 0..files.len {
+    stem := vaultname.stem_of(files[i])
+    if stem.len == 0 { continue }
+    name := picked[i]
+    if name.len == 0 {
+      same := vaultname.of_file(arena, files[i])
+      if same.len == 0 {
+        console.eprintln("trackr: skipping {}: vault file names use letters, digits, - and _ (at most 48)", files[i])
+      } else {
+        console.eprintln("trackr: skipping {}: another file is already the vault {}; rename one of them", files[i], same)
+      }
       continue
     }
-    _ = open_vault_locked(name, "") catch err {
-      console.eprintln("trackr: skipping {}: {}", e.name, err)
+    _ = open_vault_locked(name, stem, "") catch err {
+      console.eprintln("trackr: skipping {}: {}", files[i], err)
       continue
     }
   }
   if vault_host.count == 0 {
-    _ = open_vault_locked("personal", "Personal") catch err {
+    _ = open_vault_locked("personal", "personal", "Personal") catch err {
       sync.unlock(&vault_host.lock)
       fail err
     }
