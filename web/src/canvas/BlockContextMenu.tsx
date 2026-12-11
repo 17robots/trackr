@@ -378,8 +378,22 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
             return Boolean(p && rowLen() <= 1 && p.neighborCols !== null && p.neighborCols < 4);
           };
           return (
-            <Show when={pos() !== null && (pos()!.canMoveUp || pos()!.canMoveDown || canPair() || rowLen() > 1)}>
+            <Show when={pos() !== null && (pos()!.canMoveUp || pos()!.canMoveDown || canPair() || rowLen() > 1 || props.arrangement.addText)}>
               <div class="popover-divider" />
+              <Show when={props.arrangement.addText}>
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => {
+                    const target = b();
+                    props.onClose();
+                    props.arrangement.addText?.(target);
+                  }}
+                >
+                  <span>¶</span>
+                  <span>Add text beside</span>
+                </button>
+              </Show>
               <Show when={pos()!.canMoveUp}>
                 <button
                   type="button"

@@ -1,10 +1,22 @@
 // Block rows in a page's body.
 //
-// A page's body places its blocks. A line `:::trackr-row W:ID,ID W:ID:::` is
-// a row of 1 to 4 columns, each W wide out of 12 and holding a stack of
-// blocks top to bottom; `:::trackr-embed ID:::` is a row of one full-width
-// block. This reads and writes them the way the web client does (see
-// web/src/docEmbeds.ts), so a body written here is the body the editor shows.
+// A page's body places its blocks. A row is 1 to 4 columns, each W wide out
+// of 12 and holding a stack of items top to bottom; an item is a block (its
+// id) or a text cell (the word `text`). A row with no text is one line:
+// `:::trackr-row 6:12,13 6:14:::`, and `:::trackr-embed ID:::` is a row of
+// one full-width block. A row with text leaves its header open (no `:::` at
+// its end); the cells' Markdown follows in reading order, split by
+// `:::trackr-text:::` lines, and a `:::` line closes the row:
+//
+//   :::trackr-row 8:12 4:text
+//
+//   Notes beside the board.
+//
+//   :::
+//
+// This reads and writes them the way the web client does (see the format in
+// web/src/docEmbeds.ts), so a body written here is the body the editor shows;
+// both run the vectors in core/testdata/row_vectors.json.
 //
 // Layout pages drew their blocks in a grid instead. The sweep at open
 // (fold_layout_pages) writes each one's grid into its body as rows and makes
@@ -27,15 +39,36 @@ const MaxRowColumns: usize = 4
 const EmbedPrefix: str = ":::trackr-embed"
 const RowPrefix: str = ":::trackr-row"
 const MarkerEnd: str = ":::"
+const TextToken: str = "text"
+const TextSeparator: str = ":::trackr-text:::"
+const RowClose: str = ":::"
+
+// An item in a column's stack: a block (its id), or a text cell (its
+// Markdown, without the blank lines around it).
+struct RowItem {
+  is_text: bool,
+  block: i64,
+  text: str,
+}
 
 struct RowColumn {
   w: i64,
-  ids: []i64,
+  items: []RowItem,
 }
 
-// A body line: whether it is a block marker, and its columns as written.
-struct BlockLine {
-  marker: bool,
+fn block_item(id: i64) RowItem {
+  return RowItem{ block: id }
+}
+
+fn text_item(text: str) RowItem {
+  return RowItem{ is_text: true, text: text }
+}
+
+// A header line: whether it starts a row, whether its cells' text follows
+// (an open header), and its columns as written (cells empty, no id checks).
+struct RowHeader {
+  found: bool,
+  open: bool,
   cols: []RowColumn,
 }
 
@@ -51,8 +84,16 @@ fn is_word_byte(c: u8) bool {
   return bytes.ascii_is_alnum(c) || c == '_'
 }
 
-// The row a marker line holds, as written (no id checks).
-fn parse_block_line(arena: *mem.Arena, text: str) BlockLine {
+fn one_column(arena: *mem.Arena, w: i64, item: RowItem) []RowColumn {
+  items := mem.push_array<RowItem>(arena, 1)
+  items[0] = item
+  cols := mem.push_array<RowColumn>(arena, 1)
+  cols[0] = RowColumn{ w: w, items: items }
+  return cols
+}
+
+// The row a header line starts, as written.
+fn parse_header(arena: *mem.Arena, text: str) RowHeader {
   t := bytes.trim(text)
   if bytes.starts_with(t, EmbedPrefix) && bytes.ends_with(t, MarkerEnd) && t.len >= EmbedPrefix.len + MarkerEnd.len + 2 {
     mid := t[EmbedPrefix.len..t.len - MarkerEnd.len]
@@ -61,21 +102,18 @@ fn parse_block_line(arena: *mem.Arena, text: str) BlockLine {
     digits := mid[lead..]
     if lead > 0 && all_digits(digits) {
       id := parse.value<i64>(digits) catch 0
-      ids := mem.push_array<i64>(arena, 1)
-      ids[0] = id
-      cols := mem.push_array<RowColumn>(arena, 1)
-      cols[0] = RowColumn{ w: 12, ids: ids }
-      return BlockLine{ marker: true, cols: cols }
+      return RowHeader{ found: true, cols: one_column(arena, 12, block_item(id)) }
     }
-    return BlockLine{}
+    return RowHeader{}
   }
-  if !bytes.starts_with(t, RowPrefix) || !bytes.ends_with(t, MarkerEnd) || t.len < RowPrefix.len + MarkerEnd.len {
-    return BlockLine{}
-  }
-  if is_word_byte(t[RowPrefix.len]) { return BlockLine{} }
-  mid := t[RowPrefix.len..t.len - MarkerEnd.len]
+  if !bytes.starts_with(t, RowPrefix) { return RowHeader{} }
+  rest := t[RowPrefix.len..]
+  if rest.len > 0 && is_word_byte(rest[0]) { return RowHeader{} }
+  closed := bytes.ends_with(rest, MarkerEnd)
+  if closed { rest = rest[..rest.len - MarkerEnd.len] }
   cols := array.make_borrowing<RowColumn>(arena)
-  toks := bytes.fields(mid)
+  has_text := false
+  toks := bytes.fields(rest)
   for bytes.next_field(&toks) {
     tok := toks.item
     w_raw: str = ""
@@ -85,23 +123,224 @@ fn parse_block_line(arena: *mem.Arena, text: str) BlockLine {
       w_raw = tok[..colon]
       id_part = tok[colon + 1..]
     }
-    ids := array.make_in<i64>(arena)
-    parts := strings.split(arena, id_part, ",")
-    for p in parts {
+    items := array.make_borrowing<RowItem>(arena)
+    for p in strings.split(arena, id_part, ",") {
       s := bytes.trim(p)
+      if bytes.equal(s, TextToken) {
+        array.push(&items, text_item(""))
+        has_text = true
+        continue
+      }
       if !all_digits(s) { continue }
       id := parse.value<i64>(s) catch 0
-      if id > 0 { array.push(&ids, id) }
+      if id > 0 { array.push(&items, block_item(id)) }
     }
     w: i64 = 0
     if all_digits(w_raw) { w = parse.value<i64>(w_raw) catch 0 }
-    array.push(&cols, RowColumn{ w: w, ids: ids.items })
+    array.push(&cols, RowColumn{ w: w, items: items.items })
   }
-  return BlockLine{ marker: true, cols: cols.items }
+  // An open header without a text item is not a row: plain text, as it always was.
+  if !closed && !has_text { return RowHeader{} }
+  return RowHeader{ found: true, open: !closed && has_text, cols: cols.items }
 }
 
+// A line that only means something to rows: a header or a cell separator.
 fn is_block_marker_line(arena: *mem.Arena, text: str) bool {
-  return parse_block_line(arena, text).marker
+  return parse_header(arena, text).found || bytes.equal(bytes.trim(text), TextSeparator)
+}
+
+// An open code fence: its character and length, or found false.
+struct Fence {
+  found: bool,
+  ch: u8,
+  len: usize,
+  info: str,
+}
+
+// The fence a line opens or closes (up to 3 spaces, then 3 or more backticks
+// or tildes), with the rest of the line as its info string.
+fn fence_of(text: str) Fence {
+  i: usize = 0
+  for i < text.len && i < 3 && text[i] == ' ' { i += 1 }
+  if i >= text.len || (text[i] != '`' && text[i] != '~') { return Fence{} }
+  ch := text[i]
+  n: usize = 0
+  for i + n < text.len && text[i + n] == ch { n += 1 }
+  if n < 3 { return Fence{} }
+  info := text[i + n..]
+  // The rest of the line can't hold a line break.
+  if bytes.contains(info, "\r") { return Fence{} }
+  return Fence{ found: true, ch: ch, len: n, info: info }
+}
+
+fn fence_opens(text: str) Fence {
+  f := fence_of(text)
+  // A backtick fence's info string can't hold a backtick (that is inline code).
+  if f.found && f.ch == '`' && bytes.contains(f.info, "`") { return Fence{} }
+  return f
+}
+
+fn fence_closes(open: Fence, text: str) bool {
+  f := fence_of(text)
+  return f.found && f.ch == open.ch && f.len >= open.len && bytes.trim(f.info).len == 0
+}
+
+fn is_blank(text: str) bool {
+  return bytes.trim(text).len == 0
+}
+
+// Lines `from`..`to` (exclusive) joined, without blank lines at the ends.
+fn trim_blank_lines(arena: *mem.Arena, lines: []const str, from: usize, to: usize) str {
+  s := from
+  e := to
+  for s < e && is_blank(lines[s]) { s += 1 }
+  for e > s && is_blank(lines[e - 1]) { e -= 1 }
+  return strings.join(arena, lines[s..e], "\n")
+}
+
+struct Cells {
+  texts: []str,
+  // The row's last line.
+  end: usize,
+  // Every fence opened in a cell was closed.
+  settled: bool,
+}
+
+fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool) Cells {
+  texts := array.make_borrowing<str>(arena)
+  start := from
+  open := Fence{}
+  k := from
+  for k < lines.len {
+    text := lines[k]
+    if open.found {
+      if fence_closes(open, text) { open = Fence{} }
+      k += 1
+      continue
+    }
+    t := bytes.trim(text)
+    if bytes.equal(t, RowClose) {
+      array.push(&texts, trim_blank_lines(arena, lines, start, k))
+      return Cells{ texts: texts.items, end: k, settled: true }
+    }
+    if bytes.equal(t, TextSeparator) {
+      array.push(&texts, trim_blank_lines(arena, lines, start, k))
+      start = k + 1
+      k += 1
+      continue
+    }
+    if parse_header(arena, text).found {
+      array.push(&texts, trim_blank_lines(arena, lines, start, k))
+      return Cells{ texts: texts.items, end: k - 1, settled: true }
+    }
+    if fences { open = fence_opens(text) }
+    k += 1
+  }
+  array.push(&texts, trim_blank_lines(arena, lines, start, lines.len))
+  return Cells{ texts: texts.items, end: lines.len - 1, settled: !open.found }
+}
+
+// The cells of an open row whose text starts at line `from`: up to the
+// closing line, else up to the next row, else to the end. A fence left open
+// in a cell ends with the cell: the cells are read again with fences not
+// counted.
+fn read_cells(arena: *mem.Arena, lines: []const str, from: usize) Cells {
+  r := scan_cells(arena, lines, from, true)
+  if !r.settled { r = scan_cells(arena, lines, from, false) }
+  return r
+}
+
+// Puts the cells' text in the header's text items in order; extra cells join
+// the last column.
+fn fill_texts(arena: *mem.Arena, cols: []RowColumn, texts: []const str) []RowColumn {
+  k: usize = 0
+  for ci in 0..cols.len {
+    for s in 0..cols[ci].items.len {
+      if !cols[ci].items[s].is_text { continue }
+      if k < texts.len { cols[ci].items[s].text = texts[k] }
+      k += 1
+    }
+  }
+  extra := array.make_borrowing<RowItem>(arena)
+  for k < texts.len {
+    if texts[k].len > 0 { array.push(&extra, text_item(texts[k])) }
+    k += 1
+  }
+  if extra.items.len == 0 { return cols }
+  out := array.make_borrowing<RowColumn>(arena)
+  for c in cols { array.push(&out, c) }
+  if out.items.len == 0 { array.push(&out, RowColumn{}) }
+  last := out.items.len - 1
+  items := array.make_borrowing<RowItem>(arena)
+  for x in out.items[last].items { array.push(&items, x) }
+  for x in extra.items { array.push(&items, x) }
+  out.items[last].items = items.items
+  return out.items
+}
+
+// A piece of a body: a plain line, or a row from line `start` to line `end`
+// (0-based, inclusive).
+struct BodyPart {
+  is_row: bool,
+  text: str,
+  cols: []RowColumn,
+  start: usize,
+  end: usize,
+}
+
+// A body as its lines and rows, as written (no id checks).
+fn parse_body(arena: *mem.Arena, body: str) []BodyPart {
+  lines := strings.split(arena, body, "\n")
+  out := array.make_borrowing<BodyPart>(arena)
+  fence := Fence{}
+  i: usize = 0
+  for i < lines.len {
+    text := lines[i]
+    if fence.found {
+      array.push(&out, BodyPart{ text: text, start: i, end: i })
+      if fence_closes(fence, text) { fence = Fence{} }
+      i += 1
+      continue
+    }
+    fence = fence_opens(text)
+    head := RowHeader{}
+    if !fence.found { head = parse_header(arena, text) }
+    if !head.found {
+      array.push(&out, BodyPart{ text: text, start: i, end: i })
+      i += 1
+      continue
+    }
+    if !head.open {
+      array.push(&out, BodyPart{ is_row: true, text: text, cols: head.cols, start: i, end: i })
+      i += 1
+      continue
+    }
+    cells := read_cells(arena, lines, i + 1)
+    cols := fill_texts(arena, head.cols, cells.texts)
+    source := strings.join(arena, lines[i..cells.end + 1], "\n")
+    array.push(&out, BodyPart{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
+    i = cells.end + 1
+  }
+  return out.items
+}
+
+fn row_has_block(cols: []const RowColumn) bool {
+  for c in cols {
+    for x in c.items {
+      if !x.is_text { return true }
+    }
+  }
+  return false
+}
+
+// The first block a row names, or 0.
+fn row_lead(cols: []const RowColumn) i64 {
+  for c in cols {
+    for x in c.items {
+      if !x.is_text { return x.block }
+    }
+  }
+  return 0
 }
 
 // Equal column widths out of 12 for a row of `count` columns.
@@ -126,48 +365,193 @@ fn settle_widths(cols: []RowColumn) {
 }
 
 // A row as it reads: unknown and already seen ids dropped (`seen` gains the
-// kept ones), empty columns dropped, columns past the fourth stacked into the
-// fourth, widths settled. Empty when nothing is left.
-fn sanitize_row(arena: *mem.Arena, raw: []const RowColumn, valid: *const map.Map<i64, bool>, seen: *map.Map<i64, bool>) []RowColumn {
+// kept ones; with `check` false every id is known), empty columns dropped,
+// columns past the fourth stacked into the fourth, widths settled. Empty
+// when no block is left (its text is then plain text).
+fn sanitize_row(arena: *mem.Arena, raw: []const RowColumn, valid: *const map.Map<i64, bool>, check: bool, seen: *map.Map<i64, bool>) []RowColumn {
   cols := array.make_borrowing<RowColumn>(arena)
   for c in raw {
-    ids := array.make_in<i64>(arena)
-    for id in c.ids {
-      if !map.contains(valid, id) || map.contains(seen, id) { continue }
-      map.insert(seen, id, true)
-      array.push(&ids, id)
+    items := array.make_borrowing<RowItem>(arena)
+    for x in c.items {
+      if x.is_text {
+        array.push(&items, x)
+        continue
+      }
+      if (check && !map.contains(valid, x.block)) || map.contains(seen, x.block) { continue }
+      map.insert(seen, x.block, true)
+      array.push(&items, x)
     }
-    if ids.items.len > 0 { array.push(&cols, RowColumn{ w: c.w, ids: ids.items }) }
+    if items.items.len > 0 { array.push(&cols, RowColumn{ w: c.w, items: items.items }) }
   }
   out := cols.items
+  if !row_has_block(out) { return [] }
   if out.len > MaxRowColumns {
-    last := array.make_in<i64>(arena)
+    last := array.make_borrowing<RowItem>(arena)
     for i in MaxRowColumns - 1..out.len {
-      for id in out[i].ids { array.push(&last, id) }
+      for x in out[i].items { array.push(&last, x) }
     }
     out = out[..MaxRowColumns]
-    out[MaxRowColumns - 1].ids = last.items
+    out[MaxRowColumns - 1].items = last.items
     for i in 0..out.len { out[i].w = 0 }
   }
-  if out.len > 0 { settle_widths(out) }
+  settle_widths(out)
   return out
 }
 
-// The marker line for a row; a single full-width block keeps the embed form.
+// The text a row with no block leaves behind: its non-empty cells as
+// paragraphs, or "".
+fn dissolved_text(arena: *mem.Arena, cols: []const RowColumn) str {
+  texts := array.make_borrowing<str>(arena)
+  for c in cols {
+    for x in c.items {
+      if x.is_text && !is_blank(x.text) { array.push(&texts, x.text) }
+    }
+  }
+  return strings.join(arena, texts.items, "\n\n")
+}
+
+fn push_lines(arena: *mem.Arena, out: *array.Array<BodyPart>, text: str, at: usize) {
+  for line in strings.split(arena, text, "\n") { array.push(out, BodyPart{ text: line, start: at, end: at }) }
+}
+
+fn last_is_blank_line(parts: []const BodyPart) bool {
+  if parts.len == 0 { return false }
+  last := parts[parts.len - 1]
+  return !last.is_row && is_blank(last.text)
+}
+
+// A body as it reads, against `valid` ids (every id when `check` is false):
+// rows sanitized, and a row left with no block turned back into its text,
+// apart from the lines around it.
+fn read_body(arena: *mem.Arena, body: str, valid: *const map.Map<i64, bool>, check: bool) []BodyPart {
+  seen := map.make_in<i64, bool>(arena)
+  out := array.make_borrowing<BodyPart>(arena)
+  apart := false
+  for p in parse_body(arena, body) {
+    if apart && !(!p.is_row && is_blank(p.text)) { array.push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+    apart = false
+    if !p.is_row {
+      array.push(&out, p)
+      continue
+    }
+    row := sanitize_row(arena, p.cols, valid, check, &seen)
+    if row.len > 0 {
+      array.push(&out, BodyPart{ is_row: true, text: p.text, cols: row, start: p.start, end: p.end })
+      continue
+    }
+    text := dissolved_text(arena, p.cols)
+    if text.len == 0 { continue }
+    if out.items.len > 0 && !last_is_blank_line(out.items) { array.push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+    push_lines(arena, &out, text, p.start)
+    apart = true
+  }
+  return out.items
+}
+
+// A row as Markdown: one line when it has no text (a single full-width block
+// keeps the embed form), else the open header, its cells and the closing line.
 fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
-  if cols.len == 1 && cols[0].ids.len == 1 && cols[0].w == 12 {
-    return strings.format(arena, "{} {}{}", EmbedPrefix, cols[0].ids[0], MarkerEnd)
+  if cols.len == 1 && cols[0].items.len == 1 && !cols[0].items[0].is_text && cols[0].w == 12 {
+    return strings.format(arena, "{} {}{}", EmbedPrefix, cols[0].items[0].block, MarkerEnd)
   }
   b := strings.make_builder(arena, 64)
   strings.push(&b, RowPrefix)
-  for c in cols {
-    strings.push_format(&b, " {}:", c.w)
-    for i in 0..c.ids.len {
+  strings.push_byte(&b, ' ')
+  has_text := false
+  for ci in 0..cols.len {
+    if ci > 0 { strings.push_byte(&b, ' ') }
+    strings.push_format(&b, "{}:", cols[ci].w)
+    for i in 0..cols[ci].items.len {
       if i > 0 { strings.push_byte(&b, ',') }
-      strings.push_format(&b, "{}", c.ids[i])
+      x := cols[ci].items[i]
+      if x.is_text {
+        strings.push(&b, TextToken)
+        if !is_blank(x.text) { has_text = true }
+      } else {
+        strings.push_format(&b, "{}", x.block)
+      }
     }
   }
-  strings.push(&b, MarkerEnd)
+  if !has_text {
+    strings.push(&b, MarkerEnd)
+    return strings.bytes(&b)
+  }
+  first := true
+  for c in cols {
+    for x in c.items {
+      if !x.is_text { continue }
+      if !first {
+        strings.push_byte(&b, '\n')
+        strings.push(&b, TextSeparator)
+      }
+      first = false
+      strings.push(&b, "\n")
+      if !is_blank(x.text) {
+        strings.push_byte(&b, '\n')
+        strings.push(&b, x.text)
+        strings.push_byte(&b, '\n')
+      }
+    }
+  }
+  strings.push_byte(&b, '\n')
+  strings.push(&b, RowClose)
+  return strings.bytes(&b)
+}
+
+// A body's lines and rows written back, each row the clean way.
+fn write_body(arena: *mem.Arena, parts: []const BodyPart) str {
+  lines := mem.push_array<str>(arena, parts.len)
+  for i in 0..parts.len {
+    if parts[i].is_row {
+      lines[i] = format_block_row(arena, parts[i].cols)
+    } else {
+      lines[i] = parts[i].text
+    }
+  }
+  return strings.join(arena, lines, "\n")
+}
+
+fn push_quoted(b: *strings.Builder, text: str) {
+  strings.push_byte(b, '"')
+  for c in text {
+    if c == '\\' {
+      strings.push(b, "\\\\")
+    } else if c == '"' {
+      strings.push(b, "\\\"")
+    } else if c == '\n' {
+      strings.push(b, "\\n")
+    } else {
+      strings.push_byte(b, c)
+    }
+  }
+  strings.push_byte(b, '"')
+}
+
+// A body's parts as plain lines (`| text` or `row W:ITEM,ITEM ...`), for the
+// shared test vectors.
+fn describe_body(arena: *mem.Arena, parts: []const BodyPart) str {
+  b := strings.make_builder(arena, 256)
+  for pi in 0..parts.len {
+    if pi > 0 { strings.push_byte(&b, '\n') }
+    p := parts[pi]
+    if !p.is_row {
+      strings.push(&b, "| ")
+      strings.push(&b, p.text)
+      continue
+    }
+    strings.push(&b, "row")
+    for c in p.cols {
+      strings.push_format(&b, " {}:", c.w)
+      for i in 0..c.items.len {
+        if i > 0 { strings.push_byte(&b, ',') }
+        if c.items[i].is_text {
+          push_quoted(&b, c.items[i].text)
+        } else {
+          strings.push_format(&b, "{}", c.items[i].block)
+        }
+      }
+    }
+  }
   return strings.bytes(&b)
 }
 
@@ -196,14 +580,14 @@ fn rows_from_grid(arena: *mem.Arena, blocks: []const ContainerBlock) [][]RowColu
       x := sorted[i].x
       w := sorted[i].w
       if w < 0 { w = 0 }
-      ids := array.make_in<i64>(arena)
+      items := array.make_borrowing<RowItem>(arena)
       for i < sorted.len && sorted[i].y == y && sorted[i].x == x {
-        array.push(&ids, sorted[i].id)
+        array.push(&items, block_item(sorted[i].id))
         i += 1
       }
-      array.push(&raw, RowColumn{ w: w, ids: ids.items })
+      array.push(&raw, RowColumn{ w: w, items: items.items })
     }
-    clean := sanitize_row(arena, raw.items, &all, &seen)
+    clean := sanitize_row(arena, raw.items, &all, true, &seen)
     if clean.len > 0 { array.push(&rows, clean) }
   }
   return rows.items
@@ -264,12 +648,21 @@ fn trim_trailing_newlines(text: str) str {
   return text[..end]
 }
 
-// The body without its block marker lines, as a layout page showed its text:
-// runs of blank lines squeezed to one and the ends trimmed.
+// The body as plain Markdown, as a layout page showed its text: the rows'
+// marker lines go and their text cells stay, each a paragraph where its row
+// was; runs of blank lines squeezed to one and the ends trimmed.
 fn strip_block_markers(arena: *mem.Arena, body: str) str {
   kept := array.make_borrowing<str>(arena)
-  for line in strings.split(arena, body, "\n") {
-    if !is_block_marker_line(arena, line) { array.push(&kept, line) }
+  for p in parse_body(arena, body) {
+    if !p.is_row {
+      array.push(&kept, p.text)
+      continue
+    }
+    text := dissolved_text(arena, p.cols)
+    if text.len == 0 { continue }
+    array.push(&kept, "")
+    array.push(&kept, text)
+    array.push(&kept, "")
   }
   joined := strings.join(arena, kept.items, "\n")
   b := strings.make_builder(arena, joined.len)
@@ -291,25 +684,25 @@ struct NormalizedBody {
   missing: usize,
 }
 
-// The body as the editor shows it: every marker line written the clean way
-// (lines left with no known block dropped), and the blocks the body doesn't
-// name appended as rows from their old grid. A trailing marker gets a blank
-// line below it, so there is always somewhere to type after the last block.
+// The body as the editor shows it: every row written the clean way (a row
+// left with no known block is its text again), and the blocks the body
+// doesn't name appended as rows from their old grid. A trailing row gets a
+// blank line below it, so there is always somewhere to type after the last
+// block.
 fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const ContainerBlock) NormalizedBody {
   valid := map.make_in<i64, bool>(arena)
   for b in blocks { map.insert(&valid, b.id, true) }
+  parts := read_body(arena, body, &valid, true)
   seen := map.make_in<i64, bool>(arena)
-  kept := array.make_borrowing<str>(arena)
-  for line in strings.split(arena, body, "\n") {
-    parsed := parse_block_line(arena, line)
-    if !parsed.marker {
-      array.push(&kept, line)
-      continue
+  for p in parts {
+    if !p.is_row { continue }
+    for c in p.cols {
+      for x in c.items {
+        if !x.is_text { map.insert(&seen, x.block, true) }
+      }
     }
-    row := sanitize_row(arena, parsed.cols, &valid, &seen)
-    if row.len > 0 { array.push(&kept, format_block_row(arena, row)) }
   }
-  out := strings.join(arena, kept.items, "\n")
+  out := write_body(arena, parts)
   missing := array.make_borrowing<ContainerBlock>(arena)
   for b in blocks {
     if !map.contains(&seen, b.id) { array.push(&missing, b) }
@@ -324,38 +717,44 @@ fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const ContainerBl
     } else {
       out = strings.format(arena, "{}\n", markers)
     }
-  } else if blocks.len > 0 {
-    last_nl := bytes.find_last_byte(out, '\n') catch out.len
-    last_line := out
-    if last_nl < out.len { last_line = out[last_nl + 1..] }
-    if is_block_marker_line(arena, last_line) { out = strings.format(arena, "{}\n", out) }
+  } else if blocks.len > 0 && parts.len > 0 && parts[parts.len - 1].is_row {
+    out = strings.format(arena, "{}\n", out)
   }
   return NormalizedBody{ text: out, missing: missing.items.len }
+}
+
+// A body's parts written back with the rows in `changed` written the clean
+// way and every other line as it was.
+fn rewrite_parts(arena: *mem.Arena, parts: []const BodyPart, changed: *const map.Map<usize, bool>) str {
+  lines := mem.push_array<str>(arena, parts.len)
+  for i in 0..parts.len {
+    if parts[i].is_row && map.contains(changed, i) {
+      lines[i] = format_block_row(arena, parts[i].cols)
+    } else {
+      lines[i] = parts[i].text
+    }
+  }
+  return strings.join(arena, lines, "\n")
 }
 
 // The body with block `from` swapped for block `to` in its marker, or `to` on
 // its own row at the end when no marker names `from`.
 fn swap_block_marker(arena: *mem.Arena, body: str, from: i64, to: i64) str {
-  lines := strings.split(arena, body, "\n")
-  found := false
-  for i in 0..lines.len {
-    parsed := parse_block_line(arena, lines[i])
-    if !parsed.marker { continue }
-    hit := false
-    for c in parsed.cols {
-      for j in 0..c.ids.len {
-        if c.ids[j] == from {
-          c.ids[j] = to
-          hit = true
+  parts := parse_body(arena, body)
+  changed := map.make_in<usize, bool>(arena)
+  for pi in 0..parts.len {
+    if !parts[pi].is_row { continue }
+    cols := parts[pi].cols
+    for ci in 0..cols.len {
+      for j in 0..cols[ci].items.len {
+        if !cols[ci].items[j].is_text && cols[ci].items[j].block == from {
+          cols[ci].items[j].block = to
+          map.insert(&changed, pi, true)
         }
       }
     }
-    if hit {
-      lines[i] = format_block_row(arena, parsed.cols)
-      found = true
-    }
   }
-  if found { return strings.join(arena, lines, "\n") }
+  if map.len(&changed) > 0 { return rewrite_parts(arena, parts, &changed) }
   trimmed := trim_trailing_newlines(body)
   marker := strings.format(arena, "{} {}{}", EmbedPrefix, to, MarkerEnd)
   if trimmed.len == 0 { return strings.format(arena, "{}\n", marker) }
@@ -390,11 +789,11 @@ pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     blocks := body_blocks(arena, try list_blocks(arena, eng, p.workspace_id, p.id))
     source := p.body_md
     if layout {
-      has_marker := false
-      for line in strings.split(arena, source, "\n") {
-        if is_block_marker_line(arena, line) { has_marker = true }
+      has_row := false
+      for part in parse_body(arena, source) {
+        if part.is_row { has_row = true }
       }
-      if has_marker { source = strip_block_markers(arena, source) }
+      if has_row { source = strip_block_markers(arena, source) }
     }
     next := normalize_body_rows(arena, source, blocks)
     if !layout && next.missing == 0 { continue }
@@ -449,50 +848,51 @@ fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
   return out.items
 }
 
-// The body with block `from` replaced by the row `cols`: a marker line that
-// holds only `from` becomes the row; where `from` shares a row, its ids stack
-// in its column instead, since rows don't nest. Without a marker for `from`,
-// the row goes after the line that places `after` (its section), else at the
-// end.
-fn replace_block_with_row(arena: *mem.Arena, body: str, from: i64, after: i64, cols: []const RowColumn) str {
-  lines := strings.split(arena, body, "\n")
-  for i in 0..lines.len {
-    parsed := parse_block_line(arena, lines[i])
-    if !parsed.marker { continue }
-    if parsed.cols.len == 1 && parsed.cols[0].ids.len == 1 && parsed.cols[0].ids[0] == from {
-      lines[i] = format_block_row(arena, cols)
-      return strings.join(arena, lines, "\n")
+// The body with block `from` replaced by the row `cols`: a row that holds
+// only `from` becomes the row; where `from` shares a row, the new row's items
+// stack in its column instead, since rows don't nest. Without a row naming
+// `from`, the row goes after the row that places `after` (its section), else
+// at the end.
+fn replace_block_with_row(arena: *mem.Arena, body: str, from: i64, after: i64, cols: []RowColumn) str {
+  parts := parse_body(arena, body)
+  changed := map.make_in<usize, bool>(arena)
+  for pi in 0..parts.len {
+    if !parts[pi].is_row { continue }
+    pc := parts[pi].cols
+    if pc.len == 1 && pc[0].items.len == 1 && !pc[0].items[0].is_text && pc[0].items[0].block == from {
+      parts[pi].cols = cols
+      map.insert(&changed, pi, true)
+      return rewrite_parts(arena, parts, &changed)
     }
     hit := false
-    for ci in 0..parsed.cols.len {
-      ids := array.make_in<i64>(arena)
-      for id in parsed.cols[ci].ids {
-        if id != from {
-          array.push(&ids, id)
+    for ci in 0..pc.len {
+      items := array.make_borrowing<RowItem>(arena)
+      for x in pc[ci].items {
+        if x.is_text || x.block != from {
+          array.push(&items, x)
           continue
         }
         hit = true
         for c in cols {
-          for nid in c.ids { array.push(&ids, nid) }
+          for nx in c.items { array.push(&items, nx) }
         }
       }
-      parsed.cols[ci].ids = ids.items
+      pc[ci].items = items.items
     }
     if hit {
-      lines[i] = format_block_row(arena, parsed.cols)
-      return strings.join(arena, lines, "\n")
+      map.insert(&changed, pi, true)
+      return rewrite_parts(arena, parts, &changed)
     }
   }
   row := format_block_row(arena, cols)
   if after > 0 {
-    for i in 0..lines.len {
-      parsed := parse_block_line(arena, lines[i])
-      if !parsed.marker { continue }
-      for c in parsed.cols {
-        for id in c.ids {
-          if id == after {
-            lines[i] = strings.format(arena, "{}\n\n{}", lines[i], row)
-            return strings.join(arena, lines, "\n")
+    for pi in 0..parts.len {
+      if !parts[pi].is_row { continue }
+      for c in parts[pi].cols {
+        for x in c.items {
+          if !x.is_text && x.block == after {
+            parts[pi].text = strings.format(arena, "{}\n\n{}", parts[pi].text, row)
+            return rewrite_parts(arena, parts, &changed)
           }
         }
       }
@@ -536,17 +936,16 @@ pub fn split_columns_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
         blk.container_id,
         cfg,
       )
-      ids := mem.push_array<i64>(arena, 1)
-      ids[0] = id
-      array.push(&raw, RowColumn{ w: width, ids: ids })
+      items := mem.push_array<RowItem>(arena, 1)
+      items[0] = block_item(id)
+      array.push(&raw, RowColumn{ w: width, items: items })
     }
     // Five or more columns stack into the fourth, as any row does.
     cols := raw.items
     if cols.len > MaxRowColumns {
       all := map.make_in<i64, bool>(arena)
-      for c in cols { map.insert(&all, c.ids[0], true) }
       seen := map.make_in<i64, bool>(arena)
-      cols = sanitize_row(arena, cols, &all, &seen)
+      cols = sanitize_row(arena, cols, &all, false, &seen)
     }
     host := try get_node(arena, eng, blk.workspace_id, blk.container_id)
     if !bytes.equal(host.view_mode, "canvas") {

@@ -3,9 +3,12 @@
 // collection blocks leaving their tile in the host's body.
 
 use "core/bytes"
+use "heap/container/map"
 use "heap/mem"
 use "heap/strings"
+use "std/fs"
 use "std/testing"
+use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
 fn add_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str, x: i64, y: i64, w: i64, h: i64) i64 {
@@ -171,4 +174,106 @@ fn test_columns_blocks_become_rows_of_sections() {
   split_columns_blocks(arena, eng) catch { testing.expect(false, "the second sweep failed") }
   again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
   testing.expect(bytes.equal(again.body_md, want), "the sweep runs once")
+}
+
+// The web client (web/src/docEmbeds.ts) runs the same vectors: a body, read
+// and written back, gives the same parts and the same text on both sides.
+fn test_row_vectors_read_and_write_as_the_web_client_does() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  doc := json.parse(arena, #load("testdata/row_vectors.json")) catch &json.Nil
+  testing.expect(json.is_array(doc) && json.count(doc) >= 20, "the vectors load")
+  for i in 0..json.count(doc) {
+    v := json.at(doc, i)
+    name := json.get<str>(v, "name") catch ""
+    body := json.get<str>(v, "body") catch ""
+    want_parsed := json.get<str>(v, "parsed") catch ""
+    want_written := json.get<str>(v, "written") catch ""
+    ids := json.object_get(v, "valid")
+    valid := map.make_in<i64, bool>(arena)
+    for k in 0..json.count(ids) { map.insert(&valid, json.as<i64>(json.at(ids, k)) catch 0, true) }
+    check := json.is_array(ids)
+    parts := read_body(arena, body, &valid, check)
+    got_parsed := describe_body(arena, parts)
+    got_written := write_body(arena, parts)
+    testing.expect(bytes.equal(got_parsed, want_parsed), strings.format(arena, "{}: reads as\n{}", name, got_parsed))
+    testing.expect(bytes.equal(got_written, want_written), strings.format(arena, "{}: writes as\n{}", name, got_written))
+    again := read_body(arena, got_written, &valid, check)
+    testing.expect(bytes.equal(describe_body(arena, again), want_parsed), strings.format(arena, "{}: reads the same once written", name))
+    testing.expect(bytes.equal(write_body(arena, again), got_written), strings.format(arena, "{}: writes the same once written", name))
+  }
+}
+
+fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  blocks := mem.push_array<ContainerBlock>(arena, 3)
+  blocks[0] = ContainerBlock{ id: 12, kind: "collection", w: 12 }
+  blocks[1] = ContainerBlock{ id: 13, kind: "page", w: 12 }
+  blocks[2] = ContainerBlock{ id: 14, kind: "button", w: 12, y: 1 }
+  body := "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
+  canonical := "Intro\n\n:::trackr-row 8:12 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
+
+  // The page's unnamed blocks are appended; its text row is kept, text and all.
+  next := normalize_body_rows(arena, body, blocks)
+  want := strings.format(arena, "{}\n\n:::trackr-embed 13:::\n\n:::trackr-embed 14:::\n", canonical)
+  testing.expect(next.missing == 2 && bytes.equal(next.text, want), strings.format(arena, "normalized:\n{}", next.text))
+
+  // A row whose only block is gone is its text again; a code fence's marker is code.
+  gone := normalize_body_rows(arena, ":::trackr-row 6:99 6:text\n\nkept\n\n:::\n\n```\n:::trackr-embed 12:::\n```", blocks[..1])
+  testing.expect(bytes.equal(gone.text, "kept\n\n```\n:::trackr-embed 12:::\n```\n\n:::trackr-embed 12:::\n"), strings.format(arena, "dissolved:\n{}", gone.text))
+
+  // A promoted block's tile takes its place inside a text row; other lines stay as written.
+  swapped := swap_block_marker(arena, body, 12, 40)
+  testing.expect(bytes.equal(swapped, "Intro\n\n:::trackr-row 8:40 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"), strings.format(arena, "swapped:\n{}", swapped))
+
+  // A layout page's text: the markers go, the cells' text stays where its row was.
+  testing.expect(bytes.equal(strip_block_markers(arena, body), "Intro\n\nNotes with [[Link]].\n\nMore.\n\nOutro"), "stripped")
+
+  // A columns block sharing a text row: its sections stack where it was.
+  cols := mem.push_array<RowColumn>(arena, 2)
+  cols[0] = RowColumn{ w: 6, items: one_column(arena, 6, block_item(50))[0].items }
+  cols[1] = RowColumn{ w: 6, items: one_column(arena, 6, block_item(51))[0].items }
+  replaced := replace_block_with_row(arena, ":::trackr-row 6:12 6:text\n\nside\n\n:::", 12, 0, cols)
+  testing.expect(bytes.equal(replaced, ":::trackr-row 6:50,51 6:text\n\nside\n\n:::"), strings.format(arena, "replaced:\n{}", replaced))
+}
+
+fn test_text_cells_are_searched_and_mirrored() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Cells" }) catch { break Node{} }
+  blk := add_block(arena, eng, ws.id, page.id, "collection", "title = Board", 0, 0, 12, 0)
+  body := strings.format(arena, "Intro\n\n:::trackr-row 8:{} 4:text\n\nQuaternion notes beside the board.\n\n:::\n", blk)
+  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+
+  // A word in a text cell is found like any word of the body.
+  hits := search_nodes(arena, eng, ws.id, "quaternion", 10) catch []
+  found := false
+  for h in hits {
+    if h.id == page.id { found = true }
+  }
+  testing.expect(found, "search finds a text cell's words")
+
+  // The Markdown mirror writes the row as it is and reads it back unchanged.
+  dir := "/tmp/trackr_text_cells_sync_test"
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  defer { _ = fs.remove_tree_in(arena, dir) catch {} }
+  _ = export_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "export_workspace_dir failed")
+    return
+  }
+  md: str = fs.read_all(arena, strings.format(arena, "{}/Cells.md", dir), 64 * mem.KiB) catch ""
+  testing.expect(bytes.contains(md, body), strings.format(arena, "the mirror file holds the row:\n{}", md))
+  _ = import_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "import_workspace_dir failed")
+    return
+  }
+  back := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
+  testing.expect(bytes.equal(back.body_md, body), strings.format(arena, "the body reads back unchanged:\n{}", back.body_md))
 }

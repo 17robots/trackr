@@ -26,6 +26,7 @@ import {
 } from "./api";
 import type { ObsidianMode } from "./ObsidianEditor";
 import {
+  addTextCell,
   bodyRows,
   dropBlockAtColumnEnd,
   dropBlockAtLine,
@@ -35,14 +36,19 @@ import {
   insertBlockRowAfter,
   makeBlockFullWidth,
   mergeProseWithPreservedEmbeds,
-  moveBlockHorizontally,
   moveBlockVertically,
+  moveItemHorizontally,
+  moveItemVertically,
+  moveTextIntoRow,
   pairRowColumns,
   normalizeBlockMarkers,
+  proseOutsideRows,
   removeBlockFromBody,
   resizeRowColumns,
+  setTextCell,
   stripAllEmbedMarkers,
   type BodyRow,
+  type MoveResult,
 } from "./docEmbeds";
 import {
   createBlockSurface,
@@ -54,6 +60,7 @@ import { createCanvasModel } from "./canvas/canvasModel";
 import type { RowColumnSpec } from "./canvas/canvasDragDrop";
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
+import { canEdit } from "./app/access";
 import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
 import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
@@ -253,7 +260,7 @@ export function createPageBody(props: PageBodyProps) {
   /** What the editor shows. */
   const editorText = createMemo(() => {
     const d = draft();
-    if (proseOnly()) return d ?? stripAllEmbedMarkers(storedProse(props.node.body_md));
+    if (proseOnly()) return d ?? proseOutsideRows(storedProse(props.node.body_md));
     return normalizeBlockMarkers(d ?? props.node.body_md, model.topLevelBlocks());
   });
   const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
@@ -519,9 +526,14 @@ export function createPageBody(props: PageBodyProps) {
     queueMicrotask(() => bodyEl?.querySelector(`[data-block-id="${cell}"]`)?.scrollIntoView({ block: "nearest" }));
   }
 
-  /** Hands the keys to the row holding block `id`, on that block. */
+  /** Hands the keys to the row holding item `id` (a block, or a text cell), on that item. */
   function selectBlock(id: number, edge: "start" | "end") {
     editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-select-block", { detail: { blockId: id, edge } }));
+  }
+
+  /** Puts the text cursor at the start of body line `line` (0-based), as Vim's normal mode would. */
+  function focusLine(line: number) {
+    editorHost()?.dispatchEvent(new CustomEvent("trackr:editor-focus-line", { detail: { line } }));
   }
 
   function onRowSelect(lead: number, edge: "start" | "end", cellId?: number) {
@@ -546,18 +558,48 @@ export function createPageBody(props: PageBodyProps) {
   }
 
   /**
-   * Moves block `id` the way the menu does and keeps it selected on its new row, so
+   * Saves a move and follows the moved item: selected again on its new row (a text
+   * cell's id can change), or the cursor at the plain text a text cell became, so
    * the key can be pressed again. Each move reads the text as the last one left it.
    */
+  function applyMove(cur: string, res: MoveResult) {
+    if (res.body === cur) return;
+    save(res.body);
+    // Solid batches writes: apply this one now, so the editor holds the new rows
+    // before the item is selected again and the next key reads the new text.
+    flushSignals();
+    if (res.item !== null) selectBlock(res.item, "start");
+    else if (res.line !== null) focusLine(res.line);
+  }
+
+  /** Moves item `id` (a block or a text cell) the way the menu does. */
   function moveSelectedBlock(id: number, axis: "v" | "h", dir: -1 | 1) {
     const cur = editorText();
-    const next = axis === "v" ? moveBlockVertically(cur, id, dir) : moveBlockHorizontally(cur, id, dir);
-    if (next === cur) return;
-    save(next);
-    // Solid batches writes: apply this one now, so the editor holds the new rows
-    // before the block is selected again and the next key reads the new text.
+    applyMove(cur, axis === "v" ? moveItemVertically(cur, id, dir) : moveItemHorizontally(cur, id, dir));
+  }
+
+  /** Alt+h / Alt+l in the text: the paragraph at the cursor goes into the nearest row as a text cell. */
+  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1) {
+    if (proseOnly()) return;
+    applyMove(text, moveTextIntoRow(text, line, dir));
+  }
+
+  /** Adds an empty text cell beside item `id` and puts the cursor in it. */
+  function addTextBeside(id: number) {
+    const cur = editorText();
+    const res = addTextCell(cur, id);
+    if (res.body === cur || res.item === null) return;
+    save(res.body);
     flushSignals();
-    selectBlock(id, "start");
+    const cell = res.item;
+    selectBlock(cell, "start");
+    // Into the new cell's editor once it is drawn.
+    const enter = (tries: number) => {
+      const ed = bodyEl?.querySelector(`[data-block-id="${cell}"] .cm-content`);
+      if (ed instanceof HTMLElement) ed.focus();
+      else if (tries > 0) requestAnimationFrame(() => enter(tries - 1));
+    };
+    requestAnimationFrame(() => enter(10));
   }
 
   // j/k move through a column's stack and h/l across columns; at the edge of the
@@ -618,8 +660,9 @@ export function createPageBody(props: PageBodyProps) {
       };
     },
     dropOnBlock: (src, target, zone) => save(dropBlockOnBlock(editorText(), src, target, zone)),
-    moveVertical: (b, dir) => save(moveBlockVertically(editorText(), b.id, dir)),
-    moveHorizontal: (b, dir) => save(moveBlockHorizontally(editorText(), b.id, dir)),
+    moveVertical: (b, dir) => save(moveItemVertically(editorText(), b.id, dir).body),
+    moveHorizontal: (b, dir) => save(moveItemHorizontally(editorText(), b.id, dir).body),
+    addText: (b) => addTextBeside(b.id),
     makeFullWidth: (b) => save(makeBlockFullWidth(editorText(), b.id)),
     equalizeRow: (b) => {
       const r = rowOfBlock(b.id);
@@ -767,6 +810,7 @@ export function createPageBody(props: PageBodyProps) {
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor"))) setEmbedMenuOpen(false);
       if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor"))) setNoteModeMenuOpen(false);
+      if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots"))) setTextMenu(null);
     };
     window.addEventListener("pointerdown", onOutsidePointer);
     window.addEventListener(PAGE_BLOCK_ADDED, onAddedFromOutside);
@@ -782,6 +826,121 @@ export function createPageBody(props: PageBodyProps) {
 
   const canEmbed = () => !isTemplate() && !isCanvasPageNode(props.node);
 
+  // The text cell menu (its ⋯ button): moves, out of the row, delete.
+  const [textMenu, setTextMenu] = createSignal<{ id: number; left: number; top: number } | null>(null);
+
+  function openTextMenu(id: number, e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (textMenu()?.id === id) {
+      setTextMenu(null);
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setTextMenu({
+      id,
+      left: Math.max(12, Math.min(rect.right - 200, window.innerWidth - 215)),
+      top: Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - 230)),
+    });
+  }
+
+  /** A text cell in a row: its Markdown in an editor of its own, saved into the body. */
+  function renderTextCell(id: number): JSX.Element {
+    const text = createMemo(() => {
+      for (const r of rows()) {
+        const t = r.texts.get(id);
+        if (t !== undefined) return t;
+      }
+      return "";
+    });
+    const withText = (next: string) => setTextCell(editorText(), id, next);
+    return (
+      <div class="row-text-body">
+        <Show when={canEdit()}>
+          <button
+            type="button"
+            class="row-text-dots"
+            title="Text cell actions"
+            aria-label="Text cell actions"
+            onClick={(e) => openTextMenu(id, e)}
+          >
+            ⋯
+          </button>
+        </Show>
+        <Loading fallback={<div class="muted">Loading editor…</div>}>
+          <ObsidianEditor
+            value={text()}
+            mode={noteMode() === "preview" ? "preview" : "live"}
+            compact={true}
+            tailPad={false}
+            linkPanels={false}
+            placeholder="Type here…"
+            vimMode={props.vimMode}
+            onVimStatusChange={setVimBarInfo}
+            allNodes={props.allNodes}
+            currentNode={props.node}
+            blobBaseUrl={props.blobBaseUrl}
+            onClickTag={props.onClickTag}
+            onOpenWikilink={props.onOpenWikilink}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onModeChange={setNoteMode}
+            onExitUp={() => selectBlock(id, "start")}
+            onExitDown={() => selectBlock(id, "start")}
+            onEscape={() => selectBlock(id, "start")}
+            onMoveTextSideways={(_text, _line, dir) => moveSelectedBlock(id, "h", dir)}
+            onChange={(next) => setDraft(withText(next))}
+            onSave={(next) => save(withText(next))}
+          />
+        </Loading>
+      </div>
+    );
+  }
+
+  function TextCellMenu(): JSX.Element {
+    const act = (fn: (id: number) => void) => () => {
+      const m = textMenu();
+      setTextMenu(null);
+      if (m) fn(m.id);
+    };
+    const item = (icon: string, label: string, keys: string, fn: (id: number) => void) => (
+      <button type="button" class="popover-item" onClick={act(fn)}>
+        <span>{icon}</span>
+        <span>{label}</span>
+        <Show when={keys}>
+          <span class="muted" style="margin-left: auto; font-size: 11px">{keys}</span>
+        </Show>
+      </button>
+    );
+    return (
+      <Show when={textMenu()}>
+        {(m) => (
+          <div
+            class="base-popover text-cell-menu"
+            style={{ position: "fixed", left: `${m().left}px`, top: `${m().top}px`, "min-width": "210px", "z-index": "95" }}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {item("↑", "Move up", "Alt+↑", (id) => moveSelectedBlock(id, "v", -1))}
+            {item("↓", "Move down", "Alt+↓", (id) => moveSelectedBlock(id, "v", 1))}
+            {item("←", "Move left", "Alt+←", (id) => moveSelectedBlock(id, "h", -1))}
+            {item("→", "Move right", "Alt+→", (id) => moveSelectedBlock(id, "h", 1))}
+            {item("⤓", "Out of the row", "", (id) => save(makeBlockFullWidth(editorText(), id)))}
+            <div class="popover-divider" />
+            <button
+              type="button"
+              class="popover-item danger-text"
+              onClick={act((id) => save(removeBlockFromBody(editorText(), id)))}
+            >
+              <span>×</span>
+              <span>Delete text</span>
+            </button>
+          </div>
+        )}
+      </Show>
+    );
+  }
+
   function renderRow(lead: number, nav: { exitUp: () => void; exitDown: () => void }): JSX.Element {
     navs.set(lead, nav);
     const columns: Accessor<RowColumnSpec[]> = createMemo(
@@ -796,6 +955,7 @@ export function createPageBody(props: PageBodyProps) {
             dropAtColumnEnd: (src, col) => save(dropBlockAtColumnEnd(editorText(), src, lead, col)),
             resize: (col, leftW, rightW) => save(resizeRowColumns(editorText(), lead, col, leftW, rightW)),
             equalize: () => save(equalizeRow(editorText(), lead)),
+            renderText: renderTextCell,
           })}
         </div>
       </Show>
@@ -1019,6 +1179,7 @@ export function createPageBody(props: PageBodyProps) {
               embedBlockIds={docBlockIds()}
               renderEmbed={surface && !proseOnly() ? renderRow : undefined}
               onRowKey={onRowKey}
+              onMoveTextSideways={surface && !proseOnly() ? moveParagraphIntoRow : undefined}
               onRowSelect={onRowSelect}
               rowCell={rowCell}
               onDropBlockAtLine={
@@ -1164,6 +1325,7 @@ export function createPageBody(props: PageBodyProps) {
         </Show>
 
         <Show when={surface}>{(sf) => sf().Menu()}</Show>
+        <TextCellMenu />
 
         <Show when={historyOpen()}>
           <Loading fallback={null}>

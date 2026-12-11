@@ -24,6 +24,7 @@ import {
   type FormulaVal,
 } from "../formulas";
 import { isoDayPrefix, monthStartIso, todayIso } from "../dates";
+import { stripAllEmbedMarkers } from "../docEmbeds";
 import { listsInUntaggedCollection } from "../pageView";
 import {
   resolveDefaultRuntimeParams,
@@ -521,7 +522,8 @@ export function evalItemsBlockData(
   return { rows, error };
 }
 
-/** Page bodies hold `:::trackr-embed N:::` and `:::trackr-row …:::` block lines; they mean nothing outside Trackr. */
+/** Page bodies hold `:::trackr-embed N:::` and `:::trackr-row …` block lines; they mean
+ * nothing outside Trackr. A row's text cells stay, as paragraphs. */
 function stripEmbedLines(md: string): string {
-  return md.replace(/^:::trackr-(?:embed|row)\b[^\n]*:::[ \t]*$\n?/gm, "");
+  return stripAllEmbedMarkers(md);
 }

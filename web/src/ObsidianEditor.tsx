@@ -19,8 +19,8 @@ import {
 } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import { isBlockMarkerLine, markerLead, parseBlockLine } from "./docEmbeds";
 import { BLOCK_DRAG_TYPE } from "./dragTransfer";
+import { bodyRows } from "./docEmbeds";
 import {
   computeSelectionWrap,
   extractDocumentHeadings,
@@ -36,7 +36,7 @@ import {
 } from "./editor/autocomplete";
 import { BacklinksPanel, DocOutline, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
-import { makeEmbedBlockExtension } from "./editor/embedBlocks";
+import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
 import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
 import { createEditorKeymap } from "./editor/keymap";
@@ -86,6 +86,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const embedCompartment = new Compartment();
   const vimCompartment = new Compartment();
   // Read only while the open vault is view only (app/access.ts).
+  // Whether an event target sits in one of this editor's own embed slots (or panels).
+  // An editor nested in a slot (a row's text cell) is inside the outer editor's slot,
+  // and that slot is not its own.
+  const inOwnSlot = (target: EventTarget | null, sel = ".cm-embed-slot") => {
+    const slot = (target as HTMLElement | null)?.closest?.(sel);
+    return !!slot && !!cmView && cmView.dom.contains(slot);
+  };
   const readOnlyCompartment = new Compartment();
   const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
@@ -444,8 +451,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
           keydown: (e, view) => {
             if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
-            const target = e.target as HTMLElement | null;
-            if (target?.closest(".cm-embed-slot")) return false;
+            if (inOwnSlot(e.target)) return false;
             if (props.vimMode && vimStatus() === "NORMAL") return false;
             const sel = view.state.selection.main;
             if (sel.empty) return false;
@@ -533,7 +539,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               e.preventDefault();
               e.stopPropagation();
               const blockId = Number(e.dataTransfer!.getData(BLOCK_DRAG_TYPE));
-              if (!Number.isFinite(blockId) || blockId <= 0) return true;
+              // A text cell's id is negative (see docEmbeds BodyRow).
+              if (!Number.isFinite(blockId) || blockId === 0) return true;
               const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
               const line = view.state.doc.lineAt(pos);
               const box = view.lineBlockAt(pos);
@@ -623,7 +630,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       } else {
         // A page that opens with a row of blocks lands on the row, not on its marker line.
         const validIds = props.embedBlockIds ?? [];
-        const lead = props.mode === "live" && !vimInsert ? markerLead(cmView.state.doc.line(1).text, (id) => validIds.includes(id)) : null;
+        const lead = props.mode === "live" && !vimInsert ? (rowStartingAt(docRows(cmView.state.doc, validIds), 1)?.lead ?? null) : null;
         if (lead !== null) {
           enterEmbedSlot(lead, "start");
           return;
@@ -653,27 +660,30 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         insertEmbedMarkerAt(detail.blockId, { from: pos, to: pos });
       }
     };
-    // Selects the row holding a block (after a move gave the row a new lead, or a block
-    // inside a row hands the keys back).
+    // Selects the row holding an item, a block or a text cell by its item id (after a
+    // move gave the row a new lead, or an item inside a row hands the keys back).
     const onSelectBlock = (ev: Event) => {
       const detail = (ev as CustomEvent<{ blockId?: number; edge?: "start" | "end" }>).detail;
       if (!detail?.blockId || !cmView) return;
+      const row = docRows(cmView.state.doc, props.embedBlockIds ?? []).find((r) => r.ids.includes(detail.blockId!));
+      if (row) enterEmbedSlot(row.lead, detail.edge ?? "start", detail.blockId);
+    };
+    // Puts the cursor at the start of body line `line` (0-based): where a text cell that
+    // left its row now is.
+    const onFocusLine = (ev: Event) => {
+      const line = (ev as CustomEvent<{ line?: number }>).detail?.line;
+      if (line === undefined || !cmView) return;
       const doc = cmView.state.doc;
-      for (let ln = 1; ln <= doc.lines; ln += 1) {
-        const text = doc.line(ln).text;
-        if (!parseBlockLine(text)?.some((c) => c.ids.includes(detail.blockId!))) continue;
-        const lead = markerLead(text, (id) => (props.embedBlockIds ?? []).includes(id));
-        if (lead !== null) enterEmbedSlot(lead, detail.edge ?? "start", detail.blockId);
-        return;
-      }
+      const at = doc.line(Math.max(1, Math.min(doc.lines, line + 1))).from;
+      cmView.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+      cmView.focus();
     };
     let pendingVimG = 0;
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
       if (e.altKey) return;
       if (wikiSuggest() || slashSuggest()) return;
-      const t = e.target as HTMLElement | null;
-      if (t?.closest(".cm-embed-slot, .cm-vim-panel")) return;
+      if (inOwnSlot(e.target, ".cm-embed-slot, .cm-vim-panel")) return;
 
       const mod = e.metaKey || e.ctrlKey;
       const isVimNormal = Boolean(props.vimMode && vimStatus() === "NORMAL");
@@ -705,6 +715,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           e.stopPropagation();
           cmView.contentDOM.blur();
           props.onBlur?.();
+          props.onEscape?.();
           return;
         }
       }
@@ -761,7 +772,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       if (props.mode !== "live") return;
       const validIds = props.embedBlockIds ?? [];
-      const isValid = (id: number) => validIds.includes(id);
       if (validIds.length === 0) {
         if (wantDown && curLine.number === doc.lines && props.onExitDown) {
           const downPos = cmView.moveVertically(sel, true);
@@ -776,12 +786,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         return;
       }
 
-      const matchEmbedId = (ln: number): number | null => {
-        if (ln < 1 || ln > doc.lines) return null;
-        return markerLead(doc.line(ln).text, isValid);
-      };
-
-      const curId = matchEmbedId(curLine.number);
+      const rows = docRows(doc, validIds);
+      const curId = rowAtLine(rows, curLine.number)?.lead ?? null;
       if (curId !== null) {
         e.preventDefault();
         e.stopPropagation();
@@ -790,7 +796,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
 
       if (wantDown) {
-        const nextId = matchEmbedId(curLine.number + 1);
+        const nextId = rowStartingAt(rows, curLine.number + 1)?.lead ?? null;
         if (nextId !== null) {
           e.preventDefault();
           e.stopPropagation();
@@ -808,7 +814,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           }
         }
       } else if (wantUp) {
-        const prevId = matchEmbedId(curLine.number - 1);
+        const prevId = rowEndingAt(rows, curLine.number - 1)?.lead ?? null;
         if (prevId !== null) {
           e.preventDefault();
           e.stopPropagation();
@@ -825,7 +831,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     host?.addEventListener("trackr:editor-focus-edge", onFocusEdge);
     host?.addEventListener("trackr:editor-insert-embed", onInsertEmbed);
     host?.addEventListener("trackr:editor-select-block", onSelectBlock);
+    host?.addEventListener("trackr:editor-focus-line", onFocusLine);
     return () => {
+      host?.removeEventListener("trackr:editor-focus-line", onFocusLine);
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
       host?.removeEventListener("trackr:editor-focus-edge", onFocusEdge);
@@ -892,9 +900,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   );
 
   // Sync external value changes (e.g., switching to a different page)
+  let valueNodeId = currentNodeId();
   createEffect(
     () => props.value,
     (nextVal) => {
+      const lastNodeId = valueNodeId;
+      valueNodeId = currentNodeId();
       if (!cmView) {
         lastEmittedValue = nextVal;
         return;
@@ -911,8 +922,20 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         applyingExternalValue = true;
         try {
           // Kept out of undo history so Ctrl+Z can't bring back the previous page's text.
+          // On the same page only the part that differs is replaced, so the rest (a
+          // row's widget with a text cell being typed in, the cursor, undo of other
+          // edits) stays as it is.
+          const samePage = valueNodeId === lastNodeId;
+          let head = 0;
+          const max = samePage ? Math.min(cur.length, nextVal.length) : 0;
+          while (head < max && cur.charCodeAt(head) === nextVal.charCodeAt(head)) head += 1;
+          let tail = 0;
+          while (
+            tail < max - head &&
+            cur.charCodeAt(cur.length - 1 - tail) === nextVal.charCodeAt(nextVal.length - 1 - tail)
+          ) tail += 1;
           cmView.dispatch({
-            changes: { from: 0, to: cur.length, insert: nextVal },
+            changes: { from: head, to: cur.length - tail, insert: nextVal.slice(head, nextVal.length - tail) },
             annotations: Transaction.addToHistory.of(false),
           });
         } finally {
@@ -1065,8 +1088,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             // Clicking empty space below the last line or embed focuses at the end of the doc
             if (window.getSelection()?.toString()) return;
             if (!cmView || !cmView.state.selection.main.empty) return;
-            const t = e.target as HTMLElement | null;
-            if (t?.closest(".cm-embed-slot")) return;
+            if (inOwnSlot(e.target)) return;
             const lastChild = cmView.contentDOM.lastElementChild;
             const clickedBelowContent =
               !lastChild || e.clientY >= lastChild.getBoundingClientRect().bottom - 2;
@@ -1117,9 +1139,10 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               when={
                 (props.embedBlockIds?.length ?? 0) > 0 &&
                 (() => {
-                  const trimmed = props.value.trimEnd();
-                  const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
-                  return isBlockMarkerLine(lastLine);
+                  // The text ends with a row.
+                  const lines = props.value.trimEnd().split("\n");
+                  const valid = props.embedBlockIds ?? [];
+                  return bodyRows(props.value, (id) => valid.includes(id)).some((r) => r.end === lines.length - 1);
                 })()
               }
             >

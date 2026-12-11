@@ -6580,9 +6580,10 @@ async function run() {
       };
       assert((await bodyShape()) === "one A two B three", `the page starts as written: ${await bodyShape()}`);
 
-      // Typing in the text: Alt+keys belong to the editor and move no block.
+      // Typing in the text: Alt+keys belong to the editor and move no block
+      // (Alt+h/l on a paragraph is test 141's: it joins the nearest row).
       assert((await focusLine(1)) === true, "the editor mounts");
-      for (const k of ["j", "l", "ArrowDown", "k"]) await alt(k);
+      for (const k of ["j", "ArrowDown", "k"]) await alt(k);
       await Bun.sleep(400);
       assert((await bodyShape()) === "one A two B three", `Alt in the text moves nothing: ${await bodyShape()}`);
       const inText = String(await cdp.eval(FOCUS_DESC));
@@ -6620,6 +6621,204 @@ async function run() {
       assert(undone === "A one two B three", `undo: ${undone}`);
       assert(String(await cdp.eval(`location.hash`)) === `#node/${id}`, "the page stayed open");
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("141. [Rows] Text beside a block: Add text, a wikilink typed in it, Alt+h/l across columns, Alt+j out to body text, a paragraph Alt+h into the row, a line Alt+↓ past the row, undo, search, reload, and a viewer reads it", async () => {
+      await post(`${wsPath}/nodes`, { title: "G141 Target", body_md: "" });
+      const { id, ids: [a] } = await rowPage("G141", ([a]) => `G141 intro\n\n:::trackr-embed ${a}:::\n\nG141 para\n\nG141 tail`, 1);
+      // The body as tokens: rows as [col|col] with T for a text cell, then each cell's text.
+      const shape = (body: string) => {
+        const out: string[] = [];
+        for (const l of body.split("\n")) {
+          if (l.trim() === "" || l === ":::" || l === ":::trackr-text:::") continue;
+          const em = l.match(/^:::trackr-embed (\d+):::$/);
+          const rm = l.match(/^:::trackr-row (.*?)(:::)?$/);
+          if (em) out.push(Number(em[1]) === a ? "A" : em[1]);
+          else if (rm) out.push(`[${rm[1].split(" ").map((c) => c.split(":")[1].split(",").map((x) => (x === "text" ? "T" : Number(x) === a ? "A" : x)).join(",")).join("|")}]`);
+          else out.push(l.replace(/^G141 /, ""));
+        }
+        return out.join(" / ");
+      };
+      const bodyShape = async () => shape(await nodeBody(id));
+      const selected = () => safeEval(`(() => {
+        const s = document.activeElement;
+        if (!s?.classList?.contains('cm-embed-slot')) return 'none';
+        const cell = s.querySelector('[data-block-id].kbd-focused');
+        return cell ? cell.getAttribute('data-block-id') : 'slot';
+      })()`, "none");
+      const KEYS: Record<string, [string, number]> = {
+        h: ["KeyH", 72], j: ["KeyJ", 74], l: ["KeyL", 76], ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40],
+      };
+      const alt = async (k: string) => {
+        const [code, vk] = KEYS[k];
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers: 1 });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers: 1 });
+        await Bun.sleep(200);
+      };
+      const key = async (k: string, code: string, vk: number, text?: string) => {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await Bun.sleep(150);
+      };
+      const expectShape = async (what: string, want: string) => {
+        const got = await until(what, bodyShape, (s) => s === want);
+        assert(got === want, `${what}: ${got}`);
+      };
+      const cellText = () => safeEval(`Array.from(document.querySelectorAll('.cm-embed-slot .row-text-cell .cm-content')).map((c) => c.textContent).join(' | ')`, "");
+      await expectShape("the page starts as written", "intro / A / para / tail");
+
+      // Add text beside the collection: a new column with an editor of its own, focused.
+      const added = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const block = document.querySelector('.cm-embed-slot [data-block-id="${a}"] .notion-db-block') ?? document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
+        const r = block.getBoundingClientRect();
+        block.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10 }));
+        await sleep(200);
+        const item = Array.from(document.querySelectorAll('.block-context-menu .popover-item')).find((b) => b.textContent.includes('Add text beside'));
+        item?.click();
+        return Boolean(item);
+      })()`);
+      assert(added === true, "the block menu offers Add text beside");
+      await expectShape("Add text makes a text column", "intro / [A|T] / para / tail");
+      assert((await nodeBody(id)).includes(`:::trackr-row 6:${a} 6:text:::`), "an empty cell keeps the one-line row");
+      await until("the new cell's editor has the cursor", () => safeEval(`!!document.activeElement?.closest('.row-text-cell .cm-content')`, false), (v) => v);
+      await shot("g5-1-add-text");
+
+      // Typing in the empty cell, a wikilink included, saves the cell into the row.
+      await key("i", "KeyI", 73, "i");
+      await cdp.send("Input.insertText", { text: "Notes on [[G141 Target]] zephyr" });
+      await until("the typed text saves inside the row", () => nodeBody(id), (b) => b.includes(`:::trackr-row 6:${a} 6:text\n\nNotes on [[G141 Target]] zephyr\n\n:::`));
+      assert(!!(await safeEval(`!!document.activeElement?.closest('.row-text-cell .cm-content')`, false)), "the cursor stays in the cell while it saves");
+      // Escape leaves Insert, then (in Normal) selects the cell like a block.
+      for (let i = 0; i < 3 && (await selected()) !== "-1"; i++) await key("Escape", "Escape", 27);
+      assert((await selected()) === "-1", `Escape in vim normal selects the cell like a block: ${await selected()}`);
+      await until("the wikilink draws in the cell", () => safeEval(`document.querySelector('.cm-embed-slot .row-text-cell .cm-md-wikilink')?.textContent ?? ''`, ""), (t) => t.includes("G141 Target"));
+      await shot("g5-2-cell-with-wikilink");
+
+      // Alt+h / Alt+l trade the columns; the selection follows the cell.
+      await alt("h");
+      await expectShape("Alt+h puts the text on the left", "intro / [T|A] / Notes on [[G141 Target]] zephyr / para / tail");
+      assert((await selected()) === "-1", `the cell stays selected: ${await selected()}`);
+      await alt("l");
+      await expectShape("Alt+l puts it back on the right", "intro / [A|T] / Notes on [[G141 Target]] zephyr / para / tail");
+      assert((await selected()) === "-1", `the cell stays selected: ${await selected()}`);
+      // Alt+j: out of the row; alone it is plain body text again, the cursor in it.
+      await alt("j");
+      await expectShape("Alt+j moves the text out as body text", "intro / A / Notes on [[G141 Target]] zephyr / para / tail");
+      assert((await nodeBody(id)).includes(`:::trackr-embed ${a}:::\n\nNotes on [[G141 Target]] zephyr\n\nG141 para`), "the row is one block again and the text a paragraph below it");
+      await until("the cursor is on the moved text", () => safeEval(FOCUS_DESC, ""), (d) => d === "page:5");
+
+      // Alt+h on a paragraph (vim normal) makes it a text column of the nearest row.
+      await focusLine(7);
+      await alt("h");
+      await expectShape("Alt+h moves the paragraph into the row", "intro / [T|A] / para / Notes on [[G141 Target]] zephyr / tail");
+      assert((await selected()) === "-1", `the new cell is selected: ${await selected()}`);
+      assert((await cellText()) === "G141 para", `the cell shows the paragraph: ${await cellText()}`);
+      await shot("g5-3-paragraph-into-row");
+
+      // Alt+↓ on a line just above the row steps past the whole row, and Alt+↑ back.
+      await focusLine(1);
+      await alt("ArrowDown");
+      await Bun.sleep(600);
+      await expectShape("the blank line goes first", "intro / [T|A] / para / Notes on [[G141 Target]] zephyr / tail");
+      await alt("ArrowDown");
+      await expectShape("Alt+↓ steps over the row", "[T|A] / para / intro / Notes on [[G141 Target]] zephyr / tail");
+      await Bun.sleep(600);
+      await alt("ArrowUp");
+      await expectShape("Alt+↑ steps back over the row", "intro / [T|A] / para / Notes on [[G141 Target]] zephyr / tail");
+      assert(String(await cdp.eval(FOCUS_DESC)).startsWith("page:"), "the cursor stays on the moved line");
+      await Bun.sleep(600);
+      // Undo takes back the last move.
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+      await expectShape("undo puts the line back below the row", "[T|A] / para / intro / Notes on [[G141 Target]] zephyr / tail");
+
+      // Search finds the cell's text, in the app and on the server.
+      const found = ((await api("GET", `${wsPath}/search?q=${encodeURIComponent("G141 para")}`)) as { nodes: { id: number }[] }).nodes.map((n) => n.id);
+      assert(found.includes(id), `server search finds the cell text: ${JSON.stringify(found)}`);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "F", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 | 8 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "F", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 | 8 });
+      await until("the search opens", () => safeEval(`!!document.querySelector('.gsearch-input')`, false), (v) => v);
+      await fill([[".gsearch-input", "G141 para"]]);
+      const hits = await until("the app's search finds the cell", () => safeEval(`document.querySelector('.gsearch-results')?.textContent ?? ''`, ""), (t) => t.includes("G141") && t.includes("para"));
+      assert(!hits.includes(":::"), `no row markup in the hits: ${hits}`);
+      await shot("g5-4-search");
+      await key("Escape", "Escape", 27);
+
+      // A reload draws the same row with the text in it.
+      await openPage(id);
+      await until("the cell draws after a reload", cellText, (t) => t === "G141 para");
+      await shot("g5-5-after-reload");
+      // A text cell drags like a block: dropped on the right edge of A.
+      const dragged = await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const grip = document.querySelector('.cm-embed-slot [data-block-id="-1"] > .notion-gutter-grip');
+        const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
+        if (!grip || !target) return 'missing';
+        const dt = new DataTransfer();
+        grip.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        await sleep(50);
+        const r = target.getBoundingClientRect();
+        const at = { clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 };
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+        await sleep(50);
+        const hint = target.className;
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+        grip.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        return hint;
+      })()`);
+      assert(String(dragged).includes("drop-right"), `a text cell drags onto a block's edge: ${dragged}`);
+      await expectShape("the dropped cell is the right column", "[A|T] / para / intro / Notes on [[G141 Target]] zephyr / tail");
+      await until("the moved cell keeps its text", cellText, (t) => t === "G141 para");
+
+      // A viewer of the vault sees the text, read only, with no cell actions.
+      const dir = `/tmp/trackr-e2e-g141-${process.pid}`;
+      rmSync(dir, { recursive: true, force: true });
+      const port = serverPort + 1005;
+      const url = `http://127.0.0.1:${port}`;
+      addAccount(dir, "ann", "ann-password", ["--admin"]);
+      addAccount(dir, "cy", "cy-password", []);
+      const host = spawn(BINARY_PATH, ["serve", "--vaults", dir, "--port", String(port)], { cwd: TRACKR_ROOT, stdio: "ignore" });
+      try {
+        await waitForHttp(`${url}/api/v1/meta`);
+        const login = async (u: string, p: string) => ((await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: u, password: p }) })).json()) as { token: string }).token;
+        const asAnn = { Authorization: `Bearer ${await login("ann", "ann-password")}`, "Content-Type": "application/json" };
+        const ws = `${url}/v/personal/api/v1/workspaces/1`;
+        const page = (await (await fetch(`${ws}/nodes`, { method: "POST", headers: asAnn, body: JSON.stringify({ title: "G141 Shared", body_md: "" }) })).json()) as { id: number };
+        const block = (await (await fetch(`${ws}/containers/${page.id}/blocks`, {
+          method: "POST",
+          headers: asAnn,
+          body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf({ title: "G141 Things", scope: "local", collection_tag: "g141_things", view: "table" }), x: 0, y: 0, w: 12, h: 6 }),
+        })).json()) as { id: number };
+        const shared = `Above\n\n:::trackr-row 6:${block.id} 6:text\n\nShared **note** for viewers\n\n:::\n\nBelow`;
+        assert((await fetch(`${ws}/nodes/${page.id}`, { method: "PATCH", headers: asAnn, body: JSON.stringify({ body_md: shared }) })).ok, "ann writes the page");
+        assert((await fetch(`${url}/api/v1/vaults/personal/members`, { method: "PUT", headers: asAnn, body: JSON.stringify({ username: "cy", role: "viewer" }) })).ok, "cy views Personal");
+        await cdp.navigate(`${url}/v/personal/`);
+        await until("the sign-in form shows", vaultShown, (s) => s.login);
+        await fill([[".login-username", "cy"], [".login-password", "cy-password"]]);
+        await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        await until("cy opens the vault", vaultShown, (s) => !s.login && s.vault === "Personal");
+        await cdp.navigate(`${url}/v/personal/#node/${page.id}`);
+        const view = await until(
+          "the viewer sees the cell, read only",
+          () => safeEval(`(() => {
+            const c = document.querySelector('.cm-embed-slot .row-text-cell .cm-content');
+            return { text: c?.textContent ?? '', editable: c?.getAttribute('contenteditable') ?? '', dots: !!document.querySelector('.row-text-dots'), shell: document.querySelector('.shell')?.classList.contains('view-only') ?? false };
+          })()`, { text: "", editable: "", dots: true, shell: false }),
+          (v) => v.text.includes("Shared") && v.text.includes("note for viewers") && v.editable === "false" && !v.dots && v.shell,
+        );
+        assert(!view.text.includes(":::"), `no row markup shows: ${view.text}`);
+        await shot("g5-6-viewer");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("sign out shows", () => safeEval(`!!document.querySelector('.vault-sign-out')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("signed out again", vaultShown, (s) => s.login);
+        assert((await (await fetch(`${ws}/nodes/${page.id}`, { headers: asAnn })).json()).body_md === shared, "viewing changed nothing");
+      } finally {
+        host.kill("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+      assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
     cdp.close();

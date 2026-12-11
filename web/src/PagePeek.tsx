@@ -16,7 +16,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
-import { bodyRows, normalizeBlockMarkers } from "./docEmbeds";
+import { bodyRows, normalizeBlockMarkers, stripAllEmbedMarkers } from "./docEmbeds";
 import { topLevelOf } from "./canvas/canvasModel";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
@@ -346,13 +346,24 @@ export function PagePeek(props: PagePeekProps) {
   );
   const canvasSummary = createMemo(() => peekCanvasSummary(node().body_md));
 
-  // A row of blocks shows as one chip per block, in reading order.
+  // A row of blocks shows as one chip per block, and its text cells as their text, in reading order.
   function embedChips(lead: number) {
     const row = bodyRows(textBody()).find((r) => r.lead === lead);
     const ids = row ? row.row.flatMap((c) => c.ids) : [lead];
     return (
       <For each={ids}>
         {(blockId) => {
+          if (blockId < 0) {
+            const text = row?.texts.get(blockId) ?? "";
+            return (
+              <Show when={text.trim()}>
+                <div class="page-peek-item page-peek-embed page-peek-text-cell">
+                  <span class="page-peek-item-icon">¶</span>
+                  <span class="page-peek-item-title">{stripAllEmbedMarkers(text).replace(/\s+/g, " ").slice(0, 140)}</span>
+                </div>
+              </Show>
+            );
+          }
           const blk = (props.allBlocks ?? []).find((b) => b.id === blockId);
           if (!blk) return null;
           const item = peekBlockItem(blk, props.allNodes, props.allBlocks ?? []);

@@ -7,7 +7,7 @@ import { isPageTile, pageTileTargetId } from "../pageTile";
 import { createKeySelector } from "../reactive";
 import type { BlockSurfaceProps } from "./blockSurface";
 
-/** One column of a block row: its width out of 12 and its stack of blocks. */
+/** One column of a block row: its width out of 12 and its stack of item ids (a text cell's is negative, see docEmbeds BodyRow). */
 export interface RowColumnSpec {
   w: number;
   ids: number[];
@@ -20,6 +20,8 @@ export interface RowOps {
   /** Sets the widths of columns colIdx and colIdx + 1. */
   resize: (colIdx: number, leftW: number, rightW: number) => void;
   equalize: () => void;
+  /** Draws text cell `id` (a negative item id); text cells drag and drop like blocks. */
+  renderText?: (id: number) => JSX.Element;
 }
 
 // Block rows and their drag and drop on a text page: the drag and drop-hint
@@ -183,15 +185,16 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                 >
                   <For each={colBlockIds()}>
                     {(blockId) => {
-                      const initialBlk = blocksByIdMap().get(blockId);
+                      const isText = blockId < 0;
+                      const initialBlk = isText ? undefined : blocksByIdMap().get(blockId);
                       const hintZone = () => (dropHint()?.targetId === blockId ? dropHint()!.zone : null);
                       const isFocused = () => isBlockFocused(blockId) && props.paneActive !== false;
 
                       return (
-                        <Show when={initialBlk}>
+                        <Show when={initialBlk || (isText && ops.renderText)}>
                           <div
                             data-block-id={blockId}
-                            class={`notion-block${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
+                            class={`notion-block${isText ? " row-text-cell" : ""}${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
                             onClick={() => setFocusedBlockId(blockId)}
                             onDragOver={(e) => {
                               if (nodeDropTarget(blockId)) {
@@ -252,7 +255,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                             }}
                           >
                             {renderGutterGrip(blockId)}
-                            {renderBlockInner(blockId, initialBlk!)}
+                            {isText ? ops.renderText!(blockId) : renderBlockInner(blockId, initialBlk!)}
                           </div>
                         </Show>
                       );

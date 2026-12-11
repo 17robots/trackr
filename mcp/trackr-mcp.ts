@@ -32,7 +32,7 @@ const SERVER_INSTRUCTIONS = [
   "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
   "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
   "- Every page has a view: text, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
-  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). Keep these lines when you rewrite a body.",
+  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`). Keep these lines when you rewrite a body.",
   "- Prefer soft-deleting (permanent=false, the default on trackr_delete_node) unless explicitly asked to permanently delete.",
 ].join("\n");
 

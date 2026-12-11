@@ -135,7 +135,8 @@ export function searchWorkspaceMatches(
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const trimmed = line.trim();
-        if (isBlockMarkerLine(trimmed)) continue;
+        // A row's marker lines aren't text; its text cells are.
+        if (isBlockMarkerLine(trimmed) || trimmed === ":::") continue;
         const hm = trimmed.match(/^#{1,6}\s+(.+)$/);
         if (hm) currentHeading = hm[1].trim();
 

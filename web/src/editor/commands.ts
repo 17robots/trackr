@@ -208,29 +208,41 @@ export function handleSmartBackspace(view: EditorView): boolean {
   return false;
 }
 
-export function moveLinesVertically(view: EditorView, dir: -1 | 1): boolean {
+/**
+ * Alt+↑ / Alt+↓: the selected lines trade places with the line above or below, or
+ * with a whole row of blocks there (`rowAt` gives the first and last line of the
+ * row holding a line), so lines step past a row in one go.
+ */
+export function moveLinesVertically(
+  view: EditorView,
+  dir: -1 | 1,
+  rowAt?: (line: number) => { first: number; last: number } | null,
+): boolean {
   const { doc, selection } = view.state;
   const sel = selection.main;
   const startLine = doc.lineAt(sel.from);
   const endLine = doc.lineAt(sel.to > sel.from && sel.to === doc.lineAt(sel.to).from ? sel.to - 1 : sel.to);
+  const blockText = doc.sliceString(startLine.from, endLine.to);
   if (dir === -1) {
     if (startLine.number <= 1) return false;
-    const prevLine = doc.line(startLine.number - 1);
-    const blockText = doc.sliceString(startLine.from, endLine.to);
-    const delta = -(prevLine.length + 1);
+    const row = rowAt?.(startLine.number - 1);
+    const prevFrom = doc.line(row ? row.first : startLine.number - 1).from;
+    const prevText = doc.sliceString(prevFrom, startLine.from - 1);
+    const delta = -(prevText.length + 1);
     view.dispatch({
-      changes: { from: prevLine.from, to: endLine.to, insert: `${blockText}\n${prevLine.text}` },
+      changes: { from: prevFrom, to: endLine.to, insert: `${blockText}\n${prevText}` },
       selection: { anchor: sel.anchor + delta, head: sel.head + delta },
       scrollIntoView: true,
     });
     return true;
   }
   if (endLine.number >= doc.lines) return false;
-  const nextLine = doc.line(endLine.number + 1);
-  const blockText = doc.sliceString(startLine.from, endLine.to);
-  const delta = nextLine.length + 1;
+  const row = rowAt?.(endLine.number + 1);
+  const nextTo = doc.line(row ? row.last : endLine.number + 1).to;
+  const nextText = doc.sliceString(endLine.to + 1, nextTo);
+  const delta = nextText.length + 1;
   view.dispatch({
-    changes: { from: startLine.from, to: nextLine.to, insert: `${nextLine.text}\n${blockText}` },
+    changes: { from: startLine.from, to: nextTo, insert: `${nextText}\n${blockText}` },
     selection: { anchor: sel.anchor + delta, head: sel.head + delta },
     scrollIntoView: true,
   });

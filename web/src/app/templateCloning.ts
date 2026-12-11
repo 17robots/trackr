@@ -21,7 +21,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isPageTile, PAGE_TILE, pageTileTargetId } from "../pageTile";
-import { formatBlockRow, formatEmbedMarker, normalizeBlockMarkers, parseBlockLine } from "../docEmbeds";
+import { formatEmbedMarker, normalizeBlockMarkers, parseBody, writeBody } from "../docEmbeds";
 import { topLevelOf } from "../canvas/canvasModel";
 
 function makeUniqueCollectionTag(prefix = "col"): string {
@@ -119,21 +119,25 @@ export function remapClonedBlockRefs(
 }
 
 /**
- * Rewrites the block ids in a body's block marker lines using `blockIdMap`.
+ * Rewrites the block ids in a body's rows using `blockIdMap`; their text cells stay as they are.
  */
 export function remapEmbedMarkersInBody(
   bodyMd: string,
   blockIdMap: Map<number, number>,
 ): string {
   if (!bodyMd || blockIdMap.size === 0) return bodyMd;
-  return bodyMd
-    .split("\n")
-    .map((line) => {
-      const row = parseBlockLine(line);
-      if (!row) return line;
-      return formatBlockRow(row.map((c) => ({ ...c, ids: c.ids.map((id) => blockIdMap.get(id) ?? id) })));
-    })
-    .join("\n");
+  const parts = parseBody(bodyMd).map((p) =>
+    p.kind === "line"
+      ? p
+      : {
+          ...p,
+          row: p.row.map((c) => ({
+            ...c,
+            items: c.items.map((x) => (typeof x === "number" ? (blockIdMap.get(x) ?? x) : x)),
+          })),
+        },
+  );
+  return writeBody(parts);
 }
 
 /** A page filled from a template, and everything made for it. */

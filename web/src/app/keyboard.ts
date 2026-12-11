@@ -507,6 +507,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // Layered Escape: closes topmost overlay / modal / expanded block / edit mode
     if (e.key === "Escape") {
       if (e.defaultPrevented) return;
+      // A row's text cell is an editor of its own: its Escape leaves Insert, then
+      // selects the cell like a block (PageBody).
+      if (e.target instanceof HTMLElement && e.target.closest(".row-text-cell .cm-editor")) return;
       if (
         vimMode() &&
         e.target instanceof HTMLElement &&

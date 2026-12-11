@@ -1,6 +1,5 @@
 import { Prec } from "@codemirror/state";
-import { keymap } from "@codemirror/view";
-import { markerLead } from "../docEmbeds";
+import { type EditorView, keymap } from "@codemirror/view";
 import type { EditorAutocomplete } from "./autocomplete";
 import {
   duplicateLinesDown,
@@ -12,6 +11,7 @@ import {
   toggleWrapSelection,
   wrapAsLink,
 } from "./commands";
+import { docRows, rowAtLine, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { createEmbedSlots } from "./embedSlots";
 import type { FindReplace } from "./findReplace";
 import type { ObsidianEditorProps } from "./types";
@@ -33,6 +33,8 @@ export function createEditorKeymap(
     | "onExitDown"
     | "onModeChange"
     | "onSave"
+    | "onEscape"
+    | "onMoveTextSideways"
   >,
   deps: {
     vimStatus: () => string;
@@ -49,9 +51,21 @@ export function createEditorKeymap(
   },
 ) {
   const { vimStatus, find, cancelPendingSave, markClean } = deps;
-  // The block row a marker line holds, by its lead block, or null.
-  const leadOf = (text: string) => markerLead(text, (id) => (props.embedBlockIds ?? []).includes(id));
-  const { enterEmbedSlot, focusAroundEmbed, focusAtBottomOfEditor } = deps.embeds;
+  // The rows in the text, and the one starting at, ending at or holding a line (1-based).
+  const rowsIn = (view: EditorView) => docRows(view.state.doc, props.embedBlockIds ?? []);
+  const leadStarting = (view: EditorView, ln: number) => rowStartingAt(rowsIn(view), ln)?.lead ?? null;
+  const leadEnding = (view: EditorView, ln: number) => rowEndingAt(rowsIn(view), ln)?.lead ?? null;
+  const leadAt = (view: EditorView, ln: number) => rowAtLine(rowsIn(view), ln)?.lead ?? null;
+  // A row moved past as one piece by Alt+↑ / Alt+↓ on plain lines.
+  const rowSpan = (view: EditorView) => (ln: number) => rowAtLine(rowsIn(view), ln);
+  function moveTextSideways(view: EditorView, dir: -1 | 1): boolean {
+    if (!props.onMoveTextSideways || props.mode === "preview") return false;
+    if (props.vimMode && vimStatus() === "INSERT") return false;
+    const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
+    props.onMoveTextSideways(view.state.doc.toString(), line, dir);
+    return true;
+  }
+  const { enterEmbedSlot, focusAtBottomOfEditor } = deps.embeds;
   const {
     wikiSuggest,
     setWikiSuggest,
@@ -73,20 +87,17 @@ export function createEditorKeymap(
     keymap.of([
       {
         key: "Alt-ArrowDown",
-        run: (view) => {
-          const sel = view.state.selection.main;
-          const doc = view.state.doc;
-          const curLine = doc.lineAt(sel.head);
-          if (curLine.number < doc.lines) {
-            const nextLine = doc.line(curLine.number + 1);
-            const em = leadOf(nextLine.text);
-            if (em !== null) {
-              focusAroundEmbed(em, "below");
-              return true;
-            }
-          }
-          return moveLinesVertically(view, 1);
-        },
+        run: (view) => moveLinesVertically(view, 1, rowSpan(view)),
+      },
+      {
+        // Alt+h / Alt+l on a paragraph: it becomes a text cell in the nearest row
+        // (not while typing in Vim's insert mode).
+        key: "Alt-h",
+        run: (view) => moveTextSideways(view, -1),
+      },
+      {
+        key: "Alt-l",
+        run: (view) => moveTextSideways(view, 1),
       },
       {
         key: "Mod-End",
@@ -103,14 +114,13 @@ export function createEditorKeymap(
           if (!sel.empty) return false;
           const doc = view.state.doc;
           const curLine = doc.lineAt(sel.head);
-          const curEm = leadOf(curLine.text);
+          const curEm = leadAt(view, curLine.number);
           if (curEm !== null) {
             enterEmbedSlot(curEm, "start");
             return true;
           }
           if (curLine.number < doc.lines) {
-            const nextLine = doc.line(curLine.number + 1);
-            const em = leadOf(nextLine.text);
+            const em = leadStarting(view, curLine.number + 1);
             if (em !== null) {
               enterEmbedSlot(em, "start");
               return true;
@@ -127,14 +137,13 @@ export function createEditorKeymap(
           if (!sel.empty) return false;
           const doc = view.state.doc;
           const curLine = doc.lineAt(sel.head);
-          const curEm = leadOf(curLine.text);
+          const curEm = leadAt(view, curLine.number);
           if (curEm !== null) {
             enterEmbedSlot(curEm, "end");
             return true;
           }
           if (curLine.number > 1) {
-            const prevLine = doc.line(curLine.number - 1);
-            const em = leadOf(prevLine.text);
+            const em = leadEnding(view, curLine.number - 1);
             if (em !== null) {
               enterEmbedSlot(em, "end");
               return true;
@@ -162,8 +171,7 @@ export function createEditorKeymap(
             const doc = view.state.doc;
             const curLine = doc.lineAt(sel.head);
             if (props.mode === "live" && curLine.number < doc.lines) {
-              const nextLine = doc.line(curLine.number + 1);
-              const m = leadOf(nextLine.text);
+              const m = leadStarting(view, curLine.number + 1);
               if (m !== null) {
                 enterEmbedSlot(m, "start");
                 return true;
@@ -197,8 +205,7 @@ export function createEditorKeymap(
             const doc = view.state.doc;
             const curLine = doc.lineAt(sel.head);
             if (props.mode === "live" && curLine.number > 1) {
-              const prevLine = doc.line(curLine.number - 1);
-              const em = leadOf(prevLine.text);
+              const em = leadEnding(view, curLine.number - 1);
               if (em !== null) {
                 enterEmbedSlot(em, "end");
                 return true;
@@ -239,8 +246,7 @@ export function createEditorKeymap(
             const doc = view.state.doc;
             const line = doc.lineAt(sel.head);
             if (sel.head === line.from && line.number > 1) {
-              const prevLine = doc.line(line.number - 1);
-              const em = leadOf(prevLine.text);
+              const em = leadEnding(view, line.number - 1);
               if (em !== null) {
                 enterEmbedSlot(em, "end");
                 return true;
@@ -258,8 +264,7 @@ export function createEditorKeymap(
             const doc = view.state.doc;
             const line = doc.lineAt(sel.head);
             if (sel.head === line.to && line.number < doc.lines) {
-              const nextLine = doc.line(line.number + 1);
-              const em = leadOf(nextLine.text);
+              const em = leadStarting(view, line.number + 1);
               if (em !== null) {
                 enterEmbedSlot(em, "start");
                 return true;
@@ -315,6 +320,7 @@ export function createEditorKeymap(
           }
           view.contentDOM.blur();
           props.onBlur?.();
+          props.onEscape?.();
           return true;
         },
       },
@@ -358,7 +364,7 @@ export function createEditorKeymap(
       },
       {
         key: "Alt-ArrowUp",
-        run: (view) => moveLinesVertically(view, -1),
+        run: (view) => moveLinesVertically(view, -1, rowSpan(view)),
       },
       {
         key: "Mod-Shift-d",

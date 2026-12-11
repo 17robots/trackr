@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { createSignal } from "solid-js";
-import { formatEmbedMarker, isBlockMarkerLine, markerLead } from "../docEmbeds";
+import { formatEmbedMarker } from "../docEmbeds";
+import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { ObsidianEditorProps } from "./types";
 
 /**
@@ -13,15 +14,13 @@ export function createEmbedSlots(
   props: Pick<ObsidianEditorProps, "embedBlockIds" | "mode" | "onExitUp" | "onRowKey" | "onRowSelect" | "rowCell">,
   getView: () => EditorView | undefined,
 ) {
-  // The block row a marker line holds, by its lead block, or null.
-  const leadOf = (text: string) => markerLead(text, (id) => (props.embedBlockIds ?? []).includes(id));
-  /** The editor line (1-based) of the row led by `leadId`. */
-  function slotLine(leadId: number): number | null {
+  /** The rows in the editor's text. */
+  const rowsOf = (view: EditorView) => docRows(view.state.doc, props.embedBlockIds ?? []);
+  /** The first and last editor line (1-based) of the row led by `leadId`. */
+  function slotLines(leadId: number): { first: number; last: number } | null {
     const cmView = getView();
     if (!cmView) return null;
-    const doc = cmView.state.doc;
-    for (let ln = 1; ln <= doc.lines; ln += 1) if (leadOf(doc.line(ln).text) === leadId) return ln;
-    return null;
+    return rowsOf(cmView).find((r) => r.lead === leadId) ?? null;
   }
   /** The block in a row that Enter, Space and z act on: the row's selected one, else the whole slot. */
   function slotScope(slotEl: HTMLElement, leadId: number): HTMLElement {
@@ -166,9 +165,9 @@ export function createEmbedSlots(
               let lastLn = doc.lines;
               while (lastLn > 1 && !doc.line(lastLn).text.trim()) lastLn -= 1;
               const lastLine = doc.line(lastLn);
-              const lastLead = leadOf(lastLine.text);
-              if (lastLead !== null) {
-                selectEmbedSlot(lastLead, "end");
+              const lastRow = rowEndingAt(rowsOf(cmView), lastLn);
+              if (lastRow !== null) {
+                selectEmbedSlot(lastRow.lead, "end");
               } else {
                 intentionalEmbedExit = true;
                 activeEmbedFocusTarget = null;
@@ -200,7 +199,7 @@ export function createEmbedSlots(
             e.preventDefault();
             e.stopPropagation();
             // With no text above the row, Escape lets go instead of leaving the text.
-            if ((slotLine(blockId) ?? 1) > 1) {
+            if ((slotLines(blockId)?.first ?? 1) > 1) {
               focusAroundEmbed(blockId, "above");
             } else {
               intentionalEmbedExit = true;
@@ -279,16 +278,7 @@ export function createEmbedSlots(
       syncEmbedViewportLock(0);
       return;
     }
-    const ids: number[] = [];
-    const seen = new Set<number>();
-    const doc = cmView.state.doc;
-    for (let ln = 1; ln <= doc.lines; ln += 1) {
-      const id = leadOf(doc.line(ln).text);
-      if (id !== null && !seen.has(id)) {
-        seen.add(id);
-        ids.push(id);
-      }
-    }
+    const ids = rowsOf(cmView).map((r) => r.lead);
     const prev = embedMounts();
     if (prev.length === ids.length && prev.every((item, i) => item.blockId === ids[i])) {
       syncEmbedViewportLock(ids.length);
@@ -301,8 +291,8 @@ export function createEmbedSlots(
   function findEmbedLinePos(blockId: number): number | null {
     const cmView = getView();
     if (!cmView) return null;
-    const ln = slotLine(blockId);
-    return ln === null ? null : cmView.state.doc.line(ln).from;
+    const lines = slotLines(blockId);
+    return lines === null ? null : cmView.state.doc.line(lines.first).from;
   }
 
   /** Level 1: Select/highlight the embedded collection/container card itself (Enter to dive in, j/k to skip past). */
@@ -356,6 +346,13 @@ export function createEmbedSlots(
       if (!slotEl.isConnected) return false;
       const scope = slotScope(slotEl, blockId);
       scope.scrollIntoView({ block: "nearest" });
+      // A text cell: into its editor.
+      const cellEditor = scope.classList.contains("row-text-cell") ? scope.querySelector(".cm-content") : null;
+      if (cellEditor instanceof HTMLElement) {
+        activeEmbedFocusTarget = cellEditor;
+        cellEditor.focus({ preventScroll: true });
+        return true;
+      }
       const baseWrap = scope.querySelector(".base-wrap");
       if (baseWrap instanceof HTMLElement) {
         activeEmbedFocusTarget = baseWrap;
@@ -404,17 +401,18 @@ export function createEmbedSlots(
     activeEmbedFocusTarget = null;
     if (!cmView) return;
     const doc = cmView.state.doc;
-    const targetLineNum = slotLine(blockId) ?? -1;
-    if (targetLineNum < 0) {
+    const span = slotLines(blockId);
+    if (!span) {
       cmView.focus();
       return;
     }
+    const rows = rowsOf(cmView);
     if (side === "above") {
-      if (targetLineNum > 1) {
-        const prevLine = doc.line(targetLineNum - 1);
-        const prevEmbed = leadOf(prevLine.text);
-        if (prevEmbed !== null) {
-          enterEmbedSlot(prevEmbed, "end");
+      if (span.first > 1) {
+        const prevLine = doc.line(span.first - 1);
+        const prevRow = rowEndingAt(rows, span.first - 1);
+        if (prevRow !== null) {
+          enterEmbedSlot(prevRow.lead, "end");
           return;
         }
         cmView.dispatch({ selection: { anchor: prevLine.to }, scrollIntoView: true });
@@ -425,11 +423,11 @@ export function createEmbedSlots(
         props.onExitUp?.();
       }
     } else {
-      if (targetLineNum < doc.lines) {
-        const nextLine = doc.line(targetLineNum + 1);
-        const nextEmbed = leadOf(nextLine.text);
-        if (nextEmbed !== null) {
-          enterEmbedSlot(nextEmbed, "start");
+      if (span.last < doc.lines) {
+        const nextLine = doc.line(span.last + 1);
+        const nextRow = rowStartingAt(rows, span.last + 1);
+        if (nextRow !== null) {
+          enterEmbedSlot(nextRow.lead, "start");
           return;
         }
         cmView.dispatch({ selection: { anchor: nextLine.from }, scrollIntoView: true });
@@ -451,8 +449,7 @@ export function createEmbedSlots(
     const cmView = getView();
     if (!cmView) return;
     const doc = cmView.state.doc;
-    const lastLine = doc.line(doc.lines);
-    if (isBlockMarkerLine(lastLine.text)) {
+    if (rowEndingAt(rowsOf(cmView), doc.lines) !== null) {
       const end = doc.length;
       cmView.dispatch({
         changes: { from: end, to: end, insert: "\n" },

@@ -1,6 +1,6 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
-import { isBlockMarkerLine } from "../docEmbeds";
+import { stripAllEmbedMarkers } from "../docEmbeds";
 import { extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
 import { pageIcon, pageViewOf, showsAsCollection, VIEW_LABELS } from "../pageView";
 
@@ -51,10 +51,10 @@ export function resolveTransclusionData(
   const rawBody = ref.heading
     ? extractHeadingSection(node.body_md, ref.heading)
     : node.body_md;
-  const excerptLines = rawBody
+  const excerptLines = stripAllEmbedMarkers(rawBody)
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l && !isBlockMarkerLine(l) && !/^!\[\[/.test(l) && !/^%%/.test(l))
+    .filter((l) => l && !/^!\[\[/.test(l) && !/^%%/.test(l))
     .slice(0, 8);
   return { exists: true, resolvedTitle: titleLabel, excerptLines };
 }

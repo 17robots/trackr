@@ -1,67 +1,271 @@
 import type { PageBlock } from "./api";
 import { evenWidths, groupIntoLayout, type DropZone } from "./gridLayout";
 
-// The blocks in a page's body. A line `:::trackr-row W:ID,ID W:ID:::` is a row of
-// 1 to 4 columns, each W wide out of 12 and holding a stack of blocks top to
-// bottom; `:::trackr-embed ID:::` is a row of one full-width block. Readers are
-// forgiving: unknown ids are dropped, a block named twice is kept the first time,
-// columns past the fourth join the fourth, and widths that don't add up to 12
-// are made even. Blocks the body never names go at the end, in their old grid
-// rows when they have them.
+// The rows of blocks and text in a page's body (body_md).
+//
+// A row is 1 to 4 columns, each W wide out of 12 and holding a stack of items
+// top to bottom. An item is a block (its id) or a text cell (the word `text`).
+// A row with no text is one line:
+//
+//   :::trackr-row 6:12,13 6:14:::      two columns: blocks 12 then 13; block 14
+//   :::trackr-embed 12:::              one full-width block (= :::trackr-row 12:12:::)
+//
+// A row with text leaves the header open (no `:::` at its end). The text cells
+// follow in reading order (columns left to right, each stack top to bottom),
+// split by `:::trackr-text:::` lines, and a `:::` line closes the row. Blank
+// lines at the ends of a cell are padding, not text:
+//
+//   :::trackr-row 8:12 4:text
+//
+//   Notes beside the board, with a [[Link]].
+//
+//   :::
+//
+//   :::trackr-row 4:text 4:12 4:13,text
+//
+//   Left column notes.
+//
+//   :::trackr-text:::
+//
+//   Notes under block 13.
+//
+//   :::
+//
+// The cell text is the page's own Markdown, so search, backlinks, export and the
+// Markdown mirror read it like any other text. A row whose cells are all empty
+// is written on one line (`:::trackr-row 6:12 6:text:::`), and a header written
+// that way has empty cells. Readers are forgiving: unknown ids are dropped, a
+// block named twice is kept the first time, columns past the fourth join the
+// fourth, widths that don't add up to 12 are made even, cells past the header's
+// text items join the last column, and a row left with no block is plain text
+// again (its cells as paragraphs). A row left open ends at the next row or at
+// the end of the body. Marker lines inside a fenced code block are code, at the
+// top level and inside a cell; a fence left open in a cell ends with the cell.
+// Blocks the page owns but the body never names go at the end, in their old grid
+// rows when they have them. core/rows.dyn reads and writes the same way; both
+// run the vectors in core/testdata/row_vectors.json.
 
-export const EMBED_MARKER_RE = /^:::trackr-embed\s+(\d+):::$/;
-const ROW_MARKER_RE = /^:::trackr-row\b(.*):::$/;
+const EMBED_RE = /^:::trackr-embed\s+(\d+):::$/;
+const ROW_OPEN = ":::trackr-row";
+const TEXT_TOKEN = "text";
+const TEXT_SEPARATOR = ":::trackr-text:::";
+const ROW_CLOSE = ":::";
 const MAX_COLUMNS = 4;
 
-/** One column of a row: its width out of 12 and its blocks, top to bottom. */
+/** A text cell in a row: Markdown, without the blank lines around it. */
+export interface RowText {
+  text: string;
+}
+/** An item in a column's stack: a block id, or a text cell. */
+export type RowItem = number | RowText;
+/** One column of a row: its width out of 12 and its items, top to bottom. */
 export interface RowColumn {
   w: number;
-  ids: number[];
+  items: RowItem[];
 }
 export type BlockRow = RowColumn[];
+
+export function isTextItem(item: RowItem): item is RowText {
+  return typeof item !== "number";
+}
+
+/** The block ids of a row, in reading order. */
+export function rowBlockIds(row: BlockRow): number[] {
+  return row.flatMap((c) => c.items.filter((x): x is number => typeof x === "number"));
+}
+
+function rowHasBlock(row: BlockRow): boolean {
+  return row.some((c) => c.items.some((x) => typeof x === "number"));
+}
+
+function rowTexts(row: BlockRow): RowText[] {
+  return row.flatMap((c) => c.items.filter(isTextItem));
+}
 
 export function formatEmbedMarker(blockId: number): string {
   return `:::trackr-embed ${blockId}:::`;
 }
 
-/** The marker line for a row; a single full-width block keeps the embed form. */
+/**
+ * A row as Markdown: one line when it has no text (a single full-width block keeps
+ * the embed form), else the open header, its cells and the closing line.
+ */
 export function formatBlockRow(row: BlockRow): string {
-  if (row.length === 1 && row[0].ids.length === 1 && row[0].w === 12) return formatEmbedMarker(row[0].ids[0]);
-  return `:::trackr-row ${row.map((c) => `${c.w}:${c.ids.join(",")}`).join(" ")}:::`;
+  const only = row.length === 1 && row[0].items.length === 1 ? row[0].items[0] : null;
+  if (typeof only === "number" && row[0].w === 12) return formatEmbedMarker(only);
+  const head = `${ROW_OPEN} ${row
+    .map((c) => `${c.w}:${c.items.map((x) => (typeof x === "number" ? String(x) : TEXT_TOKEN)).join(",")}`)
+    .join(" ")}`;
+  const texts = rowTexts(row);
+  if (texts.every((t) => t.text.trim() === "")) return `${head}:::`;
+  const out = [head];
+  texts.forEach((t, i) => {
+    if (i > 0) out.push(TEXT_SEPARATOR);
+    out.push("");
+    if (t.text.trim() !== "") out.push(t.text, "");
+  });
+  out.push(ROW_CLOSE);
+  return out.join("\n");
 }
 
-/** The row a marker line holds, as written (no id checks), or null for any other line. */
-export function parseBlockLine(text: string): BlockRow | null {
+interface RowHeader {
+  row: BlockRow;
+  /** The cells' text follows, up to the closing line. */
+  open: boolean;
+}
+
+/** The row a header line starts, as written (no id checks), or null for any other line. */
+function parseHeader(text: string): RowHeader | null {
   const t = text.trim();
-  const em = t.match(EMBED_MARKER_RE);
-  if (em) return [{ w: 12, ids: [Number(em[1])] }];
-  const rm = t.match(ROW_MARKER_RE);
-  if (!rm) return null;
+  const em = t.match(EMBED_RE);
+  if (em) return { row: [{ w: 12, items: [Number(em[1])] }], open: false };
+  if (!t.startsWith(ROW_OPEN)) return null;
+  let rest = t.slice(ROW_OPEN.length);
+  if (/^\w/.test(rest)) return null;
+  const closed = rest.endsWith(":::");
+  if (closed) rest = rest.slice(0, -3);
   const row: BlockRow = [];
-  for (const tok of rm[1].trim().split(/\s+/).filter(Boolean)) {
+  for (const tok of rest.trim().split(/\s+/).filter(Boolean)) {
     const colon = tok.indexOf(":");
     const wRaw = colon >= 0 ? tok.slice(0, colon) : "";
-    const ids = (colon >= 0 ? tok.slice(colon + 1) : tok)
-      .split(",")
-      .map((x) => x.trim())
-      .filter((x) => /^\d+$/.test(x))
-      .map(Number)
-      .filter((n) => n > 0);
-    row.push({ w: /^\d+$/.test(wRaw) ? Number(wRaw) : 0, ids });
+    const items: RowItem[] = [];
+    for (const part of (colon >= 0 ? tok.slice(colon + 1) : tok).split(",")) {
+      const x = part.trim();
+      if (x === TEXT_TOKEN) items.push({ text: "" });
+      else if (/^\d+$/.test(x) && Number(x) > 0) items.push(Number(x));
+    }
+    row.push({ w: /^\d+$/.test(wRaw) ? Number(wRaw) : 0, items });
   }
-  return row;
+  const hasText = row.some((c) => c.items.some(isTextItem));
+  // An open header without a text item is not a row: plain text, as it always was.
+  if (!closed && !hasText) return null;
+  return { row, open: !closed && hasText };
 }
 
+/** The row a header line names, as written (cells empty, no id checks), or null for any other line. */
+export function parseBlockLine(text: string): BlockRow | null {
+  return parseHeader(text)?.row ?? null;
+}
+
+/** A line that only means something to rows: a header or a cell separator. */
 export function isBlockMarkerLine(text: string): boolean {
-  return parseBlockLine(text) !== null;
+  return parseHeader(text) !== null || text.trim() === TEXT_SEPARATOR;
 }
 
-/** The first block a marker line names that passes `valid` (any when left out), or null. */
-export function markerLead(text: string, valid?: (id: number) => boolean): number | null {
-  const row = parseBlockLine(text);
-  if (!row) return null;
-  for (const col of row) for (const id of col.ids) if (!valid || valid(id)) return id;
-  return null;
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+interface Fence {
+  ch: string;
+  len: number;
+}
+
+function fenceOpens(text: string): Fence | null {
+  const m = text.match(FENCE_RE);
+  // A backtick fence's info string can't hold a backtick (that is inline code).
+  if (!m || (m[1][0] === "`" && m[2].includes("`"))) return null;
+  return { ch: m[1][0], len: m[1].length };
+}
+
+function fenceCloses(open: Fence, text: string): boolean {
+  const m = text.match(FENCE_RE);
+  return Boolean(m && m[1][0] === open.ch && m[1].length >= open.len && m[2].trim() === "");
+}
+
+function trimBlankLines(lines: readonly string[]): string {
+  let s = 0;
+  let e = lines.length;
+  while (s < e && lines[s].trim() === "") s += 1;
+  while (e > s && lines[e - 1].trim() === "") e -= 1;
+  return lines.slice(s, e).join("\n");
+}
+
+/**
+ * The cells of an open row whose text starts at line `from`: up to the closing
+ * line, else up to the next row, else to the end. A fence left open in a cell
+ * ends with the cell: the cells are read again with fences not counted.
+ */
+function readCells(lines: readonly string[], from: number): { texts: string[]; end: number } {
+  const scan = (fences: boolean) => {
+    const cells: string[][] = [[]];
+    let fence: Fence | null = null;
+    for (let k = from; k < lines.length; k += 1) {
+      const text = lines[k];
+      if (fence) {
+        cells[cells.length - 1].push(text);
+        if (fenceCloses(fence, text)) fence = null;
+        continue;
+      }
+      const t = text.trim();
+      if (t === ROW_CLOSE) return { cells, end: k, settled: true };
+      if (t === TEXT_SEPARATOR) {
+        cells.push([]);
+        continue;
+      }
+      if (parseHeader(text)) return { cells, end: k - 1, settled: true };
+      if (fences) fence = fenceOpens(text);
+      cells[cells.length - 1].push(text);
+    }
+    return { cells, end: lines.length - 1, settled: fence === null };
+  };
+  let r = scan(true);
+  if (!r.settled) r = scan(false);
+  return { texts: r.cells.map(trimBlankLines), end: r.end };
+}
+
+/** Puts the cells' text in the header's text items in order; extra cells join the last column. */
+function fillTexts(row: BlockRow, texts: readonly string[]): void {
+  let k = 0;
+  for (const c of row) {
+    for (let s = 0; s < c.items.length; s += 1) {
+      if (!isTextItem(c.items[s])) continue;
+      c.items[s] = { text: texts[k] ?? "" };
+      k += 1;
+    }
+  }
+  for (; k < texts.length; k += 1) {
+    if (texts[k] === "") continue;
+    if (row.length === 0) row.push({ w: 0, items: [] });
+    row[row.length - 1].items.push({ text: texts[k] });
+  }
+}
+
+/** A piece of a body: a plain line, or a row from line `start` to line `end` (0-based, inclusive). */
+export type BodyPart =
+  | { kind: "line"; text: string; line: number }
+  | { kind: "row"; row: BlockRow; start: number; end: number };
+
+/** A body as its lines and rows, as written (no id checks). */
+export function parseBody(bodyMd: string): BodyPart[] {
+  const lines = bodyMd.split("\n");
+  const out: BodyPart[] = [];
+  let fence: Fence | null = null;
+  let i = 0;
+  while (i < lines.length) {
+    const text = lines[i];
+    if (fence) {
+      out.push({ kind: "line", text, line: i });
+      if (fenceCloses(fence, text)) fence = null;
+      i += 1;
+      continue;
+    }
+    fence = fenceOpens(text);
+    const head = fence ? null : parseHeader(text);
+    if (!head) {
+      out.push({ kind: "line", text, line: i });
+      i += 1;
+      continue;
+    }
+    if (!head.open) {
+      out.push({ kind: "row", row: head.row, start: i, end: i });
+      i += 1;
+      continue;
+    }
+    const cells = readCells(lines, i + 1);
+    fillTexts(head.row, cells.texts);
+    out.push({ kind: "row", row: head.row, start: i, end: cells.end });
+    i = cells.end + 1;
+  }
+  return out;
 }
 
 /** Widths as written when they are 1..12 and add up to 12, else even ones. */
@@ -78,26 +282,104 @@ function settleWidths(row: BlockRow): BlockRow {
 /**
  * A row as it reads: unknown and already seen ids dropped (`seen` gains the kept
  * ones), empty columns dropped, columns past the fourth stacked into the fourth,
- * widths settled. Null when nothing is left.
+ * widths settled. Null when no block is left (its text is then plain text).
  */
 export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen: Set<number>): BlockRow | null {
   const cols: BlockRow = [];
   for (const c of raw) {
-    const ids: number[] = [];
-    for (const id of c.ids) {
-      if (!valid(id) || seen.has(id)) continue;
-      seen.add(id);
-      ids.push(id);
+    const items: RowItem[] = [];
+    for (const x of c.items) {
+      if (isTextItem(x)) {
+        items.push({ text: x.text });
+        continue;
+      }
+      if (!valid(x) || seen.has(x)) continue;
+      seen.add(x);
+      items.push(x);
     }
-    if (ids.length > 0) cols.push({ w: c.w, ids });
+    if (items.length > 0) cols.push({ w: c.w, items });
   }
-  if (cols.length === 0) return null;
+  if (!rowHasBlock(cols)) return null;
   if (cols.length > MAX_COLUMNS) {
     const extra = cols.splice(MAX_COLUMNS);
-    cols[MAX_COLUMNS - 1] = { ...cols[MAX_COLUMNS - 1], ids: [...cols[MAX_COLUMNS - 1].ids, ...extra.flatMap((c) => c.ids)] };
+    cols[MAX_COLUMNS - 1] = { ...cols[MAX_COLUMNS - 1], items: [...cols[MAX_COLUMNS - 1].items, ...extra.flatMap((c) => c.items)] };
     return settleWidths(cols.map((c) => ({ ...c, w: 0 })));
   }
   return settleWidths(cols);
+}
+
+/** The text a row with no block leaves behind: its non-empty cells as paragraphs, or "". */
+function dissolvedText(row: BlockRow): string {
+  return rowTexts(row)
+    .map((t) => t.text)
+    .filter((t) => t.trim() !== "")
+    .join("\n\n");
+}
+
+/**
+ * A body as it reads, against `valid` ids (any when left out): rows sanitized, and
+ * a row left with no block turned back into its text.
+ */
+export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyPart[] {
+  const ok = valid ?? (() => true);
+  const seen = new Set<number>();
+  const out: BodyPart[] = [];
+  // Text left by a row stands apart from the lines around it.
+  let apart = false;
+  const blankLast = () => {
+    const last = out[out.length - 1];
+    return last?.kind === "line" && last.text.trim() === "";
+  };
+  for (const p of parseBody(bodyMd)) {
+    if (apart && !(p.kind === "line" && p.text.trim() === "")) out.push({ kind: "line", text: "", line: p.kind === "line" ? p.line : p.start });
+    apart = false;
+    if (p.kind === "line") {
+      out.push(p);
+      continue;
+    }
+    const row = sanitizeRow(p.row, ok, seen);
+    if (row) {
+      out.push({ ...p, row });
+      continue;
+    }
+    const text = dissolvedText(p.row);
+    if (text === "") continue;
+    if (out.length > 0 && !blankLast()) out.push({ kind: "line", text: "", line: p.start });
+    for (const line of text.split("\n")) out.push({ kind: "line", text: line, line: p.start });
+    apart = true;
+  }
+  return out;
+}
+
+/** A body's lines and rows written back, each row the clean way. */
+export function writeBody(parts: readonly BodyPart[]): string {
+  return parts.map((p) => (p.kind === "line" ? p.text : formatBlockRow(p.row))).join("\n");
+}
+
+function quoteText(text: string): string {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+}
+
+/** A body's parts as plain lines (`| text` or `row W:ITEM,ITEM ...`), for the shared test vectors. */
+export function describeBody(parts: readonly BodyPart[]): string {
+  return parts
+    .map((p) =>
+      p.kind === "line"
+        ? `| ${p.text}`
+        : `row ${p.row.map((c) => `${c.w}:${c.items.map((x) => (typeof x === "number" ? String(x) : quoteText(x.text))).join(",")}`).join(" ")}`,
+    )
+    .join("\n");
+}
+
+/**
+ * The first block a header line names that passes `valid` (any when left out), or
+ * null for any other line.
+ */
+export function markerLead(text: string, valid?: (id: number) => boolean): number | null {
+  const row = parseBlockLine(text);
+  if (!row) return null;
+  for (const id of rowBlockIds(row)) if (!valid || valid(id)) return id;
+  return null;
 }
 
 /** Rows for blocks the body doesn't name: their old grid rows, so nothing moves. */
@@ -105,84 +387,117 @@ export function rowsFromGrid(blocks: PageBlock[]): BlockRow[] {
   const seen = new Set<number>();
   const out: BlockRow[] = [];
   for (const row of groupIntoLayout(blocks)) {
-    const raw = row.map((col) => ({ w: Math.max(0, col[0]?.w ?? 0), ids: col.map((b) => b.id) }));
+    const raw = row.map((col) => ({ w: Math.max(0, col[0]?.w ?? 0), items: col.map((b) => b.id) }));
     const clean = sanitizeRow(raw, () => true, seen);
     if (clean) out.push(clean);
   }
   return out;
 }
 
-/** A row in the body: its marker line (0-based), its lead block (the first) and its columns. */
+/**
+ * A row in the body, as the page draws it: its first line and its last (0-based),
+ * its lead (its first block, which names it), and its columns of item ids. An item
+ * id is a block id, or for a text cell -1, -2, ...: its place among the body's
+ * text cells, in reading order. `texts` holds each text cell's text by its id.
+ */
 export interface BodyRow {
   line: number;
+  end: number;
   lead: number;
-  row: BlockRow;
+  row: { w: number; ids: number[] }[];
+  texts: Map<number, string>;
 }
 
 /** The rows of a body in reading order, read the forgiving way against `valid` ids. */
 export function bodyRows(bodyMd: string, valid?: (id: number) => boolean): BodyRow[] {
-  const seen = new Set<number>();
   const out: BodyRow[] = [];
-  bodyMd.split("\n").forEach((text, line) => {
-    const raw = parseBlockLine(text);
-    if (!raw) return;
-    const row = sanitizeRow(raw, valid ?? (() => true), seen);
-    if (row) out.push({ line, lead: row[0].ids[0], row });
-  });
+  let k = 0;
+  for (const p of readBody(bodyMd, valid)) {
+    if (p.kind !== "row") continue;
+    const texts = new Map<number, string>();
+    const row = p.row.map((c) => ({
+      w: c.w,
+      ids: c.items.map((x) => {
+        if (typeof x === "number") return x;
+        k += 1;
+        texts.set(-k, x.text);
+        return -k;
+      }),
+    }));
+    out.push({ line: p.start, end: p.end, lead: rowBlockIds(p.row)[0], row, texts });
+  }
   return out;
 }
 
-/** The block ids a body's markers name, in reading order. */
+/** The block ids a body's rows name, in reading order. */
 export function markedBlockIds(bodyMd: string): number[] {
-  return bodyRows(bodyMd).flatMap((r) => r.row.flatMap((c) => c.ids));
+  return bodyRows(bodyMd).flatMap((r) => r.row.flatMap((c) => c.ids.filter((id) => id > 0)));
 }
 
-/** Removes every block marker line, for word counts, snippets and exports. */
-export function stripAllEmbedMarkers(bodyMd: string): string {
-  return bodyMd
-    .split("\n")
-    .filter((l) => !isBlockMarkerLine(l))
+function squeeze(lines: readonly string[]): string {
+  return lines
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
 /**
- * The body as the editor shows it: every marker line written the clean way (lines
- * left with no known block dropped), and the page's blocks the body doesn't name
- * appended as rows. A trailing marker gets a blank line below it, so there is
+ * The body as plain Markdown, for word counts, snippets and exports: the rows'
+ * marker lines go and their text cells stay, each a paragraph where its row was.
+ */
+export function stripAllEmbedMarkers(bodyMd: string): string {
+  const out: string[] = [];
+  for (const p of parseBody(bodyMd)) {
+    if (p.kind === "line") {
+      out.push(p.text);
+      continue;
+    }
+    const text = dissolvedText(p.row);
+    if (text !== "") out.push("", text, "");
+  }
+  return squeeze(out);
+}
+
+/** The body's text outside its rows (a row's cells go with it), for a page that shows only its prose. */
+export function proseOutsideRows(bodyMd: string): string {
+  return squeeze(parseBody(bodyMd).flatMap((p) => (p.kind === "line" ? [p.text] : [])));
+}
+
+/**
+ * The body as the editor shows it: every row written the clean way (a row left
+ * with no known block is its text again), and the page's blocks the body doesn't
+ * name appended as rows. A trailing row gets a blank line below it, so there is
  * always somewhere to type after the last block.
  */
 export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): string {
   const validIds = new Set(blocks.map((b) => b.id));
-  const valid = (id: number) => validIds.has(id);
-  const seen = new Set<number>();
-  const kept: string[] = [];
-  for (const line of bodyMd.split("\n")) {
-    const raw = parseBlockLine(line);
-    if (!raw) {
-      kept.push(line);
-      continue;
-    }
-    const row = sanitizeRow(raw, valid, seen);
-    if (row) kept.push(formatBlockRow(row));
-  }
-  let out = kept.join("\n");
+  const parts = readBody(bodyMd, (id) => validIds.has(id));
+  const seen = new Set(parts.flatMap((p) => (p.kind === "row" ? rowBlockIds(p.row) : [])));
+  let out = writeBody(parts);
   const missing = blocks.filter((b) => !seen.has(b.id));
   if (missing.length > 0) {
     const trimmed = out.replace(/\n+$/, "");
     const markers = rowsFromGrid(missing).map(formatBlockRow).join("\n\n");
     out = trimmed.length > 0 ? `${trimmed}\n\n${markers}\n` : `${markers}\n`;
-  } else if (blocks.length > 0) {
-    const lastLine = out.split("\n").pop() ?? "";
-    if (isBlockMarkerLine(lastLine)) out = `${out}\n`;
+  } else if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") {
+    out = `${out}\n`;
   }
   return out;
 }
 
-// ---- Moving blocks between rows, columns and stacks in the body text ----
+// ---- Moving blocks and text cells between rows, columns and stacks ----
 
-type BodyEntry = string | BlockRow | null;
+// A body being edited: plain lines (strings), rows, a text chunk made by a move (a
+// RowText: written as plain text with blank lines around it), or null (removed).
+type BodyEntry = string | BlockRow | RowText | null;
+
+interface Loaded {
+  entries: BodyEntry[];
+  /** For each entry, the fenced code block its line is in, or -1. */
+  fences: number[];
+  /** For each entry, its first line in the body. */
+  starts: number[];
+}
 
 interface BlockSpot {
   entry: number;
@@ -190,29 +505,107 @@ interface BlockSpot {
   stack: number;
 }
 
-function loadEntries(bodyMd: string): BodyEntry[] {
-  return bodyMd.split("\n").map((text) => {
-    const row = parseBlockLine(text);
-    if (!row) return text;
-    const cols = row.filter((c) => c.ids.length > 0).map((c) => ({ w: c.w, ids: [...c.ids] }));
-    return cols.length > 0 ? cols : text;
-  });
+const isRow = (x: BodyEntry): x is BlockRow => Array.isArray(x);
+
+function loadEntries(bodyMd: string): Loaded {
+  const entries: BodyEntry[] = [];
+  const starts: number[] = [];
+  for (const p of parseBody(bodyMd)) {
+    if (p.kind === "line") {
+      entries.push(p.text);
+      starts.push(p.line);
+      continue;
+    }
+    const cols = p.row
+      .filter((c) => c.items.length > 0)
+      .map((c) => ({ w: c.w, items: c.items.map((x) => (typeof x === "number" ? x : { text: x.text })) }));
+    if (rowHasBlock(cols)) {
+      entries.push(cols);
+      starts.push(p.start);
+      continue;
+    }
+    // A row with no block is its text, written apart from the lines around it.
+    const text = dissolvedText(p.row);
+    if (text !== "") {
+      entries.push({ text });
+      starts.push(p.start);
+    }
+  }
+  return { entries, fences: fencedLines(entries.map((x) => (typeof x === "string" ? x : ""))), starts };
 }
 
-function findSpot(entries: BodyEntry[], id: number): BlockSpot | null {
+/**
+ * For each line, the fenced code block it is part of (its opening and closing
+ * fence lines included), or -1. A fence left open runs to the end of the text.
+ */
+function fencedLines(lines: readonly string[]): number[] {
+  const out = new Array<number>(lines.length).fill(-1);
+  let open: Fence | null = null;
+  let id = -1;
+  lines.forEach((text, i) => {
+    if (open) {
+      out[i] = id;
+      if (fenceCloses(open, text)) open = null;
+      return;
+    }
+    open = fenceOpens(text);
+    if (!open) return;
+    id += 1;
+    out[i] = id;
+  });
+  return out;
+}
+
+const sameItem = (a: RowItem, b: RowItem) => a === b;
+
+function findSpot(entries: BodyEntry[], item: RowItem): BlockSpot | null {
   for (let e = 0; e < entries.length; e += 1) {
     const row = entries[e];
-    if (!Array.isArray(row)) continue;
+    if (!isRow(row)) continue;
     for (let c = 0; c < row.length; c += 1) {
-      const s = row[c].ids.indexOf(id);
+      const s = row[c].items.findIndex((x) => sameItem(x, item));
       if (s >= 0) return { entry: e, col: c, stack: s };
     }
   }
   return null;
 }
 
+/** The item an item id names (a block id, or -n for the n-th text cell), or null. */
+function resolveItem(entries: BodyEntry[], id: number): RowItem | null {
+  if (id > 0) return findSpot(entries, id) ? id : null;
+  let k = 0;
+  for (const row of entries) {
+    if (!isRow(row)) continue;
+    for (const c of row) {
+      for (const x of c.items) {
+        if (!isTextItem(x)) continue;
+        k += 1;
+        if (-k === id) return x;
+      }
+    }
+  }
+  return null;
+}
+
+/** The id of an item in the rows of `entries`, or null when no row holds it. */
+function itemIdOf(entries: BodyEntry[], item: RowItem): number | null {
+  if (typeof item === "number") return findSpot(entries, item) ? item : null;
+  let k = 0;
+  for (const row of entries) {
+    if (!isRow(row)) continue;
+    for (const c of row) {
+      for (const x of c.items) {
+        if (!isTextItem(x)) continue;
+        k += 1;
+        if (x === item) return -k;
+      }
+    }
+  }
+  return null;
+}
+
 function findLead(entries: BodyEntry[], lead: number): number {
-  return entries.findIndex((row) => Array.isArray(row) && row[0]?.ids[0] === lead);
+  return entries.findIndex((row) => isRow(row) && rowBlockIds(row)[0] === lead);
 }
 
 function evenRow(row: BlockRow): void {
@@ -222,13 +615,13 @@ function evenRow(row: BlockRow): void {
   });
 }
 
-/** Takes a block out of its row: an emptied column goes (the rest even out), an emptied row goes. */
-function takeBlock(entries: BodyEntry[], id: number): boolean {
-  const spot = findSpot(entries, id);
+/** Takes an item out of its row: an emptied column goes (the rest even out), an emptied row goes. */
+function takeItem(entries: BodyEntry[], item: RowItem): boolean {
+  const spot = findSpot(entries, item);
   if (!spot) return false;
   const row = entries[spot.entry] as BlockRow;
-  row[spot.col].ids.splice(spot.stack, 1);
-  if (row[spot.col].ids.length === 0) {
+  row[spot.col].items.splice(spot.stack, 1);
+  if (row[spot.col].items.length === 0) {
     row.splice(spot.col, 1);
     if (row.length === 0) entries[spot.entry] = null;
     else evenRow(row);
@@ -236,13 +629,53 @@ function takeBlock(entries: BodyEntry[], id: number): boolean {
   return true;
 }
 
-function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: string): string {
+/**
+ * Puts an item on its own before entry `at`: a block on a full-width row of its
+ * own, a text cell as plain text (a text cell is never alone in a row).
+ */
+function insertFresh(entries: BodyEntry[], fresh: Set<BlockRow>, at: number, item: RowItem): void {
+  const where = Math.max(0, Math.min(entries.length, at));
+  if (isTextItem(item)) {
+    entries.splice(where, 0, item);
+    return;
+  }
+  const row: BlockRow = [{ w: 12, items: [item] }];
+  fresh.add(row);
+  entries.splice(where, 0, row);
+}
+
+interface Written {
+  text: string;
+  /** The first line each row and text chunk was written at. */
+  at: Map<object, number>;
+}
+
+function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: string): Written {
+  // A row left with no block is its text again; an empty text chunk is nothing.
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (isRow(e) && !rowHasBlock(e)) {
+      const text = dissolvedText(e);
+      entries[i] = text === "" ? null : { text };
+    } else if (e !== null && typeof e === "object" && !isRow(e) && e.text.trim() === "") {
+      entries[i] = null;
+    }
+  }
   const out: string[] = [];
+  const at = new Map<object, number>();
   const nextLive = (i: number): BodyEntry | undefined => {
     for (let k = i + 1; k < entries.length; k += 1) if (entries[k] !== null) return entries[k];
     return undefined;
   };
   const blank = (x: BodyEntry | undefined) => typeof x === "string" && x.trim() === "";
+  // Rows and chunks put in by a move stand apart from the text around them.
+  const putApart = (key: object, text: string, i: number) => {
+    if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
+    at.set(key, out.length);
+    out.push(...text.split("\n"));
+    const next = nextLive(i);
+    if (next !== undefined && !blank(next)) out.push("");
+  };
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
     if (e === null) {
@@ -256,83 +689,133 @@ function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: 
       out.push(e);
       continue;
     }
-    if (fresh.has(e)) {
-      if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
-      out.push(formatBlockRow(e));
-      const next = nextLive(i);
-      if (next !== undefined && !blank(next)) out.push("");
+    if (!isRow(e)) {
+      putApart(e, e.text, i);
       continue;
     }
-    out.push(formatBlockRow(e));
+    if (fresh.has(e)) {
+      putApart(e, formatBlockRow(e), i);
+      continue;
+    }
+    at.set(e, out.length);
+    out.push(...formatBlockRow(e).split("\n"));
   }
   let text = out.join("\n");
-  if (!original.startsWith("\n")) text = text.replace(/^\n+/, "");
-  return text;
+  if (!original.startsWith("\n")) {
+    const lead = text.length - text.replace(/^\n+/, "").length;
+    text = text.slice(lead);
+    for (const [k, v] of at) at.set(k, Math.max(0, v - lead));
+  }
+  return { text, at };
 }
 
-function edit(bodyMd: string, change: (entries: BodyEntry[], fresh: Set<BlockRow>) => boolean): string {
-  const entries = loadEntries(bodyMd);
+interface EditCtx {
+  fresh: Set<BlockRow>;
+  fences: number[];
+  starts: number[];
+}
+
+function edit(bodyMd: string, change: (entries: BodyEntry[], ctx: EditCtx) => boolean): string {
+  const loaded = loadEntries(bodyMd);
   const fresh = new Set<BlockRow>();
-  if (!change(entries, fresh)) return bodyMd;
-  return serializeEntries(entries, fresh, bodyMd);
-}
-
-function insertFreshRow(entries: BodyEntry[], fresh: Set<BlockRow>, at: number, id: number): void {
-  const row: BlockRow = [{ w: 12, ids: [id] }];
-  fresh.add(row);
-  entries.splice(Math.max(0, Math.min(entries.length, at)), 0, row);
+  if (!change(loaded.entries, { fresh, fences: loaded.fences, starts: loaded.starts })) return bodyMd;
+  return serializeEntries(loaded.entries, fresh, bodyMd).text;
 }
 
 /**
- * Drops block `srcId` on an edge of block `targetId`, as the layout grid does:
- * left or right makes it a column beside the target (a full row of 4 takes it
- * on a new row below instead); above or below stacks it in the target's column,
- * or puts it on its own row when the target is alone in its row.
+ * A body after moving an item, and where the item went: `item`, its id when it is
+ * in a row (a text cell's id can change), or `line`, the first line of the plain
+ * text a text cell became. Both null when nothing names it.
  */
-export function dropBlockOnBlock(bodyMd: string, srcId: number, targetId: number, zone: DropZone): string {
-  if (srcId === targetId) return bodyMd;
-  return edit(bodyMd, (entries, fresh) => {
-    if (!findSpot(entries, targetId) || !takeBlock(entries, srcId)) return false;
-    const t = findSpot(entries, targetId)!;
+export interface MoveResult {
+  body: string;
+  item: number | null;
+  line: number | null;
+}
+
+function editItem(
+  bodyMd: string,
+  id: number,
+  change: (entries: BodyEntry[], ctx: EditCtx, item: RowItem) => boolean,
+): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const item = resolveItem(loaded.entries, id);
+  if (item === null) return { body: bodyMd, item: null, line: null };
+  const fresh = new Set<BlockRow>();
+  if (!change(loaded.entries, { fresh, fences: loaded.fences, starts: loaded.starts }, item)) {
+    return { body: bodyMd, item: id, line: null };
+  }
+  const written = serializeEntries(loaded.entries, fresh, bodyMd);
+  const newId = itemIdOf(loaded.entries, item);
+  const line = newId === null && isTextItem(item) ? (written.at.get(item) ?? null) : null;
+  return { body: written.text, item: newId, line };
+}
+
+/**
+ * Drops item `srcId` on an edge of item `targetId`, as the layout grid did: left
+ * or right makes it a column beside the target (a full row of 4 takes it on a new
+ * row below instead); above or below stacks it in the target's column, or puts it
+ * on its own row when the target is alone in its row. Ids are item ids (see
+ * BodyRow): a text cell that ends up on its own is plain text again.
+ */
+export function dropItemOnItem(bodyMd: string, srcId: number, targetId: number, zone: DropZone): MoveResult {
+  if (srcId === targetId) return { body: bodyMd, item: srcId, line: null };
+  return editItem(bodyMd, srcId, (entries, { fresh }, src) => {
+    const target = resolveItem(entries, targetId);
+    if (target === null || !takeItem(entries, src)) return false;
+    const t = findSpot(entries, target)!;
     const row = entries[t.entry] as BlockRow;
     if (zone === "left" || zone === "right") {
       if (row.length < MAX_COLUMNS) {
-        row.splice(zone === "left" ? t.col : t.col + 1, 0, { w: 0, ids: [srcId] });
+        row.splice(zone === "left" ? t.col : t.col + 1, 0, { w: 0, items: [src] });
         evenRow(row);
       } else {
-        insertFreshRow(entries, fresh, t.entry + 1, srcId);
+        insertFresh(entries, fresh, t.entry + 1, src);
       }
       return true;
     }
-    if (row.length > 1 || row[t.col].ids.length > 1) {
-      row[t.col].ids.splice(zone === "above" ? t.stack : t.stack + 1, 0, srcId);
+    if (row.length > 1 || row[t.col].items.length > 1) {
+      row[t.col].items.splice(zone === "above" ? t.stack : t.stack + 1, 0, src);
     } else {
-      insertFreshRow(entries, fresh, zone === "above" ? t.entry : t.entry + 1, srcId);
+      insertFresh(entries, fresh, zone === "above" ? t.entry : t.entry + 1, src);
     }
     return true;
   });
 }
 
-/** Moves block `srcId` onto its own full-width row before body line `line` (0-based; past the end appends). */
-export function dropBlockAtLine(bodyMd: string, srcId: number, line: number): string {
-  return edit(bodyMd, (entries, fresh) => {
-    if (!takeBlock(entries, srcId)) return false;
-    insertFreshRow(entries, fresh, line, srcId);
-    return true;
-  });
+export function dropBlockOnBlock(bodyMd: string, srcId: number, targetId: number, zone: DropZone): string {
+  return dropItemOnItem(bodyMd, srcId, targetId, zone).body;
 }
 
-/** Moves block `srcId` to the bottom of column `col` of the row led by `lead`. */
+/** The entry holding body line `line` (0-based); past the end is the end. */
+function entryAtLine(starts: readonly number[], line: number): number {
+  let e = 0;
+  while (e < starts.length && starts[e] < line) e += 1;
+  return e;
+}
+
+/** Moves item `srcId` onto its own before body line `line` (0-based; past the end appends). */
+export function dropBlockAtLine(bodyMd: string, srcId: number, line: number): string {
+  return editItem(bodyMd, srcId, (entries, { fresh, starts }, src) => {
+    const at = entryAtLine(starts, line);
+    // A row the take empties stays in its place as null, so `at` still holds.
+    if (!takeItem(entries, src)) return false;
+    insertFresh(entries, fresh, at, src);
+    return true;
+  }).body;
+}
+
+/** Moves item `srcId` to the bottom of column `col` of the row led by `lead`. */
 export function dropBlockAtColumnEnd(bodyMd: string, srcId: number, lead: number, col: number): string {
-  return edit(bodyMd, (entries) => {
+  return editItem(bodyMd, srcId, (entries, _ctx, src) => {
     const at = findLead(entries, lead);
-    const anchor = at >= 0 ? (entries[at] as BlockRow)[col]?.ids[0] : undefined;
-    if (anchor === undefined || anchor === srcId || !takeBlock(entries, srcId)) return false;
+    const anchor = at >= 0 ? (entries[at] as BlockRow)[col]?.items[0] : undefined;
+    if (anchor === undefined || anchor === src || !takeItem(entries, src)) return false;
     const spot = findSpot(entries, anchor);
     if (!spot) return false;
-    (entries[spot.entry] as BlockRow)[spot.col].ids.push(srcId);
+    (entries[spot.entry] as BlockRow)[spot.col].items.push(src);
     return true;
-  });
+  }).body;
 }
 
 /** Sets the widths of columns `left` and `left + 1` of the row led by `lead`. */
@@ -359,59 +842,96 @@ export function equalizeRow(bodyMd: string, lead: number): string {
   });
 }
 
-/** Takes a block out of the body; its column and row go when it was the last one in them. */
-export function removeBlockFromBody(bodyMd: string, blockId: number): string {
-  return edit(bodyMd, (entries) => takeBlock(entries, blockId));
+/** Takes an item (a block, or a text cell by its id) out of the body; its column and row go when it was the last one in them. */
+export function removeBlockFromBody(bodyMd: string, id: number): string {
+  return editItem(bodyMd, id, (entries, _ctx, item) => takeItem(entries, item)).body;
 }
 
 /** Puts block `newId` on its own full-width row just below the row led by `lead`. */
 export function insertBlockRowAfter(bodyMd: string, lead: number, newId: number): string {
-  return edit(bodyMd, (entries, fresh) => {
+  return edit(bodyMd, (entries, { fresh }) => {
     const at = findLead(entries, lead);
     if (at < 0) return false;
-    insertFreshRow(entries, fresh, at + 1, newId);
+    insertFresh(entries, fresh, at + 1, newId);
     return true;
   });
 }
 
-/** The nearest row past entry `at` in direction `dir`, or -1. */
-function neighborRow(entries: BodyEntry[], at: number, dir: -1 | 1): number {
-  for (let e = at + dir; e >= 0 && e < entries.length; e += dir) if (Array.isArray(entries[e])) return e;
-  return -1;
+/**
+ * Puts `text` where block `blockId` was: as plain text in place of its row when it
+ * was alone there, else just below its row (which keeps the rest). Appended when
+ * the body never names the block.
+ */
+export function replaceBlockWithText(bodyMd: string, blockId: number, text: string): string {
+  const next = edit(bodyMd, (entries) => {
+    const spot = findSpot(entries, blockId);
+    if (!spot) return false;
+    const row = entries[spot.entry] as BlockRow;
+    if (rowBlockIds(row).length === 1 && rowTexts(row).length === 0) {
+      entries.splice(spot.entry, 1, ...text.split("\n"));
+      return true;
+    }
+    takeItem(entries, blockId);
+    entries.splice(spot.entry + 1, 0, { text });
+    return true;
+  });
+  if (next !== bodyMd || findSpotInBody(bodyMd, blockId)) return next;
+  return bodyMd.trim() ? `${bodyMd.trimEnd()}\n\n${text}` : text;
 }
 
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+function findSpotInBody(bodyMd: string, blockId: number): boolean {
+  return findSpot(loadEntries(bodyMd).entries, blockId) !== null;
+}
+
+/** The text of text cell `id`, or null when there is no such cell. */
+export function textCellOf(bodyMd: string, id: number): string | null {
+  const item = resolveItem(loadEntries(bodyMd).entries, id);
+  return item !== null && isTextItem(item) ? item.text : null;
+}
+
+/** The body with text cell `id` holding `text`; unchanged when there is no such cell. */
+export function setTextCell(bodyMd: string, id: number, text: string): string {
+  if (id >= 0) return bodyMd;
+  return editItem(bodyMd, id, (_entries, _ctx, item) => {
+    if (!isTextItem(item) || item.text === text) return false;
+    item.text = text;
+    return true;
+  }).body;
+}
 
 /**
- * For each line, the fenced code block it is part of (its opening and closing
- * fence lines included), or -1. A fence left open runs to the end of the text.
+ * Adds an empty text cell beside item `id`: a column of its own to the right of
+ * the item's column while the row has room, else just below the item in its stack.
  */
-function fencedLines(lines: readonly string[]): number[] {
-  const out = new Array<number>(lines.length).fill(-1);
-  let open: { ch: string; len: number; id: number } | null = null;
-  let next = 0;
-  lines.forEach((text, i) => {
-    const m = text.match(FENCE_RE);
-    if (open) {
-      out[i] = open.id;
-      if (m && m[1][0] === open.ch && m[1].length >= open.len && m[2].trim() === "") open = null;
-      return;
-    }
-    // A backtick fence's info string can't hold a backtick (that is inline code).
-    if (!m || (m[1][0] === "`" && m[2].includes("`"))) return;
-    open = { ch: m[1][0], len: m[1].length, id: next };
-    next += 1;
-    out[i] = open.id;
-  });
-  return out;
+export function addTextCell(bodyMd: string, id: number): MoveResult {
+  const { entries } = loadEntries(bodyMd);
+  const item = resolveItem(entries, id);
+  const spot = item === null ? null : findSpot(entries, item);
+  if (!spot) return { body: bodyMd, item: null, line: null };
+  const cell: RowText = { text: "" };
+  const row = entries[spot.entry] as BlockRow;
+  if (row.length < MAX_COLUMNS) {
+    row.splice(spot.col + 1, 0, { w: 0, items: [cell] });
+    evenRow(row);
+  } else {
+    row[spot.col].items.splice(spot.stack + 1, 0, cell);
+  }
+  const written = serializeEntries(entries, new Set(), bodyMd);
+  return { body: written.text, item: itemIdOf(entries, cell), line: null };
+}
+
+/** The nearest row past entry `at` in direction `dir`, or -1. */
+function neighborRow(entries: BodyEntry[], at: number, dir: -1 | 1): number {
+  for (let e = at + dir; e >= 0 && e < entries.length; e += dir) if (isRow(entries[e])) return e;
+  return -1;
 }
 
 const isBlankEntry = (x: BodyEntry) => x === null || (typeof x === "string" && x.trim() === "");
 
 /**
- * The entry a lone block row steps past from line `k` (inclusive first and last
- * line): a row on its own, a whole fenced code block, or a chunk of text, the run
- * of non-blank lines around `k` with no row and no fence in it.
+ * The entry a lone block row steps past from entry `k` (inclusive first and last):
+ * a row on its own, a whole fenced code block, or a chunk of text, the run of
+ * non-blank lines around `k` with no row and no fence in it.
  */
 function stepUnit(entries: BodyEntry[], fences: readonly number[], k: number): [number, number] {
   if (fences[k] >= 0) {
@@ -421,7 +941,7 @@ function stepUnit(entries: BodyEntry[], fences: readonly number[], k: number): [
     while (e + 1 < entries.length && fences[e + 1] === fences[k]) e += 1;
     return [s, e];
   }
-  if (Array.isArray(entries[k])) return [k, k];
+  if (isRow(entries[k])) return [k, k];
   const text = (i: number) => typeof entries[i] === "string" && !isBlankEntry(entries[i]) && fences[i] < 0;
   let s = k;
   let e = k;
@@ -431,133 +951,176 @@ function stepUnit(entries: BodyEntry[], fences: readonly number[], k: number): [
 }
 
 /**
- * Alt+↑ / Alt+↓ and the menu's Move up / down. A block in a stack swaps with the
- * block above or below it in its column; at the end of the stack, or in a row of
- * several columns, it leaves for a row of its own just above or below. A block
+ * Alt+↑ / Alt+↓ and the menu's Move up / down, for a block or a text cell. An
+ * item in a stack swaps with the item above or below it in its column; at the end
+ * of the stack, or in a row of several columns, it leaves the row: a block for a
+ * row of its own just above or below, a text cell to be plain text there. A block
  * alone on its row moves one step past the next entry that way, skipping blank
  * lines: past a row (the two rows swap), else past one chunk of text: the run of
- * non-blank lines up to the next blank line or row line, so a paragraph, a heading
- * line and the lines under it, or a tight list, or a whole fenced code block,
- * blank lines inside it included. The text itself never changes, only which side
- * of the row it is on, and the blank lines between them stay between them. With
- * nothing but blank lines left that way, nothing moves.
+ * non-blank lines up to the next blank line or row, so a paragraph, a heading line
+ * and the lines under it, or a tight list, or a whole fenced code block, blank
+ * lines inside it included. The text itself never changes, only which side of the
+ * row it is on, and the blank lines between them stay between them. With nothing
+ * but blank lines left that way, nothing moves.
  */
-export function moveBlockVertically(bodyMd: string, id: number, dir: -1 | 1): string {
-  const fences = fencedLines(bodyMd.split("\n"));
-  return edit(bodyMd, (entries, fresh) => {
-    const spot = findSpot(entries, id);
-    if (!spot) return false;
+export function moveItemVertically(bodyMd: string, id: number, dir: -1 | 1): MoveResult {
+  return editItem(bodyMd, id, (entries, { fresh, fences }, item) => {
+    const spot = findSpot(entries, item)!;
     const row = entries[spot.entry] as BlockRow;
-    const stack = row[spot.col].ids;
+    const stack = row[spot.col].items;
     const to = spot.stack + dir;
     if (to >= 0 && to < stack.length) {
       [stack[spot.stack], stack[to]] = [stack[to], stack[spot.stack]];
       return true;
     }
     if (row.length > 1 || stack.length > 1) {
-      takeBlock(entries, id);
-      insertFreshRow(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, id);
+      takeItem(entries, item);
+      insertFresh(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, item);
       return true;
     }
-    // A row line inside a code block is the code's text: it stays put.
-    if (fences[spot.entry] >= 0) return false;
     let k = spot.entry + dir;
     while (k >= 0 && k < entries.length && isBlankEntry(entries[k])) k += dir;
     if (k < 0 || k >= entries.length) return false;
     const [s, e] = stepUnit(entries, fences, k);
     const unit = entries.slice(s, e + 1);
+    // The text stepped past takes the row's place, and the blank lines between them
+    // stay with the row; but where that would put the text right against other text,
+    // they stay between the two, so the text reads as it did.
+    const prose = (x: BodyEntry | undefined) => typeof x === "string" && x.trim() !== "";
     if (dir > 0) {
       const gap = entries.slice(spot.entry + 1, s);
-      entries.splice(spot.entry, e - spot.entry + 1, ...unit, ...gap, row);
+      const keep = prose(entries[spot.entry - 1]) && prose(unit[0]);
+      entries.splice(spot.entry, e - spot.entry + 1, ...(keep ? [...gap, ...unit] : [...unit, ...gap]), row);
     } else {
       const gap = entries.slice(e + 1, spot.entry);
-      entries.splice(s, spot.entry - s + 1, row, ...gap, ...unit);
+      const keep = prose(unit[unit.length - 1]) && prose(entries[spot.entry + 1]);
+      entries.splice(s, spot.entry - s + 1, row, ...(keep ? [...unit, ...gap] : [...gap, ...unit]));
     }
     return true;
   });
 }
 
+export function moveBlockVertically(bodyMd: string, id: number, dir: -1 | 1): string {
+  return moveItemVertically(bodyMd, id, dir).body;
+}
+
 /**
- * The row a block alone on its row joins on Alt+← / Alt+→: the nearest row
- * above or below, nearest by the lines of text between them (blank lines don't
- * count), the row above on a tie; -1 when there is no other row.
+ * The row an item on its own joins on Alt+← / Alt+→, from the entries `s`..`e`
+ * it takes: the nearest row above or below, nearest by the lines of text between
+ * them (blank lines don't count), the row above on a tie; -1 when there is none.
  */
-function pairRow(entries: BodyEntry[], at: number): number {
-  const above = neighborRow(entries, at, -1);
-  const below = neighborRow(entries, at, 1);
+function pairRow(entries: BodyEntry[], s: number, e: number): number {
+  const above = neighborRow(entries, s, -1);
+  const below = neighborRow(entries, e, 1);
   if (above < 0 || below < 0) return above < 0 ? below : above;
   const textLines = (from: number, to: number) => entries.slice(from + 1, to).filter((x) => !isBlankEntry(x)).length;
-  return textLines(above, at) <= textLines(at, below) ? above : below;
+  return textLines(above, s) <= textLines(e, below) ? above : below;
 }
 
 /** How many columns the row a lone block `id` would join on Alt+← / Alt+→ has; null when it isn't alone or has no row to join. */
 export function pairRowColumns(bodyMd: string, id: number): number | null {
-  const entries = loadEntries(bodyMd);
-  const spot = findSpot(entries, id);
+  const { entries } = loadEntries(bodyMd);
+  const item = resolveItem(entries, id);
+  const spot = item === null ? null : findSpot(entries, item);
   if (!spot) return null;
   const row = entries[spot.entry] as BlockRow;
-  if (row.length !== 1 || row[0].ids.length !== 1) return null;
-  const other = pairRow(entries, spot.entry);
+  if (row.length !== 1 || row[0].items.length !== 1) return null;
+  const other = pairRow(entries, spot.entry, spot.entry);
   return other < 0 ? null : (entries[other] as BlockRow).length;
 }
 
 /**
- * Alt+← / Alt+→ and the menu's column moves: a column trades places with its
- * neighbor (a stacked block moves into the next column); past the edge a stacked
- * block becomes a new column while there is room. A block alone on its row goes
- * beside the nearest row (see pairRow), at its left or right end; when that row
- * already has 4 columns, nothing moves.
+ * Alt+← / Alt+→ and the menu's column moves, for a block or a text cell: a column
+ * trades places with its neighbor (a stacked item moves into the next column);
+ * past the edge a stacked item becomes a new column while there is room, else it
+ * leaves the row (a text cell as plain text). A block alone on its row goes beside
+ * the nearest row (see pairRow), at its left or right end; when that row already
+ * has 4 columns, nothing moves.
  */
-export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): string {
-  const entries0 = loadEntries(bodyMd);
-  const spot0 = findSpot(entries0, id);
-  if (!spot0) return bodyMd;
+export function moveItemHorizontally(bodyMd: string, id: number, dir: -1 | 1): MoveResult {
+  const { entries: entries0 } = loadEntries(bodyMd);
+  const item0 = resolveItem(entries0, id);
+  const spot0 = item0 === null ? null : findSpot(entries0, item0);
+  if (!spot0) return { body: bodyMd, item: null, line: null };
   const row0 = entries0[spot0.entry] as BlockRow;
-  if (row0.length === 1 && row0[0].ids.length === 1) {
-    const other = pairRow(entries0, spot0.entry);
-    if (other < 0) return bodyMd;
+  if (row0.length === 1 && row0[0].items.length === 1) {
+    const unchanged = { body: bodyMd, item: id, line: null };
+    const other = pairRow(entries0, spot0.entry, spot0.entry);
+    if (other < 0) return unchanged;
     const target = entries0[other] as BlockRow;
-    if (target.length >= MAX_COLUMNS) return bodyMd;
-    const edgeId = dir < 0 ? target[0].ids[0] : target[target.length - 1].ids[0];
-    return dropBlockOnBlock(bodyMd, id, edgeId, dir < 0 ? "left" : "right");
+    if (target.length >= MAX_COLUMNS) return unchanged;
+    const edge = dir < 0 ? target[0].items[0] : target[target.length - 1].items[0];
+    const edgeId = itemIdOf(entries0, edge);
+    if (edgeId === null) return unchanged;
+    return dropItemOnItem(bodyMd, id, edgeId, dir < 0 ? "left" : "right");
   }
-  return edit(bodyMd, (entries, fresh) => {
-    const spot = findSpot(entries, id)!;
+  return editItem(bodyMd, id, (entries, { fresh }, item) => {
+    const spot = findSpot(entries, item)!;
     const row = entries[spot.entry] as BlockRow;
     const to = spot.col + dir;
     if (to >= 0 && to < row.length) {
-      if (row[spot.col].ids.length === 1) {
+      if (row[spot.col].items.length === 1) {
         [row[spot.col], row[to]] = [row[to], row[spot.col]];
       } else {
-        row[spot.col].ids.splice(spot.stack, 1);
-        row[to].ids.push(id);
+        row[spot.col].items.splice(spot.stack, 1);
+        row[to].items.push(item);
       }
       return true;
     }
-    if (row[spot.col].ids.length > 1 && row.length < MAX_COLUMNS) {
-      row[spot.col].ids.splice(spot.stack, 1);
-      if (dir < 0) row.unshift({ w: 0, ids: [id] });
-      else row.push({ w: 0, ids: [id] });
+    if (row[spot.col].items.length > 1 && row.length < MAX_COLUMNS) {
+      row[spot.col].items.splice(spot.stack, 1);
+      if (dir < 0) row.unshift({ w: 0, items: [item] });
+      else row.push({ w: 0, items: [item] });
       evenRow(row);
       return true;
     }
-    takeBlock(entries, id);
-    insertFreshRow(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, id);
+    takeItem(entries, item);
+    insertFresh(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, item);
     return true;
   });
 }
 
-/** Takes block `id` out of its shared row onto its own full-width row below it. */
+export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): string {
+  return moveItemHorizontally(bodyMd, id, dir).body;
+}
+
+/**
+ * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor in plain text: the chunk of text
+ * at body line `line` (as a lone block steps past: a paragraph, a heading with its
+ * lines, a tight list or a whole fenced code block) becomes a text cell in the
+ * nearest row (see pairRow), a new column at its left or right end. Nothing moves
+ * on a blank line, with no row, or when the nearest row has 4 columns.
+ */
+export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const { entries, fences, starts } = loaded;
+  const none = { body: bodyMd, item: null, line: null };
+  const k = starts.indexOf(line);
+  if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) return none;
+  const [s, e] = stepUnit(entries, fences, k);
+  const target = pairRow(entries, s, e);
+  if (target < 0) return none;
+  const row = entries[target] as BlockRow;
+  if (row.length >= MAX_COLUMNS) return none;
+  const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
+  for (let i = s; i <= e; i += 1) entries[i] = null;
+  if (dir < 0) row.unshift({ w: 0, items: [cell] });
+  else row.push({ w: 0, items: [cell] });
+  evenRow(row);
+  const written = serializeEntries(entries, new Set(), bodyMd);
+  return { body: written.text, item: itemIdOf(entries, cell), line: null };
+}
+
+/** Takes item `id` out of its shared row onto its own below it (a text cell as plain text). */
 export function makeBlockFullWidth(bodyMd: string, id: number): string {
-  return edit(bodyMd, (entries, fresh) => {
-    const spot = findSpot(entries, id);
-    if (!spot) return false;
+  return editItem(bodyMd, id, (entries, { fresh }, item) => {
+    const spot = findSpot(entries, item)!;
     const row = entries[spot.entry] as BlockRow;
-    if (row.length === 1 && row[0].ids.length === 1) return false;
-    takeBlock(entries, id);
-    insertFreshRow(entries, fresh, spot.entry + 1, id);
+    if (row.length === 1 && row[0].items.length === 1) return false;
+    takeItem(entries, item);
+    insertFresh(entries, fresh, spot.entry + 1, item);
     return true;
-  });
+  }).body;
 }
 
 // Matches equal lines of a and b in order (a longest common subsequence), as
@@ -631,9 +1194,9 @@ interface KeptMarker {
 }
 
 /**
- * Merges prose edited without its markers (a layout, canvas or collection page's
- * body) with the `:::trackr-embed <id>:::` markers stored in `originalBodyMd`, so
- * the blocks keep their places in the text view. Each marker is anchored to the
+ * Merges prose edited without its rows (a canvas or collection page's body) with
+ * the rows stored in `originalBodyMd`, text cells and all, so the blocks keep
+ * their places in the text view. Each marker is anchored to the
  * paragraph just before it, else the one just after it, and goes back next to it
  * while that paragraph is still there, however the text around it changed. A
  * marker whose paragraphs are both gone goes to the end.
@@ -642,12 +1205,20 @@ export function mergeProseWithPreservedEmbeds(
   nextProse: string,
   originalBodyMd: string,
 ): string {
-  const cleanProse = stripAllEmbedMarkers(nextProse).trimEnd();
-  const oldLines = originalBodyMd.split("\n");
-  const isMarker = (l: string) => isBlockMarkerLine(l);
-  if (!oldLines.some(isMarker)) return cleanProse;
+  const cleanProse = proseOutsideRows(nextProse).trimEnd();
+  // Each stored row (its text cells too) stands as one marker line here, put
+  // back whole at the end.
+  const rowText: string[] = [];
+  const bodyLines = originalBodyMd.split("\n");
+  const oldLines = parseBody(originalBodyMd).map((p) => {
+    if (p.kind === "line") return p.text;
+    rowText.push(bodyLines.slice(p.start, p.end + 1).join("\n").trim());
+    return `${ROW_PLACEHOLDER}${rowText.length - 1}`;
+  });
+  const isMarker = (l: string) => l.startsWith(ROW_PLACEHOLDER);
+  if (rowText.length === 0) return cleanProse;
   // Saving the same prose again leaves the stored text exactly as it was.
-  if (cleanProse === stripAllEmbedMarkers(originalBodyMd)) return originalBodyMd;
+  if (cleanProse === proseOutsideRows(originalBodyMd)) return originalBodyMd;
 
   // The stored prose lines by paragraph: a blank line or a marker ends one.
   const paraOf = new Array<number>(oldLines.length).fill(-1);
@@ -664,9 +1235,10 @@ export function mergeProseWithPreservedEmbeds(
   const seen = new Set<string>();
   for (let i = 0; i < oldLines.length; i += 1) {
     if (!isMarker(oldLines[i])) continue;
-    const line = oldLines[i].trim();
-    if (seen.has(line)) continue;
-    seen.add(line);
+    const line = oldLines[i];
+    const key = rowText[Number(line.slice(ROW_PLACEHOLDER.length))];
+    if (seen.has(key)) continue;
+    seen.add(key);
     let before = -1;
     for (let k = i - 1; k >= 0 && before < 0; k -= 1) before = paraOf[k];
     let after = -1;
@@ -765,5 +1337,8 @@ export function mergeProseWithPreservedEmbeds(
     blankDue = false;
   }
   if (blankDue) out.push("");
-  return out.join("\n");
+  return out.map((l) => (isMarker(l) ? rowText[Number(l.slice(ROW_PLACEHOLDER.length))] : l)).join("\n");
 }
+
+// Stands for a stored row while prose is merged around it; no typed line starts so.
+const ROW_PLACEHOLDER = "\u0000trackr-row:";

@@ -161,6 +161,8 @@ export interface BlockArrangement {
   remove: (blockId: number) => void;
   /** Puts a page tile's text into the page in its place (text pages). */
   mergeTile?: (b: PageBlock, target: TrackrNode) => void;
+  /** Adds an empty text cell beside the block, in its row (text pages). */
+  addText?: (b: PageBlock) => void;
 }
 
 export function createBlockSurface(deps: BlockSurfaceDeps) {

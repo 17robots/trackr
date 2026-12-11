@@ -26,7 +26,7 @@ export interface ObsidianEditorProps {
   onUploadFile?: (file: File) => Promise<Attachment | null>;
   /** Finishes an upload in a page the editor no longer shows: swap `placeholder` for `replacement` there. */
   onFinishUploadInNode?: (nodeId: number, placeholder: string, replacement: string) => void;
-  /** The blocks the text's marker lines may name; each marker line shows as a block row, keyed by its first block. */
+  /** The blocks the text's rows may name; each row shows as one widget, keyed by its first block. */
   embedBlockIds?: number[];
   renderEmbed?: (
     blockId: number,
@@ -51,6 +51,13 @@ export interface ObsidianEditorProps {
   onDropNodesIntoEditor?: (nodeIds: number[]) => Promise<number[]>;
   onExitUp?: () => void;
   onExitDown?: () => void;
+  /** Escape let go of the text (after onBlur): a text cell's editor hands the keys back to its row. */
+  onEscape?: () => void;
+  /**
+   * Alt+h / Alt+l with the cursor on body line `line` (0-based) of `text` (the
+   * editor's text): its paragraph goes into the nearest row as a text cell.
+   */
+  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   onClickTag?: (tag: string) => void;
   scrollToHeading?: string | null;

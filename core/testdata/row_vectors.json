@@ -1,0 +1,129 @@
+[
+  {
+    "name": "one-line rows stay as they are",
+    "body": "Intro\n\n:::trackr-row 6:12,13 6:14:::\n\n:::trackr-embed 7:::\n",
+    "parsed": "| Intro\n| \nrow 6:12,13 6:14\n| \nrow 12:7\n| ",
+    "written": "Intro\n\n:::trackr-row 6:12,13 6:14:::\n\n:::trackr-embed 7:::\n"
+  },
+  {
+    "name": "a text cell beside a block",
+    "body": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it, with a [[Link]].\n\n:::\n\nOutro",
+    "parsed": "| Intro\n| \nrow 8:12 4:\"Notes beside it, with a [[Link]].\"\n| \n| Outro",
+    "written": "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes beside it, with a [[Link]].\n\n:::\n\nOutro"
+  },
+  {
+    "name": "mixed stacks with two text cells",
+    "body": ":::trackr-row 4:text 4:12,13 4:14,text\n\nLeft notes.\n\nSecond paragraph.\n\n:::trackr-text:::\n\nUnder 14.\n\n:::",
+    "parsed": "row 4:\"Left notes.\\n\\nSecond paragraph.\" 4:12,13 4:14,\"Under 14.\"",
+    "written": ":::trackr-row 4:text 4:12,13 4:14,text\n\nLeft notes.\n\nSecond paragraph.\n\n:::trackr-text:::\n\nUnder 14.\n\n:::"
+  },
+  {
+    "name": "cells without blank lines around them read the same",
+    "body": ":::trackr-row 6:1 6:text\nNotes\n:::\nafter",
+    "parsed": "row 6:1 6:\"Notes\"\n| after",
+    "written": ":::trackr-row 6:1 6:text\n\nNotes\n\n:::\nafter"
+  },
+  {
+    "name": "a marker in a top-level code fence is code",
+    "body": "```\n:::trackr-embed 5:::\n:::trackr-row 6:1 6:text\n```\n:::trackr-embed 6:::",
+    "parsed": "| ```\n| :::trackr-embed 5:::\n| :::trackr-row 6:1 6:text\n| ```\nrow 12:6",
+    "written": "```\n:::trackr-embed 5:::\n:::trackr-row 6:1 6:text\n```\n:::trackr-embed 6:::"
+  },
+  {
+    "name": "a closing line inside a cell's code fence is code",
+    "body": ":::trackr-row 6:1 6:text\n\n```md\n:::\n:::trackr-text:::\n```\n\n:::\nafter",
+    "parsed": "row 6:1 6:\"```md\\n:::\\n:::trackr-text:::\\n```\"\n| after",
+    "written": ":::trackr-row 6:1 6:text\n\n```md\n:::\n:::trackr-text:::\n```\n\n:::\nafter"
+  },
+  {
+    "name": "a fence left open in a cell ends with the cell",
+    "body": ":::trackr-row 6:1 6:text\n\n```\ncode\n\n:::\n\nafter",
+    "parsed": "row 6:1 6:\"```\\ncode\"\n| \n| after",
+    "written": ":::trackr-row 6:1 6:text\n\n```\ncode\n\n:::\n\nafter"
+  },
+  {
+    "name": "an unclosed row runs to the end",
+    "body": "top\n:::trackr-row 6:1 6:text\n\nhello\n\nworld",
+    "parsed": "| top\nrow 6:1 6:\"hello\\n\\nworld\"",
+    "written": "top\n:::trackr-row 6:1 6:text\n\nhello\n\nworld\n\n:::"
+  },
+  {
+    "name": "an unclosed row ends at the next row",
+    "body": ":::trackr-row 6:1 6:text\n\nhello\n:::trackr-embed 2:::\n\nend",
+    "parsed": "row 6:1 6:\"hello\"\nrow 12:2\n| \n| end",
+    "written": ":::trackr-row 6:1 6:text\n\nhello\n\n:::\n:::trackr-embed 2:::\n\nend"
+  },
+  {
+    "name": "empty cells: a closed header, and an open one with nothing in it",
+    "body": ":::trackr-row 6:1 6:text:::\n\n:::trackr-row 6:2 6:text\n\n:::\n",
+    "parsed": "row 6:1 6:\"\"\n| \nrow 6:2 6:\"\"\n| ",
+    "written": ":::trackr-row 6:1 6:text:::\n\n:::trackr-row 6:2 6:text:::\n"
+  },
+  {
+    "name": "an empty cell among full ones keeps its place",
+    "body": ":::trackr-row 4:text 4:3 4:text\n\n:::trackr-text:::\n\nright\n\n:::",
+    "parsed": "row 4:\"\" 4:3 4:\"right\"",
+    "written": ":::trackr-row 4:text 4:3 4:text\n\n:::trackr-text:::\n\nright\n\n:::"
+  },
+  {
+    "name": "more than four columns join the fourth, text cells too",
+    "body": ":::trackr-row 1 2 3:text 4 5:::",
+    "parsed": "row 3:1 3:2 3:\"\" 3:4,5",
+    "written": ":::trackr-row 3:1 3:2 3:text 3:4,5:::"
+  },
+  {
+    "name": "bad widths even out",
+    "body": ":::trackr-row 5:1 5:text\n\nhi\n\n:::\n\n:::trackr-row 13:2 0:3:::",
+    "parsed": "row 6:1 6:\"hi\"\n| \nrow 6:2 6:3",
+    "written": ":::trackr-row 6:1 6:text\n\nhi\n\n:::\n\n:::trackr-row 6:2 6:3:::"
+  },
+  {
+    "name": "cells past the header's text items join the last column",
+    "body": ":::trackr-row 6:text 6:1\n\na\n\n:::trackr-text:::\n\nb\n\n:::trackr-text:::\n\n:::",
+    "parsed": "row 6:\"a\" 6:1,\"b\"",
+    "written": ":::trackr-row 6:text 6:1,text\n\na\n\n:::trackr-text:::\n\nb\n\n:::"
+  },
+  {
+    "name": "a row with no block is plain text again",
+    "body": "x\n\n:::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\ny",
+    "parsed": "| x\n| \n| a\n| \n| b\n| \n| y",
+    "written": "x\n\na\n\nb\n\ny"
+  },
+  {
+    "name": "a row whose blocks are all unknown keeps its text",
+    "body": ":::trackr-row 6:98 6:text\n\nkept\n\n:::\n:::trackr-embed 99:::\nz",
+    "valid": [
+      1
+    ],
+    "parsed": "| kept\n| \n| z",
+    "written": "kept\n\nz"
+  },
+  {
+    "name": "unknown and repeated ids go",
+    "body": ":::trackr-row 6:1,99 6:2:::\n:::trackr-row 6:2 6:text\n\nt\n\n:::",
+    "valid": [
+      1,
+      2
+    ],
+    "parsed": "row 6:1 6:2\n| \n| t",
+    "written": ":::trackr-row 6:1 6:2:::\n\nt"
+  },
+  {
+    "name": "an open header without text is plain text",
+    "body": ":::trackr-row 6:1 6:2\nplain",
+    "parsed": "| :::trackr-row 6:1 6:2\n| plain",
+    "written": ":::trackr-row 6:1 6:2\nplain"
+  },
+  {
+    "name": "quotes and backslashes in a cell",
+    "body": ":::trackr-row 6:1 6:text\n\nsay \"hi\" \\ there\n\n:::",
+    "parsed": "row 6:1 6:\"say \\\"hi\\\" \\\\ there\"",
+    "written": ":::trackr-row 6:1 6:text\n\nsay \"hi\" \\ there\n\n:::"
+  },
+  {
+    "name": "a row's lead word must end the marker",
+    "body": ":::trackr-rows 6:1:::\n:::trackr-embed 3:::",
+    "parsed": "| :::trackr-rows 6:1:::\nrow 12:3",
+    "written": ":::trackr-rows 6:1:::\n:::trackr-embed 3:::"
+  }
+]

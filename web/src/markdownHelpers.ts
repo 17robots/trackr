@@ -1,4 +1,4 @@
-import { formatBlockRow, isBlockMarkerLine, markerLead, parseBlockLine, removeBlockFromBody } from "./docEmbeds";
+import { bodyRows, isBlockMarkerLine, replaceBlockWithText } from "./docEmbeds";
 
 /* ============================================================================
  * Callouts (> [!note]- Custom Title)
@@ -814,16 +814,18 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
   const blocks: MdBlock[] = [];
   const footnotes: FootnoteDef[] = [];
   const slugOf = createHeadingSlugger();
+  // A row of blocks (its text cells too) is one embed, named by its lead block.
+  const rowAt = new Map(bodyRows(lines.join("\n")).map((r) => [r.line, r]));
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    const lead = markerLead(trimmed);
-    if (lead !== null) {
-      blocks.push({ kind: "embed", blockId: lead });
-      i++;
+    const row = rowAt.get(i);
+    if (row) {
+      blocks.push({ kind: "embed", blockId: row.lead });
+      i = row.end + 1;
       continue;
     }
 
@@ -1090,17 +1092,7 @@ export function computeSelectionWrap(
  * the body never names the block.
  */
 export function replaceEmbedMarkerWithText(body: string, blockId: number, text: string): string {
-  const lines = body.split("\n");
-  const at = lines.findIndex((l) => parseBlockLine(l)?.some((c) => c.ids.includes(blockId)));
-  if (at < 0) return body.trim() ? `${body.trimEnd()}\n\n${text}` : text;
-  const row = parseBlockLine(lines[at])!;
-  if (row.length === 1 && row[0].ids.length === 1) {
-    lines[at] = text;
-    return lines.join("\n");
-  }
-  const rest = parseBlockLine(removeBlockFromBody(lines[at], blockId));
-  lines.splice(at, 1, rest ? formatBlockRow(rest) : "", "", text);
-  return lines.join("\n");
+  return replaceBlockWithText(body, blockId, text);
 }
 
 /** Characters that end or split a `[[wikilink]]` target, so a page title can't use them. */

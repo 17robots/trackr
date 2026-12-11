@@ -48,7 +48,8 @@ const SHORTCUT_GROUPS: {
       { keys: ["P"], desc: "Show / hide properties" },
       { keys: ["⇧", "W"], desc: "Toggle Standard / Full width" },
       { keys: ["⌘", "F"], desc: "Find in Page (⌘H Find & Replace · ↵ / ⇧↵ step matches)" },
-      { keys: ["Alt", "↑", "↓"], desc: "Move line / bullet / task up or down (⌘⇧D duplicates line)" },
+      { keys: ["Alt", "↑", "↓"], desc: "Move line / bullet / task up or down, past a whole row (⌘⇧D duplicates line)" },
+      { keys: ["Alt", "H", "L"], desc: "Move the paragraph at the cursor into the nearest row as a text column, while the row has room (not in Vim Insert)" },
       { keys: ["⇧", "C"], desc: "Add a block: ⇧C Collection · ⇧D or ⇧O Page · ⇧B Button · ⇧H Hoist (at the cursor, else at the end of the text)" },
       { keys: ["?"], desc: "Show Keyboard Shortcuts" },
     ],
@@ -63,6 +64,7 @@ const SHORTCUT_GROUPS: {
       { keys: ["Alt", "H", "L"], desc: "Move the selected block left / right across the columns; a block alone on its row joins the nearest row (or Alt+← →)" },
       { keys: ["Z", "A"], desc: "Fold or unfold the focused block (also Space)" },
       { keys: ["↵"], desc: "Step into the focused block (Esc steps back out)" },
+      { keys: ["¶"], desc: "A text cell moves like a block; alone it leaves the row as plain text · Add text beside from a block's menu" },
     ],
   },
   {
