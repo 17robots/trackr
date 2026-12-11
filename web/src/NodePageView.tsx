@@ -412,8 +412,10 @@ export function NodePageView(props: NodePageViewProps) {
           t.closest("[contenteditable='true'], .cm-editor")),
     );
 
-    // Alt+← / Alt+→: step to the previous / next sibling page (works anytime).
+    // Alt+← / Alt+→: step to the previous / next sibling page (works anytime but on a
+    // selected block, which they move: PageBody's onRowKey).
     if (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (t?.classList.contains("cm-embed-slot")) return;
       if (stepSibling(e.key === "ArrowLeft" ? -1 : 1)) {
         e.preventDefault();
         e.stopPropagation();

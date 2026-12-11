@@ -6531,6 +6531,97 @@ async function run() {
       assert(cdp.errors.filter((e) => !e.includes("401") && !e.includes("403")).length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("140. [Rows] Alt+j/k/h/l and Alt+arrows move the selected block past text and rows, the selection follows it, and Alt in the text moves nothing", async () => {
+      const { id, ids: [a, b] } = await rowPage(
+        "R140",
+        ([a, b]) => `R140 one\n\n:::trackr-embed ${a}:::\n\nR140 two\n\n:::trackr-embed ${b}:::\n\nR140 three`,
+      );
+      // The body as a line of tokens: paragraphs by their word, rows as [ids|ids].
+      const name = (x: number) => (x === a ? "A" : x === b ? "B" : String(x));
+      const shape = (body: string) =>
+        body
+          .split("\n")
+          .filter((l) => l.trim() !== "")
+          .map((l) => {
+            const em = l.match(/^:::trackr-embed (\d+):::$/);
+            if (em) return name(Number(em[1]));
+            const rm = l.match(/^:::trackr-row (.*):::$/);
+            if (rm) return `[${rm[1].split(" ").map((c) => c.split(":")[1].split(",").map((x) => name(Number(x))).join(",")).join("|")}]`;
+            return l.replace("R140 ", "");
+          })
+          .join(" ");
+      const bodyShape = async () => shape(await nodeBody(id));
+      // The block the keys act on: the highlighted one in a row of several, else the row's one block.
+      const selected = () => cdp.eval(`(() => {
+        const s = document.activeElement;
+        if (!s?.classList?.contains('cm-embed-slot')) return 'none';
+        const cell = s.querySelector('[data-block-id].kbd-focused');
+        if (cell) return cell.getAttribute('data-block-id');
+        const all = s.querySelectorAll('.notion-row > .notion-col > [data-block-id]');
+        return all.length === 1 ? all[0].getAttribute('data-block-id') : 'row of ' + all.length;
+      })()`) as Promise<string>;
+      const KEYS: Record<string, [string, number]> = {
+        j: ["KeyJ", 74], k: ["KeyK", 75], h: ["KeyH", 72], l: ["KeyL", 76],
+        ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40], ArrowLeft: ["ArrowLeft", 37], ArrowRight: ["ArrowRight", 39],
+      };
+      const alt = async (k: string, wait = 160) => {
+        const [code, vk] = KEYS[k];
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers: 1 });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers: 1 });
+        if (wait) await Bun.sleep(wait);
+      };
+      const step = async (k: string, want: string, wait = 160) => {
+        await alt(k, wait);
+        if (!wait) return;
+        const got = await until(`Alt+${k} saves ${want}`, bodyShape, (s) => s === want);
+        assert(got === want, `Alt+${k}: ${got}`);
+        const sel = await selected();
+        assert(sel === String(a), `after Alt+${k} block A is still selected: ${sel}`);
+      };
+      assert((await bodyShape()) === "one A two B three", `the page starts as written: ${await bodyShape()}`);
+
+      // Typing in the text: Alt+keys belong to the editor and move no block.
+      assert((await focusLine(1)) === true, "the editor mounts");
+      for (const k of ["j", "l", "ArrowDown", "k"]) await alt(k);
+      await Bun.sleep(400);
+      assert((await bodyShape()) === "one A two B three", `Alt in the text moves nothing: ${await bodyShape()}`);
+      const inText = String(await cdp.eval(FOCUS_DESC));
+      assert(inText.startsWith("page:"), `the cursor stays in the text: ${inText}`);
+
+      // j into the row selects block A.
+      await focusLine(1);
+      for (let i = 0; i < 4 && (await selected()) !== String(a); i++) {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74, text: "j" });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 });
+        await Bun.sleep(160);
+      }
+      assert((await selected()) === String(a), "j selects block A");
+
+      // Two quick Alt+j: past the paragraph, then past row B; neither move is lost.
+      await alt("j", 0);
+      await step("j", "one two B A three");
+      await step("k", "one two A B three");
+      // A lone block pairs with the nearest row (B, just below), then swaps columns.
+      await step("l", "one two [B|A] three");
+      await step("h", "one two [A|B] three");
+      // The arrows do the same: out of the shared row onto its own row, then back past B.
+      await step("ArrowDown", "one two B A three");
+      await step("ArrowUp", "one two A B three");
+      await step("ArrowUp", "one A two B three");
+      await step("ArrowUp", "A one two B three");
+      // At the top Alt+↑ keeps the key: nothing moves, the page stays open and A stays selected.
+      await step("ArrowUp", "A one two B three");
+      // Alt+← on a lone block joins the only other row, past the text; it never steps to another page.
+      await step("ArrowLeft", "one two [A|B] three");
+      // One move is one undo step.
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+      const undone = await until("undo takes back the last move", bodyShape, (s) => s === "A one two B three");
+      assert(undone === "A one two B three", `undo: ${undone}`);
+      assert(String(await cdp.eval(`location.hash`)) === `#node/${id}`, "the page stayed open");
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

@@ -5,7 +5,7 @@
 // body shows the prose only and keeps the markers (and a canvas page's
 // diagram) in place when it saves.
 
-import { createEffect, createMemo, createSignal, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
+import { createEffect, createMemo, createSignal, flush as flushSignals, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   computeBacklinks,
@@ -37,6 +37,7 @@ import {
   mergeProseWithPreservedEmbeds,
   moveBlockHorizontally,
   moveBlockVertically,
+  pairRowColumns,
   normalizeBlockMarkers,
   removeBlockFromBody,
   resizeRowColumns,
@@ -533,9 +534,43 @@ export function createPageBody(props: PageBodyProps) {
     selectCell(lead, cell);
   }
 
+  // Alt+↑↓←→ / Alt+hjkl on a selected block: the moves the block menu makes. Letters
+  // go by their key code, so Alt+j works where Alt types another character (macOS).
+  function altMove(e: KeyboardEvent): { axis: "v" | "h"; dir: -1 | 1 } | null {
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return null;
+    if (e.key === "ArrowUp" || e.code === "KeyK") return { axis: "v", dir: -1 };
+    if (e.key === "ArrowDown" || e.code === "KeyJ") return { axis: "v", dir: 1 };
+    if (e.key === "ArrowLeft" || e.code === "KeyH") return { axis: "h", dir: -1 };
+    if (e.key === "ArrowRight" || e.code === "KeyL") return { axis: "h", dir: 1 };
+    return null;
+  }
+
+  /**
+   * Moves block `id` the way the menu does and keeps it selected on its new row, so
+   * the key can be pressed again. Each move reads the text as the last one left it.
+   */
+  function moveSelectedBlock(id: number, axis: "v" | "h", dir: -1 | 1) {
+    const cur = editorText();
+    const next = axis === "v" ? moveBlockVertically(cur, id, dir) : moveBlockHorizontally(cur, id, dir);
+    if (next === cur) return;
+    save(next);
+    // Solid batches writes: apply this one now, so the editor holds the new rows
+    // before the block is selected again and the next key reads the new text.
+    flushSignals();
+    selectBlock(id, "start");
+  }
+
   // j/k move through a column's stack and h/l across columns; at the edge of the
-  // row the keys fall through and leave it.
+  // row the keys fall through and leave it. With Alt they move the block instead.
   function onRowKey(lead: number, e: KeyboardEvent): boolean {
+    const move = altMove(e);
+    if (move) {
+      if (!rows().some((r) => r.lead === lead)) return false;
+      moveSelectedBlock(rowCell(lead), move.axis, move.dir);
+      // A selected block owns these keys even when it can't move further: they
+      // must not step to another page or let the browser go back.
+      return true;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     const r = rows().find((x) => x.lead === lead);
     if (!r) return false;
@@ -571,13 +606,15 @@ export function createPageBody(props: PageBodyProps) {
       const all = rows();
       const i = all.findIndex((r) => r.row.some((c) => c.ids.includes(blockId)));
       if (i < 0) return null;
-      const neighbor = all[i > 0 ? i - 1 : i + 1];
+      const text = editorText();
       return {
         rowIdx: i,
         rowCount: all.length,
         colIdx: all[i].row.findIndex((c) => c.ids.includes(blockId)),
         colCount: all[i].row.length,
-        neighborCols: neighbor ? neighbor.row.length : null,
+        neighborCols: pairRowColumns(text, blockId),
+        canMoveUp: moveBlockVertically(text, blockId, -1) !== text,
+        canMoveDown: moveBlockVertically(text, blockId, 1) !== text,
       };
     },
     dropOnBlock: (src, target, zone) => save(dropBlockOnBlock(editorText(), src, target, zone)),

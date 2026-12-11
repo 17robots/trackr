@@ -373,15 +373,14 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         {(() => {
           const pos = () => props.arrangement.place(b().id);
           const rowLen = () => pos()?.colCount ?? 1;
-          const rowCount = () => pos()?.rowCount ?? 0;
           const canPair = () => {
             const p = pos();
             return Boolean(p && rowLen() <= 1 && p.neighborCols !== null && p.neighborCols < 4);
           };
           return (
-            <Show when={pos() !== null && (rowCount() > 1 || rowLen() > 1)}>
+            <Show when={pos() !== null && (pos()!.canMoveUp || pos()!.canMoveDown || canPair() || rowLen() > 1)}>
               <div class="popover-divider" />
-              <Show when={pos()!.rowIdx > 0}>
+              <Show when={pos()!.canMoveUp}>
                 <button
                   type="button"
                   class="popover-item"
@@ -396,7 +395,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   <span class="muted" style="margin-left: auto; font-size: 11px">Alt+↑</span>
                 </button>
               </Show>
-              <Show when={pos()!.rowIdx < rowCount() - 1}>
+              <Show when={pos()!.canMoveDown}>
                 <button
                   type="button"
                   class="popover-item"

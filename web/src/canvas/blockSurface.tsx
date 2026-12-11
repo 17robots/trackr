@@ -141,8 +141,11 @@ export interface BlockPlace {
   rowCount: number;
   colIdx: number;
   colCount: number;
-  /** Columns in the row above (or below, for the first row), or null when there is none. */
+  /** For a block alone on its row: columns in the row it would pair with (the nearest), else null. */
   neighborCols: number | null;
+  /** Whether Move up / Move down would change anything. */
+  canMoveUp: boolean;
+  canMoveDown: boolean;
 }
 
 /** How a page arranges its blocks: a layout's grid, or the rows in a text page's body. */

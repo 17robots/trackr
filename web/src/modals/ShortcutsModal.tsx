@@ -59,6 +59,8 @@ const SHORTCUT_GROUPS: {
       { keys: ["⇧", "G"], desc: "Jump to the bottom (last block, else the end of the text) · gg back to the top" },
       { keys: ["J", "K"], desc: "Move through a column's stack, then on past the row (or ↑ ↓)" },
       { keys: ["H", "L"], desc: "Move across a row's columns (or ← →)" },
+      { keys: ["Alt", "J", "K"], desc: "Move the selected block down / up: through its stack, onto a row of its own, then past one paragraph or row at a time (or Alt+↓ ↑)" },
+      { keys: ["Alt", "H", "L"], desc: "Move the selected block left / right across the columns; a block alone on its row joins the nearest row (or Alt+← →)" },
       { keys: ["Z", "A"], desc: "Fold or unfold the focused block (also Space)" },
       { keys: ["↵"], desc: "Step into the focused block (Esc steps back out)" },
     ],

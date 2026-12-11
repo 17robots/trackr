@@ -374,18 +374,76 @@ export function insertBlockRowAfter(bodyMd: string, lead: number, newId: number)
   });
 }
 
-/** The marker lines of the rows next to entry `at`, nearest first. */
+/** The nearest row past entry `at` in direction `dir`, or -1. */
 function neighborRow(entries: BodyEntry[], at: number, dir: -1 | 1): number {
   for (let e = at + dir; e >= 0 && e < entries.length; e += dir) if (Array.isArray(entries[e])) return e;
   return -1;
 }
 
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
 /**
- * Alt+↑ / Alt+↓ and the menu's Move up / down: within a stack first, then out of a
- * shared row onto its own row; a block alone on its row trades places with the
- * row above or below it (the text between stays where it is).
+ * For each line, the fenced code block it is part of (its opening and closing
+ * fence lines included), or -1. A fence left open runs to the end of the text.
+ */
+function fencedLines(lines: readonly string[]): number[] {
+  const out = new Array<number>(lines.length).fill(-1);
+  let open: { ch: string; len: number; id: number } | null = null;
+  let next = 0;
+  lines.forEach((text, i) => {
+    const m = text.match(FENCE_RE);
+    if (open) {
+      out[i] = open.id;
+      if (m && m[1][0] === open.ch && m[1].length >= open.len && m[2].trim() === "") open = null;
+      return;
+    }
+    // A backtick fence's info string can't hold a backtick (that is inline code).
+    if (!m || (m[1][0] === "`" && m[2].includes("`"))) return;
+    open = { ch: m[1][0], len: m[1].length, id: next };
+    next += 1;
+    out[i] = open.id;
+  });
+  return out;
+}
+
+const isBlankEntry = (x: BodyEntry) => x === null || (typeof x === "string" && x.trim() === "");
+
+/**
+ * The entry a lone block row steps past from line `k` (inclusive first and last
+ * line): a row on its own, a whole fenced code block, or a chunk of text, the run
+ * of non-blank lines around `k` with no row and no fence in it.
+ */
+function stepUnit(entries: BodyEntry[], fences: readonly number[], k: number): [number, number] {
+  if (fences[k] >= 0) {
+    let s = k;
+    let e = k;
+    while (s > 0 && fences[s - 1] === fences[k]) s -= 1;
+    while (e + 1 < entries.length && fences[e + 1] === fences[k]) e += 1;
+    return [s, e];
+  }
+  if (Array.isArray(entries[k])) return [k, k];
+  const text = (i: number) => typeof entries[i] === "string" && !isBlankEntry(entries[i]) && fences[i] < 0;
+  let s = k;
+  let e = k;
+  while (s > 0 && text(s - 1)) s -= 1;
+  while (e + 1 < entries.length && text(e + 1)) e += 1;
+  return [s, e];
+}
+
+/**
+ * Alt+↑ / Alt+↓ and the menu's Move up / down. A block in a stack swaps with the
+ * block above or below it in its column; at the end of the stack, or in a row of
+ * several columns, it leaves for a row of its own just above or below. A block
+ * alone on its row moves one step past the next entry that way, skipping blank
+ * lines: past a row (the two rows swap), else past one chunk of text: the run of
+ * non-blank lines up to the next blank line or row line, so a paragraph, a heading
+ * line and the lines under it, or a tight list, or a whole fenced code block,
+ * blank lines inside it included. The text itself never changes, only which side
+ * of the row it is on, and the blank lines between them stay between them. With
+ * nothing but blank lines left that way, nothing moves.
  */
 export function moveBlockVertically(bodyMd: string, id: number, dir: -1 | 1): string {
+  const fences = fencedLines(bodyMd.split("\n"));
   return edit(bodyMd, (entries, fresh) => {
     const spot = findSpot(entries, id);
     if (!spot) return false;
@@ -401,18 +459,54 @@ export function moveBlockVertically(bodyMd: string, id: number, dir: -1 | 1): st
       insertFreshRow(entries, fresh, dir < 0 ? spot.entry : spot.entry + 1, id);
       return true;
     }
-    const other = neighborRow(entries, spot.entry, dir);
-    if (other < 0) return false;
-    [entries[spot.entry], entries[other]] = [entries[other], entries[spot.entry]];
+    // A row line inside a code block is the code's text: it stays put.
+    if (fences[spot.entry] >= 0) return false;
+    let k = spot.entry + dir;
+    while (k >= 0 && k < entries.length && isBlankEntry(entries[k])) k += dir;
+    if (k < 0 || k >= entries.length) return false;
+    const [s, e] = stepUnit(entries, fences, k);
+    const unit = entries.slice(s, e + 1);
+    if (dir > 0) {
+      const gap = entries.slice(spot.entry + 1, s);
+      entries.splice(spot.entry, e - spot.entry + 1, ...unit, ...gap, row);
+    } else {
+      const gap = entries.slice(e + 1, spot.entry);
+      entries.splice(s, spot.entry - s + 1, row, ...gap, ...unit);
+    }
     return true;
   });
+}
+
+/**
+ * The row a block alone on its row joins on Alt+← / Alt+→: the nearest row
+ * above or below, nearest by the lines of text between them (blank lines don't
+ * count), the row above on a tie; -1 when there is no other row.
+ */
+function pairRow(entries: BodyEntry[], at: number): number {
+  const above = neighborRow(entries, at, -1);
+  const below = neighborRow(entries, at, 1);
+  if (above < 0 || below < 0) return above < 0 ? below : above;
+  const textLines = (from: number, to: number) => entries.slice(from + 1, to).filter((x) => !isBlankEntry(x)).length;
+  return textLines(above, at) <= textLines(at, below) ? above : below;
+}
+
+/** How many columns the row a lone block `id` would join on Alt+← / Alt+→ has; null when it isn't alone or has no row to join. */
+export function pairRowColumns(bodyMd: string, id: number): number | null {
+  const entries = loadEntries(bodyMd);
+  const spot = findSpot(entries, id);
+  if (!spot) return null;
+  const row = entries[spot.entry] as BlockRow;
+  if (row.length !== 1 || row[0].ids.length !== 1) return null;
+  const other = pairRow(entries, spot.entry);
+  return other < 0 ? null : (entries[other] as BlockRow).length;
 }
 
 /**
  * Alt+← / Alt+→ and the menu's column moves: a column trades places with its
  * neighbor (a stacked block moves into the next column); past the edge a stacked
  * block becomes a new column while there is room. A block alone on its row goes
- * beside the row above (or below, for the first row).
+ * beside the nearest row (see pairRow), at its left or right end; when that row
+ * already has 4 columns, nothing moves.
  */
 export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): string {
   const entries0 = loadEntries(bodyMd);
@@ -420,8 +514,7 @@ export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): 
   if (!spot0) return bodyMd;
   const row0 = entries0[spot0.entry] as BlockRow;
   if (row0.length === 1 && row0[0].ids.length === 1) {
-    const above = neighborRow(entries0, spot0.entry, -1);
-    const other = above >= 0 ? above : neighborRow(entries0, spot0.entry, 1);
+    const other = pairRow(entries0, spot0.entry);
     if (other < 0) return bodyMd;
     const target = entries0[other] as BlockRow;
     if (target.length >= MAX_COLUMNS) return bodyMd;

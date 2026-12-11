@@ -789,6 +789,82 @@ describe("Block rows in the text (docEmbeds)", () => {
     expect(stripAllEmbedMarkers(two)).toBe("A\n\nB\n\nC");
     expect(markedBlockIds(two)).toEqual([1, 2]);
   });
+
+  test("a lone block moves up and down one paragraph or one row at a time; the text never changes", async () => {
+    const { moveBlockVertically: move, stripAllEmbedMarkers } = await import("../src/docEmbeds");
+    // Down: past paragraph B, then trades places with row 2, then past C; at the end nothing moves.
+    const d1 = move(body, 1, 1);
+    expect(d1).toBe("A\n\nB\n\n:::trackr-embed 1:::\n\n:::trackr-embed 2:::\n\nC");
+    const d2 = move(d1, 1, 1);
+    expect(d2).toBe("A\n\nB\n\n:::trackr-embed 2:::\n\n:::trackr-embed 1:::\n\nC");
+    const d3 = move(d2, 1, 1);
+    expect(d3).toBe("A\n\nB\n\n:::trackr-embed 2:::\n\nC\n\n:::trackr-embed 1:::");
+    expect(move(d3, 1, 1)).toBe(d3);
+    expect(move(`${d3}\n\n`, 1, 1)).toBe(`${d3}\n\n`);
+    // Up: past A to the top; at the top nothing moves.
+    const u1 = move(body, 1, -1);
+    expect(u1).toBe(":::trackr-embed 1:::\n\nA\n\nB\n\n:::trackr-embed 2:::\n\nC");
+    expect(move(u1, 1, -1)).toBe(u1);
+    // Back up the same steps brings back the body.
+    expect(move(move(move(d3, 1, -1), 1, -1), 1, -1)).toBe(body);
+    for (const x of [d1, d2, d3, u1]) expect(stripAllEmbedMarkers(x)).toBe("A\n\nB\n\nC");
+    // A row right against its text keeps no blank line it didn't have.
+    expect(move("A\n:::trackr-embed 1:::\nB", 1, 1)).toBe("A\nB\n:::trackr-embed 1:::");
+    expect(move("one\ntwo\n\n:::trackr-embed 1:::", 1, -1)).toBe(":::trackr-embed 1:::\n\none\ntwo");
+  });
+
+  test("a heading with its lines, a list and a whole code fence each count as one step", async () => {
+    const { moveBlockVertically: move } = await import("../src/docEmbeds");
+    const fence = "```js\nx\n\n:::trackr-embed 2:::\n```";
+    const doc = `# Title\nIntro line\n\n- one\n- two\n\n${fence}\n\n:::trackr-embed 1:::`;
+    const u1 = move(doc, 1, -1);
+    expect(u1).toBe(`# Title\nIntro line\n\n- one\n- two\n\n:::trackr-embed 1:::\n\n${fence}`);
+    const u2 = move(u1, 1, -1);
+    expect(u2).toBe(`# Title\nIntro line\n\n:::trackr-embed 1:::\n\n- one\n- two\n\n${fence}`);
+    const u3 = move(u2, 1, -1);
+    expect(u3).toBe(`:::trackr-embed 1:::\n\n# Title\nIntro line\n\n- one\n- two\n\n${fence}`);
+    expect(move(u1, 1, 1)).toBe(doc);
+    // A row line inside a code block is the code's own text: it doesn't move.
+    expect(move(doc, 2, 1)).toBe(doc);
+    expect(move("~~~\n:::trackr-embed 1:::\n~~~\n\nP", 1, 1)).toBe("~~~\n:::trackr-embed 1:::\n~~~\n\nP");
+    // A tilde fence and an unclosed fence are one step too.
+    expect(move(":::trackr-embed 1:::\n\n~~~\na\n\nb\n~~~\n\nend", 1, 1)).toBe("~~~\na\n\nb\n~~~\n\n:::trackr-embed 1:::\n\nend");
+    expect(move(":::trackr-embed 1:::\n\n```\na\n\nb", 1, 1)).toBe("```\na\n\nb\n\n:::trackr-embed 1:::");
+  });
+
+  test("stacked and shared-row blocks move as before: through the stack, then onto a row of their own", async () => {
+    const { moveBlockVertically: move } = await import("../src/docEmbeds");
+    const stacked = "A\n\n:::trackr-row 6:1,3 6:2:::\n\nB";
+    expect(move(stacked, 3, -1)).toBe("A\n\n:::trackr-row 6:3,1 6:2:::\n\nB");
+    expect(move(stacked, 1, 1)).toBe("A\n\n:::trackr-row 6:3,1 6:2:::\n\nB");
+    expect(move(stacked, 3, 1)).toBe("A\n\n:::trackr-row 6:1 6:2:::\n\n:::trackr-embed 3:::\n\nB");
+    expect(move(stacked, 1, -1)).toBe("A\n\n:::trackr-embed 1:::\n\n:::trackr-row 6:3 6:2:::\n\nB");
+    expect(move(stacked, 2, -1)).toBe("A\n\n:::trackr-embed 2:::\n\n:::trackr-row 12:1,3:::\n\nB");
+    expect(move(stacked, 2, 1)).toBe("A\n\n:::trackr-row 12:1,3:::\n\n:::trackr-embed 2:::\n\nB");
+    expect(move(stacked, 99, 1)).toBe(stacked);
+  });
+
+  test("a lone block pairs with the nearest row; a full nearest row takes nothing", async () => {
+    const { moveBlockHorizontally: side, pairRowColumns } = await import("../src/docEmbeds");
+    // The row below is right there; the row above is past two paragraphs.
+    const doc = "P\n\n:::trackr-row 6:1 6:2:::\n\nlong text\n\nmore\n\n:::trackr-embed 3:::\n\n:::trackr-embed 4:::";
+    expect(side(doc, 3, 1)).toBe("P\n\n:::trackr-row 6:1 6:2:::\n\nlong text\n\nmore\n\n:::trackr-row 6:4 6:3:::");
+    expect(side(doc, 3, -1)).toBe("P\n\n:::trackr-row 6:1 6:2:::\n\nlong text\n\nmore\n\n:::trackr-row 6:3 6:4:::");
+    expect(pairRowColumns(doc, 3)).toBe(1);
+    expect(pairRowColumns(doc, 1)).toBeNull();
+    // A tie, or no row below, goes to the row above, past the text between.
+    expect(side("a\n\n:::trackr-embed 1:::\n\nq\n\n:::trackr-embed 2:::", 2, 1)).toBe("a\n\n:::trackr-row 6:1 6:2:::\n\nq");
+    expect(side(":::trackr-embed 1:::\n\n:::trackr-embed 2:::\n\n:::trackr-embed 3:::", 2, 1)).toBe(
+      ":::trackr-row 6:1 6:2:::\n\n:::trackr-embed 3:::",
+    );
+    // The nearest row has four columns: nothing moves, even with room in a farther row.
+    const full = ":::trackr-embed 9:::\n\nfar\n\n:::trackr-embed 3:::\n\n:::trackr-row 3:4 3:5 3:6 3:7:::";
+    expect(side(full, 3, 1)).toBe(full);
+    expect(pairRowColumns(full, 3)).toBe(4);
+    // Columns still swap, and a stacked block still makes a new column while there is room.
+    expect(side(":::trackr-row 6:1 6:2:::", 1, 1)).toBe(":::trackr-row 6:2 6:1:::");
+    expect(side(":::trackr-row 6:1,3 6:2:::", 3, -1)).toBe(":::trackr-row 4:3 4:1 4:2:::");
+  });
 });
 
 describe("URL property parsing", () => {
