@@ -955,6 +955,20 @@ export function App() {
         onAddServer={addServer}
         onRemoveServer={removeServer}
         onOpenAccounts={(tab, vault) => void openAccounts(tab, vault)}
+        onVaultRenamed={(vaultUrl, newTitle) => {
+          if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
+          setServerWorkspaces((prev) => {
+            const targetId = prev.find((w) => w.slug === "default")?.id ?? prev[0]?.id;
+            return prev.map((w) => (w.id === targetId ? { ...w, name: newTitle } : w));
+          });
+          setWorkspace((cur) => {
+            if (!cur) return cur;
+            const list = serverWorkspaces();
+            const targetId = list.find((w) => w.slug === "default")?.id ?? list[0]?.id ?? cur.id;
+            return cur.id === targetId ? { ...cur, name: newTitle } : cur;
+          });
+          showToast(`Renamed vault to "${newTitle}"`);
+        }}
       />
       <Show when={accountsModal()}>
         {(m) => (

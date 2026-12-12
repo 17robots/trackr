@@ -54,6 +54,8 @@ export interface VaultSwitcherPopoverProps {
   onRemoveServer: (url: string) => void;
   /** Opens the accounts window of the current server on users or members. */
   onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
+  /** Called after a vault is renamed so the active sidebar footer updates immediately. */
+  onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
 }
 
 type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
@@ -114,6 +116,8 @@ function ServerGroup(props: ServerGroupProps) {
   const [password, setPassword] = createSignal("");
   const [creating, setCreating] = createSignal(false);
   const [newName, setNewName] = createSignal("");
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameTitle, setRenameTitle] = createSignal("");
   const [openingFile, setOpeningFile] = createSignal(false);
   const [openPath, setOpenPath] = createSignal("");
   const [error, setError] = createSignal("");
@@ -433,6 +437,42 @@ function ServerGroup(props: ServerGroupProps) {
     setBusy(false);
   }
 
+  const canRenameVault = (v: ServerVault) => {
+    if (vaultAccessOf(v) === "viewer") return false;
+    if (meta()?.accounts) return !!user()?.is_admin || v.role === "owner";
+    return true;
+  };
+
+  async function submitRenameVault(v: ServerVault, e: Event) {
+    e.preventDefault();
+    const next = renameTitle().trim();
+    if (busy() || !next) return;
+    if (next === v.title) {
+      setRenaming(null);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await serverCall<{ name: string; title: string; path: string }>(
+        props.origin,
+        "PATCH",
+        `/api/v1/vaults/${encodeURIComponent(v.name)}`,
+        {
+          token: props.current ? undefined : token,
+          body: { title: next },
+        },
+      );
+      setRenaming(null);
+      setRenameTitle("");
+      await load();
+      props.popover.onVaultRenamed?.(vaultAddress(props.origin, v.path), updated.title || next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
   const VaultRow = (v: ServerVault) => {
     const isCur = () => isVaultActive(v);
     const copy = () => localCopy(v);
@@ -443,60 +483,111 @@ function ServerGroup(props: ServerGroupProps) {
       });
     const state = () => (v.copy_of && v.sync ? copyState(v.sync, homeHost(v.copy_of)) : null);
     const isRemoving = () => removing()?.name === v.name;
+    const isRenaming = () => renaming() === v.name;
     return (
       <div class="vault-row-wrap">
-        <button
-          type="button"
-          class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
-          data-vault={v.name}
-          title={copy() ? `${v.title} · offline copy on this computer` : `${v.title} · ${props.origin}${v.path}/`}
-          onClick={() => open(v)}
-        >
-          <span class="vault-row-icon" aria-hidden="true">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 4.2A1.2 1.2 0 0 1 3.7 3h3.1l1.4 1.4h4.1a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V4.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-            </svg>
-          </span>
-          <span class="vault-row-text">
-            <span class="tree-label">{v.title}</span>
-            <Show when={v.copy_of}>
-              {(home) => (
-                <span class="vault-row-sub" title={state()?.title}>
-                  from {homeHost(home())} · <span class={`vault-copy-state tone-${state()?.tone ?? "quiet"}`}>{state()?.label}</span>
+        <div class="vault-row-line">
+          <button
+            type="button"
+            class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
+            data-vault={v.name}
+            title={copy() ? `${v.title} · offline copy on this computer` : `${v.title} · ${props.origin}${v.path}/`}
+            onClick={() => open(v)}
+          >
+            <span class="vault-row-icon" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M2.5 4.2A1.2 1.2 0 0 1 3.7 3h3.1l1.4 1.4h4.1a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V4.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <span class="vault-row-text">
+              <span class="tree-label">{v.title}</span>
+              <Show when={v.copy_of}>
+                {(home) => (
+                  <span class="vault-row-sub" title={state()?.title}>
+                    from {homeHost(home())} · <span class={`vault-copy-state tone-${state()?.tone ?? "quiet"}`}>{state()?.label}</span>
+                  </span>
+                )}
+              </Show>
+              <Show when={!v.copy_of && v.external && v.file_path}>
+                {(fp) => (
+                  <span class="vault-row-sub" title={fp()}>
+                    {fp()}
+                  </span>
+                )}
+              </Show>
+            </span>
+            <span class="vault-marks">
+              <Show when={m().offline}>
+                <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">
+                  {v.copy_of ? "⇅ Copy" : "⇅ Synced"}
                 </span>
-              )}
-            </Show>
-            <Show when={!v.copy_of && v.external && v.file_path}>
-              {(fp) => (
-                <span class="vault-row-sub" title={fp()}>
-                  {fp()}
+              </Show>
+              <Show when={m().online}>
+                <span class="vault-mark online" title="Online: lives on this server">
+                  <span class="vault-mark-dot" />
+                  Online
                 </span>
-              )}
+              </Show>
+              <Show when={m().shared}>
+                <span class="vault-mark shared" title="Shared with other accounts">Shared</span>
+              </Show>
+              <Show when={vaultAccessOf(v) === "viewer"}>
+                <span class="vault-mark viewer" title="You can read this vault">View only</span>
+              </Show>
+            </span>
+            <Show when={isCur()}>
+              <span class="popover-check">✓</span>
             </Show>
-          </span>
-          <span class="vault-marks">
-            <Show when={m().offline}>
-              <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">
-                {v.copy_of ? "⇅ Copy" : "⇅ Synced"}
-              </span>
-            </Show>
-            <Show when={m().online}>
-              <span class="vault-mark online" title="Online: lives on this server">
-                <span class="vault-mark-dot" />
-                Online
-              </span>
-            </Show>
-            <Show when={m().shared}>
-              <span class="vault-mark shared" title="Shared with other accounts">Shared</span>
-            </Show>
-            <Show when={vaultAccessOf(v) === "viewer"}>
-              <span class="vault-mark viewer" title="You can read this vault">View only</span>
-            </Show>
-          </span>
-          <Show when={isCur()}>
-            <span class="popover-check">✓</span>
+          </button>
+          <Show when={canRenameVault(v)}>
+            <button
+              type="button"
+              class="vault-row-edit vault-rename"
+              title={`Rename ${v.title}`}
+              aria-label={`Rename ${v.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setError("");
+                if (isRenaming()) {
+                  setRenaming(null);
+                } else {
+                  setRenameTitle(v.title);
+                  setRenaming(v.name);
+                }
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                <path d="M11.3 2.5a1.5 1.5 0 0 1 2.1 2.1l-7.5 7.5-3 .8.8-3 7.6-7.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+              </svg>
+            </button>
           </Show>
-        </button>
+        </div>
+        <Show when={isRenaming()}>
+          <form
+            class="vault-inline-form vault-rename-form"
+            onSubmit={(e) => void submitRenameVault(v, e)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setRenaming(null);
+              }
+            }}
+          >
+            <input
+              class="input compact vault-rename-input"
+              placeholder="Vault name"
+              value={renameTitle()}
+              onInput={setInput(setRenameTitle)}
+              autofocus
+            />
+            <button type="submit" class="btn compact primary" disabled={busy() || !renameTitle().trim()}>
+              Save
+            </button>
+            <button type="button" class="btn compact" onClick={() => setRenaming(null)}>
+              Cancel
+            </button>
+          </form>
+        </Show>
         <Show when={!props.current && !copy() && props.here.canKeep()}>
           <div class="vault-row-actions">
             <button type="button" class="vault-chip vault-keep-copy" disabled={!!copying()} onClick={() => void keepCopy(v)}>

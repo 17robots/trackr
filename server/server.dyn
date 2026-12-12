@@ -437,30 +437,35 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
     try send_json(res, 400, encode_error(arena, "name or settings_dcf is required"))
     return
   }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
   ws: core.Workspace = core.Workspace{}
-  if has_name {
-    name := json.get<str>(doc, "name") catch ""
-    if bytes.trim(name).len == 0 {
-      try send_json(res, 400, encode_error(arena, "workspace name is required"))
-      return
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    if has_name {
+      name := json.get<str>(doc, "name") catch ""
+      if bytes.trim(name).len == 0 {
+        try send_json(res, 400, encode_error(arena, "workspace name is required"))
+        return
+      }
+      ws = core.rename_workspace(arena, app.engine, ws_id, name) catch {
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "workspace not found" }
+        try send_json(res, 404, encode_error(arena, msg))
+        return
+      }
     }
-    ws = core.rename_workspace(arena, app.engine, ws_id, name) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "workspace not found" }
-      try send_json(res, 404, encode_error(arena, msg))
-      return
+    if has_settings {
+      settings_dcf := json.get<str>(doc, "settings_dcf") catch ""
+      ws = core.update_workspace_settings(arena, app.engine, ws_id, settings_dcf) catch {
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "workspace not found" }
+        try send_json(res, 404, encode_error(arena, msg))
+        return
+      }
     }
   }
-  if has_settings {
-    settings_dcf := json.get<str>(doc, "settings_dcf") catch ""
-    ws = core.update_workspace_settings(arena, app.engine, ws_id, settings_dcf) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "workspace not found" }
-      try send_json(res, 404, encode_error(arena, msg))
-      return
-    }
+  if has_name {
+    sync_vault_title_for_app(app, ws.slug, ws.name)
   }
   try send_json(res, 200, encode_workspace(arena, ws))
 }

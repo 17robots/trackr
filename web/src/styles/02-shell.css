@@ -372,6 +372,48 @@
   gap: 2px;
 }
 
+.vault-row-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.vault-row-line .vault-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-row-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 90ms ease, background 90ms ease, color 90ms ease, border-color 90ms ease;
+}
+
+.vault-row-line:hover .vault-row-edit,
+.vault-row-edit:focus-visible {
+  opacity: 1;
+}
+
+.vault-row-edit:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.vault-rename-form {
+  padding: 2px 4px 4px 24px;
+}
+
 .vault-row-text {
   flex: 1;
   min-width: 0;

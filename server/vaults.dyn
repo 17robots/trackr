@@ -283,6 +283,109 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
   try send_json(res, 201, json.finish(&w) catch EncodeFailed)
 }
 
+// Updates a vault slot's cached display title when its primary workspace is
+// renamed. Never call while holding app.lock (lock order: vault_host, then app).
+fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
+  if new_title.len == 0 { return }
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    if slot.removed { continue }
+    if &slot.app == app {
+      if bytes.equal(ws_slug, "default") || slot.title.len == 0 {
+        slot.title = strings.format(slot.arena, "{}", new_title)
+      }
+      return
+    }
+  }
+}
+
+// PATCH /api/v1/vaults/NAME {"title": "Work"} (or {"name": "Work"}):
+// renames the vault's display title (its primary workspace name) in place
+// while keeping its URL slug /v/NAME/, file path, memberships, and offline
+// copy links intact.
+fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *mem.Arena, vault_name: str) !io.IoErr {
+  slot := find_vault(vault_name)
+  if slot == nil {
+    try send_json(res, 404, "{\"error\":\"no such vault\"}")
+    return
+  }
+  if accounts_active(arena) {
+    user := request_user(arena, req)
+    if user.id == 0 {
+      try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
+      return
+    }
+    allowed := user.is_admin != 0
+    if !allowed {
+      sync.lock(&accounts_lock)
+      role := core.vault_role(arena, accounts, slot.name, user.id)
+      sync.unlock(&accounts_lock)
+      allowed = bytes.equal(role, "owner")
+    }
+    if !allowed {
+      try send_json(res, 403, "{\"error\":\"only a vault owner or admin can rename a vault\"}")
+      return
+    }
+  } else if exposed {
+    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return
+  }
+  body := json.parse(arena, req.body) catch &json.Nil
+  raw_title := json.get<str>(body, "title") catch ""
+  if raw_title.len == 0 { raw_title = json.get<str>(body, "name") catch "" }
+  new_title := bytes.trim(raw_title)
+  if new_title.len == 0 || new_title.len > 120 {
+    try send_json(res, 400, "{\"error\":\"give the vault a name (1-120 characters)\"}")
+    return
+  }
+  {
+    sync.lock(&slot.app.lock)
+    defer sync.unlock(&slot.app.lock)
+    if core.is_device(slot.app.engine) && bytes.equal(core.sync_access(&slot.app.sync), "viewer") {
+      try send_json(res, 403, "{\"error\":\"this offline copy is view only\"}")
+      return
+    }
+    list := core.list_workspaces(arena, slot.app.engine) catch {
+      try send_json(res, 500, "{\"error\":\"could not read vault workspaces\"}")
+      return
+    }
+    if list.len == 0 {
+      ws := core.ensure_workspace(arena, slot.app.engine, "default", new_title) catch {
+        try send_json(res, 500, "{\"error\":\"could not rename the vault\"}")
+        return
+      }
+      _ = ws
+    } else {
+      target_id: i64 = list[0].id
+      for w in list {
+        if bytes.equal(w.slug, "default") {
+          target_id = w.id
+          break
+        }
+      }
+      _ = core.rename_workspace(arena, slot.app.engine, target_id, new_title) catch {
+        try send_json(res, 500, "{\"error\":\"could not rename the vault\"}")
+        return
+      }
+    }
+  }
+  {
+    sync.lock(&vault_host.lock)
+    defer sync.unlock(&vault_host.lock)
+    slot.title = strings.format(slot.arena, "{}", new_title)
+  }
+  console.println("trackr: renamed vault /v/{} to {}", slot.name, slot.title)
+  w := json.writer(mem.push_bytes(arena, 256 + 6 * (2 * slot.name.len + slot.title.len)))
+  json.object_begin(&w)
+  json.field(&w, "name", slot.name)
+  json.field(&w, "title", slot.title)
+  json.field(&w, "path", strings.format(arena, "/v/{}", slot.name))
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
 // --- Offline copies ---
 
 // This computer's name for a device it joins as: its host name, in the
@@ -587,6 +690,13 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     }
     try send_json(res, 200, encode_vaults(arena, req, false))
     return
+  }
+  if bytes.starts_with(path, "/api/v1/vaults/") && bytes.equal(req.method, "PATCH") {
+    vault_name := path[15..]
+    if vault_name.len > 0 && !bytes.contains(vault_name, "/") {
+      try handle_rename_vault(res, req, arena, vault_name)
+      return
+    }
   }
   if bytes.equal(path, "/api/v1/copies") || bytes.starts_with(path, "/api/v1/copies/") {
     try handle_copies(res, req, arena)

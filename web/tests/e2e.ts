@@ -6297,8 +6297,19 @@ async function run() {
         await clickIn(urlB, ".vault-new-form button[type=submit]");
         const made = await until("the new vault opens on its server", vaultShown, (s) => s.href.startsWith(urlB) && s.vault === "S136 Team" && !s.login);
         assert(made.href === `${urlB}/v/s136-team/`, `the new vault's address: ${made.href}`);
-        const listed = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string; role: string }[] };
+        const listed = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string; title: string; role: string }[] };
         assert(listed.vaults.some((v) => v.name === "s136-team" && v.role === "owner"), `ann owns the new vault: ${JSON.stringify(listed)}`);
+
+        // Rename the active vault right from the vault switcher and verify it persists.
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("the new vault shows its rename button", () => safeEval(`!!document.querySelector('.vault-row[data-vault="s136-team"]')?.closest('.vault-row-wrap')?.querySelector('.vault-rename')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-row[data-vault="s136-team"]').closest('.vault-row-wrap').querySelector('.vault-rename').click()`);
+        await Bun.sleep(100);
+        await fill([[".vault-rename-input", "S136 Core"]]);
+        await cdp.eval(`document.querySelector('.vault-rename-form button[type=submit]').click()`);
+        await until("the switcher and sidebar footer update immediately", () => safeEval(`({ footer: document.querySelector('.vault-name')?.textContent ?? '', row: document.querySelector('.vault-row[data-vault="s136-team"] .tree-label')?.textContent ?? '' })`, { footer: "", row: "" }), (v) => v.footer === "S136 Core" && v.row === "S136 Core");
+        const renamed = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string; title: string }[] };
+        assert(renamed.vaults.some((v) => v.name === "s136-team" && v.title === "S136 Core"), `server persisted vault rename: ${JSON.stringify(renamed)}`);
       } finally {
         hostA.kill("SIGKILL");
         hostB.kill("SIGKILL");

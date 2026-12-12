@@ -67,6 +67,7 @@ export interface SidebarProps {
   onAddServer: (label: string, url: string) => void;
   onRemoveServer: (origin: string) => void;
   onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
+  onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -583,6 +584,7 @@ export function Sidebar(props: SidebarProps) {
             onAddServer={props.onAddServer}
             onRemoveServer={props.onRemoveServer}
             onOpenAccounts={props.onOpenAccounts}
+            onVaultRenamed={props.onVaultRenamed}
           />
         </Show>
 

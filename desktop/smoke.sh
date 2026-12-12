@@ -128,7 +128,7 @@ act "document.querySelector('.vault-trigger').click()"
 until_js "This computer stays available while viewing remote vault" "!!document.querySelector('.vault-server-group[data-server=\"http://127.0.0.1:$port\"]') && document.querySelectorAll('$remote_group .vault-keep-copy').length === 2"
 
 # 2b. Keep an offline copy of remote's personal vault while viewing remote.
-act "document.querySelector('$remote_group .vault-row[data-vault=\"personal\"]').parentElement.querySelector('.vault-keep-copy').click()"
+act "document.querySelector('$remote_group .vault-row[data-vault=\"personal\"]').closest('.vault-row-wrap').querySelector('.vault-keep-copy').click()"
 until_js "the copy is listed under This computer" "!!document.querySelector('.vault-server-group[data-server=\"http://127.0.0.1:$port\"] .vault-row[data-vault=\"personal-2\"]')"
 [ -f "$vaults/personal-2.trackr" ] || fail "the copy is not in the vaults folder"
 echo "desktop smoke: opened remote vault in-place on local origin and kept offline copy personal-2"
