@@ -17,6 +17,7 @@ import {
   takeInviteFromHash,
   vaultMarkers,
 } from "../src/servers";
+import { parseCaptureHash } from "../src/app/browserSync";
 
 describe("switcher servers", () => {
   test("a vault address belongs to its server's origin", () => {
@@ -127,5 +128,18 @@ describe("switcher servers", () => {
     expect(newServerOrigin("trackr.example.com/v/x", [])).toEqual({ origin: "http://trackr.example.com" });
     expect(newServerOrigin("https://a.example", ["https://a.example"])).toEqual({ error: "That server is already in the list." });
     expect(newServerOrigin("", [])).toEqual({ error: "That isn't a server address." });
+  });
+
+  test("web clipper hash parses title, url, and body", () => {
+    expect(parseCaptureHash("")).toBeNull();
+    expect(parseCaptureHash("#node/42")).toBeNull();
+    expect(parseCaptureHash("#capture?title=Hello+World&url=https%3A%2F%2Fexample.com&body=Clipped+quote")).toEqual({
+      title: "Hello World",
+      body: "Source: https://example.com\n\nClipped quote",
+    });
+    expect(parseCaptureHash("#capture?title=Link+Only&url=https%3A%2F%2Fexample.com")).toEqual({
+      title: "Link Only",
+      body: "Source: https://example.com",
+    });
   });
 });

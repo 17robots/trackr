@@ -71,6 +71,8 @@ export function QuickCaptureModal(props: {
   pageTemplates?: PageTemplate[];
   defaultPageId: number | null;
   defaultCollectionBlockId?: number | null;
+  initialTitle?: string;
+  initialBody?: string;
   workspaceName?: string;
   onClose: () => void;
   onOpenNode?: (n: TrackrNode) => void;
@@ -94,8 +96,8 @@ export function QuickCaptureModal(props: {
     openAfter: boolean;
   }) => Promise<TrackrNode | null>;
 }) {
-  const [input, setInput] = createSignal("");
-  const [notes, setNotes] = createSignal("");
+  const [input, setInput] = createSignal(props.initialTitle ?? "");
+  const [notes, setNotes] = createSignal(props.initialBody ?? "");
   const [createKind, setCreateKind] = createSignal<CaptureCreateKind>(
     props.defaultCollectionBlockId ? "item" : "page",
   );

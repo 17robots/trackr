@@ -8,6 +8,25 @@ import type { Automation } from "../automations/model";
 import { buildNodeHash, parseNodeIdFromHash } from "../paletteHelpers";
 import { parseFormHash, saveLastSession, type WorkspaceTab } from "../workspacePrefs";
 
+export interface CapturePrefill {
+  title: string;
+  body: string;
+}
+
+/** Parse `#capture?title=...&url=...&body=...` from a browser Web Clipper link. */
+export function parseCaptureHash(hash: string): CapturePrefill | null {
+  if (!hash.startsWith("#capture")) return null;
+  const qIdx = hash.indexOf("?");
+  const params = new URLSearchParams(qIdx >= 0 ? hash.slice(qIdx + 1) : "");
+  const title = (params.get("title") ?? "").trim();
+  const url = (params.get("url") ?? "").trim();
+  const rawBody = (params.get("body") ?? "").trim();
+  const body = url
+    ? (rawBody ? `Source: ${url}\n\n${rawBody}` : `Source: ${url}`)
+    : rawBody;
+  return { title, body };
+}
+
 export interface BrowserSyncDeps {
   workspace: Accessor<Workspace | null>;
   connected: Accessor<boolean>;
@@ -16,15 +35,39 @@ export interface BrowserSyncDeps {
   currentPageId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   openNode: (n: TrackrNode) => void;
+  onCaptureHash?: (prefill: CapturePrefill) => void;
 }
 
 export function createBrowserSync(deps: BrowserSyncDeps) {
-  const { workspace, connected, activeUrl, focusedTab, currentPageId, nodesById, openNode } = deps;
+  const { workspace, connected, activeUrl, focusedTab, currentPageId, nodesById, openNode, onCaptureHash } = deps;
 
   const [intakeFormId, setIntakeFormId] = createSignal<number | null>(parseFormHash());
+  const [pendingCapture, setPendingCapture] = createSignal<CapturePrefill | null>(
+    typeof window !== "undefined" ? parseCaptureHash(window.location.hash) : null,
+  );
+  function consumeCaptureHash() {
+    if (typeof window === "undefined") return;
+    const parsed = parseCaptureHash(window.location.hash);
+    if (!parsed) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setPendingCapture(parsed);
+  }
   function onHashChange() {
     setIntakeFormId(parseFormHash());
+    consumeCaptureHash();
   }
+
+  createEffect(
+    () => [connected(), pendingCapture()] as const,
+    ([isConn, cap]) => {
+      if (!isConn || !cap) return;
+      setPendingCapture(null);
+      if (typeof window !== "undefined" && window.location.hash.startsWith("#capture")) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      onCaptureHash?.(cap);
+    },
+  );
 
   function openIntakeForm(a: Automation) {
     window.location.hash = `#form=${a.id}`;
@@ -64,7 +107,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       if (typeof document !== "undefined") {
         document.title = title;
       }
-      if (typeof window !== "undefined" && nodeId !== null && !suppressHashPush) {
+      if (typeof window !== "undefined" && nodeId !== null && !suppressHashPush && !window.location.hash.startsWith("#capture")) {
         const desiredHash = buildNodeHash(nodeId);
         if (window.location.hash !== desiredHash) {
           if (!window.location.hash) {

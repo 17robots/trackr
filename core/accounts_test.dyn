@@ -44,6 +44,14 @@ fn test_accounts_sign_in_and_permissions() {
   testing.expect(bytes.starts_with(session, SessionPrefix), "sessions are trs_ tokens")
   who := token_user(arena, acc, session) catch { break User{} }
   testing.expect(who.id == bo.id, "a session belongs to its account")
+  s_extra := start_session(arena, acc, bo.id) catch ""
+  s_list := list_sessions(arena, acc, bo.id) catch []
+  testing.expect(s_list.len == 2, "list_sessions lists both active sessions")
+  revoke_other_sessions(arena, acc, bo.id, session) catch { testing.expect(false, "revoke_other_sessions failed") }
+  s_after := list_sessions(arena, acc, bo.id) catch []
+  testing.expect(s_after.len == 1, "revoke_other_sessions keeps current session only")
+  s_gone := token_user(arena, acc, s_extra) catch { break User{} }
+  testing.expect(s_gone.id == 0, "revoked extra session no longer works")
   set_password(arena, acc, bo.id, "a new password") catch { testing.expect(false, "set_password failed") }
   gone := token_user(arena, acc, session) catch { break User{} }
   testing.expect(gone.id == 0, "a new password signs every session out")

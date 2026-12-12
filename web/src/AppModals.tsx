@@ -37,13 +37,12 @@ import type { Automation } from "./automations/model";
 import type { PaletteMode } from "./CommandPalette";
 import type { PageSettingsTab } from "./PageSettingsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import { exportWorkspaceZip } from "./exporting";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import { PageContextMenu } from "./modals/PageContextMenu";
 import type { NewPageChoice } from "./modals/NewPageModal";
 import { BUILTIN_TEMPLATES, templatesInContext } from "./api";
 import type { OpenDisplayMode } from "./NodePageView";
-import { PagePeek, type PeekEditKey } from "./PagePeek";
+import type { PeekEditKey } from "./PagePeek";
 import { isCanvasPageNode } from "./canvasDiagram";
 import type { ReportOption } from "./AutomationsView";
 import type { CaptureCollectionTarget } from "./paletteHelpers";
@@ -58,6 +57,9 @@ import {
   type WorkspaceTab,
 } from "./workspacePrefs";
 
+const PagePeek = lazy(() => import("./PagePeek"), {
+  export: "PagePeek",
+});
 const CommandPaletteModal = lazy(() => import("./CommandPalette"), {
   export: "CommandPaletteModal",
 });
@@ -227,6 +229,8 @@ export interface AppModalsCtx {
   selectTheme: (next: ThemeId) => void;
   selectScale: (next: ScaleId) => void;
   setQuickCaptureOpen: Setter<boolean>;
+  capturePrefill: Accessor<{ title: string; body: string } | null>;
+  setCapturePrefill: Setter<{ title: string; body: string } | null>;
   openDailyNote: () => Promise<void>;
   toggleSplitView: (targetTabId?: string) => void;
   setMoveNodeTarget: Setter<TrackrNode | null>;
@@ -328,7 +332,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
-    setMoveNodeTarget, quickCaptureOpen, allCollectionTargets, expandedBlockId,
+    setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
@@ -402,48 +406,50 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               .join(" ")}
             onClick={(e) => e.stopPropagation()}
           >
-            <PagePeek
-              {...sharedPageProps(
-                () => peekNode()!,
-                () => peekState()!.sourceBlockId,
-                () => peekState()!.rowOrder,
-              )}
-              view={peekView(peekNode()!)}
-              mode={peekState()!.mode}
-              onChangeMode={handleChangePeekMode}
-              onOpenFull={(edit) => {
-                const target = peekNode();
-                if (edit && target) setPendingPageEdit({ nodeId: target.id, how: edit });
-                handleChangePeekMode("full");
-              }}
-              onClose={() => setPeekState(null)}
-              onSelectSibling={(next) => {
-                setPeekState((ps) => (ps ? { ...ps, nodeId: next.id } : null));
-              }}
-              onOpenNode={(n) => {
-                setPeekState(null);
-                openNode(n);
-              }}
-              onOpenWikilink={(t, inNewTab) => {
-                if (!inNewTab) setPeekState(null);
-                void openWikilink(t, inNewTab);
-              }}
-              onOpenNodeSettings={(n) => {
-                setPeekState(null);
-                openNode(n);
-                setSettingsSection("models");
-                setNodeSettingsId(n.id);
-              }}
-              onChangeView={(n, v) => void handleSwitchView(n, v)}
-              onOpenLocalGraph={(n) => {
-                setPeekState(null);
-                openGraphView(n.id);
-              }}
-              onDelete={async (n) => {
-                setPeekState(null);
-                await handleDeletePageNode(n);
-              }}
-            />
+            <Loading fallback={null}>
+              <PagePeek
+                {...sharedPageProps(
+                  () => peekNode()!,
+                  () => peekState()!.sourceBlockId,
+                  () => peekState()!.rowOrder,
+                )}
+                view={peekView(peekNode()!)}
+                mode={peekState()!.mode}
+                onChangeMode={handleChangePeekMode}
+                onOpenFull={(edit) => {
+                  const target = peekNode();
+                  if (edit && target) setPendingPageEdit({ nodeId: target.id, how: edit });
+                  handleChangePeekMode("full");
+                }}
+                onClose={() => setPeekState(null)}
+                onSelectSibling={(next) => {
+                  setPeekState((ps) => (ps ? { ...ps, nodeId: next.id } : null));
+                }}
+                onOpenNode={(n) => {
+                  setPeekState(null);
+                  openNode(n);
+                }}
+                onOpenWikilink={(t, inNewTab) => {
+                  if (!inNewTab) setPeekState(null);
+                  void openWikilink(t, inNewTab);
+                }}
+                onOpenNodeSettings={(n) => {
+                  setPeekState(null);
+                  openNode(n);
+                  setSettingsSection("models");
+                  setNodeSettingsId(n.id);
+                }}
+                onChangeView={(n, v) => void handleSwitchView(n, v)}
+                onOpenLocalGraph={(n) => {
+                  setPeekState(null);
+                  openGraphView(n.id);
+                }}
+                onDelete={async (n) => {
+                  setPeekState(null);
+                  await handleDeletePageNode(n);
+                }}
+              />
+            </Loading>
           </div>
         </div>
       </Show>
@@ -789,7 +795,12 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 ? expandedBlockId()
                 : null
             }
-            onClose={() => setQuickCaptureOpen(false)}
+            initialTitle={capturePrefill()?.title}
+            initialBody={capturePrefill()?.body}
+            onClose={() => {
+              setCapturePrefill(null);
+              setQuickCaptureOpen(false);
+            }}
             onOpenNode={openNode}
             onMoveNode={(n) => setMoveNodeTarget(n)}
             onSaveAsTemplate={handleSaveTemplateFromQuickCapture}
@@ -983,11 +994,13 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onDeleteWorkspace={(ws) => void handleDeleteWorkspace(ws)}
           onExportBlueprint={() => void openBlueprint()}
           onExportMarkdownVault={() => {
-            const count = exportWorkspaceZip(
-              nonTemplateNodes(),
-              workspace()?.name ?? "Trackr Vault",
-            );
-            showToast(`Exported ${count} Markdown files (.zip)`);
+            void import("./exporting").then(({ exportWorkspaceZip }) => {
+              const count = exportWorkspaceZip(
+                nonTemplateNodes(),
+                workspace()?.name ?? "Trackr Vault",
+              );
+              showToast(`Exported ${count} Markdown files (.zip)`);
+            });
           }}
           onListBackups={() => client().listBackups()}
           onCreateBackup={async () => {

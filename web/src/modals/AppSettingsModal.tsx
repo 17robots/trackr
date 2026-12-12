@@ -265,12 +265,39 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [backups, setBackups] = createSignal<BackupInfo[]>([]);
   const [backupDir, setBackupDir] = createSignal("");
   const [backingUp, setBackingUp] = createSignal(false);
+  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli">("");
   let vaultsSectionEl: HTMLDivElement | undefined;
   const [, setTokenTick] = createSignal(0);
   const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
   const currentOrigin = () =>
     (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "") || serverOrigin(props.activeUrl);
   const others = () => otherServers(props.vaults, currentOrigin());
+
+  const clipBaseUrl = () => {
+    const raw = (props.activeUrl || "").trim().replace(/\/+$/, "");
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (typeof window !== "undefined") {
+      return `${window.location.origin}${window.location.pathname.replace(/\/+$/, "")}`;
+    }
+    return "http://127.0.0.1:7331";
+  };
+  const clipBookmarkletHref = () => {
+    const base = JSON.stringify(`${clipBaseUrl()}/#capture?`);
+    return `javascript:(()=>{const u=new URLSearchParams({title:document.title,url:location.href,body:String(getSelection()||"").trim()});window.open(${base}+u.toString(),"_blank");})();`;
+  };
+  const clipCliSnippet = () => {
+    const base = clipBaseUrl();
+    const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(base);
+    return isLocal
+      ? `trackr capture "Quick note" --url "https://example.com"`
+      : `trackr capture "Quick note" --server ${base} --token YOUR_API_KEY`;
+  };
+  function copyClipText(kind: "bookmarklet" | "cli", text: string) {
+    navigator.clipboard?.writeText(text).then(() => {
+      setClipCopied(kind);
+      window.setTimeout(() => setClipCopied((cur) => (cur === kind ? "" : cur)), 1800);
+    }).catch(() => undefined);
+  }
 
   async function loadCurrentServerUser() {
     const origin = currentOrigin();
@@ -641,6 +668,50 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
+
+        <Show when={props.connected}>
+          <div class="field" style="margin-top: 10px">
+            <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span>Web Clipper &amp; CLI Capture</span>
+              <span class="muted" style="font-size: 11px; font-weight: 400">
+                Drag button to bookmarks bar
+              </span>
+            </label>
+            <div class="row" style="gap: 6px; flex-wrap: wrap; align-items: center">
+              <a
+                class="btn compact primary web-clipper-bookmarklet"
+                href={clipBookmarkletHref()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  copyClipText("bookmarklet", clipBookmarkletHref());
+                }}
+                title="Drag to your browser bookmarks bar (or click to copy)"
+              >
+                ✂ Clip to Trackr
+              </a>
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => copyClipText("bookmarklet", clipBookmarkletHref())}
+              >
+                {clipCopied() === "bookmarklet" ? "Copied bookmarklet" : "Copy bookmarklet"}
+              </button>
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => copyClipText("cli", clipCliSnippet())}
+              >
+                {clipCopied() === "cli" ? "Copied CLI command" : "Copy CLI capture"}
+              </button>
+            </div>
+            <div
+              class="muted"
+              style="font-size: 11px; font-family: var(--mono); margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
+            >
+              {clipCliSnippet()}
+            </div>
+          </div>
+        </Show>
 
         <Show when={props.connected && (props.onCreateBackup || props.onExportMarkdownVault)}>
           <div class="field" style="margin-top: 10px">

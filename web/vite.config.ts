@@ -16,8 +16,20 @@ export default defineConfig({
           groups: [
             { name: "solid", test: /node_modules[\\/](solid-js|@solidjs)[\\/]/ },
             {
+              name: "codemirror-vim",
+              test: /node_modules[\\/]@replit[\\/]codemirror-vim[\\/]/,
+            },
+            {
               name: "codemirror",
-              test: /node_modules[\\/](@codemirror|@lezer|@replit|crelt|style-mod|w3c-keyname)[\\/]/,
+              test: /node_modules[\\/](@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
+            },
+            {
+              name: "collection",
+              test: /src[\\/](collection[\\/]|CollectionViews\.tsx)/,
+            },
+            {
+              name: "page-view",
+              test: /src[\\/](NodePageView\.tsx|PageBody\.tsx|PagePropertiesPanel\.tsx|docEmbeds\.ts|markdownHelpers\.ts|canvas[\\/])/,
             },
           ],
         },

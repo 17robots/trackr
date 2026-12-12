@@ -391,8 +391,13 @@ fn automation_worker(app: *ServerApp) {
   match_every := match_tick_seconds(setup)
   mem.arena_release(setup)
   for {
-    arena := mem.arena_alloc(0)
     sync.lock(&app.lock)
+    if app.auto_stop {
+      sync.unlock(&app.lock)
+      return
+    }
+    app.auto_busy = true
+    arena := mem.arena_alloc(0)
     workspaces := core.list_workspaces(arena, app.engine) catch []
     sync.unlock(&app.lock)
     now := time.realtime_now().seconds
@@ -407,9 +412,29 @@ fn automation_worker(app: *ServerApp) {
       }
     }
     mem.arena_release(arena)
+    sync.lock(&app.lock)
+    app.auto_busy = false
+    stop := app.auto_stop
+    sync.unlock(&app.lock)
+    if stop { return }
     ticks += 1
     time.sleep(time.Second)
   }
+}
+
+pub fn stop_automation_worker(app: *ServerApp) bool {
+  sync.lock(&app.lock)
+  app.auto_stop = true
+  busy := app.auto_busy
+  sync.unlock(&app.lock)
+  for _ in 0..40 {
+    if !busy { return true }
+    time.sleep(50 * time.Millisecond)
+    sync.lock(&app.lock)
+    busy = app.auto_busy
+    sync.unlock(&app.lock)
+  }
+  return !busy
 }
 
 pub fn start_automation_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {

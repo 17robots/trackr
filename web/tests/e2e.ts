@@ -6325,6 +6325,19 @@ async function run() {
         await until("the switcher and sidebar footer update immediately", () => safeEval(`({ footer: document.querySelector('.vault-name')?.textContent ?? '', row: document.querySelector('.vault-row[data-vault="s136-team"] .tree-label')?.textContent ?? '' })`, { footer: "", row: "" }), (v) => v.footer === "S136 Core" && v.row === "S136 Core");
         const renamed = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string; title: string }[] };
         assert(renamed.vaults.some((v) => v.name === "s136-team" && v.title === "S136 Core"), `server persisted vault rename: ${JSON.stringify(renamed)}`);
+
+        // Download a WAL-safe .trackr snapshot and verify SQLite magic header.
+        const dlRes = await fetch(`${urlB}/api/v1/vaults/s136-team/download`, { headers: { Authorization: `Bearer ${annToken}` } });
+        assert(dlRes.status === 200, `vault download returns 200: ${dlRes.status}`);
+        const dlBytes = new Uint8Array(await dlRes.arrayBuffer());
+        const magic = new TextDecoder().decode(dlBytes.slice(0, 15));
+        assert(magic === "SQLite format 3", `downloaded snapshot is valid SQLite DB: ${magic}`);
+
+        // Archive the secondary vault safely into .removed/.
+        const archRes = await fetch(`${urlB}/api/v1/vaults/s136-team`, { method: "DELETE", headers: { Authorization: `Bearer ${annToken}` } });
+        assert(archRes.status === 200, `archive vault returns 200: ${archRes.status}`);
+        const afterArch = (await (await fetch(`${urlB}/api/v1/vaults`, { headers: { Authorization: `Bearer ${annToken}` } })).json()) as { vaults: { name: string }[] };
+        assert(!afterArch.vaults.some((v) => v.name === "s136-team"), `archived vault removed from active list: ${JSON.stringify(afterArch)}`);
       } finally {
         hostA.kill("SIGKILL");
         hostB.kill("SIGKILL");
@@ -6449,6 +6462,18 @@ async function run() {
           headers: { Authorization: `Bearer ${((await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "eva", password: "eva-password" }) })).json()) as { token: string }).token}` },
         });
         assert(evaDenied.status === 403, `eva cannot access ann's private vault: ${evaDenied.status}`);
+
+        // Active sessions management: eva logs in twice, lists sessions, and signs out other sessions.
+        const evaLogin1 = (await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "eva", password: "eva-password" }) })).json()) as { token: string };
+        const evaLogin2 = (await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "eva", password: "eva-password" }) })).json()) as { token: string };
+        const sessBefore = (await (await fetch(`${url}/api/v1/auth/sessions`, { headers: { Authorization: `Bearer ${evaLogin2.token}` } })).json()) as { sessions: { id: string; current: boolean }[] };
+        assert(sessBefore.sessions.length >= 2 && sessBefore.sessions.some((s) => s.current), `sessions listed with current marked: ${JSON.stringify(sessBefore)}`);
+        const revokeOthers = await fetch(`${url}/api/v1/auth/sessions`, { method: "DELETE", headers: { Authorization: `Bearer ${evaLogin2.token}` } });
+        assert(revokeOthers.status === 200, `sign out other sessions returns 200: ${revokeOthers.status}`);
+        const sessAfter = (await (await fetch(`${url}/api/v1/auth/sessions`, { headers: { Authorization: `Bearer ${evaLogin2.token}` } })).json()) as { sessions: { id: string; current: boolean }[] };
+        assert(sessAfter.sessions.length === 1 && sessAfter.sessions[0].current, `only current session remains: ${JSON.stringify(sessAfter)}`);
+        const oldCheck = await fetch(`${url}/api/v1/auth/sessions`, { headers: { Authorization: `Bearer ${evaLogin1.token}` } });
+        assert(oldCheck.status === 401, `revoked session is unauthorized: ${oldCheck.status}`);
       } finally {
         host.kill("SIGKILL");
         rmSync(dir, { recursive: true, force: true });
@@ -8813,6 +8838,36 @@ async function run() {
         assert(rows.nodes.length === 1 && rows.nodes[0].title === "P167 Row", `MCP lists the block's rows as the app does: ${JSON.stringify(rows)}`);
       } finally {
         mcp.kill("SIGKILL");
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("168. [Capture] Browser Web Clipper (#capture?...) pre-fills Quick Capture, and trackr capture CLI works locally and against a server", async () => {
+      // 1. Browser Web Clipper hash opens Quick Capture pre-filled with title, URL, and selection body.
+      await cdp.navigate(`${baseUrl}/#capture?title=Clipped%20Article&url=https%3A%2F%2Fexample.org%2Fpost&body=Key%20quote`);
+      await until("Quick Capture modal opens pre-filled", () => safeEval(`({ title: document.querySelector('.qc-title-input')?.value ?? '', body: document.querySelector('.qc-body-input')?.value ?? '' })`, { title: "", body: "" }), (v) => v.title === "Clipped Article" && v.body.includes("https://example.org/post") && v.body.includes("Key quote"));
+      await cdp.eval(`document.querySelector('.quick-capture-card .btn.primary')?.click()`);
+      await until("clipped page appears in workspace", async () => {
+        const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { title: string; body_md: string }[] };
+        return res.nodes.find((n) => n.title === "Clipped Article") ?? null;
+      }, (n) => !!n && n.body_md.includes("https://example.org/post") && n.body_md.includes("Key quote"));
+
+      // 2. CLI `trackr capture` against the running server.
+      const remoteProc = Bun.spawnSync([BINARY_PATH, "capture", "CLI Remote Note", "--url", "https://example.com/cli", "--body", "From terminal", "--server", baseUrl, "--json"], { cwd: TRACKR_ROOT });
+      assert(remoteProc.exitCode === 0, `trackr capture --server succeeded: ${remoteProc.stderr.toString()}`);
+      const remoteNode = JSON.parse(remoteProc.stdout.toString()) as { id: number; title: string; body_md: string };
+      assert(remoteNode.id > 0 && remoteNode.title === "CLI Remote Note" && remoteNode.body_md.includes("https://example.com/cli"), `remote capture created node: ${JSON.stringify(remoteNode)}`);
+
+      // 3. CLI `trackr capture` against a standalone throwaway local DB.
+      const tmpDb = `/tmp/trackr-e2e-capture-${process.pid}.trackr`;
+      rmSync(tmpDb, { force: true });
+      try {
+        const localProc = Bun.spawnSync([BINARY_PATH, "capture", "CLI Local Note", "--db", tmpDb, "--body", "Offline thought", "--json"], { cwd: TRACKR_ROOT });
+        assert(localProc.exitCode === 0, `trackr capture --db succeeded: ${localProc.stderr.toString()}`);
+        const localNode = JSON.parse(localProc.stdout.toString()) as { id: number; title: string; body_md: string };
+        assert(localNode.id > 0 && localNode.title === "CLI Local Note" && localNode.body_md === "Offline thought", `local capture created node: ${JSON.stringify(localNode)}`);
+      } finally {
+        for (const s of ["", "-wal", "-shm"]) rmSync(`${tmpDb}${s}`, { force: true });
       }
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });

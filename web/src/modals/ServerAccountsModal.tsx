@@ -12,6 +12,20 @@ interface ServerApiKey {
   created_at: string;
 }
 
+interface ServerSession {
+  id: string;
+  created_at: string;
+  current: boolean;
+}
+
+interface SyncedDevice {
+  device: number;
+  name: string;
+  created_at: string;
+  last_seen: string;
+  revoked: boolean;
+}
+
 interface ServerInvite {
   code: string;
   vault: string;
@@ -56,6 +70,8 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       : props.initialTab,
   );
   const [me, setMe] = createSignal<ServerUser | null>(null);
+  const [sessions, setSessions] = createSignal<ServerSession[]>([]);
+  const [devices, setDevices] = createSignal<SyncedDevice[]>([]);
   const [apiKeys, setApiKeys] = createSignal<ServerApiKey[]>([]);
   const [newKeyName, setNewKeyName] = createSignal("");
   const [createdKey, setCreatedKey] = createSignal<{ name: string; key: string } | null>(null);
@@ -100,8 +116,12 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
 
   const loadMe = () =>
     attempt(async () => {
-      const res = await call<{ user: ServerUser }>("GET", "/api/v1/auth/me");
+      const [res, sessRes] = await Promise.all([
+        call<{ user: ServerUser }>("GET", "/api/v1/auth/me"),
+        call<{ sessions: ServerSession[] }>("GET", "/api/v1/auth/sessions").catch(() => ({ sessions: [] })),
+      ]);
       setMe(res.user);
+      setSessions(sessRes.sessions ?? []);
       if (res.user?.mcp_allowed) {
         const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys").catch(() => ({ keys: [] }));
         setApiKeys(k.keys ?? []);
@@ -129,7 +149,14 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const loadMembers = () =>
     attempt(async () => {
       if (!canMembers()) return;
-      setMembers((await call<{ members: Member[] }>("GET", membersPath())).members);
+      const [mRes, sRes] = await Promise.all([
+        call<{ members: Member[] }>("GET", membersPath()),
+        call<{ devices?: SyncedDevice[] }>("GET", `/v/${encodeURIComponent(props.vault.name)}/api/v1/sync/status`).catch(() => ({
+          devices: [],
+        })),
+      ]);
+      setMembers(mRes.members);
+      setDevices(sRes.devices ?? []);
     });
 
   onSettled(() => {
@@ -287,6 +314,39 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       setNotice(`Revoked API key "${name}".`);
       const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys");
       setApiKeys(k.keys ?? []);
+    });
+
+  const revokeSession = (s: ServerSession) =>
+    attempt(async () => {
+      await call("DELETE", `/api/v1/auth/sessions/${encodeURIComponent(s.id)}`);
+      if (s.current) {
+        if (isForeignUrl(props.origin)) {
+          saveServerToken(props.origin, "");
+          props.onSignedOut?.();
+          props.onClose();
+        } else {
+          window.location.reload();
+        }
+        return;
+      }
+      setNotice("Signed out that session.");
+      const sessRes = await call<{ sessions: ServerSession[] }>("GET", "/api/v1/auth/sessions");
+      setSessions(sessRes.sessions ?? []);
+    });
+
+  const revokeOtherSessions = () =>
+    attempt(async () => {
+      await call("DELETE", "/api/v1/auth/sessions");
+      setNotice("Signed out all other sessions.");
+      const sessRes = await call<{ sessions: ServerSession[] }>("GET", "/api/v1/auth/sessions");
+      setSessions(sessRes.sessions ?? []);
+    });
+
+  const revokeDevice = (d: SyncedDevice) =>
+    attempt(async () => {
+      await call("DELETE", `/v/${encodeURIComponent(props.vault.name)}/api/v1/sync/devices/${d.device}`);
+      setNotice(`Revoked synced device "${d.name}".`);
+      await loadMembers();
     });
 
   return (
@@ -553,6 +613,41 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           <div class="muted" style="font-size: 11.5px">
             Owners manage members; editors change pages; viewers only read.
           </div>
+
+          <div class="accounts-section-title" style="margin-top: 14px">Synced offline devices</div>
+          <Show
+            when={devices().length > 0}
+            fallback={<div class="muted" style="font-size: 12px">No offline copies are syncing with this vault.</div>}
+          >
+            <table class="data-table accounts-table">
+              <thead>
+                <tr>
+                  <th>Device</th>
+                  <th>Last synced</th>
+                  <th>Status</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={devices()}>
+                  {(d) => (
+                    <tr data-device={d.device}>
+                      <td class="accounts-name">{d.name}</td>
+                      <td class="muted" style="font-size: 11.5px">{d.last_seen ? d.last_seen.slice(0, 16).replace("T", " ") : "Never"}</td>
+                      <td class="muted" style="font-size: 11.5px">{d.revoked ? "Revoked" : "Active"}</td>
+                      <td class="accounts-actions">
+                        <Show when={!d.revoked}>
+                          <button type="button" class="vault-link accounts-revoke-device" onClick={() => void revokeDevice(d)}>
+                            Revoke
+                          </button>
+                        </Show>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </Show>
         </Show>
 
         <Show when={tab() === "account"}>
@@ -667,6 +762,49 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                 Create key
               </button>
             </form>
+          </Show>
+
+          <div class="accounts-section-title" style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between">
+            <span>Active sessions ({sessions().length})</span>
+            <Show when={sessions().length > 1}>
+              <button type="button" class="vault-link accounts-revoke-other-sessions" onClick={() => void revokeOtherSessions()}>
+                Sign out other sessions
+              </button>
+            </Show>
+          </div>
+          <Show
+            when={sessions().length > 0}
+            fallback={<div class="muted" style="font-size: 12px">No active sessions found.</div>}
+          >
+            <table class="data-table accounts-table">
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th>Started</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={sessions()}>
+                  {(s) => (
+                    <tr data-session={s.id}>
+                      <td>
+                        <code class="accounts-invite-code">{s.id}</code>
+                        <Show when={s.current}>
+                          <span class="muted" style="font-size: 11px; margin-left: 6px">This session</span>
+                        </Show>
+                      </td>
+                      <td class="muted" style="font-size: 11.5px">{s.created_at.slice(0, 16).replace("T", " ")}</td>
+                      <td class="accounts-actions">
+                        <button type="button" class="vault-link accounts-revoke-session" onClick={() => void revokeSession(s)}>
+                          {s.current ? "Log out" : "Revoke"}
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
           </Show>
         </Show>
 

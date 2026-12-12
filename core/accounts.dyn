@@ -52,6 +52,11 @@ pub struct ApiKey {
   created_at: str,
 }
 
+pub struct SessionInfo {
+  hash: str,
+  created_at: str,
+}
+
 pub struct Invite {
   code: str,
   vault: str,
@@ -258,6 +263,43 @@ pub fn start_session(arena: *mem.Arena, acc: *Accounts, user_id: i64) str!io.IoE
 
 pub fn end_session(arena: *mem.Arena, acc: *Accounts, token: str) {
   _ = orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(arena, bytes.trim(token))) catch 0
+}
+
+pub fn session_hash(arena: *mem.Arena, token: str) str {
+  t := bytes.trim(token)
+  if t.len == 0 { return "" }
+  return token_hash(arena, t)
+}
+
+pub fn list_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64) []SessionInfo!io.IoErr {
+  return try orm.query_sql<SessionInfo>(
+    arena,
+    &acc.db,
+    "SELECT hash, created_at FROM sessions WHERE user_id = {} ORDER BY created_at DESC",
+    user_id,
+  )
+}
+
+pub fn revoke_session_prefix(arena: *mem.Arena, acc: *Accounts, user_id: i64, prefix_in: str) !io.IoErr {
+  prefix := bytes.trim(prefix_in)
+  if prefix.len < 8 { fail .InvalidInput }
+  list := try list_sessions(arena, acc, user_id)
+  for s in list {
+    if bytes.starts_with(s.hash, prefix) {
+      _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash = {}", user_id, s.hash)
+      return
+    }
+  }
+  fail .NotFound
+}
+
+pub fn revoke_other_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64, keep_token: str) !io.IoErr {
+  keep_hash := session_hash(arena, keep_token)
+  if keep_hash.len == 0 {
+    _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+    return
+  }
+  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash != {}", user_id, keep_hash)
 }
 
 // The active account a session token or API key belongs to; NotFound when

@@ -114,6 +114,8 @@ function ServerGroup(props: ServerGroupProps) {
   const [newName, setNewName] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameTitle, setRenameTitle] = createSignal("");
+  const [archiving, setArchiving] = createSignal<string | null>(null);
+  const [downloading, setDownloading] = createSignal<string | null>(null);
   const [openingFile, setOpeningFile] = createSignal(false);
   const [openPath, setOpenPath] = createSignal("");
   const [error, setError] = createSignal("");
@@ -429,6 +431,68 @@ function ServerGroup(props: ServerGroupProps) {
     setBusy(false);
   }
 
+  async function downloadVault(v: ServerVault) {
+    if (downloading()) return;
+    setDownloading(v.name);
+    setError("");
+    try {
+      const headers: Record<string, string> = {};
+      if (!props.current && token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${props.origin}/api/v1/vaults/${encodeURIComponent(v.name)}/download`, {
+        headers,
+        credentials: !props.current && token ? "omit" : "same-origin",
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${v.name}.trackr`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setDownloading(null);
+  }
+
+  async function archiveVault(v: ServerVault) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await serverCall(props.origin, "DELETE", `/api/v1/vaults/${encodeURIComponent(v.name)}`, {
+        token: props.current ? undefined : token,
+      });
+      setArchiving(null);
+      setRenaming(null);
+      if (isVaultActive(v)) {
+        props.popover.onClose();
+        if (props.here.isDesktop() && !props.current) {
+          saveDesktopRemoteVault("");
+          setVaultAccess("");
+          window.history.replaceState(null, "", "/");
+          props.popover.onConnectTo(props.here.origin);
+        } else {
+          go(`${props.origin}/`);
+        }
+        return;
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  const canArchiveVault = (v: ServerVault) =>
+    canRenameVault(v) && !v.copy_of && !v.external && (meta()?.vaults?.length ?? 0) > 1;
+
   const VaultRow = (v: ServerVault) => {
     const isCur = () => isVaultActive(v);
     const copy = () => localCopy(v);
@@ -495,15 +559,31 @@ function ServerGroup(props: ServerGroupProps) {
               <span class="popover-check">✓</span>
             </Show>
           </button>
+          <button
+            type="button"
+            class="vault-row-edit vault-download"
+            title={`Download ${v.title}.trackr snapshot`}
+            aria-label={`Download ${v.title}`}
+            disabled={downloading() === v.name}
+            onClick={(e) => {
+              e.stopPropagation();
+              void downloadVault(v);
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M2.5 12.5h11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
           <Show when={canRenameVault(v)}>
             <button
               type="button"
               class="vault-row-edit vault-rename"
-              title={`Rename ${v.title}`}
+              title={`Rename or manage ${v.title}`}
               aria-label={`Rename ${v.title}`}
               onClick={(e) => {
                 e.stopPropagation();
                 setError("");
+                setArchiving(null);
                 if (isRenaming()) {
                   setRenaming(null);
                 } else {
@@ -526,6 +606,7 @@ function ServerGroup(props: ServerGroupProps) {
               if (e.key === "Escape") {
                 e.stopPropagation();
                 setRenaming(null);
+                setArchiving(null);
               }
             }}
           >
@@ -539,10 +620,30 @@ function ServerGroup(props: ServerGroupProps) {
             <button type="submit" class="btn compact primary" disabled={busy() || !renameTitle().trim()}>
               Save
             </button>
-            <button type="button" class="btn compact" onClick={() => setRenaming(null)}>
+            <button type="button" class="btn compact" onClick={() => { setRenaming(null); setArchiving(null); }}>
               Cancel
             </button>
           </form>
+          <Show when={canArchiveVault(v) && archiving() !== v.name}>
+            <div class="vault-row-actions">
+              <button type="button" class="vault-chip danger-hover vault-archive" onClick={() => setArchiving(v.name)}>
+                Archive vault…
+              </button>
+            </div>
+          </Show>
+          <Show when={archiving() === v.name}>
+            <div class="vault-row-confirm" data-archive={v.name}>
+              <span>Archive {v.title}? Its file moves to the .removed folder (nothing is deleted).</span>
+              <span class="vault-row-confirm-buttons">
+                <button type="button" class="btn compact danger vault-archive-confirm" disabled={busy()} onClick={() => void archiveVault(v)}>
+                  Archive
+                </button>
+                <button type="button" class="btn compact" onClick={() => setArchiving(null)}>
+                  Keep
+                </button>
+              </span>
+            </div>
+          </Show>
         </Show>
         <Show when={!props.current && !copy() && props.here.canKeep()}>
           <div class="vault-row-actions">

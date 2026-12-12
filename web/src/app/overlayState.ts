@@ -40,6 +40,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
   const [appSettingsSection, setAppSettingsSection] = createSignal<"general" | "vaults">("general");
   const [trashOpen, setTrashOpen] = createSignal(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = createSignal(false);
+  const [capturePrefill, setCapturePrefill] = createSignal<{ title: string; body: string } | null>(null);
   const [moveNodeTarget, setMoveNodeTarget] = createSignal<TrackrNode | null>(null);
   const [moveParentTarget, setMoveParentTarget] = createSignal<MoveParentTarget | null>(null);
 
@@ -198,6 +199,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
   return {
     vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
     setAppSettingsSection, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
+    capturePrefill, setCapturePrefill,
     moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
     setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,

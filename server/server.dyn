@@ -26,7 +26,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.1.0-dev"
+pub const Version: str = "0.2.0"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -35,6 +35,9 @@ struct ServerApp {
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
   sync: core.SyncState,
+  // Background automation worker stop coordination, under lock.
+  auto_stop: bool,
+  auto_busy: bool,
 }
 
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),

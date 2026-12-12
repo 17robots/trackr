@@ -253,11 +253,6 @@ export function App() {
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
 
-  const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush } = createBrowserSync({
-    workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
-    openNode: (n) => openNode(n),
-  });
-
   const autoActions = createAutomationActions({
     client,
     workspace,
@@ -278,6 +273,7 @@ export function App() {
   const {
     vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
     setAppSettingsSection, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
+    capturePrefill, setCapturePrefill,
     moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
     setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,
@@ -292,6 +288,15 @@ export function App() {
   } = createOverlayState({
     currentPageId, runAutoPrompt, newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen,
     setSplitPickerOpen,
+  });
+
+  const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush } = createBrowserSync({
+    workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
+    openNode: (n) => openNode(n),
+    onCaptureHash: (prefill) => {
+      setCapturePrefill(prefill);
+      setQuickCaptureOpen(true);
+    },
   });
 
   // The page the active tab shows.
@@ -846,7 +851,7 @@ export function App() {
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
-    setMoveNodeTarget, quickCaptureOpen, allCollectionTargets, expandedBlockId,
+    setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,

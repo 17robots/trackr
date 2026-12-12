@@ -16,6 +16,7 @@
 //   GET  /api/v1/auth/me             the account and its vaults
 //   POST /api/v1/auth/password       {current, password}
 //   GET|POST|DELETE /api/v1/auth/keys    API keys for MCP (accounts allowed MCP)
+//   GET|DELETE /api/v1/auth/sessions[/ID] active login sessions for the signed-in user
 //   GET|POST /api/v1/users           admins: list, add {username, password, ...}
 //   PATCH|DELETE /api/v1/users/ID    admins: permissions, remove
 //   POST /api/v1/users/ID/password   admins: set a password
@@ -658,6 +659,48 @@ fn handle_change_password(res: *http.Response, req: *const http.Request, arena: 
   try send_json(res, 200, "{\"ok\":true,\"signed_out\":true}")
 }
 
+fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, rest: str) !io.IoErr {
+  cur_tok := bearer_token(req)
+  if cur_tok.len == 0 && !foreign_origin { cur_tok = http.cookie(req, SessionCookie) catch "" }
+  cur_hash := core.session_hash(arena, cur_tok)
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  if bytes.equal(req.method, "DELETE") {
+    if rest.len > 1 && rest[0] == '/' {
+      core.revoke_session_prefix(arena, accounts, user.id, rest[1..]) catch {
+        try send_json(res, 404, "{\"error\":\"session not found\"}")
+        return
+      }
+      try send_json(res, 200, "{\"ok\":true}")
+      return
+    }
+    core.revoke_other_sessions(arena, accounts, user.id, cur_tok) catch {}
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  if !bytes.equal(req.method, "GET") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  list := core.list_sessions(arena, accounts, user.id) catch []
+  w := json.writer(mem.push_bytes(arena, 256 + list.len * 256))
+  json.object_begin(&w)
+  json.key(&w, "sessions")
+  json.array_begin(&w)
+  for s in list {
+    id := s.hash
+    if id.len > 12 { id = id[..12] }
+    json.object_begin(&w)
+    json.field(&w, "id", id)
+    json.field(&w, "created_at", s.created_at)
+    json.field(&w, "current", cur_hash.len > 0 && bytes.equal(s.hash, cur_hash))
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
 fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
   if user.mcp_allowed == 0 {
     try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
@@ -882,6 +925,10 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/auth/keys") {
     try handle_keys(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/sessions") || bytes.starts_with(path, "/api/v1/auth/sessions/") {
+    try handle_sessions(res, req, arena, user, path[21..])
     return true
   }
   if bytes.equal(path, "/api/v1/users") || bytes.starts_with(path, "/api/v1/users/") {

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import {
   isTemplateNode,
   isTrashedNode,
@@ -7,8 +7,11 @@ import {
   type Workspace,
 } from "./api";
 import { IconChevron, IconPlus } from "./Icons";
-import { VaultSwitcherPopover } from "./modals/VaultSwitcherPopover";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
+
+const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"), {
+  export: "VaultSwitcherPopover",
+});
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
@@ -572,21 +575,23 @@ export function Sidebar(props: SidebarProps) {
       {/* BOTTOM OF SIDEBAR: Workspace / Vault Switcher */}
       <div class="vault-footer">
         <Show when={props.vaultOpen}>
-          <VaultSwitcherPopover
-            vaults={props.vaults}
-            activeUrl={props.activeUrl}
-            connected={props.connected}
-            workspace={props.workspace}
-            serverWorkspaces={props.serverWorkspaces}
-            offlineCopy={props.syncState !== null}
-            onClose={props.onCloseVault}
-            onConnectTo={props.onConnectTo}
-            onOpenVaultSettings={props.onOpenVaultSettings}
-            onAddServer={props.onAddServer}
-            onRemoveServer={props.onRemoveServer}
-            onOpenAccounts={props.onOpenAccounts}
-            onVaultRenamed={props.onVaultRenamed}
-          />
+          <Loading fallback={null}>
+            <VaultSwitcherPopover
+              vaults={props.vaults}
+              activeUrl={props.activeUrl}
+              connected={props.connected}
+              workspace={props.workspace}
+              serverWorkspaces={props.serverWorkspaces}
+              offlineCopy={props.syncState !== null}
+              onClose={props.onCloseVault}
+              onConnectTo={props.onConnectTo}
+              onOpenVaultSettings={props.onOpenVaultSettings}
+              onAddServer={props.onAddServer}
+              onRemoveServer={props.onRemoveServer}
+              onOpenAccounts={props.onOpenAccounts}
+              onVaultRenamed={props.onVaultRenamed}
+            />
+          </Loading>
         </Show>
 
         <button

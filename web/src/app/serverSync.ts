@@ -34,8 +34,17 @@ export function createServerSync(deps: ServerSyncDeps) {
   let lastSyncedEventSeq = 0;
   let eventCursorReady = false;
   let lastLocalMutationAt = 0;
+  const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("trackr-live-sync") : null;
   function markLocalMutation() {
     lastLocalMutationAt = Date.now();
+    try {
+      channel?.postMessage({
+        url: activeUrl().replace(/\/+$/, ""),
+        wsId: workspace()?.id ?? 0,
+      });
+    } catch {
+      // ignore closed channel
+    }
   }
   async function drainEventCursor(c: TrackrClient, wsId: number, startSeq: number): Promise<number> {
     let seq = startSeq;
@@ -99,7 +108,7 @@ export function createServerSync(deps: ServerSyncDeps) {
       if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
       const ws = workspace();
       if (!ws || !connected() || connecting()) return;
-      if (Date.now() - lastLocalMutationAt < 2000) return;
+      if (Date.now() - lastLocalMutationAt < 1200) return;
       if (isTypingTarget(document.activeElement)) return;
       syncBusy = true;
       try {
@@ -132,14 +141,28 @@ export function createServerSync(deps: ServerSyncDeps) {
         syncBusy = false;
       }
     };
-    const syncTimer = window.setInterval(() => void pollExternalEvents(), 4500);
+    const syncTimer = window.setInterval(() => void pollExternalEvents(), 1500);
     const onVisChange = () => {
       if (document.visibilityState === "visible") void pollExternalEvents();
     };
+    const onFocus = () => {
+      void pollExternalEvents();
+    };
+    const onBroadcast = (ev: MessageEvent) => {
+      const msg = ev.data as { url?: string; wsId?: number } | null;
+      if (!msg) return;
+      if (msg.url === activeUrl().replace(/\/+$/, "") && msg.wsId === (workspace()?.id ?? 0)) {
+        void pollExternalEvents();
+      }
+    };
     document.addEventListener("visibilitychange", onVisChange);
+    window.addEventListener("focus", onFocus);
+    channel?.addEventListener("message", onBroadcast);
     return () => {
       window.clearInterval(syncTimer);
       document.removeEventListener("visibilitychange", onVisChange);
+      window.removeEventListener("focus", onFocus);
+      channel?.removeEventListener("message", onBroadcast);
     };
   }
 

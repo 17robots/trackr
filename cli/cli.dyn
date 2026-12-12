@@ -50,6 +50,9 @@ fn print_help() i32 {
   console.println("  trackr model list [DB] [--workspace W] [--json]")
   console.println("  trackr model add [DB] NAME [SCHEMA_DCF]      Register or update a model")
   console.println("  trackr search [DB] --query Q [--workspace W] [--limit N] [--json]")
+  console.println("  trackr capture TITLE [--body MD] [--url URL] [--parent ID] [--model M] [--prop K=V]")
+  console.println("               [--db PATH | --server URL [--vault NAME] [--token T]] [--json]")
+  console.println("                                               Quick-capture a note into a local vault or remote server")
   console.println("  trackr node list [DB] [--has-children|--no-children] [--model M] [--workspace W] [--json]")
   console.println("  trackr node get [DB] --id ID [--workspace W] [--json]")
   console.println("  trackr node add [DB] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
@@ -1010,6 +1013,181 @@ fn cmd_sync_remove(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
+fn default_capture_db(arena: *mem.Arena) str {
+  env_db := process.environment_or(arena, "TRACKR_DB", "")
+  if env_db.len > 0 { return env_db }
+  home := process.environment_or(arena, "HOME", "")
+  if home.len > 0 {
+    personal := strings.format(arena, "{}/Trackr/Personal.trackr", home)
+    if fs.exists(personal) { return personal }
+  }
+  return "trackr.db"
+}
+
+fn capture_positional_title(args: [][]const u8) str {
+  i: usize = 0
+  for i < args.len {
+    a := args[i]
+    if bytes.equal(a, "--json") {
+      i += 1
+      continue
+    }
+    if a.len > 0 && a[0] == '-' {
+      // Flag that takes a value.
+      i += 2
+      continue
+    }
+    return a
+  }
+  return ""
+}
+
+fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
+  title := bytes.trim(flag_value(args, "--title", capture_positional_title(args)))
+  if title.len == 0 {
+    console.eprintln("usage: trackr capture TITLE [--body MD] [--url URL] [--parent ID] [--model M] [--prop K=V]")
+    console.eprintln("                      [--db PATH | --server URL [--vault NAME] [--token T]] [--workspace W] [--json]")
+    return 2
+  }
+  body_f := flag_value(args, "--body", "")
+  url_f := bytes.trim(flag_value(args, "--url", ""))
+  parent_f := flag_value(args, "--parent", "")
+  model_f := flag_value(args, "--model", "")
+  as_json := has_flag(args, "--json")
+
+  body_md := body_f
+  if url_f.len > 0 {
+    if body_f.len > 0 {
+      body_md = strings.format(arena, "Source: {}\n\n{}", url_f, body_f)
+    } else {
+      body_md = strings.format(arena, "Source: {}", url_f)
+    }
+  }
+
+  server_raw := flag_value(args, "--server", process.environment_or(arena, "TRACKR_URL", ""))
+  if bytes.trim(server_raw).len > 0 {
+    base := trim_slashes(server_raw)
+    vault := bytes.trim(flag_value(args, "--vault", process.environment_or(arena, "TRACKR_VAULT", "")))
+    if vault.len > 0 && !bytes.contains(base, "/v/") {
+      base = strings.format(arena, "{}/v/{}", base, vault)
+    }
+    token := bytes.trim(flag_value(args, "--token", process.environment_or(arena, "TRACKR_TOKEN", "")))
+    ws_flag := bytes.trim(flag_value(args, "--workspace", "1"))
+    ws_id := parse.value<i64>(ws_flag) catch 1
+    if ws_id <= 0 { ws_id = 1 }
+
+    // Build JSON body for POST /api/v1/workspaces/:ws/nodes.
+    sb := strings.make_builder(arena, 256)
+    strings.push(&sb, "{\"title\":")
+    strings.push(&sb, json.write_string(arena, title))
+    if body_md.len > 0 {
+      strings.push(&sb, ",\"body_md\":")
+      strings.push(&sb, json.write_string(arena, body_md))
+    }
+    if parent_f.len > 0 {
+      pid := parse.value<i64>(parent_f) catch 0
+      if pid > 0 {
+        strings.push_format(&sb, ",\"parent_id\":{}", pid)
+      }
+    }
+    if model_f.len > 0 {
+      strings.push(&sb, ",\"models\":[")
+      strings.push(&sb, json.write_string(arena, model_f))
+      strings.push(&sb, "]")
+    }
+    props := parse_prop_flags(arena, args)
+    if props.len > 0 {
+      strings.push(&sb, ",\"props\":{")
+      pi: usize = 0
+      for p in props {
+        if pi > 0 { strings.push(&sb, ",") }
+        strings.push(&sb, json.write_string(arena, p.key))
+        strings.push(&sb, ":")
+        if p.val_type == .Bool {
+          strings.push(&sb, p.val_text)
+        } else {
+          strings.push(&sb, json.write_string(arena, p.val_text))
+        }
+        pi += 1
+      }
+      strings.push(&sb, "}")
+    }
+    strings.push(&sb, "}")
+    payload := strings.bytes(&sb)
+
+    url := strings.format(arena, "{}/api/v1/workspaces/{}/nodes", base, ws_id)
+    hdrs := array.make_borrowing<http.Header>(arena)
+    array.push(&hdrs, http.Header{ name: "Content-Type", value: "application/json" })
+    if token.len > 0 {
+      array.push(&hdrs, http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", token) })
+    }
+    reply := http.client_request(arena, url, "POST", hdrs.items, payload) catch err {
+      console.eprintln("trackr: could not reach {} ({})", base, err)
+      return 1
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      doc := json.parse(arena, reply.body) catch &json.Nil
+      msg := json.get<str>(doc, "error") catch ""
+      if msg.len > 0 {
+        console.eprintln("trackr: {} (HTTP {})", msg, reply.status)
+      } else {
+        console.eprintln("trackr: server answered HTTP {}", reply.status)
+      }
+      return 1
+    }
+    if as_json {
+      console.println("{}", reply.body)
+      return 0
+    }
+    doc := json.parse(arena, reply.body) catch &json.Nil
+    id := json.get<i64>(doc, "id") catch 0
+    created_title := json.get<str>(doc, "title") catch title
+    console.println("captured #{} \"{}\" ({})", id, created_title, base)
+    return 0
+  }
+
+  db_path := flag_value(args, "--db", default_capture_db(arena))
+  eng := open_or_report(arena, db_path)
+  if eng == nil { return 1 }
+  defer core.close_engine(eng)
+  ws := resolve_workspace(arena, eng, args) catch {
+    console.eprintln("trackr: workspace not found")
+    return 1
+  }
+  parent_id := orm.none<i64>()
+  if parent_f.len > 0 {
+    pid := parse.value<i64>(parent_f) catch 0
+    if pid > 0 { parent_id = orm.some<i64>(pid) }
+  }
+  models_arr := array.make_in<str>(arena)
+  if model_f.len > 0 { array.push(&models_arr, model_f) }
+  props := parse_prop_flags(arena, args)
+
+  made := core.create_page(arena, eng, core.NewPage{
+    workspace_id: ws.id,
+    parent_id: parent_id,
+    title: title,
+    body_md: body_md,
+    models: models_arr.items,
+    props: props,
+    actor: "capture",
+  }) catch {
+    msg := core.last_error(eng)
+    if msg.len > 0 {
+      console.eprintln("trackr: {}", msg)
+    } else {
+      console.eprintln("trackr: failed to capture note")
+    }
+    return 1
+  }
+  if as_json {
+    console.println("{}", srv.encode_node(arena, eng, made.node))
+    return 0
+  }
+  console.println("captured #{} \"{}\" ({})", made.node.id, made.node.title, db_path)
+  return 0
+}
+
 pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
   if args.len < 2 { return print_help() }
   cmd := args[1]
@@ -1017,6 +1195,7 @@ pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
 
   if bytes.equal(cmd, "init") { return cmd_init(arena, rest) }
   if bytes.equal(cmd, "serve") { return cmd_serve(arena, rest) }
+  if bytes.equal(cmd, "capture") { return cmd_capture(arena, rest) }
   if bytes.equal(cmd, "workspace") { return cmd_workspace(arena, rest) }
   if bytes.equal(cmd, "search") { return cmd_search(arena, rest) }
   if bytes.equal(cmd, "model") { return cmd_model(arena, rest) }

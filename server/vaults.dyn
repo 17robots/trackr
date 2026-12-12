@@ -388,6 +388,145 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *me
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
+// DELETE /api/v1/vaults/NAME: safely archives a vault by moving its files into
+// DIR/.removed/ (never permanently deleted). Refuses if it is the last vault,
+// an offline copy, or an external linked file.
+fn handle_archive_vault(res: *http.Response, req: *const http.Request, arena: *mem.Arena, vault_name: str) !io.IoErr {
+  slot := find_vault(vault_name)
+  if slot == nil {
+    try send_json(res, 404, "{\"error\":\"no such vault\"}")
+    return
+  }
+  if accounts_active(arena) {
+    user := request_user(arena, req)
+    if user.id == 0 {
+      try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
+      return
+    }
+    allowed := user.is_admin != 0
+    if !allowed {
+      sync.lock(&accounts_lock)
+      role := core.vault_role(arena, accounts, slot.name, user.id)
+      sync.unlock(&accounts_lock)
+      allowed = bytes.equal(role, "owner")
+    }
+    if !allowed {
+      try send_json(res, 403, "{\"error\":\"only a vault owner or admin can archive a vault\"}")
+      return
+    }
+  } else if exposed {
+    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return
+  }
+  if slot.external {
+    try send_json(res, 400, "{\"error\":\"use Unlink file for external linked vaults\"}")
+    return
+  }
+  if core.is_device(slot.app.engine) {
+    try send_json(res, 400, "{\"error\":\"use Remove offline copy for synced copies\"}")
+    return
+  }
+  remaining: usize = 0
+  sync.lock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    if !vault_host.slots[i].removed { remaining += 1 }
+  }
+  sync.unlock(&vault_host.lock)
+  if remaining <= 1 {
+    try send_json(res, 409, "{\"error\":\"keep at least one vault on this server\"}")
+    return
+  }
+  if !stop_automation_worker(&slot.app) {
+    try send_json(res, 503, "{\"error\":\"the vault is busy running automations; try again in a moment\"}")
+    return
+  }
+  {
+    sync.lock(&vault_host.lock)
+    defer sync.unlock(&vault_host.lock)
+    slot.removed = true
+  }
+  {
+    sync.lock(&slot.app.lock)
+    defer sync.unlock(&slot.app.lock)
+    core.close_engine(slot.app.engine)
+  }
+  moved := core.move_to_removed(arena, vault_host.dir, slot.file) catch err {
+    console.eprintln("trackr: archiving vault {}: {}", slot.name, err)
+    try send_json(res, 500, "{\"error\":\"the vault was closed but its file could not be moved\"}")
+    return
+  }
+  if accounts != nil {
+    sync.lock(&accounts_lock)
+    members := core.list_members(arena, accounts, slot.name) catch []
+    for m in members {
+      core.remove_member(arena, accounts, slot.name, m.user_id) catch {}
+    }
+    sync.unlock(&accounts_lock)
+  }
+  console.println("trackr: archived vault {} (kept at {})", slot.name, moved)
+  try send_json(res, 200, strings.format(arena, "{{\"archived\":{}}}", json.write_string(arena, moved)))
+}
+
+// GET /api/v1/vaults/NAME/download: returns a consistent WAL-safe SQLite
+// snapshot of the vault as a downloadable .trackr file.
+fn handle_download_vault(res: *http.Response, req: *const http.Request, arena: *mem.Arena, vault_name: str) !io.IoErr {
+  slot := find_vault(vault_name)
+  if slot == nil {
+    try send_json(res, 404, "{\"error\":\"no such vault\"}")
+    return
+  }
+  active := accounts_active(arena)
+  if active {
+    user := request_user(arena, req)
+    if user.id == 0 {
+      try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
+      return
+    }
+    if !can_see_vault(arena, user, slot.name) {
+      try send_json(res, 403, "{\"error\":\"you do not have access to this vault\"}")
+      return
+    }
+  } else if exposed || foreign_origin {
+    try send_json(res, 401, "{\"error\":\"sign in first\"}")
+    return
+  }
+  dl_arena := mem.arena_alloc(0)
+  defer mem.arena_release(dl_arena)
+  incoming := strings.format(dl_arena, "{}/.incoming", vault_host.dir)
+  fs.make_directory_all(incoming) catch {}
+  temp := strings.format(dl_arena, "{}/dl-{}.trackr", incoming, core.random_token(dl_arena) catch "snap")
+  defer fs.remove(temp) catch {}
+  {
+    sync.lock(&slot.app.lock)
+    defer sync.unlock(&slot.app.lock)
+    core.write_snapshot(dl_arena, slot.app.engine, temp) catch err {
+      console.eprintln("trackr: download snapshot {}: {}", slot.name, err)
+      try send_json(res, 500, "{\"error\":\"could not create vault snapshot\"}")
+      return
+    }
+  }
+  data := fs.read_all(dl_arena, temp, 256 * mem.MiB) catch {
+    try send_json(res, 500, "{\"error\":\"could not read vault snapshot\"}")
+    return
+  }
+  disp := strings.format(dl_arena, "attachment; filename=\"{}.trackr\"", slot.name)
+  if cors_origin.len > 0 {
+    headers: [4]http.Header = [
+      http.Header{ name: "Content-Disposition", value: disp },
+      http.Header{ name: "Cache-Control", value: "no-store" },
+      http.Header{ name: "Access-Control-Allow-Origin", value: cors_origin },
+      http.Header{ name: "Vary", value: "Origin" },
+    ]
+    try http.respond(res, data, http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+  } else {
+    headers: [2]http.Header = [
+      http.Header{ name: "Content-Disposition", value: disp },
+      http.Header{ name: "Cache-Control", value: "no-store" },
+    ]
+    try http.respond(res, data, http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+  }
+}
+
 // --- Offline copies ---
 
 // This computer's name for a device it joins as: its host name, in the
@@ -693,11 +832,22 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     try send_json(res, 200, encode_vaults(arena, req, false))
     return
   }
-  if bytes.starts_with(path, "/api/v1/vaults/") && bytes.equal(req.method, "PATCH") {
-    vault_name := path[15..]
-    if vault_name.len > 0 && !bytes.contains(vault_name, "/") {
-      try handle_rename_vault(res, req, arena, vault_name)
+  if bytes.starts_with(path, "/api/v1/vaults/") {
+    rest := path[15..]
+    if bytes.equal(req.method, "PATCH") && rest.len > 0 && !bytes.contains(rest, "/") {
+      try handle_rename_vault(res, req, arena, rest)
       return
+    }
+    if bytes.equal(req.method, "DELETE") && rest.len > 0 && !bytes.contains(rest, "/") {
+      try handle_archive_vault(res, req, arena, rest)
+      return
+    }
+    if bytes.equal(req.method, "GET") && bytes.ends_with(rest, "/download") {
+      vname := rest[..rest.len - 9]
+      if vname.len > 0 && !bytes.contains(vname, "/") {
+        try handle_download_vault(res, req, arena, vname)
+        return
+      }
     }
   }
   if bytes.equal(path, "/api/v1/copies") || bytes.starts_with(path, "/api/v1/copies/") {
