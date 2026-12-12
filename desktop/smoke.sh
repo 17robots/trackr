@@ -150,6 +150,15 @@ until_js "unlinking returns to local vault" "document.querySelector('.vault-name
 [ -f "$ext_dir/fieldnotes.trackr" ] || fail "unlinking deleted the external .trackr file"
 echo "desktop smoke: opened external .trackr file in-app and unlinked cleanly without deleting it"
 
+# Switch back to Team Remote before killing so .trackr-desktop.json saves it as last_vault.
+act "document.querySelector('.vault-trigger').click()"
+until_js "remote group shows Team Remote" "!!document.querySelector('$remote_group .vault-row[data-vault=\"team-remote\"]')"
+act "document.querySelector('$remote_group .vault-row[data-vault=\"team-remote\"]').click()"
+until_js "back on Team Remote" "document.querySelector('.vault-name')?.textContent === 'Team Remote'"
+sleep 0.3
+[ -f "$vaults/.trackr-desktop.json" ] || fail ".trackr-desktop.json was not written"
+grep -q "team-remote" "$vaults/.trackr-desktop.json" || fail ".trackr-desktop.json missing last_vault"
+
 # 3. Killing the app outright stops its server.
 pid="$(pgrep -f "^$app\$" | head -1)"
 [ -n "$pid" ] || fail "can't find the app's process"
@@ -163,6 +172,18 @@ done
 # (gamescope may crash as its only client dies; that is not the app's doing.)
 wait "$launched" 2>/dev/null || true
 echo "desktop smoke: the server stopped after the app was killed"
+
+# 3b. Relaunching after wiping browser storage restores saved servers, tokens, and last open remote vault from disk.
+rm -rf "$tmp/cache" "$tmp/data/webkitgtk"
+mkdir -p "$tmp/cache"
+launch persist
+until_js "relaunch restored Team Remote from .trackr-desktop.json" "document.querySelector('.vault-name')?.textContent === 'Team Remote' && location.origin === 'http://127.0.0.1:$port'"
+act "document.querySelector('.vault-trigger').click()"
+until_js "relaunch restored signed-in remote server" "!!document.querySelector('$remote_group .vault-row[data-vault=\"team-remote\"]')"
+pid="$(pgrep -f "^$app\$" | head -1)"
+[ -n "$pid" ] && kill "$pid"
+wait "$launched" 2>/dev/null || true
+echo "desktop smoke: relaunch restored saved server, token, and last remote vault from .trackr-desktop.json"
 
 # 4. A vault file opens that vault in its folder; the folder's others are listed.
 files="$tmp/files"

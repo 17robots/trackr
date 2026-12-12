@@ -25,6 +25,19 @@ use vaultname "../core/vaultname"
 
 const MaxRemoteOrigins: usize = 32
 const LinkedRegistryFile: str = ".trackr-linked.json"
+const DesktopStateFile: str = ".trackr-desktop.json"
+
+struct SavedDesktopServer {
+  label: str,
+  url: str,
+  token: str,
+}
+
+desktop_state_lock: sync.Mutex
+desktop_state_arena: *mem.Arena
+desktop_servers_count: usize
+desktop_servers: [MaxRemoteOrigins]SavedDesktopServer
+desktop_last_vault: str = ""
 
 struct RemoteTokenEntry {
   origin: str,
@@ -572,9 +585,172 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *me
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
+// --- Persisted local desktop state (.trackr-desktop.json) ---
+// Stores saved remote servers (label, url, token) and the last open vault
+// (local path "/v/NAME" or remote vault URL "http(s)://host/v/NAME") on disk
+// so desktop restarts, cache clears, and browser vs desktop share one state.
+
+fn desktop_state_path(arena: *mem.Arena) str {
+  return strings.format(arena, "{}/{}", vault_host.dir, DesktopStateFile)
+}
+
+fn encode_desktop_state_locked(arena: *mem.Arena) []const u8 {
+  size: usize = 256 + desktop_last_vault.len * 6
+  for i in 0..desktop_servers_count {
+    s := &desktop_servers[i]
+    size += 64 + (s.label.len + s.url.len + s.token.len) * 6
+  }
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.key(&w, "servers")
+  json.array_begin(&w)
+  for i in 0..desktop_servers_count {
+    s := &desktop_servers[i]
+    json.object_begin(&w)
+    json.field(&w, "label", s.label)
+    json.field(&w, "url", s.url)
+    json.field(&w, "token", s.token)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.field(&w, "last_vault", desktop_last_vault)
+  json.object_end(&w)
+  return json.finish(&w) catch EncodeFailed
+}
+
+fn save_desktop_state_locked(arena: *mem.Arena) {
+  data := encode_desktop_state_locked(arena)
+  path := desktop_state_path(arena)
+  fs.write_all(path, data) catch {}
+}
+
+fn load_desktop_state(arena: *mem.Arena) {
+  path := desktop_state_path(arena)
+  if !fs.exists(path) { return }
+  raw := fs.read_all(arena, path, 256 * mem.KiB) catch { return }
+  doc := json.parse(arena, raw) catch { return }
+  if !json.is_object(doc) { return }
+
+  sync.lock(&desktop_state_lock)
+  if desktop_state_arena == nil { desktop_state_arena = mem.arena_alloc(0) }
+  desktop_servers_count = 0
+  arr := json.object_get(doc, "servers")
+  if json.is_array(arr) {
+    n := json.count(arr)
+    for i in 0..n {
+      if desktop_servers_count >= MaxRemoteOrigins { break }
+      item := json.at(arr, i)
+      if !json.is_object(item) { continue }
+      url := strip_trailing_slashes(bytes.trim(json.get<str>(item, "url") catch ""))
+      if !valid_http_origin(url) { continue }
+      label := bytes.trim(json.get<str>(item, "label") catch "")
+      if label.len == 0 { label = url }
+      token := bytes.trim(json.get<str>(item, "token") catch "")
+      desktop_servers[desktop_servers_count] = SavedDesktopServer{
+        label: strings.format(desktop_state_arena, "{}", label),
+        url: strings.format(desktop_state_arena, "{}", url),
+        token: strings.format(desktop_state_arena, "{}", token),
+      }
+      desktop_servers_count += 1
+      if token.len > 0 {
+        register_remote_token(url, token)
+      }
+    }
+  }
+  lv := strip_trailing_slashes(bytes.trim(json.get<str>(doc, "last_vault") catch ""))
+  if lv.len > 0 && lv.len <= 512 {
+    desktop_last_vault = strings.format(desktop_state_arena, "{}", lv)
+  } else {
+    desktop_last_vault = ""
+  }
+  sync.unlock(&desktop_state_lock)
+}
+
+// Where GET / should redirect: the last open local vault if still present,
+// /v/<first>/?restore_remote=1 if the last open vault was remote in desktop mode,
+// else /v/<first>/.
+fn desktop_root_redirect(arena: *mem.Arena, first_vault: str) str {
+  sync.lock(&desktop_state_lock)
+  lv := strings.format(arena, "{}", desktop_last_vault)
+  sync.unlock(&desktop_state_lock)
+  if bytes.starts_with(lv, "/v/") {
+    name := strip_trailing_slashes(lv[3..])
+    if name.len > 0 && find_vault(name) != nil {
+      return strings.format(arena, "/v/{}/", name)
+    }
+  }
+  if desktop_mode && (bytes.starts_with(lv, "http://") || bytes.starts_with(lv, "https://")) {
+    return strings.format(arena, "/v/{}/?restore_remote=1", first_vault)
+  }
+  return strings.format(arena, "/v/{}/", first_vault)
+}
+
+fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !try require_local_same_origin(res) { return }
+  if bytes.equal(req.method, "GET") {
+    sync.lock(&desktop_state_lock)
+    out := encode_desktop_state_locked(arena)
+    sync.unlock(&desktop_state_lock)
+    try send_json(res, 200, out)
+    return
+  }
+  if !bytes.equal(req.method, "PUT") && !bytes.equal(req.method, "POST") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  doc := json.parse(arena, req.body) catch &json.Nil
+  if !json.is_object(doc) {
+    try send_json(res, 400, "{\"error\":\"invalid JSON body\"}")
+    return
+  }
+  sync.lock(&desktop_state_lock)
+  if desktop_state_arena == nil { desktop_state_arena = mem.arena_alloc(0) }
+  servers_v := json.object_get(doc, "servers")
+  if json.is_array(servers_v) {
+    desktop_servers_count = 0
+    n := json.count(servers_v)
+    for i in 0..n {
+      if desktop_servers_count >= MaxRemoteOrigins { break }
+      item := json.at(servers_v, i)
+      if !json.is_object(item) { continue }
+      url := strip_trailing_slashes(bytes.trim(json.get<str>(item, "url") catch ""))
+      if !valid_http_origin(url) { continue }
+      label := bytes.trim(json.get<str>(item, "label") catch "")
+      if label.len == 0 { label = url }
+      token := bytes.trim(json.get<str>(item, "token") catch "")
+      desktop_servers[desktop_servers_count] = SavedDesktopServer{
+        label: strings.format(desktop_state_arena, "{}", label),
+        url: strings.format(desktop_state_arena, "{}", url),
+        token: strings.format(desktop_state_arena, "{}", token),
+      }
+      desktop_servers_count += 1
+      if token.len > 0 {
+        register_remote_token(url, token)
+      }
+    }
+  }
+  lv_v := json.object_get(doc, "last_vault")
+  if json.is_string(lv_v) {
+    lv := strip_trailing_slashes(bytes.trim(lv_v.text))
+    if lv.len > 0 && lv.len <= 512 {
+      desktop_last_vault = strings.format(desktop_state_arena, "{}", lv)
+    } else {
+      desktop_last_vault = ""
+    }
+  }
+  save_desktop_state_locked(arena)
+  out := encode_desktop_state_locked(arena)
+  sync.unlock(&desktop_state_lock)
+  try send_json(res, 200, out)
+}
+
 // Dispatches local desktop routes; returns true if handled.
 fn desktop_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
   p := req.path
+  if bytes.equal(p, "/api/v1/desktop/state") {
+    try handle_desktop_state(res, req, arena)
+    return true
+  }
   if bytes.equal(p, "/api/v1/remote/register") {
     try handle_remote_register(res, req, arena)
     return true

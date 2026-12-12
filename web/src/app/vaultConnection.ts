@@ -14,7 +14,7 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../paletteHelpers";
-import { saveServerToken, serverOrigin } from "../servers";
+import { buildSavedServersPayload, persistDesktopState, persistLastVault, saveServerToken, serverOrigin } from "../servers";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {
   loadSavedTabsState,
@@ -101,13 +101,17 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   function addServer(label: string, url: string) {
     const norm = normalizeVaultUrl(url);
     if (!norm) return;
-    saveVaults([...vaults().filter((v) => normalizeVaultUrl(v.url) !== norm), { label: label.trim() || norm, url: norm }]);
+    const next = [...vaults().filter((v) => normalizeVaultUrl(v.url) !== norm), { label: label.trim() || norm, url: norm }];
+    saveVaults(next);
+    void persistDesktopState({ servers: buildSavedServersPayload(next) });
   }
 
   /** Drops every saved address on origin from the server list, and this browser's sign-in there. */
   function removeServer(origin: string) {
+    const next = vaults().filter((v) => serverOrigin(v.url) !== origin);
+    saveVaults(next);
     saveServerToken(origin, "");
-    saveVaults(vaults().filter((v) => serverOrigin(v.url) !== origin));
+    void persistDesktopState({ servers: buildSavedServersPayload(next) });
   }
 
   async function handleCreateWorkspace(rawName: string) {
@@ -223,6 +227,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       setWorkspace(ws);
       setServerVersion(meta.version);
       setConnected(true);
+      persistLastVault(normUrl);
       if (ws) {
         setBlocksLoaded(false);
         saveLastSession({ url: normUrl, workspaceId: ws.id });

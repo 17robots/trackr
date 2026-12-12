@@ -58,7 +58,22 @@ import {
   type PickerCandidate,
 } from "./app/workspaceHelpers";
 import { createSyncStatus, syncPillState } from "./syncStatus";
-import { foreignBearerFor, isForeignUrl, loadDesktopRemoteVault, registerRemoteProxy, serverCall, serverOrigin, type ServerMeta } from "./servers";
+import {
+  buildSavedServersPayload,
+  fetchDesktopState,
+  foreignBearerFor,
+  isForeignUrl,
+  loadDesktopRemoteVault,
+  loadServerTokens,
+  persistDesktopState,
+  registerRemoteProxy,
+  saveDesktopRemoteVault,
+  serverCall,
+  serverLabel,
+  serverOrigin,
+  SERVER_TOKENS_KEY,
+  type ServerMeta,
+} from "./servers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
 import {
   defaultVaultUrl,
@@ -66,6 +81,7 @@ import {
   loadSavedVaults,
   normalizeVaultUrl,
   pageVaultPrefix,
+  VAULTS_STORAGE_KEY,
   type WorkspaceTab,
   VIM_STORAGE_KEY,
 } from "./workspacePrefs";
@@ -678,22 +694,96 @@ export function App() {
     window.addEventListener("storage", onStorageSync);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onDocPointerDown);
-    const startUrl = activeUrl();
-    const startConnect = () =>
-      connectTo(
-        startUrl,
-        initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(startUrl)
-          ? initialSession.workspaceId
-          : undefined,
-        initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(startUrl)
-          ? initialSession.containerId
-          : undefined,
-      );
-    if (isForeignUrl(startUrl)) {
-      void registerRemoteProxy(serverOrigin(startUrl), foreignBearerFor(startUrl)).then(startConnect);
-    } else {
-      void startConnect();
-    }
+    const bootConnect = async () => {
+      let startUrl = activeUrl();
+      let wantRestoreRemote = false;
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        if (sp.get("restore_remote") === "1") {
+          wantRestoreRemote = true;
+          sp.delete("restore_remote");
+          const q = sp.toString();
+          window.history.replaceState(
+            window.history.state,
+            "",
+            `${window.location.pathname}${q ? `?${q}` : ""}${window.location.hash}`,
+          );
+        }
+      } catch {
+        // ignore URL errors
+      }
+
+      const disk = await fetchDesktopState();
+      if (disk) {
+        // Merge saved servers and tokens from .trackr-desktop.json with localStorage.
+        const existingVaults = [...vaults()];
+        const existingTokens = loadServerTokens();
+        let vaultsChanged = false;
+        let tokensChanged = false;
+        for (const s of disk.servers) {
+          const origin = serverOrigin(s.url);
+          if (!origin) continue;
+          if (!existingVaults.some((v) => serverOrigin(v.url) === origin)) {
+            existingVaults.push({ label: s.label || serverLabel(origin), url: origin });
+            vaultsChanged = true;
+          }
+          if (s.token && !existingTokens[origin]) {
+            existingTokens[origin] = s.token;
+            tokensChanged = true;
+          }
+        }
+        if (vaultsChanged) {
+          setVaults(existingVaults);
+          try {
+            localStorage.setItem(VAULTS_STORAGE_KEY, JSON.stringify(existingVaults));
+          } catch {
+            // ignore
+          }
+        }
+        if (tokensChanged) {
+          try {
+            localStorage.setItem(SERVER_TOKENS_KEY, JSON.stringify(existingTokens));
+          } catch {
+            // ignore
+          }
+        }
+        // If localStorage already had servers/tokens that disk didn't, backfill disk.
+        const mergedPayload = buildSavedServersPayload(existingVaults);
+        if (mergedPayload.length > disk.servers.length) {
+          void persistDesktopState({ servers: mergedPayload });
+        }
+        if (wantRestoreRemote && disk.last_vault && isForeignUrl(disk.last_vault)) {
+          startUrl = disk.last_vault;
+          saveDesktopRemoteVault(startUrl);
+        }
+      }
+
+      const runConnect = (url: string) =>
+        connectTo(
+          url,
+          initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(url)
+            ? initialSession.workspaceId
+            : undefined,
+          initialSession && normalizeVaultUrl(initialSession.url) === normalizeVaultUrl(url)
+            ? initialSession.containerId
+            : undefined,
+        );
+
+      if (isForeignUrl(startUrl)) {
+        await registerRemoteProxy(serverOrigin(startUrl), foreignBearerFor(startUrl));
+        await runConnect(startUrl);
+        // If the saved remote server is unreachable on startup (e.g. offline), fall back cleanly to This computer.
+        if (!connected() && pageVault) {
+          saveDesktopRemoteVault("");
+          setGlobalError("");
+          await runConnect(pageVault);
+          showToast("Remote server unreachable — opened local vault instead");
+        }
+      } else {
+        await runConnect(startUrl);
+      }
+    };
+    void bootConnect();
     const stopPolling = startPolling();
     const stopRunPolling = autoActions.startRunPolling();
 

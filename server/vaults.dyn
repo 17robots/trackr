@@ -600,7 +600,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     names := vault_names_locked(arena)
     if names.len > 0 { first = names[0] }
     sync.unlock(&vault_host.lock)
-    try send_redirect(res, strings.format(arena, "/v/{}/", first))
+    try send_redirect(res, desktop_root_redirect(arena, first))
     return
   }
   if bytes.starts_with(path, "/api/") {
@@ -661,6 +661,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   }
   sync.unlock(&vault_host.lock)
   load_linked_vaults(arena)
+  load_desktop_state(arena)
 
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]

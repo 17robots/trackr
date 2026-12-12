@@ -11,7 +11,7 @@
 
 import type { VaultConnection, Workspace } from "./api";
 import type { CopySync } from "./syncStatus";
-import { normalizeVaultUrl } from "./workspacePrefs";
+import { normalizeVaultUrl, pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
 
 export const SERVER_TOKENS_KEY = "trackr.serverTokens.v1";
 export const HANDOFF_KEY = "trackr-token";
@@ -180,6 +180,97 @@ export function saveServerToken(origin: string, token: string) {
     localStorage.setItem(SERVER_TOKENS_KEY, JSON.stringify(all));
   } catch {
     // ignore storage errors
+  }
+  syncDesktopServersFromStorage();
+}
+
+export interface DesktopSavedServer {
+  label: string;
+  url: string;
+  token: string;
+}
+
+export interface DesktopSavedState {
+  servers: DesktopSavedServer[];
+  last_vault: string;
+}
+
+let desktopStateEnabled = false;
+
+/** Builds the deduplicated remote server+token list for persisting to disk. */
+export function buildSavedServersPayload(vaults: VaultConnection[]): DesktopSavedServer[] {
+  const host = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
+  const tokens = loadServerTokens();
+  const seen = new Set<string>();
+  const out: DesktopSavedServer[] = [];
+  for (const v of vaults) {
+    const origin = serverOrigin(v.url);
+    if (!origin || origin === host || seen.has(origin)) continue;
+    seen.add(origin);
+    out.push({ label: v.label || serverLabel(origin), url: origin, token: tokens[origin] ?? "" });
+  }
+  return out;
+}
+
+/** Reads saved desktop servers, tokens, and last open vault from the local --vaults server. */
+export async function fetchDesktopState(): Promise<DesktopSavedState | null> {
+  if (typeof window === "undefined" || !window.location?.origin) return null;
+  if (!isLoopbackOrigin(window.location.origin) || !pageVaultPrefix()) return null;
+  try {
+    const res = await fetch("/api/v1/desktop/state", { cache: "no-store" });
+    if (!res.ok) return null;
+    desktopStateEnabled = true;
+    const data = (await res.json()) as Partial<DesktopSavedState>;
+    return {
+      servers: Array.isArray(data.servers) ? data.servers : [],
+      last_vault: typeof data.last_vault === "string" ? data.last_vault : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Persists saved desktop servers/tokens and/or last open vault to .trackr-desktop.json on disk. */
+export async function persistDesktopState(patch: Partial<DesktopSavedState>): Promise<void> {
+  if (!desktopStateEnabled) return;
+  if (typeof window === "undefined" || !window.location?.origin || !isLoopbackOrigin(window.location.origin)) return;
+  try {
+    await fetch("/api/v1/desktop/state", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+/** Syncs the current saved vaults + tokens from localStorage to .trackr-desktop.json. */
+export function syncDesktopServersFromStorage() {
+  if (!desktopStateEnabled) return;
+  try {
+    const raw = JSON.parse(localStorage.getItem(VAULTS_STORAGE_KEY) ?? "[]") as VaultConnection[];
+    if (Array.isArray(raw)) {
+      void persistDesktopState({ servers: buildSavedServersPayload(raw) });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Records the currently active vault (local /v/NAME or remote URL) on disk for next launch. */
+export function persistLastVault(vaultUrl: string) {
+  if (!desktopStateEnabled || typeof window === "undefined" || !window.location?.origin) return;
+  const norm = normalizeVaultUrl(vaultUrl);
+  if (!norm) return;
+  const origin = serverOrigin(norm);
+  if (origin === window.location.origin) {
+    const rel = norm.slice(origin.length).replace(/\/+$/, "");
+    if (rel.startsWith("/v/")) {
+      void persistDesktopState({ last_vault: rel });
+    }
+  } else if (origin) {
+    void persistDesktopState({ last_vault: norm });
   }
 }
 
