@@ -1,8 +1,283 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { formatFileSize, type BackupInfo, type VaultConnection, type Workspace } from "../api";
-import { loadServerTokens, otherServers, serverLabel, serverOrigin } from "../servers";
+import {
+  blockedByMixedContent,
+  loadServerTokens,
+  otherServers,
+  saveServerToken,
+  serverCall,
+  ServerCallError,
+  serverLabel,
+  serverOrigin,
+  type ServerMeta,
+  type ServerUser,
+} from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
 import { AddServerForm } from "./AddServerForm";
+
+type SettingsServerState = "loading" | "ready" | "token" | "unreachable" | "blocked";
+
+function setInput(setter: (v: string) => void) {
+  return (e: InputEvent & { currentTarget: HTMLInputElement }) => setter(e.currentTarget.value);
+}
+
+interface SettingsServerRowProps {
+  origin: string;
+  label: string;
+  autoPrompt?: boolean;
+  onRemove: () => void;
+  onTokenChanged: () => void;
+}
+
+function SettingsServerRow(props: SettingsServerRowProps) {
+  const [state, setState] = createSignal<SettingsServerState>("loading");
+  const [meta, setMeta] = createSignal<ServerMeta | null>(null);
+  let token = loadServerTokens()[props.origin] ?? "";
+  const [hasToken, setHasToken] = createSignal(!!token);
+  const setToken = (t: string) => {
+    token = t;
+    setHasToken(!!t);
+    saveServerToken(props.origin, t);
+    props.onTokenChanged();
+  };
+  const [signingIn, setSigningIn] = createSignal(false);
+  const [settingUp, setSettingUp] = createSignal(false);
+  const [enteringToken, setEnteringToken] = createSignal(false);
+  const [setupCode, setSetupCode] = createSignal("");
+  const [accessToken, setAccessToken] = createSignal("");
+  const [username, setUsername] = createSignal("");
+  const [password, setPassword] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+
+  const user = (): ServerUser | null => meta()?.user ?? null;
+  const vaultsMode = () => meta()?.mode === "vaults";
+  const needsSetup = () => vaultsMode() && !!meta()?.setup_needed;
+  const needsSignIn = () => vaultsMode() && !!meta()?.accounts && !user();
+  const host = () => props.origin.replace(/^https?:\/\//, "");
+
+  async function load(autoOpen = false) {
+    setState("loading");
+    if (blockedByMixedContent(window.location.protocol, props.origin)) {
+      setState("blocked");
+      return;
+    }
+    try {
+      const next = await Promise.race([
+        serverCall<ServerMeta>(props.origin, "GET", "/api/v1/meta", { token: token || undefined }),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 4000)),
+      ]);
+      if (token && next.accounts && !next.user) setToken("");
+      setMeta(next);
+      setState("ready");
+      if (autoOpen) {
+        if (next.mode === "vaults" && next.setup_needed) setSettingUp(true);
+        else if (next.mode === "vaults" && next.accounts && !next.user) setSigningIn(true);
+      }
+    } catch (err) {
+      if (err instanceof ServerCallError && err.status === 401) {
+        if (token) setToken("");
+        setState("token");
+        if (autoOpen) setEnteringToken(true);
+        return;
+      }
+      setState("unreachable");
+    }
+  }
+
+  onSettled(() => {
+    void load(!!props.autoPrompt);
+  });
+
+  async function signIn(e: Event) {
+    e.preventDefault();
+    if (busy() || !username().trim() || !password()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/login", {
+        body: { username: username().trim(), password: password() },
+      });
+      setToken(res.token);
+      setPassword("");
+      setSigningIn(false);
+      await load(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function setupAdmin(e: Event) {
+    e.preventDefault();
+    if (busy() || !setupCode().trim() || !username().trim() || !password()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/setup", {
+        body: { code: setupCode().trim(), username: username().trim(), password: password() },
+      });
+      if (res.token) setToken(res.token);
+      setSetupCode("");
+      setPassword("");
+      setSettingUp(false);
+      await load(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function submitAccessToken(e: Event) {
+    e.preventDefault();
+    const tok = accessToken().trim();
+    if (busy() || !tok) return;
+    setBusy(true);
+    setError("");
+    try {
+      await serverCall<ServerMeta>(props.origin, "GET", "/api/v1/meta", { token: tok });
+      setToken(tok);
+      setAccessToken("");
+      setEnteringToken(false);
+      await load(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function signOut() {
+    setBusy(true);
+    setError("");
+    if (token) {
+      await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
+    }
+    setToken("");
+    await load(false);
+    setBusy(false);
+  }
+
+  const statusText = () => {
+    const u = user();
+    if (u) {
+      const count = meta()?.vaults?.length ?? 0;
+      return count > 0 ? `signed in as ${u.username} · ${count} ${count === 1 ? "vault" : "vaults"}` : `signed in as ${u.username}`;
+    }
+    if (state() === "loading") return hasToken() ? "signed in · checking…" : "checking…";
+    if (state() === "unreachable") return "can't reach server";
+    if (state() === "blocked") return "blocked (http from https)";
+    if (state() === "token") return "token required";
+    if (needsSetup()) return "setup needed";
+    if (needsSignIn()) return "not signed in";
+    if (hasToken()) return "signed in";
+    return "connected";
+  };
+
+  return (
+    <div class="settings-server-item">
+      <div class="vault-server-row settings-server-row" data-server={props.origin}>
+        <span class={state() === "ready" && !needsSignIn() && !needsSetup() ? "status-dot online" : "status-dot"} />
+        <span class="tree-label">{props.label}</span>
+        <span class="muted settings-server-origin">
+          {host()} · {statusText()}
+        </span>
+        <Show when={user() || (hasToken() && state() === "ready")}>
+          <button
+            type="button"
+            class="btn compact settings-sign-out"
+            disabled={busy()}
+            onClick={() => void signOut()}
+          >
+            Sign out
+          </button>
+        </Show>
+        <Show when={needsSetup()}>
+          <button
+            type="button"
+            class="btn compact primary settings-setup-btn"
+            onClick={() => {
+              setError("");
+              setSettingUp(!settingUp());
+            }}
+          >
+            {settingUp() ? "Cancel" : "Set up…"}
+          </button>
+        </Show>
+        <Show when={needsSignIn()}>
+          <button
+            type="button"
+            class="btn compact primary settings-sign-in"
+            onClick={() => {
+              setError("");
+              setSigningIn(!signingIn());
+            }}
+          >
+            {signingIn() ? "Cancel" : "Sign in…"}
+          </button>
+        </Show>
+        <Show when={state() === "token"}>
+          <button
+            type="button"
+            class="btn compact primary settings-token-btn"
+            onClick={() => {
+              setError("");
+              setEnteringToken(!enteringToken());
+            }}
+          >
+            {enteringToken() ? "Cancel" : "Enter token…"}
+          </button>
+        </Show>
+        <Show when={state() === "unreachable"}>
+          <button type="button" class="btn compact" onClick={() => void load(false)}>
+            Retry
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="icon-btn danger-hover settings-remove-server"
+          title={`Remove ${props.label} (and sign out there)`}
+          onClick={() => props.onRemove()}
+        >
+          ×
+        </button>
+      </div>
+
+      <Show when={settingUp() && needsSetup()}>
+        <form class="vault-inline-form settings-setup-form" onSubmit={setupAdmin}>
+          <input class="input compact settings-setup-code" placeholder="Setup code" value={setupCode()} onInput={setInput(setSetupCode)} autofocus />
+          <input class="input compact settings-setup-user" placeholder="Admin username" autocomplete="username" value={username()} onInput={setInput(setUsername)} />
+          <input class="input compact settings-setup-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
+          <button type="submit" class="btn compact primary" disabled={busy() || !setupCode().trim() || !username().trim() || !password()}>
+            {busy() ? "Setting up…" : "Create admin"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={signingIn() && needsSignIn()}>
+        <form class="vault-inline-form settings-sign-in-form" onSubmit={signIn}>
+          <input class="input compact settings-sign-in-user" placeholder="Username" autocomplete="username" value={username()} onInput={setInput(setUsername)} autofocus />
+          <input class="input compact settings-sign-in-password" type="password" placeholder="Password" autocomplete="current-password" value={password()} onInput={setInput(setPassword)} />
+          <button type="submit" class="btn compact primary" disabled={busy() || !username().trim() || !password()}>
+            {busy() ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={enteringToken() && state() === "token"}>
+        <form class="vault-inline-form settings-token-form" onSubmit={submitAccessToken}>
+          <input class="input compact settings-token-input" type="password" placeholder="Access token (trk_…)" value={accessToken()} onInput={setInput(setAccessToken)} autofocus />
+          <button type="submit" class="btn compact primary" disabled={busy() || !accessToken().trim()}>
+            {busy() ? "Checking…" : "Connect"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={error()}>
+        <div class="vault-server-note login-error">{error()}</div>
+      </Show>
+    </div>
+  );
+}
 
 export interface AppSettingsModalProps {
   initialSection?: "general" | "vaults";
@@ -35,6 +310,7 @@ export interface AppSettingsModalProps {
 
 export function AppSettingsModal(props: AppSettingsModalProps) {
   const [addingServer, setAddingServer] = createSignal(false);
+  const [justAddedOrigin, setJustAddedOrigin] = createSignal("");
   const [editingWsId, setEditingWsId] = createSignal<number | null>(null);
   const [editingWsName, setEditingWsName] = createSignal("");
   const [confirmDeleteWsId, setConfirmDeleteWsId] = createSignal<number | null>(null);
@@ -44,8 +320,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [backupDir, setBackupDir] = createSignal("");
   const [backingUp, setBackingUp] = createSignal(false);
   let vaultsSectionEl: HTMLDivElement | undefined;
-  const [tokens, setTokens] = createSignal(loadServerTokens());
-  const currentOrigin = () => serverOrigin(props.activeUrl);
+  const [, setTokenTick] = createSignal(0);
+  const currentOrigin = () =>
+    (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "") || serverOrigin(props.activeUrl);
   const others = () => otherServers(props.vaults, currentOrigin());
 
   async function refreshBackups() {
@@ -195,24 +472,17 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </Show>
             <For each={others()}>
               {(srv) => (
-                <div class="vault-server-row settings-server-row" data-server={srv.origin}>
-                  <span class="status-dot" />
-                  <span class="tree-label">{srv.label}</span>
-                  <span class="muted settings-server-origin">
-                    {srv.origin.replace(/^https?:\/\//, "")} · {tokens()[srv.origin] ? "signed in" : "not signed in"}
-                  </span>
-                  <button
-                    type="button"
-                    class="icon-btn danger-hover settings-remove-server"
-                    title={`Remove ${srv.label} (and sign out there)`}
-                    onClick={() => {
-                      props.onRemoveServer(srv.origin);
-                      setTokens(loadServerTokens());
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
+                <SettingsServerRow
+                  origin={srv.origin}
+                  label={srv.label}
+                  autoPrompt={justAddedOrigin() === srv.origin}
+                  onRemove={() => {
+                    if (justAddedOrigin() === srv.origin) setJustAddedOrigin("");
+                    props.onRemoveServer(srv.origin);
+                    setTokenTick((n) => n + 1);
+                  }}
+                  onTokenChanged={() => setTokenTick((n) => n + 1)}
+                />
               )}
             </For>
           </div>
@@ -226,12 +496,15 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           >
             <AddServerForm
               known={[currentOrigin(), ...others().map((o) => o.origin)]}
-              onAdd={(label, origin) => props.onAddServer(label, origin)}
+              onAdd={(label, origin) => {
+                setJustAddedOrigin(origin);
+                props.onAddServer(label, origin);
+              }}
               onDone={() => setAddingServer(false)}
             />
           </Show>
           <div class="muted" style="font-size: 12px; margin-top: 6px">
-            Sign in to a server and open or copy its vaults from the vault menu at the bottom of the sidebar.
+            Open or keep offline copies of a server's vaults from the vault menu at the bottom of the sidebar.
           </div>
         </div>
 

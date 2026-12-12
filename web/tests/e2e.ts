@@ -6508,6 +6508,10 @@ async function run() {
         await fill([[".vault-add-server-url", urlR]]);
         await cdp.eval(`document.querySelector('.vault-add-server-form button[type=submit]').click()`);
         await until("the remote is back in the list", settingsServers, (s) => s.join() === `${urlL},${urlR}`);
+        await until("adding in Settings auto-prompts sign in", () => safeEval(`!!document.querySelector('.settings-sign-in-form')`, false), (v) => v);
+        await fill([[".settings-sign-in-user", "ann"], [".settings-sign-in-password", "ann-password"]]);
+        await cdp.eval(`document.querySelector('.settings-sign-in-form button[type=submit]').click()`);
+        await until("Settings signs in and shows the account", () => safeEval(`document.querySelector('.settings-server-row[data-server=${JSON.stringify(urlR)}]')?.textContent ?? ''`, ""), (t) => t.includes("signed in as ann"));
         await shot("copies-6-settings-servers");
       } finally {
         remote.kill("SIGKILL");

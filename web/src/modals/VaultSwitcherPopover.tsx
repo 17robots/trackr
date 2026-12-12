@@ -560,6 +560,12 @@ function ServerGroup(props: ServerGroupProps) {
       <Show when={state() === "token" && !enteringToken()}>
         <div class="vault-server-note muted">Access token required to connect.</div>
       </Show>
+      <Show when={needsSetup() && !settingUp()}>
+        <div class="vault-server-note muted">First-time admin setup needed.</div>
+      </Show>
+      <Show when={needsSignIn() && !signingIn()}>
+        <div class="vault-server-note muted">Not signed in yet.</div>
+      </Show>
       <Show when={state() === "blocked"}>
         <div class="vault-server-note vault-mixed-content">
           This page is on https, so it can't reach an http server.{" "}
