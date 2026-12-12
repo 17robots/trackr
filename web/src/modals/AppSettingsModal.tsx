@@ -16,12 +16,9 @@ import {
 } from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
 import { AddServerForm } from "./AddServerForm";
+import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
 type SettingsServerState = "loading" | "ready" | "token" | "unreachable" | "blocked";
-
-function setInput(setter: (v: string) => void) {
-  return (e: InputEvent & { currentTarget: HTMLInputElement }) => setter(e.currentTarget.value);
-}
 
 interface SettingsServerRowProps {
   origin: string;
@@ -43,15 +40,7 @@ function SettingsServerRow(props: SettingsServerRowProps) {
     saveServerToken(props.origin, t);
     props.onTokenChanged();
   };
-  const [signingIn, setSigningIn] = createSignal(false);
-  const [registering, setRegistering] = createSignal(false);
-  const [inviteCode, setInviteCode] = createSignal("");
-  const [settingUp, setSettingUp] = createSignal(false);
-  const [enteringToken, setEnteringToken] = createSignal(false);
-  const [setupCode, setSetupCode] = createSignal("");
-  const [accessToken, setAccessToken] = createSignal("");
-  const [username, setUsername] = createSignal("");
-  const [password, setPassword] = createSignal("");
+  const [authMode, setAuthMode] = createSignal<InlineAuthMode>("none");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
 
@@ -78,14 +67,14 @@ function SettingsServerRow(props: SettingsServerRowProps) {
       setMeta(next);
       setState("ready");
       if (autoOpen) {
-        if (next.mode === "vaults" && next.setup_needed) setSettingUp(true);
-        else if (next.mode === "vaults" && next.accounts && !next.user) setSigningIn(true);
+        if (next.mode === "vaults" && next.setup_needed) setAuthMode("setup");
+        else if (next.mode === "vaults" && next.accounts && !next.user) setAuthMode("sign-in");
       }
     } catch (err) {
       if (err instanceof ServerCallError && err.status === 401) {
         if (token) setToken("");
         setState("token");
-        if (autoOpen) setEnteringToken(true);
+        if (autoOpen) setAuthMode("token");
         return;
       }
       setState("unreachable");
@@ -96,83 +85,19 @@ function SettingsServerRow(props: SettingsServerRowProps) {
     void load(!!props.autoPrompt);
   });
 
-  async function signIn(e: Event) {
-    e.preventDefault();
-    if (busy() || !username().trim() || !password()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/login", {
-        body: { username: username().trim(), password: password() },
-      });
-      setToken(res.token);
-      setPassword("");
-      setSigningIn(false);
-      await load(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
+  const activeAuthMode = (): InlineAuthMode => {
+    const m = authMode();
+    if (m === "setup" && needsSetup()) return "setup";
+    if (m === "sign-in" && needsSignIn()) return "sign-in";
+    if (m === "register" && canRegister()) return "register";
+    if (m === "token" && state() === "token") return "token";
+    return "none";
+  };
 
-  async function registerAccount(e: Event) {
-    e.preventDefault();
-    const needsCode = registrationMode() === "invite";
-    if (busy() || !username().trim() || !password() || (needsCode && !inviteCode().trim())) return;
-    setBusy(true);
-    setError("");
-    try {
-      const body: Record<string, string> = { username: username().trim(), password: password() };
-      if (inviteCode().trim()) body.invite = inviteCode().trim();
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/register", { body });
-      setToken(res.token);
-      setPassword("");
-      setInviteCode("");
-      setRegistering(false);
-      setSigningIn(false);
-      await load(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
-
-  async function setupAdmin(e: Event) {
-    e.preventDefault();
-    if (busy() || !setupCode().trim() || !username().trim() || !password()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/setup", {
-        body: { code: setupCode().trim(), username: username().trim(), password: password() },
-      });
-      if (res.token) setToken(res.token);
-      setSetupCode("");
-      setPassword("");
-      setSettingUp(false);
-      await load(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
-
-  async function submitAccessToken(e: Event) {
-    e.preventDefault();
-    const tok = accessToken().trim();
-    if (busy() || !tok) return;
-    setBusy(true);
-    setError("");
-    try {
-      await serverCall<ServerMeta>(props.origin, "GET", "/api/v1/meta", { token: tok });
-      setToken(tok);
-      setAccessToken("");
-      setEnteringToken(false);
-      await load(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
+  async function onAuthenticated(nextToken: string) {
+    if (nextToken) setToken(nextToken);
+    setAuthMode("none");
+    await load(false);
   }
 
   async function signOut() {
@@ -227,10 +152,10 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             class="btn compact primary settings-setup-btn"
             onClick={() => {
               setError("");
-              setSettingUp(!settingUp());
+              setAuthMode(activeAuthMode() === "setup" ? "none" : "setup");
             }}
           >
-            {settingUp() ? "Cancel" : "Set up…"}
+            {activeAuthMode() === "setup" ? "Cancel" : "Set up…"}
           </button>
         </Show>
         <Show when={needsSignIn()}>
@@ -239,11 +164,10 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             class="btn compact primary settings-sign-in"
             onClick={() => {
               setError("");
-              setRegistering(false);
-              setSigningIn(!signingIn());
+              setAuthMode(activeAuthMode() === "sign-in" ? "none" : "sign-in");
             }}
           >
-            {signingIn() ? "Cancel" : "Sign in…"}
+            {activeAuthMode() === "sign-in" ? "Cancel" : "Sign in…"}
           </button>
         </Show>
         <Show when={canRegister()}>
@@ -252,11 +176,10 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             class="btn compact settings-register-btn"
             onClick={() => {
               setError("");
-              setSigningIn(false);
-              setRegistering(!registering());
+              setAuthMode(activeAuthMode() === "register" ? "none" : "register");
             }}
           >
-            {registering() ? "Cancel" : "Register"}
+            {activeAuthMode() === "register" ? "Cancel" : "Register"}
           </button>
         </Show>
         <Show when={state() === "token"}>
@@ -265,10 +188,10 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             class="btn compact primary settings-token-btn"
             onClick={() => {
               setError("");
-              setEnteringToken(!enteringToken());
+              setAuthMode(activeAuthMode() === "token" ? "none" : "token");
             }}
           >
-            {enteringToken() ? "Cancel" : "Enter token…"}
+            {activeAuthMode() === "token" ? "Cancel" : "Enter token…"}
           </button>
         </Show>
         <Show when={state() === "unreachable"}>
@@ -286,59 +209,14 @@ function SettingsServerRow(props: SettingsServerRowProps) {
         </button>
       </div>
 
-      <Show when={settingUp() && needsSetup()}>
-        <form class="vault-inline-form settings-setup-form" onSubmit={setupAdmin}>
-          <input class="input compact settings-setup-code" placeholder="Setup code" value={setupCode()} onInput={setInput(setSetupCode)} autofocus />
-          <input class="input compact settings-setup-user" placeholder="Admin username" autocomplete="username" value={username()} onInput={setInput(setUsername)} />
-          <input class="input compact settings-setup-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
-          <button type="submit" class="btn compact primary" disabled={busy() || !setupCode().trim() || !username().trim() || !password()}>
-            {busy() ? "Setting up…" : "Create admin"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={signingIn() && needsSignIn()}>
-        <form class="vault-inline-form settings-sign-in-form" onSubmit={signIn}>
-          <input class="input compact settings-sign-in-user" placeholder="Username" autocomplete="username" value={username()} onInput={setInput(setUsername)} autofocus />
-          <input class="input compact settings-sign-in-password" type="password" placeholder="Password" autocomplete="current-password" value={password()} onInput={setInput(setPassword)} />
-          <button type="submit" class="btn compact primary" disabled={busy() || !username().trim() || !password()}>
-            {busy() ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={registering() && canRegister()}>
-        <form class="vault-inline-form settings-register-form" onSubmit={registerAccount}>
-          <Show when={registrationMode() === "invite"}>
-            <input class="input compact settings-register-invite" placeholder="Invite code" value={inviteCode()} onInput={setInput(setInviteCode)} autofocus />
-          </Show>
-          <input
-            class="input compact settings-register-user"
-            placeholder="Username"
-            autocomplete="username"
-            value={username()}
-            onInput={setInput(setUsername)}
-            autofocus={registrationMode() === "open"}
-          />
-          <input class="input compact settings-register-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
-          <button
-            type="submit"
-            class="btn compact primary"
-            disabled={busy() || !username().trim() || !password() || (registrationMode() === "invite" && !inviteCode().trim())}
-          >
-            {busy() ? "Creating…" : "Create account"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={enteringToken() && state() === "token"}>
-        <form class="vault-inline-form settings-token-form" onSubmit={submitAccessToken}>
-          <input class="input compact settings-token-input" type="password" placeholder="Access token (trk_…)" value={accessToken()} onInput={setInput(setAccessToken)} autofocus />
-          <button type="submit" class="btn compact primary" disabled={busy() || !accessToken().trim()}>
-            {busy() ? "Checking…" : "Connect"}
-          </button>
-        </form>
-      </Show>
+      <ServerAuthForms
+        origin={props.origin}
+        prefix="settings"
+        mode={activeAuthMode()}
+        registrationMode={registrationMode()}
+        onAuthenticated={onAuthenticated}
+        onError={setError}
+      />
 
       <Show when={error()}>
         <div class="vault-server-note login-error">{error()}</div>

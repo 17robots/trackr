@@ -14,9 +14,9 @@ import type { CopySync } from "./syncStatus";
 import { normalizeVaultUrl, pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
 
 export const SERVER_TOKENS_KEY = "trackr.serverTokens.v1";
-export const HANDOFF_KEY = "trackr-token";
-export const HOME_HANDOFF_KEY = "trackr-home";
-export const DESKTOP_REMOTE_KEY = "trackr.desktopRemote.v1";
+const HANDOFF_KEY = "trackr-token";
+const HOME_HANDOFF_KEY = "trackr-home";
+const DESKTOP_REMOTE_KEY = "trackr.desktopRemote.v1";
 
 export interface ServerUser {
   id: number;
@@ -276,7 +276,7 @@ export async function persistDesktopState(patch: Partial<DesktopSavedState>): Pr
 }
 
 /** Syncs the current saved vaults + tokens from localStorage to .trackr-desktop.json. */
-export function syncDesktopServersFromStorage() {
+function syncDesktopServersFromStorage() {
   if (!desktopStateEnabled) return;
   try {
     const raw = JSON.parse(localStorage.getItem(VAULTS_STORAGE_KEY) ?? "[]") as VaultConnection[];

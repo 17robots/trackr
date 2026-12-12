@@ -34,8 +34,9 @@ just test-desktop                       # headless smoke test (private gamescope
 ```
 
 - `trackr-desktop` opens this computer's vaults: `~/Trackr` when it holds any `.trackr` file, else `$XDG_DATA_HOME/trackr/vaults` (`~/.local/share/trackr/vaults` on Linux, `~/Library/Application Support/Trackr/vaults` on macOS, `%LOCALAPPDATA%\Trackr\vaults` on Windows). It spawns itself internally as a local `--vaults --desktop` server on `127.0.0.1` only (**This computer** in the vault menu) and stops it when the window closes.
-- **Local, remote, and offline copies in one window:** opening an online-only vault on another server keeps the desktop window on its local origin (`127.0.0.1`), so **This computer**, your saved servers, **Keep offline copy**, and **+ Open file…** stay available at all times.
-- **Open any `.trackr` file or folder:** use **+ Open file…** in the vault menu (with native file/folder picker or path entry) to mount any `.trackr` file or folder live without copying it; **Remove from list** unlinks it without deleting the file on disk.
+- **Local, remote, and offline copies in one window:** opening an online-only vault on another server keeps the desktop window on its local origin (`127.0.0.1`), so **This computer**, your saved servers, **Keep offline copy**, and **+ Open file…** stay available at all times. Saved servers, login tokens, and your last open vault persist across restarts in `<vaults-dir>/.trackr-desktop.json`.
+- **Open any `.trackr` file or folder:** use **+ Open file…** in the vault menu (with native file/folder picker or path entry) to mount any `.trackr` file or folder live without copying it; **Unlink file** removes it from the list without deleting the file on disk.
+- **Rename vaults live:** click the pencil icon next to any local or remote vault in the **Vaults & Servers** switcher (`PATCH /api/v1/vaults/NAME`) to update its display title in place while keeping its `/v/NAME/` address, `.trackr` file, memberships, and offline copies intact.
 - `trackr-desktop FOLDER` or `trackr-desktop FOLDER/NAME.trackr` opens that folder/vault directly; `trackr-desktop --url URL` opens a remote server with no local process.
 - Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and publish Linux (`AppImage` + `.tar.gz`), macOS (`.dmg`), Windows (`.zip`), and standalone headless `trackr` server binaries with `SHA256SUMS.txt` on GitHub Releases.
 - Set `TRACKR_DEVTOOLS=1` to enable the web inspector.
@@ -52,11 +53,12 @@ Every `~/Trackr/NAME.trackr` becomes a vault at `http://127.0.0.1:7331/v/NAME/`,
 
 A vault server can have accounts, kept in `~/Trackr/.trackr-server.db`, apart from the vaults. With none, every vault is open, which is only allowed while the server listens on this computer alone. Once there is an account, a vault's API needs a signed-in member of that vault (an owner or an editor) or an admin. Its page still loads and shows a sign-in form.
 
-- Started with `--host 0.0.0.0` and no accounts, the server prints a one-time setup code. The first person to open it in a browser enters that code to create the admin, who becomes owner of the existing vaults.
+- Started with `--host 0.0.0.0` and no accounts, the server prints a one-time setup code. The first person to open it in a browser or add it in `trackr-desktop` enters that code to create the admin, who becomes owner of the existing vaults.
 - From the command line: `trackr user add ~/Trackr ann --admin` (password from `TRACKR_PASSWORD` or stdin), `trackr user grant ~/Trackr bob work`, `trackr user list ~/Trackr`, `trackr user passwd`, `trackr user remove`.
-- Sign in with `POST /api/v1/auth/login` `{"username", "password"}`. It sets a session cookie and returns the token, which also works as `Authorization: Bearer`.
-- Admins manage accounts under `/api/v1/users`: who is an admin, who may create vaults, and who may make API keys for MCP (`/api/v1/auth/keys`, `tka_…`).
-- Owners and admins manage a vault's members at `/api/v1/vaults/NAME/members`. A vault keeps at least one owner, and the server keeps at least one active admin.
+- **Self-registration & invite codes:** disabled by default. Admins can open **Users… → Signup & Invites** on any server card to create single-use, multi-use, or unlimited invite codes/links (`/#invite=CODE`, targeting either a new personal vault or an existing vault + role) or toggle **Allow anyone to create an account** (`PATCH /api/v1/server/settings`, or start with `--allow-signup`). Open signups automatically get their own private personal vault and cannot see other vaults unless added via **Members…**.
+- Sign in with `POST /api/v1/auth/login` `{"username", "password"}` or register with `POST /api/v1/auth/register` `{"username", "password", "invite"?}`. Both set a session cookie and return a token that works as `Authorization: Bearer`.
+- Admins manage accounts under **Users…** (`/api/v1/users`): who is an admin, who may create vaults, and who may make API keys for MCP. Every signed-in user can open **Account…** (or click their username badge) to change their own password (`/api/v1/auth/password`) and create or revoke their own MCP API keys (`/api/v1/auth/keys`, `tka_…`).
+- Owners and admins manage a vault's members under **Members…** (`/api/v1/vaults/NAME/members`). A vault keeps at least one owner, and the server keeps at least one active admin.
 - A vault's own access tokens (`trackr token new`) still open just that vault, so synced devices and existing tokens keep working.
 - A viewer reads a vault but can't change it; the app shows it as **View only**.
 

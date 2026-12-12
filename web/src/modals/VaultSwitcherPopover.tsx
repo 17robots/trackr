@@ -39,6 +39,7 @@ import { copyState, homeHost } from "../syncStatus";
 import { normalizeVaultUrl, pageVaultPrefix } from "../workspacePrefs";
 import { AddServerForm } from "./AddServerForm";
 import type { AccountsTab } from "./ServerAccountsModal";
+import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
 export interface VaultSwitcherPopoverProps {
   vaults: VaultConnection[];
@@ -108,15 +109,7 @@ function ServerGroup(props: ServerGroupProps) {
     setHasToken(!!t);
     saveServerToken(props.origin, t);
   };
-  const [signingIn, setSigningIn] = createSignal(false);
-  const [registering, setRegistering] = createSignal(false);
-  const [inviteCode, setInviteCode] = createSignal("");
-  const [settingUp, setSettingUp] = createSignal(false);
-  const [enteringToken, setEnteringToken] = createSignal(false);
-  const [setupCode, setSetupCode] = createSignal("");
-  const [accessToken, setAccessToken] = createSignal("");
-  const [username, setUsername] = createSignal("");
-  const [password, setPassword] = createSignal("");
+  const [authMode, setAuthMode] = createSignal<InlineAuthMode>("none");
   const [creating, setCreating] = createSignal(false);
   const [newName, setNewName] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
@@ -161,14 +154,14 @@ function ServerGroup(props: ServerGroupProps) {
       if (props.current) {
         props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []), !!next.desktop);
       } else if (props.autoPrompt) {
-        if (next.mode === "vaults" && next.setup_needed) setSettingUp(true);
-        else if (next.mode === "vaults" && next.accounts && !next.user) setSigningIn(true);
+        if (next.mode === "vaults" && next.setup_needed) setAuthMode("setup");
+        else if (next.mode === "vaults" && next.accounts && !next.user) setAuthMode("sign-in");
       }
     } catch (err) {
       if (!props.current && err instanceof ServerCallError && err.status === 401) {
         if (token) setToken("");
         setState("token");
-        if (props.autoPrompt) setEnteringToken(true);
+        if (props.autoPrompt) setAuthMode("token");
         return;
       }
       setState("unreachable");
@@ -180,83 +173,19 @@ function ServerGroup(props: ServerGroupProps) {
     void load();
   });
 
-  async function signIn(e: Event) {
-    e.preventDefault();
-    if (busy() || !username().trim() || !password()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/login", {
-        body: { username: username().trim(), password: password() },
-      });
-      setToken(res.token);
-      setPassword("");
-      setSigningIn(false);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
+  const activeAuthMode = (): InlineAuthMode => {
+    const m = authMode();
+    if (m === "setup" && needsSetup()) return "setup";
+    if (m === "sign-in" && needsSignIn()) return "sign-in";
+    if (m === "register" && canRegister()) return "register";
+    if (m === "token" && state() === "token") return "token";
+    return "none";
+  };
 
-  async function registerAccount(e: Event) {
-    e.preventDefault();
-    const needsCode = registrationMode() === "invite";
-    if (busy() || !username().trim() || !password() || (needsCode && !inviteCode().trim())) return;
-    setBusy(true);
-    setError("");
-    try {
-      const body: Record<string, string> = { username: username().trim(), password: password() };
-      if (inviteCode().trim()) body.invite = inviteCode().trim();
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/register", { body });
-      setToken(res.token);
-      setPassword("");
-      setInviteCode("");
-      setRegistering(false);
-      setSigningIn(false);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
-
-  async function setupAdmin(e: Event) {
-    e.preventDefault();
-    if (busy() || !setupCode().trim() || !username().trim() || !password()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/setup", {
-        body: { code: setupCode().trim(), username: username().trim(), password: password() },
-      });
-      if (res.token) setToken(res.token);
-      setSetupCode("");
-      setPassword("");
-      setSettingUp(false);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  }
-
-  async function submitAccessToken(e: Event) {
-    e.preventDefault();
-    const tok = accessToken().trim();
-    if (busy() || !tok) return;
-    setBusy(true);
-    setError("");
-    try {
-      await serverCall<ServerMeta>(props.origin, "GET", "/api/v1/meta", { token: tok });
-      setToken(tok);
-      setAccessToken("");
-      setEnteringToken(false);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
+  async function onAuthenticated(nextToken: string) {
+    if (nextToken) setToken(nextToken);
+    setAuthMode("none");
+    await load();
   }
 
   async function signOut() {
@@ -716,7 +645,7 @@ function ServerGroup(props: ServerGroupProps) {
             fallback={
               <>
                 <Show when={needsSetup()}>
-                  <button type="button" class="vault-action-pill primary vault-setup-btn" onClick={() => setSettingUp(true)}>
+                  <button type="button" class="vault-action-pill primary vault-setup-btn" onClick={() => { setError(""); setAuthMode("setup"); }}>
                     Set up…
                   </button>
                 </Show>
@@ -726,8 +655,7 @@ function ServerGroup(props: ServerGroupProps) {
                     class="vault-action-pill primary vault-sign-in"
                     onClick={() => {
                       setError("");
-                      setRegistering(false);
-                      setSigningIn(true);
+                      setAuthMode("sign-in");
                     }}
                   >
                     Sign in…
@@ -739,15 +667,14 @@ function ServerGroup(props: ServerGroupProps) {
                     class="vault-action-pill vault-register-btn"
                     onClick={() => {
                       setError("");
-                      setSigningIn(false);
-                      setRegistering(true);
+                      setAuthMode("register");
                     }}
                   >
                     Register
                   </button>
                 </Show>
                 <Show when={state() === "token"}>
-                  <button type="button" class="vault-action-pill primary vault-token-btn" onClick={() => setEnteringToken(true)}>
+                  <button type="button" class="vault-action-pill primary vault-token-btn" onClick={() => { setError(""); setAuthMode("token"); }}>
                     Enter token…
                   </button>
                 </Show>
@@ -778,13 +705,13 @@ function ServerGroup(props: ServerGroupProps) {
       <Show when={state() === "unreachable"}>
         <div class="vault-server-note muted">Can't reach this server.</div>
       </Show>
-      <Show when={state() === "token" && !enteringToken()}>
+      <Show when={state() === "token" && activeAuthMode() !== "token"}>
         <div class="vault-server-note muted">Access token required to connect.</div>
       </Show>
-      <Show when={needsSetup() && !settingUp()}>
+      <Show when={needsSetup() && activeAuthMode() !== "setup"}>
         <div class="vault-server-note muted">First-time admin setup needed.</div>
       </Show>
-      <Show when={needsSignIn() && !signingIn() && !registering()}>
+      <Show when={needsSignIn() && activeAuthMode() === "none"}>
         <div class="vault-server-note muted">Not signed in yet.</div>
       </Show>
       <Show when={state() === "blocked"}>
@@ -797,59 +724,14 @@ function ServerGroup(props: ServerGroupProps) {
         </div>
       </Show>
 
-      <Show when={settingUp() && needsSetup()}>
-        <form class="vault-inline-form vault-setup-form" onSubmit={setupAdmin}>
-          <input class="input compact vault-setup-code" placeholder="Setup code" value={setupCode()} onInput={setInput(setSetupCode)} autofocus />
-          <input class="input compact vault-setup-user" placeholder="Admin username" autocomplete="username" value={username()} onInput={setInput(setUsername)} />
-          <input class="input compact vault-setup-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
-          <button type="submit" class="btn compact primary" disabled={busy() || !setupCode().trim() || !username().trim() || !password()}>
-            {busy() ? "Setting up…" : "Create admin"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={signingIn() && needsSignIn()}>
-        <form class="vault-inline-form vault-sign-in-form" onSubmit={signIn}>
-          <input class="input compact vault-sign-in-user" placeholder="Username" autocomplete="username" value={username()} onInput={setInput(setUsername)} autofocus />
-          <input class="input compact vault-sign-in-password" type="password" placeholder="Password" autocomplete="current-password" value={password()} onInput={setInput(setPassword)} />
-          <button type="submit" class="btn compact primary" disabled={busy()}>
-            {busy() ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={registering() && canRegister()}>
-        <form class="vault-inline-form vault-register-form" onSubmit={registerAccount}>
-          <Show when={registrationMode() === "invite"}>
-            <input class="input compact vault-register-invite" placeholder="Invite code" value={inviteCode()} onInput={setInput(setInviteCode)} autofocus />
-          </Show>
-          <input
-            class="input compact vault-register-user"
-            placeholder="Username"
-            autocomplete="username"
-            value={username()}
-            onInput={setInput(setUsername)}
-            autofocus={registrationMode() === "open"}
-          />
-          <input class="input compact vault-register-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
-          <button
-            type="submit"
-            class="btn compact primary"
-            disabled={busy() || !username().trim() || !password() || (registrationMode() === "invite" && !inviteCode().trim())}
-          >
-            {busy() ? "Creating…" : "Create account"}
-          </button>
-        </form>
-      </Show>
-
-      <Show when={enteringToken() && state() === "token"}>
-        <form class="vault-inline-form vault-token-form" onSubmit={submitAccessToken}>
-          <input class="input compact vault-token-input" type="password" placeholder="Access token (trk_…)" value={accessToken()} onInput={setInput(setAccessToken)} autofocus />
-          <button type="submit" class="btn compact primary" disabled={busy() || !accessToken().trim()}>
-            {busy() ? "Checking…" : "Connect"}
-          </button>
-        </form>
-      </Show>
+      <ServerAuthForms
+        origin={props.origin}
+        prefix="vault"
+        mode={activeAuthMode()}
+        registrationMode={registrationMode()}
+        onAuthenticated={onAuthenticated}
+        onError={setError}
+      />
 
       <Show when={state() === "ready" && !needsSignIn() && !needsSetup()}>
         <div class="vault-server-vaults">
