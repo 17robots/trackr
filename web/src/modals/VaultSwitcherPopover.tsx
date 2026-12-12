@@ -108,6 +108,8 @@ function ServerGroup(props: ServerGroupProps) {
     saveServerToken(props.origin, t);
   };
   const [signingIn, setSigningIn] = createSignal(false);
+  const [registering, setRegistering] = createSignal(false);
+  const [inviteCode, setInviteCode] = createSignal("");
   const [settingUp, setSettingUp] = createSignal(false);
   const [enteringToken, setEnteringToken] = createSignal(false);
   const [setupCode, setSetupCode] = createSignal("");
@@ -130,6 +132,8 @@ function ServerGroup(props: ServerGroupProps) {
   const vaultsMode = () => meta()?.mode === "vaults";
   const needsSetup = () => !props.current && vaultsMode() && !!meta()?.setup_needed;
   const needsSignIn = () => !props.current && vaultsMode() && !!meta()?.accounts && !user();
+  const registrationMode = () => meta()?.registration ?? "closed";
+  const canRegister = () => needsSignIn() && (registrationMode() === "open" || registrationMode() === "invite");
   const activeVaultNorm = () => normalizeVaultUrl(props.popover.activeUrl);
   const currentPath = () => (props.current ? pageVaultPrefix() : "");
   const isVaultActive = (v: ServerVault) => {
@@ -186,6 +190,28 @@ function ServerGroup(props: ServerGroupProps) {
       });
       setToken(res.token);
       setPassword("");
+      setSigningIn(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function registerAccount(e: Event) {
+    e.preventDefault();
+    const needsCode = registrationMode() === "invite";
+    if (busy() || !username().trim() || !password() || (needsCode && !inviteCode().trim())) return;
+    setBusy(true);
+    setError("");
+    try {
+      const body: Record<string, string> = { username: username().trim(), password: password() };
+      if (inviteCode().trim()) body.invite = inviteCode().trim();
+      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/register", { body });
+      setToken(res.token);
+      setPassword("");
+      setInviteCode("");
+      setRegistering(false);
       setSigningIn(false);
       await load();
     } catch (err) {
@@ -694,8 +720,29 @@ function ServerGroup(props: ServerGroupProps) {
                   </button>
                 </Show>
                 <Show when={needsSignIn()}>
-                  <button type="button" class="vault-action-pill primary vault-sign-in" onClick={() => setSigningIn(true)}>
+                  <button
+                    type="button"
+                    class="vault-action-pill primary vault-sign-in"
+                    onClick={() => {
+                      setError("");
+                      setRegistering(false);
+                      setSigningIn(true);
+                    }}
+                  >
                     Sign in…
+                  </button>
+                </Show>
+                <Show when={canRegister()}>
+                  <button
+                    type="button"
+                    class="vault-action-pill vault-register-btn"
+                    onClick={() => {
+                      setError("");
+                      setSigningIn(false);
+                      setRegistering(true);
+                    }}
+                  >
+                    Register
                   </button>
                 </Show>
                 <Show when={state() === "token"}>
@@ -723,7 +770,7 @@ function ServerGroup(props: ServerGroupProps) {
       <Show when={needsSetup() && !settingUp()}>
         <div class="vault-server-note muted">First-time admin setup needed.</div>
       </Show>
-      <Show when={needsSignIn() && !signingIn()}>
+      <Show when={needsSignIn() && !signingIn() && !registering()}>
         <div class="vault-server-note muted">Not signed in yet.</div>
       </Show>
       <Show when={state() === "blocked"}>
@@ -753,6 +800,30 @@ function ServerGroup(props: ServerGroupProps) {
           <input class="input compact vault-sign-in-password" type="password" placeholder="Password" autocomplete="current-password" value={password()} onInput={setInput(setPassword)} />
           <button type="submit" class="btn compact primary" disabled={busy()}>
             {busy() ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={registering() && canRegister()}>
+        <form class="vault-inline-form vault-register-form" onSubmit={registerAccount}>
+          <Show when={registrationMode() === "invite"}>
+            <input class="input compact vault-register-invite" placeholder="Invite code" value={inviteCode()} onInput={setInput(setInviteCode)} autofocus />
+          </Show>
+          <input
+            class="input compact vault-register-user"
+            placeholder="Username"
+            autocomplete="username"
+            value={username()}
+            onInput={setInput(setUsername)}
+            autofocus={registrationMode() === "open"}
+          />
+          <input class="input compact vault-register-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
+          <button
+            type="submit"
+            class="btn compact primary"
+            disabled={busy() || !username().trim() || !password() || (registrationMode() === "invite" && !inviteCode().trim())}
+          >
+            {busy() ? "Creating…" : "Create account"}
           </button>
         </form>
       </Show>

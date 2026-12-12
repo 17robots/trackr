@@ -142,6 +142,7 @@ fn vault_names_locked(arena: *mem.Arena) []str {
 // while the server has no accounts.
 fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []const u8 {
   active := accounts_active(arena)
+  reg_mode := registration_mode(arena)
   user := request_user(arena, req)
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
@@ -159,6 +160,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
     json.field(&w, "desktop", desktop_mode)
     json.field(&w, "accounts", active)
     json.field(&w, "setup_needed", !active && exposed)
+    json.field(&w, "registration", reg_mode)
     json.key(&w, "user")
     if user.id == 0 {
       json.null(&w)
@@ -706,10 +708,21 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   if try account_routes(res, req, arena) { return }
   if bytes.equal(path, "/") || bytes.equal(path, "/index.html") {
     first: str = ""
+    active := accounts_active(arena)
+    user := core.User{}
+    if active { user = request_user(arena, req) }
     sync.lock(&vault_host.lock)
     names := vault_names_locked(arena)
-    if names.len > 0 { first = names[0] }
     sync.unlock(&vault_host.lock)
+    if active && user.id != 0 {
+      for n in names {
+        if can_see_vault(arena, user, n) {
+          first = n
+          break
+        }
+      }
+    }
+    if first.len == 0 && names.len > 0 { first = names[0] }
     try send_redirect(res, desktop_root_redirect(arena, first))
     return
   }

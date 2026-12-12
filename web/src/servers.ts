@@ -53,6 +53,7 @@ export interface ServerMeta {
   desktop?: boolean;
   accounts?: boolean;
   setup_needed?: boolean;
+  registration?: "open" | "invite" | "closed";
   user?: ServerUser | null;
   vaults?: ServerVault[];
   workspaces?: Workspace[];
@@ -67,6 +68,28 @@ export function serverOrigin(url: string): string {
   } catch {
     return "";
   }
+}
+
+/** Extracts and strips an `#invite=<code>` fragment param if present. */
+export function takeInviteFromHash(loc: { hash: string; pathname: string; search: string } = window.location): string {
+  const raw = loc.hash.replace(/^#/, "");
+  if (!raw) return "";
+  const parts = raw.split("&");
+  let code = "";
+  const kept: string[] = [];
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq) === "invite") {
+      code = decodeURIComponent(part.slice(eq + 1)).trim();
+    } else if (part) {
+      kept.push(part);
+    }
+  }
+  if (code && typeof window !== "undefined" && loc === window.location) {
+    const nextHash = kept.length > 0 ? `#${kept.join("&")}` : "";
+    window.history.replaceState(null, "", `${loc.pathname}${loc.search}${nextHash}`);
+  }
+  return code;
 }
 
 /** Whether origin is this computer: 127.0.0.1, localhost or [::1]. */

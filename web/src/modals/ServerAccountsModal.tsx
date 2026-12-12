@@ -3,9 +3,19 @@
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
 import { For, Show, createSignal, onSettled } from "solid-js";
-import { foreignBearerFor, serverCall, type ServerUser } from "../servers";
+import { foreignBearerFor, serverCall, type ServerUser, type ServerVault } from "../servers";
 
-export type AccountsTab = "users" | "members";
+export type AccountsTab = "users" | "members" | "invites";
+
+interface ServerInvite {
+  code: string;
+  vault: string;
+  role: string;
+  can_create_vaults: boolean;
+  max_uses: number;
+  uses: number;
+  created_at: string;
+}
 
 export interface ServerAccountsModalProps {
   origin: string;
@@ -37,6 +47,14 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   );
   const [users, setUsers] = createSignal<ServerUser[]>([]);
   const [members, setMembers] = createSignal<Member[]>([]);
+  const [serverVaults, setServerVaults] = createSignal<ServerVault[]>([]);
+  const [invites, setInvites] = createSignal<ServerInvite[]>([]);
+  const [allowSignup, setAllowSignup] = createSignal(false);
+  const [allowSignupForced, setAllowSignupForced] = createSignal(false);
+  const [inviteVault, setInviteVault] = createSignal("");
+  const [inviteRole, setInviteRole] = createSignal("editor");
+  const [inviteUses, setInviteUses] = createSignal("1");
+  const [inviteCanCreate, setInviteCanCreate] = createSignal(true);
   const [error, setError] = createSignal("");
   const [newUser, setNewUser] = createSignal("");
   const [newPassword, setNewPassword] = createSignal("");
@@ -69,6 +87,18 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       if (!props.isAdmin) return;
       setUsers((await call<{ users: ServerUser[] }>("GET", "/api/v1/users")).users);
     });
+  const loadInvites = () =>
+    attempt(async () => {
+      if (!props.isAdmin) return;
+      const [invRes, vRes] = await Promise.all([
+        call<{ allow_signup: boolean; allow_signup_forced?: boolean; invites: ServerInvite[] }>("GET", "/api/v1/invites"),
+        call<{ vaults: ServerVault[] }>("GET", "/api/v1/vaults").catch(() => ({ vaults: [] })),
+      ]);
+      setAllowSignup(!!invRes.allow_signup);
+      setAllowSignupForced(!!invRes.allow_signup_forced);
+      setInvites(invRes.invites ?? []);
+      setServerVaults(vRes.vaults ?? []);
+    });
   const loadMembers = () =>
     attempt(async () => {
       if (!canMembers()) return;
@@ -77,6 +107,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
 
   onSettled(() => {
     void loadUsers();
+    void loadInvites();
     void loadMembers();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -149,6 +180,44 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       setMembers((await call<{ members: Member[] }>("DELETE", `${membersPath()}/${m.user_id}`)).members);
     });
 
+  const toggleOpenSignup = (enabled: boolean) =>
+    attempt(async () => {
+      const res = await call<{ allow_signup: boolean; allow_signup_forced?: boolean }>("PATCH", "/api/v1/server/settings", {
+        allow_signup: enabled,
+      });
+      setAllowSignup(!!res.allow_signup);
+      setAllowSignupForced(!!res.allow_signup_forced);
+      setNotice(res.allow_signup ? "Open self-registration enabled." : "Open self-registration disabled.");
+    });
+
+  const createInvite = (e: Event) => {
+    e.preventDefault();
+    void attempt(async () => {
+      const created = await call<ServerInvite>("POST", "/api/v1/invites", {
+        vault: inviteVault(),
+        role: inviteVault() ? inviteRole() : "",
+        can_create_vaults: inviteCanCreate(),
+        max_uses: Number(inviteUses()) || 0,
+      });
+      setNotice(`Created invite code ${created.code}.`);
+      await loadInvites();
+    });
+  };
+
+  const revokeInvite = (code: string) =>
+    attempt(async () => {
+      await call("DELETE", `/api/v1/invites/${encodeURIComponent(code)}`);
+      setNotice(`Revoked invite ${code}.`);
+      await loadInvites();
+    });
+
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => setNotice(`Copied ${label}.`),
+      () => setNotice(text),
+    );
+  };
+
   return (
     <div class="modal-backdrop" onClick={() => props.onClose()}>
       <div class="modal accounts-modal" style="max-width: 680px" onClick={(e) => e.stopPropagation()}>
@@ -168,6 +237,9 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           <Show when={props.isAdmin}>
             <button type="button" class={tab() === "users" ? "btn compact primary" : "btn compact"} data-tab="users" onClick={() => setTab("users")}>
               Users
+            </button>
+            <button type="button" class={tab() === "invites" ? "btn compact primary" : "btn compact"} data-tab="invites" onClick={() => setTab("invites")}>
+              Signup &amp; Invites
             </button>
           </Show>
           <Show when={canMembers()}>
@@ -248,6 +320,111 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             </label>
             <button type="submit" class="btn compact primary" disabled={!newUser().trim() || !newPassword()}>
               Add user
+            </button>
+          </form>
+        </Show>
+
+        <Show when={tab() === "invites" && props.isAdmin}>
+          <div class="accounts-signup-box">
+            <label class="accounts-check" style="font-weight: 500">
+              <input
+                type="checkbox"
+                class="accounts-allow-signup"
+                checked={allowSignup()}
+                disabled={allowSignupForced()}
+                onChange={(e) => void toggleOpenSignup(e.currentTarget.checked)}
+              />
+              Allow anyone to create an account
+            </label>
+            <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+              {allowSignupForced()
+                ? "Enabled by the server's --allow-signup flag. New accounts start with their own private vault."
+                : "New accounts start with their own private vault and cannot see existing vaults unless invited via Members."}
+            </div>
+          </div>
+
+          <Show
+            when={invites().length > 0}
+            fallback={<div class="muted" style="font-size: 12px; padding: 6px 0">No active invite codes yet.</div>}
+          >
+            <table class="data-table accounts-table">
+              <thead>
+                <tr>
+                  <th>Invite code</th>
+                  <th>Access</th>
+                  <th>Uses</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={invites()}>
+                  {(inv) => {
+                    const vaultTitle = () =>
+                      serverVaults().find((v) => v.name === inv.vault)?.title || inv.vault;
+                    const inviteLink = () => `${props.origin}/#invite=${encodeURIComponent(inv.code)}`;
+                    return (
+                      <tr data-invite={inv.code}>
+                        <td>
+                          <code class="accounts-invite-code">{inv.code}</code>
+                        </td>
+                        <td>
+                          {inv.vault ? `${vaultTitle()} (${inv.role})` : "New personal vault"}
+                          {inv.can_create_vaults ? " · +vaults" : ""}
+                        </td>
+                        <td>{inv.max_uses === 0 ? `${inv.uses} / ∞` : `${inv.uses} / ${inv.max_uses}`}</td>
+                        <td class="accounts-actions">
+                          <button type="button" class="vault-link" onClick={() => copyText(inviteLink(), "invite link")}>
+                            Copy link
+                          </button>
+                          <button type="button" class="vault-link" onClick={() => copyText(inv.code, "invite code")}>
+                            Copy code
+                          </button>
+                          <button type="button" class="vault-link accounts-revoke-invite" onClick={() => void revokeInvite(inv.code)}>
+                            Revoke
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </For>
+              </tbody>
+            </table>
+          </Show>
+
+          <form class="accounts-form accounts-add-invite" onSubmit={createInvite}>
+            <select
+              class="input compact accounts-invite-vault"
+              value={inviteVault()}
+              onChange={(e) => setInviteVault(e.currentTarget.value)}
+            >
+              <option value="">New personal vault</option>
+              <For each={serverVaults()}>{(v) => <option value={v.name}>Join {v.title}</option>}</For>
+            </select>
+            <Show when={inviteVault().length > 0}>
+              <select
+                class="input compact accounts-invite-role"
+                value={inviteRole()}
+                onChange={(e) => setInviteRole(e.currentTarget.value)}
+              >
+                <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+              </select>
+            </Show>
+            <select
+              class="input compact accounts-invite-uses"
+              value={inviteUses()}
+              onChange={(e) => setInviteUses(e.currentTarget.value)}
+            >
+              <option value="1">1 use</option>
+              <option value="5">5 uses</option>
+              <option value="10">10 uses</option>
+              <option value="0">Unlimited</option>
+            </select>
+            <label class="accounts-check">
+              <input type="checkbox" checked={inviteCanCreate()} onChange={(e) => setInviteCanCreate(e.currentTarget.checked)} />
+              New vaults
+            </label>
+            <button type="submit" class="btn compact primary accounts-create-invite-btn">
+              Create invite
             </button>
           </form>
         </Show>

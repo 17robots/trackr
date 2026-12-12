@@ -30,6 +30,7 @@ pub fn cors_allows_foreign(method: str, path: str, bearer: bool, preflight_heade
   if server_root {
     if bytes.equal(path, "/api/v1/meta") && (preflight || bytes.equal(method, "GET")) { return true }
     if bytes.equal(path, "/api/v1/auth/login") && (preflight || bytes.equal(method, "POST")) { return true }
+    if bytes.equal(path, "/api/v1/auth/register") && (preflight || bytes.equal(method, "POST")) { return true }
   }
   if preflight { return header_list_has(preflight_headers, "authorization") }
   return bearer

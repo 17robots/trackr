@@ -6380,6 +6380,60 @@ async function run() {
         await until("cy sees Personal, and no admin links", () => safeEval(`[document.querySelector('.vault-row[data-vault=personal]')?.textContent ?? '', !!document.querySelector('.vault-users'), !!document.querySelector('.vault-server-user')]`, ["", true, false] as [string, boolean, boolean]), (v) => v[0].includes("Personal") && !v[1] && v[2]);
         await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
         await until("signed out again", vaultShown, (s) => s.login);
+
+        // Invite code registration + open self-registration toggle.
+        await signInPage("ann", "ann-password");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("Users link shows for ann", () => safeEval(`!!document.querySelector('.vault-users')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("Signup & Invites tab shows", () => safeEval(`!!document.querySelector('.accounts-tabs [data-tab=invites]')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=invites]').click()`);
+        await until("invite form shows", () => safeEval(`!!document.querySelector('.accounts-add-invite')`, false), (v) => v);
+        await cdp.eval(`(() => { const s = document.querySelector('.accounts-invite-vault'); s.value = 'personal'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await cdp.eval(`document.querySelector('.accounts-create-invite-btn').click()`);
+        const invCode = await until("invite code appears", () => safeEval(`document.querySelector('.accounts-invite-code')?.textContent?.trim() ?? ''`, ""), (c) => c.length === 10);
+        await cdp.eval(`document.querySelector('.accounts-modal .icon-btn').click()`);
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("sign out shows again", () => safeEval(`!!document.querySelector('.vault-sign-out')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("back on login screen", vaultShown, (s) => s.login);
+
+        // Visiting /#invite=<code> pre-fills the code and switches to Create account.
+        await cdp.navigate(`${url}/#invite=${invCode}`);
+        await until("register form pre-filled from invite link", () => safeEval(`document.querySelector('.login-invite')?.value ?? ''`, ""), (v) => v === invCode);
+        await fill([[".login-username", "dan"], [".login-password", "dan-password"]]);
+        await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        await until("dan registers and opens Personal", vaultShown, (s) => s.vault === "Personal" && !s.login);
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("dan is signed in", () => safeEval(`document.querySelector('.vault-server-user')?.textContent ?? ''`, ""), (u) => u === "dan");
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("dan signed out", vaultShown, (s) => s.login);
+
+        // Open self-registration: admin toggles it on; eva creates an account and gets her own private vault.
+        await signInPage("ann", "ann-password");
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("Users link shows for toggle", () => safeEval(`!!document.querySelector('.vault-users')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("invites tab ready", () => safeEval(`!!document.querySelector('.accounts-tabs [data-tab=invites]')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=invites]').click()`);
+        await until("open signup toggle renders", () => safeEval(`!!document.querySelector('.accounts-allow-signup')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-allow-signup').click()`);
+        await until("open signup toggle enabled", () => safeEval(`!!document.querySelector('.accounts-allow-signup')?.checked`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-modal .icon-btn').click()`);
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("sign out shows before eva", () => safeEval(`!!document.querySelector('.vault-sign-out')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
+        await until("login shows Create account tab", () => safeEval(`!!document.querySelector('.login-tab-register')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.login-tab-register').click()`);
+        await Bun.sleep(100);
+        await fill([[".login-username", "eva"], [".login-password", "eva-password"]]);
+        await cdp.eval(`document.querySelector('.login-card button[type=submit]').click()`);
+        const evaLanded = await until("eva lands in her own personal vault", vaultShown, (s) => s.vault === "Personal" && s.href.includes("/v/eva/") && !s.login);
+        assert(evaLanded.href.endsWith("/v/eva/"), `eva got her own vault: ${evaLanded.href}`);
+        const evaDenied = await fetch(`${url}/v/personal/api/v1/workspaces/1/nodes`, {
+          headers: { Authorization: `Bearer ${((await (await fetch(`${url}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "eva", password: "eva-password" }) })).json()) as { token: string }).token}` },
+        });
+        assert(evaDenied.status === 403, `eva cannot access ann's private vault: ${evaDenied.status}`);
       } finally {
         host.kill("SIGKILL");
         rmSync(dir, { recursive: true, force: true });

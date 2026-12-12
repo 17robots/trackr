@@ -14,6 +14,7 @@ import {
   serverLabel,
   serverOrigin,
   takeHandoff,
+  takeInviteFromHash,
   vaultMarkers,
 } from "../src/servers";
 
@@ -80,6 +81,8 @@ describe("switcher servers", () => {
     });
     expect(takeHandoff("#node/12")).toBeNull();
     expect(takeHandoff("")).toBeNull();
+    expect(takeInviteFromHash({ hash: "#invite=ab12cd34ef", pathname: "/v/personal/", search: "" })).toBe("ab12cd34ef");
+    expect(takeInviteFromHash({ hash: "#node/12", pathname: "/v/personal/", search: "" })).toBe("");
   });
 
   test("New vault shows for accounts that may create vaults, and on an open local server", () => {

@@ -117,3 +117,62 @@ fn test_viewers_may_join_a_copy() {
   testing.expect(!role_allows("viewer", "PUT", "/api/v1/sync/blobs/abc"), "but not send files")
   testing.expect(!role_allows("", "POST", "/api/v1/sync/join"), "no role joins nothing")
 }
+
+fn test_invites_and_open_signup_setting() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-invites-test-{}", random_token(arena) catch "x")
+  fs.make_directory_all(dir) catch {}
+  acc := open_accounts(arena, strings.format(arena, "{}/server.db", dir)) catch {
+    testing.expect(false, "open_accounts failed")
+    return
+  }
+  defer close_accounts(acc)
+  ana := create_user(arena, acc, "ana", "correct horse", true, true) catch { break User{} }
+  testing.expect(!open_signup_enabled(arena, acc), "open signup is off by default")
+  set_open_signup(arena, acc, true) catch { testing.expect(false, "set_open_signup true failed") }
+  testing.expect(open_signup_enabled(arena, acc), "open signup persists on")
+  set_open_signup(arena, acc, false) catch { testing.expect(false, "set_open_signup false failed") }
+  testing.expect(!open_signup_enabled(arena, acc), "open signup persists off")
+
+  testing.expect(!has_active_invites(arena, acc), "no invites yet")
+  inv1 := create_invite(arena, acc, ana.id, "team", "editor", false, 1) catch { break Invite{} }
+  testing.expect(inv1.code.len == 10 && bytes.equal(inv1.vault, "team") && bytes.equal(inv1.role, "editor"), "single-use vault invite created")
+  testing.expect(has_active_invites(arena, acc), "active invite detected")
+
+  bad_role := true
+  _ = create_invite(arena, acc, ana.id, "team", "bogus", false, 1) catch {
+    bad_role = false
+    break Invite{}
+  }
+  testing.expect(!bad_role, "invite validates vault role")
+
+  used := consume_invite(arena, acc, inv1.code) catch { break Invite{} }
+  testing.expect(used.uses == 1, "consuming increments uses")
+  testing.expect(!has_active_invites(arena, acc), "exhausted single-use invite is no longer active")
+  again := true
+  _ = consume_invite(arena, acc, inv1.code) catch {
+    again = false
+    break Invite{}
+  }
+  testing.expect(!again, "exhausted invite cannot be reused")
+
+  inv2 := create_invite(arena, acc, ana.id, "", "", true, 0) catch { break Invite{} }
+  testing.expect(inv2.max_uses == 0 && inv2.can_create_vaults == 1, "unlimited personal invite created")
+  _ = consume_invite(arena, acc, inv2.code) catch {
+    testing.expect(false, "first unlimited use failed")
+    break Invite{}
+  }
+  _ = consume_invite(arena, acc, inv2.code) catch {
+    testing.expect(false, "second unlimited use failed")
+    break Invite{}
+  }
+  testing.expect(has_active_invites(arena, acc), "unlimited invite stays active")
+  revoke_invite(arena, acc, inv2.code) catch {}
+  testing.expect(!has_active_invites(arena, acc), "revoked invite disappears")
+
+  fs.remove(strings.format(arena, "{}/server.db", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-wal", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-shm", dir)) catch {}
+  fs.remove_directory(dir) catch {}
+}

@@ -670,17 +670,19 @@ fn load_desktop_state(arena: *mem.Arena) {
 // /v/<first>/?restore_remote=1 if the last open vault was remote in desktop mode,
 // else /v/<first>/.
 fn desktop_root_redirect(arena: *mem.Arena, first_vault: str) str {
-  sync.lock(&desktop_state_lock)
-  lv := strings.format(arena, "{}", desktop_last_vault)
-  sync.unlock(&desktop_state_lock)
-  if bytes.starts_with(lv, "/v/") {
-    name := strip_trailing_slashes(lv[3..])
-    if name.len > 0 && find_vault(name) != nil {
-      return strings.format(arena, "/v/{}/", name)
+  if desktop_mode {
+    sync.lock(&desktop_state_lock)
+    lv := strings.format(arena, "{}", desktop_last_vault)
+    sync.unlock(&desktop_state_lock)
+    if bytes.starts_with(lv, "/v/") {
+      name := strip_trailing_slashes(lv[3..])
+      if name.len > 0 && find_vault(name) != nil {
+        return strings.format(arena, "/v/{}/", name)
+      }
     }
-  }
-  if desktop_mode && (bytes.starts_with(lv, "http://") || bytes.starts_with(lv, "https://")) {
-    return strings.format(arena, "/v/{}/?restore_remote=1", first_vault)
+    if bytes.starts_with(lv, "http://") || bytes.starts_with(lv, "https://") {
+      return strings.format(arena, "/v/{}/?restore_remote=1", first_vault)
+    }
   }
   return strings.format(arena, "/v/{}/", first_vault)
 }

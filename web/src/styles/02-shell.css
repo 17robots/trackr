@@ -1781,6 +1781,7 @@
 
 .login-token,
 .login-code,
+.login-invite,
 .login-username,
 .login-password {
   font: inherit;
@@ -1801,6 +1802,21 @@
   display: flex;
   gap: 6px;
   margin-bottom: 10px;
+}
+
+.accounts-signup-box {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+
+.accounts-invite-code {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
 }
 
 .accounts-table td {

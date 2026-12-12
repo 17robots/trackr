@@ -23,6 +23,7 @@ fn print_help() i32 {
   console.println("  trackr serve [DB] [--host 127.0.0.1] [--port 7331] [--allow-origin ORIGIN]...")
   console.println("               [--ui DIR | --no-ui]   serve the web UI from DIR (default web/dist), or the API only")
   console.println("  trackr serve --vaults DIR [...]      serve every DIR/NAME.trackr as a vault at /v/NAME/")
+  console.println("                                       (--allow-signup enables open self-registration)")
   console.println("                                               Run the HTTP API server. Browsers may call it")
   console.println("                                               only from its own origin, loopback origins")
   console.println("                                               (http://127.0.0.1:*, localhost, [::1]) and each")
@@ -280,6 +281,7 @@ fn cmd_serve(arena: *mem.Arena, args: [][]const u8) i32 {
   }
   srv.parent_pid = parse.value<isize>(flag_value(args, "--parent-pid", "0")) catch 0
   srv.desktop_mode = has_flag(args, "--desktop")
+  srv.allow_signup_flag = has_flag(args, "--allow-signup")
 
   vaults_dir := flag_value(args, "--vaults", "")
   if vaults_dir.len > 0 {

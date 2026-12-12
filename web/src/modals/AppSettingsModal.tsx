@@ -44,6 +44,8 @@ function SettingsServerRow(props: SettingsServerRowProps) {
     props.onTokenChanged();
   };
   const [signingIn, setSigningIn] = createSignal(false);
+  const [registering, setRegistering] = createSignal(false);
+  const [inviteCode, setInviteCode] = createSignal("");
   const [settingUp, setSettingUp] = createSignal(false);
   const [enteringToken, setEnteringToken] = createSignal(false);
   const [setupCode, setSetupCode] = createSignal("");
@@ -57,6 +59,8 @@ function SettingsServerRow(props: SettingsServerRowProps) {
   const vaultsMode = () => meta()?.mode === "vaults";
   const needsSetup = () => vaultsMode() && !!meta()?.setup_needed;
   const needsSignIn = () => vaultsMode() && !!meta()?.accounts && !user();
+  const registrationMode = () => meta()?.registration ?? "closed";
+  const canRegister = () => needsSignIn() && (registrationMode() === "open" || registrationMode() === "invite");
   const host = () => props.origin.replace(/^https?:\/\//, "");
 
   async function load(autoOpen = false) {
@@ -103,6 +107,28 @@ function SettingsServerRow(props: SettingsServerRowProps) {
       });
       setToken(res.token);
       setPassword("");
+      setSigningIn(false);
+      await load(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function registerAccount(e: Event) {
+    e.preventDefault();
+    const needsCode = registrationMode() === "invite";
+    if (busy() || !username().trim() || !password() || (needsCode && !inviteCode().trim())) return;
+    setBusy(true);
+    setError("");
+    try {
+      const body: Record<string, string> = { username: username().trim(), password: password() };
+      if (inviteCode().trim()) body.invite = inviteCode().trim();
+      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/auth/register", { body });
+      setToken(res.token);
+      setPassword("");
+      setInviteCode("");
+      setRegistering(false);
       setSigningIn(false);
       await load(false);
     } catch (err) {
@@ -213,10 +239,24 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             class="btn compact primary settings-sign-in"
             onClick={() => {
               setError("");
+              setRegistering(false);
               setSigningIn(!signingIn());
             }}
           >
             {signingIn() ? "Cancel" : "Sign in…"}
+          </button>
+        </Show>
+        <Show when={canRegister()}>
+          <button
+            type="button"
+            class="btn compact settings-register-btn"
+            onClick={() => {
+              setError("");
+              setSigningIn(false);
+              setRegistering(!registering());
+            }}
+          >
+            {registering() ? "Cancel" : "Register"}
           </button>
         </Show>
         <Show when={state() === "token"}>
@@ -263,6 +303,30 @@ function SettingsServerRow(props: SettingsServerRowProps) {
           <input class="input compact settings-sign-in-password" type="password" placeholder="Password" autocomplete="current-password" value={password()} onInput={setInput(setPassword)} />
           <button type="submit" class="btn compact primary" disabled={busy() || !username().trim() || !password()}>
             {busy() ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={registering() && canRegister()}>
+        <form class="vault-inline-form settings-register-form" onSubmit={registerAccount}>
+          <Show when={registrationMode() === "invite"}>
+            <input class="input compact settings-register-invite" placeholder="Invite code" value={inviteCode()} onInput={setInput(setInviteCode)} autofocus />
+          </Show>
+          <input
+            class="input compact settings-register-user"
+            placeholder="Username"
+            autocomplete="username"
+            value={username()}
+            onInput={setInput(setUsername)}
+            autofocus={registrationMode() === "open"}
+          />
+          <input class="input compact settings-register-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
+          <button
+            type="submit"
+            class="btn compact primary"
+            disabled={busy() || !username().trim() || !password() || (registrationMode() === "invite" && !inviteCode().trim())}
+          >
+            {busy() ? "Creating…" : "Create account"}
           </button>
         </form>
       </Show>
