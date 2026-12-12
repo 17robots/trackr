@@ -56,7 +56,7 @@ export interface VaultSwitcherPopoverProps {
   onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
 }
 
-type GroupState = "loading" | "ready" | "unreachable" | "blocked";
+type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 
 /** What the groups share: this computer's copies, desktop mode, and whether it keeps them. */
 interface CopiesHere {
@@ -89,6 +89,7 @@ interface ServerGroupProps {
   origin: string;
   label: string;
   current: boolean;
+  autoPrompt?: boolean;
   popover: VaultSwitcherPopoverProps;
   here: CopiesHere;
 }
@@ -103,6 +104,10 @@ function ServerGroup(props: ServerGroupProps) {
     saveServerToken(props.origin, t);
   };
   const [signingIn, setSigningIn] = createSignal(false);
+  const [settingUp, setSettingUp] = createSignal(false);
+  const [enteringToken, setEnteringToken] = createSignal(false);
+  const [setupCode, setSetupCode] = createSignal("");
+  const [accessToken, setAccessToken] = createSignal("");
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [creating, setCreating] = createSignal(false);
@@ -117,6 +122,7 @@ function ServerGroup(props: ServerGroupProps) {
   const thisComputer = () => isLoopbackOrigin(props.origin);
   const user = (): ServerUser | null => meta()?.user ?? null;
   const vaultsMode = () => meta()?.mode === "vaults";
+  const needsSetup = () => !props.current && vaultsMode() && !!meta()?.setup_needed;
   const needsSignIn = () => !props.current && vaultsMode() && !!meta()?.accounts && !user();
   const activeVaultNorm = () => normalizeVaultUrl(props.popover.activeUrl);
   const currentPath = () => (props.current ? pageVaultPrefix() : "");
@@ -141,8 +147,19 @@ function ServerGroup(props: ServerGroupProps) {
       if (!props.current && token && next.accounts && !next.user) setToken("");
       setMeta(next);
       setState("ready");
-      if (props.current) props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []), !!next.desktop);
-    } catch {
+      if (props.current) {
+        props.here.set(keepsCopies(props.origin, next), copiesByHome(next.vaults ?? []), !!next.desktop);
+      } else if (props.autoPrompt) {
+        if (next.mode === "vaults" && next.setup_needed) setSettingUp(true);
+        else if (next.mode === "vaults" && next.accounts && !next.user) setSigningIn(true);
+      }
+    } catch (err) {
+      if (!props.current && err instanceof ServerCallError && err.status === 401) {
+        if (token) setToken("");
+        setState("token");
+        if (props.autoPrompt) setEnteringToken(true);
+        return;
+      }
       setState("unreachable");
     }
   }
@@ -164,6 +181,44 @@ function ServerGroup(props: ServerGroupProps) {
       setToken(res.token);
       setPassword("");
       setSigningIn(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function setupAdmin(e: Event) {
+    e.preventDefault();
+    if (busy() || !setupCode().trim() || !username().trim() || !password()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await serverCall<{ token: string }>(props.origin, "POST", "/api/v1/setup", {
+        body: { code: setupCode().trim(), username: username().trim(), password: password() },
+      });
+      if (res.token) setToken(res.token);
+      setSetupCode("");
+      setPassword("");
+      setSettingUp(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  async function submitAccessToken(e: Event) {
+    e.preventDefault();
+    const tok = accessToken().trim();
+    if (busy() || !tok) return;
+    setBusy(true);
+    setError("");
+    try {
+      await serverCall<ServerMeta>(props.origin, "GET", "/api/v1/meta", { token: tok });
+      setToken(tok);
+      setAccessToken("");
+      setEnteringToken(false);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -472,11 +527,23 @@ function ServerGroup(props: ServerGroupProps) {
           <Show
             when={user()}
             fallback={
-              <Show when={needsSignIn()}>
-                <button type="button" class="vault-link vault-sign-in" onClick={() => setSigningIn(!signingIn())}>
-                  Sign in…
-                </button>
-              </Show>
+              <>
+                <Show when={needsSetup()}>
+                  <button type="button" class="vault-link vault-setup-btn" onClick={() => setSettingUp(true)}>
+                    Set up…
+                  </button>
+                </Show>
+                <Show when={needsSignIn()}>
+                  <button type="button" class="vault-link vault-sign-in" onClick={() => setSigningIn(true)}>
+                    Sign in…
+                  </button>
+                </Show>
+                <Show when={state() === "token"}>
+                  <button type="button" class="vault-link vault-token-btn" onClick={() => setEnteringToken(true)}>
+                    Enter token…
+                  </button>
+                </Show>
+              </>
             }
           >
             {(u) => <span class="vault-server-user">{u().username}</span>}
@@ -490,6 +557,9 @@ function ServerGroup(props: ServerGroupProps) {
       <Show when={state() === "unreachable"}>
         <div class="vault-server-note muted">Can't reach this server.</div>
       </Show>
+      <Show when={state() === "token" && !enteringToken()}>
+        <div class="vault-server-note muted">Access token required to connect.</div>
+      </Show>
       <Show when={state() === "blocked"}>
         <div class="vault-server-note vault-mixed-content">
           This page is on https, so it can't reach an http server.{" "}
@@ -498,6 +568,17 @@ function ServerGroup(props: ServerGroupProps) {
           </a>
           .
         </div>
+      </Show>
+
+      <Show when={settingUp() && needsSetup()}>
+        <form class="vault-inline-form vault-setup-form" onSubmit={setupAdmin}>
+          <input class="input compact vault-setup-code" placeholder="Setup code" value={setupCode()} onInput={setInput(setSetupCode)} autofocus />
+          <input class="input compact vault-setup-user" placeholder="Admin username" autocomplete="username" value={username()} onInput={setInput(setUsername)} />
+          <input class="input compact vault-setup-password" type="password" placeholder="Password (8+ chars)" autocomplete="new-password" value={password()} onInput={setInput(setPassword)} />
+          <button type="submit" class="btn compact primary" disabled={busy() || !setupCode().trim() || !username().trim() || !password()}>
+            {busy() ? "Setting up…" : "Create admin"}
+          </button>
+        </form>
       </Show>
 
       <Show when={signingIn() && needsSignIn()}>
@@ -510,14 +591,34 @@ function ServerGroup(props: ServerGroupProps) {
         </form>
       </Show>
 
-      <Show when={state() === "ready" && !needsSignIn()}>
+      <Show when={enteringToken() && state() === "token"}>
+        <form class="vault-inline-form vault-token-form" onSubmit={submitAccessToken}>
+          <input class="input compact vault-token-input" type="password" placeholder="Access token (trk_…)" value={accessToken()} onInput={setInput(setAccessToken)} autofocus />
+          <button type="submit" class="btn compact primary" disabled={busy() || !accessToken().trim()}>
+            {busy() ? "Checking…" : "Connect"}
+          </button>
+        </form>
+      </Show>
+
+      <Show when={state() === "ready" && !needsSignIn() && !needsSetup()}>
         <Show
           when={vaultsMode()}
           fallback={
             <Show
               when={props.current}
               fallback={
-                <button type="button" class="tree-item vault-row" onClick={() => go(`${props.origin}/`)}>
+                <button
+                  type="button"
+                  class={activeVaultNorm() === normalizeVaultUrl(props.origin) ? "tree-item vault-row active" : "tree-item vault-row"}
+                  onClick={() => {
+                    props.popover.onClose();
+                    if (props.here.isDesktop()) {
+                      openRemoteInDesktop("", "");
+                    } else {
+                      go(`${props.origin}/`);
+                    }
+                  }}
+                >
                   <span class="tree-label">{(meta()?.workspaces ?? [])[0]?.name ?? props.origin}</span>
                   <span class="vault-marks">
                     <Show when={!thisComputer()}>
@@ -663,7 +764,7 @@ function ServerGroup(props: ServerGroupProps) {
         </div>
       </Show>
 
-      <Show when={!props.current && (state() !== "ready" || needsSignIn())}>
+      <Show when={!props.current && (state() !== "ready" || needsSignIn() || needsSetup())}>
         <div class="vault-group-actions">
           <button type="button" class="vault-link vault-remove-server" onClick={() => props.popover.onRemoveServer(props.origin)}>
             Remove
@@ -678,6 +779,7 @@ function ServerGroup(props: ServerGroupProps) {
 
 export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const [adding, setAdding] = createSignal(false);
+  const [justAdded, setJustAdded] = createSignal("");
   const [copies, setCopies] = createSignal<Record<string, ServerVault>>({});
   const [canKeep, setCanKeep] = createSignal(false);
   const [isDesktop, setIsDesktop] = createSignal(false);
@@ -713,14 +815,17 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
           {(origin) => <ServerGroup origin={origin()} label={serverLabel(origin())} current popover={props} here={here} />}
         </Show>
         <For each={others()}>
-          {(s) => <ServerGroup origin={s.origin} label={s.label} current={false} popover={props} here={here} />}
+          {(s) => <ServerGroup origin={s.origin} label={s.label} current={false} autoPrompt={justAdded() === s.origin} popover={props} here={here} />}
         </For>
       </div>
 
       <Show when={adding()}>
         <AddServerForm
           known={[hostOrigin(), ...others().map((s) => s.origin)]}
-          onAdd={(label, origin) => props.onAddServer(label, origin)}
+          onAdd={(label, origin) => {
+            setJustAdded(origin);
+            props.onAddServer(label, origin);
+          }}
           onDone={() => setAdding(false)}
         />
       </Show>
