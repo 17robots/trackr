@@ -165,6 +165,17 @@ async function needsLogin(): Promise<LoginKind | null> {
 const root = document.getElementById("root");
 if (root) {
   suppressPasswordManagers(root);
+  if (
+    import.meta.env.PROD &&
+    typeof navigator !== "undefined" &&
+    !navigator.webdriver &&
+    "serviceWorker" in navigator &&
+    (window.location.protocol === "https:" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "localhost")
+  ) {
+    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  }
   void adoptHandoff()
     .then(needsLogin)
     .then((login) => {

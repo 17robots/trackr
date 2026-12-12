@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { EditorView } from "@codemirror/view";
 import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
+import { redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
 
 const WIKILINK_SELECTOR = ".cm-md-wikilink, .md-wikilink";
@@ -227,6 +228,153 @@ export function SelectionToolbar(props: {
           </button>
         </div>
       )}
+    </Show>
+  );
+}
+
+export function TouchFormatToolbar(props: {
+  visible: boolean;
+  run: (command: (view: EditorView) => void) => void;
+}) {
+  const prevent = (e: PointerEvent | MouseEvent) => {
+    e.preventDefault();
+  };
+  return (
+    <Show when={props.visible}>
+      <div class="touch-format-toolbar" role="toolbar" aria-label="Formatting toolbar">
+        <div class="touch-format-scroll">
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Heading"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleLinePrefix(view, "## "))}
+          >
+            H
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Checklist"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleLinePrefix(view, "- [ ] "))}
+          >
+            ☐
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Bullet list"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleLinePrefix(view, "- "))}
+          >
+            •
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Bold"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleWrapSelection(view, "**"))}
+          >
+            <strong>B</strong>
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Italic"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleWrapSelection(view, "*"))}
+          >
+            <em>I</em>
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Insert wikilink"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() =>
+              props.run((view) => {
+                const pos = view.state.selection.main.head;
+                view.dispatch({
+                  changes: { from: pos, to: pos, insert: "[[" },
+                  selection: { anchor: pos + 2 },
+                });
+                view.focus();
+              })
+            }
+          >
+            [[
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Indent"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() =>
+              props.run((view) => {
+                const line = view.state.doc.lineAt(view.state.selection.main.head);
+                view.dispatch({ changes: { from: line.from, to: line.from, insert: "  " } });
+              })
+            }
+          >
+            ⇥
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Outdent"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() =>
+              props.run((view) => {
+                const line = view.state.doc.lineAt(view.state.selection.main.head);
+                const remove = line.text.startsWith("  ") ? 2 : line.text.startsWith("\t") || line.text.startsWith(" ") ? 1 : 0;
+                if (remove > 0) view.dispatch({ changes: { from: line.from, to: line.from + remove, insert: "" } });
+              })
+            }
+          >
+            ⇤
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Undo"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => cmUndo(view))}
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Redo"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => cmRedo(view))}
+          >
+            ↷
+          </button>
+        </div>
+        <button
+          type="button"
+          class="touch-fmt-btn touch-fmt-done"
+          aria-label="Done editing"
+          onPointerDown={prevent}
+          onMouseDown={prevent}
+          onClick={() => props.run((view) => view.contentDOM.blur())}
+        >
+          ✓
+        </button>
+      </div>
     </Show>
   );
 }

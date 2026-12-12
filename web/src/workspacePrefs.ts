@@ -185,8 +185,19 @@ export function loadSavedTheme(): ThemeId {
   return "notion";
 }
 
+const THEME_META_COLOR: Record<ThemeId, string> = {
+  notion: "#191919",
+  "notion-light": "#ffffff",
+  graphite: "#181a1f",
+  nordic: "#1c222d",
+  rosepine: "#191724",
+  paper: "#faf6ee",
+};
+
 export function applyTheme(t: ThemeId) {
   document.documentElement.dataset.theme = t;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", THEME_META_COLOR[t] ?? "#191919");
   try {
     localStorage.setItem(THEME_STORAGE_KEY, t);
   } catch {

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
+import { createEffect, createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
 import {
   isTemplateNode,
   parseFlatDcf,
@@ -39,6 +39,8 @@ import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
 import { createQuickActions } from "./app/quickActions";
 import { createDisplayPrefs } from "./app/displayPrefs";
+import { createMobileEnv } from "./app/mobile";
+import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
@@ -92,6 +94,8 @@ const ServerAccountsModal = lazy(() => import("./modals/ServerAccountsModal"), {
 export function App() {
   const { sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, scale, selectScale } =
     createDisplayPrefs();
+  const { isMobile, touchOnly, isOnline, offlineQueue, pushOfflineCapture, replaceOfflineQueue } =
+    createMobileEnv();
 
   // Vault / server connections (bottom of sidebar) + restore last accessed vault/workspace/page
   const initialVaults = loadSavedVaults();
@@ -235,7 +239,7 @@ export function App() {
   });
   const {
     allCollectionTargets,
-    handleQuickCaptureSubmit,
+    handleQuickCaptureSubmit: submitQuickCaptureOnline,
     handleSaveTemplateFromQuickCapture,
   } = createQuickCaptureActions({
     currentPageId, nodesById, allBlocks, formsByModel, workspace, client, setNodes,
@@ -246,12 +250,83 @@ export function App() {
     createFromTemplate: (tpl, opts) => createFromTemplate(tpl, opts),
   });
 
+  const handleQuickCaptureSubmit: typeof submitQuickCaptureOnline = async (opts) => {
+    if (!isOnline()) {
+      pushOfflineCapture({
+        title: opts.title,
+        body_md: opts.body_md,
+        view: opts.view,
+        containerId: opts.containerId,
+        collectionBlockId: opts.collectionBlockId,
+        props: opts.props,
+        models: opts.models,
+        templateId: opts.templateId,
+      });
+      showToast(`Saved "${opts.title}" offline — will sync when reconnected`);
+      return null;
+    }
+    try {
+      return await submitQuickCaptureOnline(opts);
+    } catch (err) {
+      if (!navigator.onLine || err instanceof TypeError) {
+        pushOfflineCapture({
+          title: opts.title,
+          body_md: opts.body_md,
+          view: opts.view,
+          containerId: opts.containerId,
+          collectionBlockId: opts.collectionBlockId,
+          props: opts.props,
+          models: opts.models,
+          templateId: opts.templateId,
+        });
+        showToast(`Saved "${opts.title}" offline — will sync when reconnected`);
+        return null;
+      }
+      throw err;
+    }
+  };
+
+  let flushingOffline = false;
+  async function flushOfflineCaptures() {
+    if (flushingOffline || !isOnline() || !connected() || !workspace()) return;
+    const pending = offlineQueue();
+    if (pending.length === 0) return;
+    flushingOffline = true;
+    let synced = 0;
+    const remaining = [...pending];
+    try {
+      for (const item of pending) {
+        try {
+          await submitQuickCaptureOnline({ ...item, openAfter: false });
+          remaining.shift();
+          synced += 1;
+        } catch {
+          break;
+        }
+      }
+      replaceOfflineQueue(remaining);
+      if (synced > 0) {
+        showToast(`Synced ${synced} offline capture${synced === 1 ? "" : "s"}`);
+      }
+    } finally {
+      flushingOffline = false;
+    }
+  }
+
+  createEffect(
+    () => [isOnline(), connected(), offlineQueue().length] as const,
+    ([online, conn, count]) => {
+      if (online && conn && count > 0) void flushOfflineCaptures();
+    },
+  );
+
   const {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw, applyPulledSettings,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
+  const effectiveVimMode = () => vimMode() && !touchOnly();
 
   const autoActions = createAutomationActions({
     client,
@@ -641,7 +716,7 @@ export function App() {
   } = createPageProps({
     nodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
     pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
-    vimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
+    vimMode: effectiveVimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
     collectionBadgeLabelForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
@@ -680,7 +755,7 @@ export function App() {
     openDailyNote, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
-    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
+    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
@@ -868,6 +943,37 @@ export function App() {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   };
 
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchAtTop = false;
+  function onShellTouchStart(e: TouchEvent) {
+    if (!isMobile() || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    const scroller = (e.target as HTMLElement | null)?.closest(".canvas-primary-pane, .node-page");
+    touchAtTop = !scroller || scroller.scrollTop <= 1;
+  }
+  function onShellTouchEnd(e: TouchEvent) {
+    if (!isMobile() || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    if (Math.abs(dy) < 48) {
+      if (sidebarCollapsed() && touchStartX < 32 && dx > 56) {
+        setSidebarCollapsed(false);
+        return;
+      }
+      if (!sidebarCollapsed() && dx < -56) {
+        setSidebarCollapsed(true);
+        return;
+      }
+    }
+    if (touchAtTop && sidebarCollapsed() && !hasOpenModal() && dy > 85 && Math.abs(dx) < 48 && isOnline() && connected()) {
+      void reloadWorkspaceData().then(() => showToast("Synced"));
+    }
+  }
+
   return (
     <Show
       when={intakeFormId() === null}
@@ -890,6 +996,8 @@ export function App() {
         ]
           .filter(Boolean)
           .join(" ")}
+        onTouchStart={onShellTouchStart}
+        onTouchEnd={onShellTouchEnd}
       >
       {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Pages + bottom Vault Switcher */}
       <Sidebar
@@ -916,8 +1024,14 @@ export function App() {
         childPages={childPages}
         nodeIconOf={nodeIconOf}
         isPinned={isPinned}
-        onOpenNode={openNode}
-        onOpenNodeNewTab={openNodeInNewTab}
+        onOpenNode={(n) => {
+          openNode(n);
+          if (isMobile()) setSidebarCollapsed(true);
+        }}
+        onOpenNodeNewTab={(n) => {
+          openNodeInNewTab(n);
+          if (isMobile()) setSidebarCollapsed(true);
+        }}
         onTogglePin={togglePin}
         onDismissRecent={dismissRecent}
         onToggleExpanded={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
@@ -949,17 +1063,27 @@ export function App() {
           setNewPageModal({ parentId: parent?.id ?? null, parentLabel: parent?.title ?? "" });
         }}
         onDeletePage={(page) => void handleDeletePageNode(page)}
-        onOpenTrash={() => setTrashOpen(true)}
+        onOpenTrash={() => {
+          if (isMobile()) setSidebarCollapsed(true);
+          setTrashOpen(true);
+        }}
         onToggleVaultOpen={() => setVaultOpen(!vaultOpen())}
         onCloseVault={() => setVaultOpen(false)}
-        onConnectTo={(url, wsId) => void connectTo(url, wsId)}
+        onConnectTo={(url, wsId) => {
+          if (isMobile()) setSidebarCollapsed(true);
+          void connectTo(url, wsId);
+        }}
         onOpenVaultSettings={() => {
+          if (isMobile()) setSidebarCollapsed(true);
           setAppSettingsSection("vaults");
           setAppSettingsOpen(true);
         }}
         onAddServer={addServer}
         onRemoveServer={removeServer}
-        onOpenAccounts={(tab, vault, origin) => void openAccounts(tab, vault, origin)}
+        onOpenAccounts={(tab, vault, origin) => {
+          if (isMobile()) setSidebarCollapsed(true);
+          void openAccounts(tab, vault, origin);
+        }}
         onVaultRenamed={(vaultUrl, newTitle) => {
           if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
           setServerWorkspaces((prev) => {
@@ -975,6 +1099,13 @@ export function App() {
           showToast(`Renamed vault to "${newTitle}"`);
         }}
       />
+      <Show when={!sidebarCollapsed()}>
+        <div
+          class="mobile-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setSidebarCollapsed(true)}
+        />
+      </Show>
       <Show when={accountsModal()}>
         {(m) => (
           <Loading fallback={null}>
@@ -1086,6 +1217,36 @@ export function App() {
           <AppSplitPane ctx={splitPaneCtx} />
         </main>
       </div>
+
+      <MobileNavBar
+        drawerOpen={!sidebarCollapsed()}
+        connected={connected()}
+        isOnline={isOnline()}
+        pendingOfflineCount={offlineQueue().length}
+        vaultName={workspace()?.name ?? "Vault"}
+        onToggleDrawer={() => setSidebarCollapsed(!sidebarCollapsed())}
+        onOpenSearch={() => {
+          if (!sidebarCollapsed()) setSidebarCollapsed(true);
+          setPaletteMode("open");
+        }}
+        onOpenCapture={() => {
+          if (!sidebarCollapsed()) setSidebarCollapsed(true);
+          setQuickCaptureOpen(true);
+        }}
+        onOpenDaily={() => {
+          if (!sidebarCollapsed()) setSidebarCollapsed(true);
+          void openDailyNote();
+        }}
+        onOpenVault={() => {
+          if (sidebarCollapsed()) {
+            setSidebarCollapsed(false);
+            setVaultOpen(true);
+          } else {
+            setVaultOpen(!vaultOpen());
+          }
+        }}
+        onFlushOffline={() => void flushOfflineCaptures()}
+      />
 
       <AppModals ctx={modalsCtx} />
     </div>

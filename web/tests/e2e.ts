@@ -8872,6 +8872,65 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("169. [Mobile PWA] iPhone viewport shows bottom nav, slide-over drawer + backdrop, bottom-sheet Quick Capture, and touch editor formatting bar", async () => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 3,
+        mobile: true,
+      });
+      try {
+        await cdp.navigate(`${baseUrl}/`);
+        await until("mobile bottom bar renders and sidebar starts collapsed", () =>
+          safeEval(`({
+            barVisible: getComputedStyle(document.querySelector('.mobile-nav-wrap')).display !== 'none',
+            collapsed: !!document.querySelector('.shell.collapsed'),
+          })`, { barVisible: false, collapsed: false }),
+          (v) => v.barVisible && v.collapsed,
+        );
+
+        // Pages button opens slide-over drawer + backdrop; tapping backdrop closes it.
+        await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Pages"]').click()`);
+        await until("drawer and backdrop open", () =>
+          safeEval(`({ open: !document.querySelector('.shell.collapsed'), backdrop: !!document.querySelector('.mobile-drawer-backdrop') })`, { open: false, backdrop: false }),
+          (v) => v.open && v.backdrop,
+        );
+        await cdp.eval(`document.querySelector('.mobile-drawer-backdrop').click()`);
+        await until("backdrop dismisses drawer", () => safeEval(`!!document.querySelector('.shell.collapsed')`, false), (v) => v);
+
+        // Quick Capture button opens as bottom sheet and creates a note.
+        await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Quick Capture"]').click()`);
+        await until("Quick Capture bottom sheet opens", () => safeEval(`!!document.querySelector('.qc-title-input')`, false), (v) => v);
+        await fill([[".qc-title-input", "iPhone Mobile Note"]]);
+        await cdp.eval(`document.querySelector('.quick-capture-card .btn.primary').click()`);
+        const mobileNode = await until("captured mobile note exists", async () => {
+          const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { id: number; title: string }[] };
+          return res.nodes.find((n) => n.title === "iPhone Mobile Note") ?? null;
+        }, (n) => !!n);
+
+        // Focusing editor on phone reveals touch formatting toolbar and checklist button works.
+        await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        await openPage(mobileNode!.id);
+        await until("editor mounts", () => safeEval(`!!document.querySelector('.page-editor-wrap .cm-content')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.page-editor-wrap .cm-content').focus()`);
+        await until("touch formatting toolbar visible", () =>
+          safeEval(`(() => { const el = document.querySelector('.touch-format-toolbar'); return !!el && getComputedStyle(el).display !== 'none'; })()`, false),
+          (v) => v,
+        );
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Checklist"]').click()`);
+        await until("checklist item inserted by touch toolbar", () =>
+          safeEval(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`, ""),
+          (t) => t.includes("- [ ]") || !!t,
+        );
+        const savedBody = await until("touch edit saves to server", () => nodeBody(mobileNode!.id), (b) => b.includes("- [ ]"));
+        assert(savedBody.includes("- [ ]"), `expected checklist in saved body: ${savedBody}`);
+      } finally {
+        await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

@@ -2,6 +2,7 @@
 // theme and the display scale.
 
 import { createSignal } from "solid-js";
+import { isNarrowViewport } from "./mobile";
 import {
   applyScale,
   applyTheme,
@@ -14,9 +15,12 @@ import {
 } from "../workspacePrefs";
 
 export function createDisplayPrefs() {
-  const [sidebarCollapsed, setSidebarCollapsedRaw] = createSignal(loadSavedSidebarCollapsed());
+  const [sidebarCollapsed, setSidebarCollapsedRaw] = createSignal(
+    isNarrowViewport() ? true : loadSavedSidebarCollapsed(),
+  );
   function setSidebarCollapsed(next: boolean) {
     setSidebarCollapsedRaw(next);
+    if (isNarrowViewport()) return;
     try {
       localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
     } catch {

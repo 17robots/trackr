@@ -1,0 +1,90 @@
+// Trackr PWA Service Worker: instant app-shell loading + offline read fallback.
+// Never caches auth endpoints or non-GET mutations.
+
+const SHELL_CACHE = "trackr-shell-v1";
+const DATA_CACHE = "trackr-data-v1";
+const PRECACHE = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((c) => c.addAll(PRECACHE).catch(() => undefined)).then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== DATA_CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+function isCacheableReadApi(pathname) {
+  if (pathname.includes("/api/v1/auth/")) return false;
+  if (pathname.includes("/api/v1/sync/")) return false;
+  return (
+    pathname.endsWith("/api/v1/meta") ||
+    pathname.endsWith("/api/v1/workspaces") ||
+    /\/api\/v1\/workspaces\/\d+\/(nodes|blocks|models)$/.test(pathname)
+  );
+}
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Hashed Vite assets & static icons: cache-first.
+  if (url.pathname.startsWith("/assets/") || PRECACHE.includes(url.pathname)) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const hit = await cache.match(req);
+        if (hit) return hit;
+        const res = await fetch(req);
+        if (res.ok) cache.put(req, res.clone());
+        return res;
+      }),
+    );
+    return;
+  }
+
+  // Read-only workspace JSON: network-first, fall back to last cached snapshot offline.
+  if (isCacheableReadApi(url.pathname)) {
+    event.respondWith(
+      caches.open(DATA_CACHE).then(async (cache) => {
+        try {
+          const res = await fetch(req);
+          if (res.ok) cache.put(req, res.clone());
+          return res;
+        } catch {
+          const hit = await cache.match(req);
+          if (hit) return hit;
+          return new Response(JSON.stringify({ error: "Offline" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }),
+    );
+    return;
+  }
+
+  // Navigation requests: network-first with cached app shell fallback for offline open.
+  if (req.mode === "navigate") {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        try {
+          const res = await fetch(req);
+          if (res.ok && res.headers.get("content-type")?.includes("text/html")) {
+            cache.put(req, res.clone());
+          }
+          return res;
+        } catch {
+          return (await cache.match(req)) || (await cache.match("/")) || Response.error();
+        }
+      }),
+    );
+  }
+});

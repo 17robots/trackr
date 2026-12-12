@@ -48,6 +48,7 @@ import {
   createWikilinkHover,
   ImageLightbox,
   SelectionToolbar,
+  TouchFormatToolbar,
   WikilinkHoverCard,
 } from "./editor/Overlays";
 import { MarkdownPreview } from "./editor/ReadingView";
@@ -100,6 +101,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const readOnlyCompartment = new Compartment();
   const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
+  const [editorFocused, setEditorFocused] = createSignal(false);
 
   // In-page Find & Replace bar state (Ctrl+F / Ctrl+H)
   const find = createFindReplace(props, () => cmView);
@@ -544,6 +546,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             syncEmbedMounts();
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
+          if (update.focusChanged) {
+            setEditorFocused(update.view.hasFocus);
+          }
           if (update.docChanged || update.selectionSet) {
             detectAutocompleteInView(update.view);
             if (props.vimMode) emitVimStatus();
@@ -551,6 +556,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }),
         EditorView.domEventHandlers({
           focus: () => {
+            setEditorFocused(true);
             setActiveVimWriteHandler(() => {
               if (!cmView) return;
               dirty = false;
@@ -562,6 +568,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             });
           },
           blur: () => {
+            setEditorFocused(false);
             setTimeout(() => {
               setWikiSuggest(null);
               setSlashSuggest(null);
@@ -1318,6 +1325,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       {/* Floating Selection Formatting Toolbar */}
       <SelectionToolbar bar={selectionBar()} run={(command) => cmView && command(cmView)} />
+
+      {/* Touch-Native Mobile Markdown Toolbar (CSS-shown on narrow/touch screens while focused) */}
+      <TouchFormatToolbar
+        visible={editorFocused() && props.mode !== "preview" && canEdit()}
+        run={(command) => cmView && command(cmView)}
+      />
 
       {/* Caret-Anchored Floating [[Wikilink]] Autocomplete Menu (+ Create on-the-fly!) */}
       <WikilinkSuggestMenu ac={ac} />
