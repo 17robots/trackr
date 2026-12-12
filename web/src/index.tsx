@@ -92,6 +92,17 @@ function installPreInsertionNoPasswordManagerHooks() {
 }
 
 function suppressPasswordManagers(rootEl: HTMLElement) {
+  // Desktop browser password-manager extensions (Bitwarden, 1Password, ProtonPass)
+  // do not run on touch-only mobile browsers; skipping the global MutationObserver
+  // and cloneNode hooks keeps CodeMirror/SolidJS renders snappy on phones.
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches &&
+    !window.matchMedia("(any-pointer: fine)").matches
+  ) {
+    return;
+  }
   installPreInsertionNoPasswordManagerHooks();
   applyNoPasswordManagerTree(rootEl);
 

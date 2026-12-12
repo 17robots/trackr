@@ -9,6 +9,7 @@ import { TrackrClient, type PageBlock, type TrackrNode, type Workspace } from ".
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import { isTypingTarget } from "../shortcuts";
 import type { SaveStatus } from "../TabBar";
+import { isNarrowViewport } from "./mobile";
 
 export interface ServerSyncDeps {
   activeUrl: Accessor<string>;
@@ -141,7 +142,8 @@ export function createServerSync(deps: ServerSyncDeps) {
         syncBusy = false;
       }
     };
-    const syncTimer = window.setInterval(() => void pollExternalEvents(), 1500);
+    const pollMs = isNarrowViewport() ? 5000 : 1500;
+    const syncTimer = window.setInterval(() => void pollExternalEvents(), pollMs);
     const onVisChange = () => {
       if (document.visibilityState === "visible") void pollExternalEvents();
     };

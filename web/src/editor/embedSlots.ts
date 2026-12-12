@@ -1,8 +1,8 @@
 import { EditorView } from "@codemirror/view";
-import { getCM, Vim } from "@replit/codemirror-vim";
 import { createSignal } from "solid-js";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { ObsidianEditorProps } from "./types";
+import { exitVimInsertIfLoaded } from "./vim";
 
 /**
  * Inline embeds inside the editor: one persistent host element per embedded
@@ -31,13 +31,7 @@ export function createEmbedSlots(
   /** A selected block is Normal mode's: typing ends when the text hands the keys to one,
    * so the text is back in the mode the user typed `i` from (Normal) when they return. */
   function leaveVimInsert(view: EditorView) {
-    const cm = getCM(view);
-    if (!cm?.state?.vim?.insertMode) return;
-    try {
-      Vim.exitInsertMode(cm as Parameters<typeof Vim.exitInsertMode>[0]);
-    } catch {
-      // Vim not ready: nothing to end.
-    }
+    exitVimInsertIfLoaded(view);
   }
   const embedDomCache = new Map<number, HTMLDivElement>();
   const [embedMounts, setEmbedMounts] = createSignal<{ blockId: number; el: HTMLDivElement }[]>([]);

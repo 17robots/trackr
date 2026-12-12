@@ -7,7 +7,6 @@ import {
   keymap,
   placeholder as cmPlaceholder,
 } from "@codemirror/view";
-import { getCM, Vim, vim } from "@replit/codemirror-vim";
 import {
   createEffect,
   createMemo,
@@ -54,7 +53,7 @@ import {
 import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
-import { ensureVimExCommands } from "./editor/vim";
+import { ensureVimExCommands, getLoadedVim, loadVimRuntime } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
 import { canEdit } from "./app/access";
 import type { HistoryEntry } from "./app/modalState";
@@ -108,7 +107,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
   function readLiveVimMode(view: EditorView | undefined): string {
     if (!view) return vimStatus();
-    const cm = getCM(view);
+    const runtime = getLoadedVim();
+    if (!runtime) return vimStatus();
+    const cm = runtime.getCM(view);
     const v = cm?.state?.vim as
       | {
           insertMode?: boolean;
@@ -141,7 +142,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   }
 
   function attachVimModeListener(view: EditorView) {
-    const cm = getCM(view);
+    const runtime = getLoadedVim();
+    if (!runtime) return;
+    const cm = runtime.getCM(view);
     if (!cm) return;
     cm.on("vim-mode-change", (ev: { mode?: string; subMode?: string }) => {
       const m = (ev.mode ?? "normal").toLowerCase();
@@ -157,6 +160,18 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     });
   }
 
+  function applyLoadedVimExtension(view: EditorView) {
+    const runtime = getLoadedVim();
+    if (!runtime || !props.vimMode) return;
+    ensureVimExCommands(runtime);
+    view.dispatch({
+      effects: vimCompartment.reconfigure(Prec.high(runtime.vim({ status: false }))),
+    });
+    setVimStatus("NORMAL");
+    emitVimStatus("NORMAL");
+    attachVimModeListener(view);
+  }
+
   function syncVimExtension() {
     const view = cmView;
     if (!view) return;
@@ -165,13 +180,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       setVimStatus("NORMAL");
       return;
     }
-    ensureVimExCommands();
-    view.dispatch({
-      effects: vimCompartment.reconfigure(Prec.high(vim({ status: false }))),
+    if (getLoadedVim()) {
+      applyLoadedVimExtension(view);
+      return;
+    }
+    void loadVimRuntime().then(() => {
+      if (cmView === view && props.vimMode) applyLoadedVimExtension(view);
     });
-    setVimStatus("NORMAL");
-    emitVimStatus("NORMAL");
-    attachVimModeListener(view);
   }
 
   // Persistent DOM mount containers for inline embedded Collections & Containers inside CodeMirror
@@ -408,8 +423,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     if (!props.vimMode) return;
     const sel = view.state.selection.main;
     if (!sel.empty) view.dispatch({ selection: { anchor: sel.from } });
-    const cm = getCM(view);
-    if (cm?.state?.vim?.visualMode) Vim.exitVisualMode(cm as Parameters<typeof Vim.exitVisualMode>[0], false);
+    const runtime = getLoadedVim();
+    if (!runtime) return;
+    const cm = runtime.getCM(view);
+    if (cm?.state?.vim?.visualMode) {
+      runtime.Vim.exitVisualMode(cm as Parameters<typeof runtime.Vim.exitVisualMode>[0], false);
+    }
   }
 
   /** The undo keys in the text: the app's undo and redo, not CodeMirror's own. */
@@ -530,7 +549,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             : [],
         ),
         find.compartment.of([]),
-        vimCompartment.of(props.vimMode ? Prec.high(vim({ status: false })) : []),
+        vimCompartment.of(
+          props.vimMode && getLoadedVim() ? Prec.high(getLoadedVim()!.vim({ status: false })) : [],
+        ),
         readOnlyCompartment.of(readOnlyExtension()),
         customKeys,
         keymap.of(defaultKeymap),
@@ -707,13 +728,20 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       ],
     });
 
-    if (props.vimMode) ensureVimExCommands();
+    if (props.vimMode && getLoadedVim()) ensureVimExCommands();
     cmView = new EditorView({ state, parent: hostEl });
     syncEmbedMounts();
     if (props.vimMode) {
-      setVimStatus("NORMAL");
-      emitVimStatus("NORMAL");
-      attachVimModeListener(cmView);
+      if (getLoadedVim()) {
+        setVimStatus("NORMAL");
+        emitVimStatus("NORMAL");
+        attachVimModeListener(cmView);
+      } else {
+        const mountedView = cmView;
+        void loadVimRuntime().then(() => {
+          if (cmView === mountedView && props.vimMode) applyLoadedVimExtension(mountedView);
+        });
+      }
     }
   }
 
@@ -767,16 +795,27 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         cmView.focus();
       }
       if (vimInsert && props.vimMode) {
-        const cm = getCM(cmView);
-        if (cm && cm.state.vim && !cm.state.vim.insertMode) {
-          try {
-            const key = vimInsert === "a" && cmView.state.doc.length > 0 ? "A" : "i";
-            Vim.handleKey(cm as Parameters<typeof Vim.handleKey>[0], key, "user");
-            emitVimStatus();
-          } catch {
-            // ignore if Vim state is not ready
+        const enterInsert = () => {
+          const runtime = getLoadedVim();
+          if (!runtime || !cmView) return;
+          const cm = runtime.getCM(cmView);
+          if (cm && cm.state.vim && !cm.state.vim.insertMode) {
+            try {
+              const key = vimInsert === "a" && cmView.state.doc.length > 0 ? "A" : "i";
+              runtime.Vim.handleKey(cm as Parameters<typeof runtime.Vim.handleKey>[0], key, "user");
+              emitVimStatus();
+            } catch {
+              // ignore if Vim state is not ready
+            }
           }
-        }
+        };
+        if (getLoadedVim()) enterInsert();
+        else void loadVimRuntime().then(() => {
+          if (cmView && props.vimMode) {
+            applyLoadedVimExtension(cmView);
+            enterInsert();
+          }
+        });
       }
     };
     // Where a new block goes (app/blockAdd.ts): the cursor's UTF-8 offset in the
@@ -811,8 +850,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     let pendingVimG = 0;
     // Whether Vim is partway through a command (an operator, a motion or a count).
     const vimCommandPending = () => {
-      if (!cmView) return false;
-      const vimState = getCM(cmView)?.state?.vim as
+      const runtime = getLoadedVim();
+      if (!cmView || !runtime) return false;
+      const vimState = runtime.getCM(cmView)?.state?.vim as
         | { inputState?: { operator?: unknown; motion?: unknown; prefixRepeat?: unknown[] } }
         | undefined;
       const inp = vimState?.inputState;
@@ -1109,10 +1149,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       if (nextId === lastVimNodeId) return;
       lastVimNodeId = nextId;
       if (!cmView || !props.vimMode) return;
-      const cm = getCM(cmView);
-      if (cm && cm.state.vim) {
+      const runtime = getLoadedVim();
+      const cm = runtime ? runtime.getCM(cmView) : null;
+      if (runtime && cm && cm.state.vim) {
         try {
-          Vim.exitInsertMode(cm as Parameters<typeof Vim.exitInsertMode>[0]);
+          runtime.Vim.exitInsertMode(cm as Parameters<typeof runtime.Vim.exitInsertMode>[0]);
         } catch {
           // ignore if already in normal mode
         }

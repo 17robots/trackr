@@ -8908,6 +8908,27 @@ async function run() {
           return res.nodes.find((n) => n.title === "iPhone Mobile Note") ?? null;
         }, (n) => !!n);
 
+        // Verify no page-header-bar buttons overlap each other on a 390px phone screen, and Split/⌘O are hidden.
+        const headerAudit = await safeEval(`(() => {
+          const btns = Array.from(document.querySelectorAll('.page-header-bar button')).filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          let overlap = false;
+          for (let i = 0; i < btns.length; i++) {
+            const a = btns[i].getBoundingClientRect();
+            for (let j = i + 1; j < btns.length; j++) {
+              const b = btns[j].getBoundingClientRect();
+              if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
+                overlap = true;
+              }
+            }
+          }
+          const desktopOnlyHidden = Array.from(document.querySelectorAll('.tabbar-desktop-only')).every((el) => getComputedStyle(el).display === 'none');
+          return { count: btns.length, overlap, desktopOnlyHidden };
+        })()`, { count: 0, overlap: true, desktopOnlyHidden: false });
+        assert(headerAudit.count >= 2 && !headerAudit.overlap && headerAudit.desktopOnlyHidden, `mobile header clean with zero overlaps: ${JSON.stringify(headerAudit)}`);
+
         // Focusing editor on phone reveals touch formatting toolbar and checklist button works.
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
         await openPage(mobileNode!.id);

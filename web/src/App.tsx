@@ -40,6 +40,7 @@ import { createOverlayState } from "./app/overlayState";
 import { createQuickActions } from "./app/quickActions";
 import { createDisplayPrefs } from "./app/displayPrefs";
 import { createMobileEnv } from "./app/mobile";
+import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
@@ -327,6 +328,14 @@ export function App() {
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
   const effectiveVimMode = () => vimMode() && !touchOnly();
+  // Preload Vim chunk on desktop when enabled so frame-0 activation stays synchronous,
+  // while touch phones never download or parse the 424 kB Vim runtime at all.
+  createEffect(
+    () => effectiveVimMode(),
+    (enabled) => {
+      if (enabled) void loadVimRuntime();
+    },
+  );
 
   const autoActions = createAutomationActions({
     client,

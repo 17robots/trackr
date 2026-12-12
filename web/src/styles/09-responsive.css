@@ -46,11 +46,9 @@
     align-items: center;
     gap: 4px;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: color-mix(in srgb, var(--surface) 94%, transparent);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: var(--surface);
     border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.22);
+    box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.2);
   }
 }
 
@@ -107,6 +105,13 @@
     overscroll-behavior-y: contain;
   }
 
+  /* Zero 300ms tap delay on mobile interactive targets */
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
   /* Prevent iOS Safari auto-zoom on form field focus (< 16px triggers viewport zoom) */
   input:not([type="checkbox"]):not([type="radio"]),
   textarea,
@@ -119,15 +124,13 @@
     height: 100dvh;
   }
 
-  /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop */
+  /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop (solid alpha, no costly blur) */
   .mobile-drawer-backdrop {
     display: block;
     position: fixed;
     inset: 0;
     z-index: 90;
-    background: rgba(0, 0, 0, 0.48);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    background: rgba(0, 0, 0, 0.52);
   }
 
   .shell:not(.collapsed) .sidebar {
@@ -139,7 +142,8 @@
     z-index: 95;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.55);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.5);
+    -webkit-overflow-scrolling: touch;
   }
 
   .sidebar .tree-item,
@@ -147,30 +151,74 @@
     min-height: 40px;
   }
 
-  /* Safe-area aware top bar */
+  /* Safe-area aware top bar — hide desktop Split & redundant Search pill */
   .tabbar {
     padding: env(safe-area-inset-top, 0px) 8px 0;
     gap: 4px;
-    height: calc(46px + env(safe-area-inset-top, 0px));
-    min-height: calc(46px + env(safe-area-inset-top, 0px));
+    height: calc(44px + env(safe-area-inset-top, 0px));
+    min-height: calc(44px + env(safe-area-inset-top, 0px));
+  }
+
+  .tabbar-desktop-only,
+  .tabbar-crumbs,
+  .notion-gutter-grip {
+    display: none !important;
   }
 
   .tabbar-sidebar-btn,
   .tab-new-btn,
   .tabbar-pill,
   .ghost-tool {
-    min-height: 36px;
-    min-width: 36px;
-  }
-
-  .tabbar-crumbs {
-    display: none;
+    min-height: 32px;
+    min-width: 32px;
   }
 
   .ws-tab {
-    max-width: 155px;
+    max-width: 185px;
     padding: 0 10px;
-    height: 34px;
+    height: 32px;
+  }
+
+  /* Clean wrapping page header bar — never overlaps or clips on narrow phones */
+  .page-header-bar {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 6px;
+    min-height: 0;
+  }
+
+  .page-header-bar-left {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .page-header-bar-right {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-left: auto;
+  }
+
+  .page-header-bar .ghost-tool {
+    min-height: 28px;
+    min-width: 28px;
+    padding: 3px 7px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .page-header-bar .toolbar-truncate-btn {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Smooth momentum scrolling on the main pane */
+  .canvas-primary-pane {
+    -webkit-overflow-scrolling: touch;
+    contain: layout style;
   }
 
   /* Reserve space for the fixed bottom navigation bar */
@@ -241,9 +289,7 @@
     align-items: center;
     gap: 2px;
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--surface);
     border-top: 1px solid var(--border);
   }
 
@@ -321,11 +367,9 @@
     align-items: center;
     gap: 4px;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: color-mix(in srgb, var(--surface) 94%, transparent);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: var(--surface);
     border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.22);
+    box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.2);
   }
 
   html:not(.mobile-kb-open) .touch-format-toolbar {

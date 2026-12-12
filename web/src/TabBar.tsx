@@ -353,7 +353,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
 
         <button
           type="button"
-          class={props.splitTabId ? "tabbar-pill active" : "tabbar-pill"}
+          class={props.splitTabId ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
           title={props.splitTabId ? "Close Split View (Alt+S)" : "Split View Side-by-Side (Alt+S)"}
           onClick={() => props.onToggleSplitView()}
         >
@@ -363,7 +363,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
 
         <button
           type="button"
-          class="tabbar-pill"
+          class="tabbar-pill tabbar-desktop-only"
           title="Quick Open (⌘O · ⌘P for commands · ⌘J to capture)"
           onClick={() => props.onOpenQuickOpen()}
         >
