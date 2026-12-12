@@ -8951,8 +8951,15 @@ async function run() {
           safeEval(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`, ""),
           (t) => t.includes("- [ ]") || !!t,
         );
-        const savedBody = await until("touch edit saves to server", () => nodeBody(mobileNode!.id), (b) => b.includes("- [ ]"));
-        assert(savedBody.includes("- [ ]"), `expected checklist in saved body: ${savedBody}`);
+        // Indent & outdent + Quick Insert (+) opens the slash menu cleanly on mobile.
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Indent"]').click()`);
+        const indented = await until("indent saves to server", () => nodeBody(mobileNode!.id), (b) => b.startsWith("  - [ ]"));
+        assert(indented.startsWith("  - [ ]"), `expected indented checklist: ${JSON.stringify(indented)}`);
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Outdent"]').click()`);
+        const outdented = await until("outdent saves to server", () => nodeBody(mobileNode!.id), (b) => b.startsWith("- [ ]"));
+        assert(outdented.startsWith("- [ ]"), `expected outdented checklist: ${JSON.stringify(outdented)}`);
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Quick insert"]').click()`);
+        await until("quick insert opens slash menu", () => safeEval(`!!document.querySelector('.slash-menu.floating')`, false), (v) => v);
       } finally {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");

@@ -233,8 +233,67 @@ export function SelectionToolbar(props: {
   );
 }
 
+function indentSelectedLines(view: EditorView, outdent: boolean) {
+  const { from, to } = view.state.selection.main;
+  const startLine = view.state.doc.lineAt(from).number;
+  const endLine = view.state.doc.lineAt(Math.max(from, to > from ? to - 1 : to)).number;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (let n = startLine; n <= endLine; n++) {
+    const line = view.state.doc.line(n);
+    if (!outdent) {
+      changes.push({ from: line.from, to: line.from, insert: "  " });
+    } else {
+      const remove = line.text.startsWith("  ") ? 2 : line.text.startsWith("\t") || line.text.startsWith(" ") ? 1 : 0;
+      if (remove > 0) changes.push({ from: line.from, to: line.from + remove, insert: "" });
+    }
+  }
+  if (changes.length > 0) view.dispatch({ changes });
+}
+
+function cycleHeadingLine(view: EditorView) {
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  const m = line.text.match(/^(#{1,3})\s+/);
+  if (!m) {
+    view.dispatch({ changes: { from: line.from, to: line.from, insert: "# " } });
+  } else if (m[1].length < 3) {
+    view.dispatch({ changes: { from: line.from, to: line.from + m[0].length, insert: `${m[1]}# ` } });
+  } else {
+    view.dispatch({ changes: { from: line.from, to: line.from + m[0].length, insert: "" } });
+  }
+}
+
+function moveSelectedLines(view: EditorView, dir: -1 | 1) {
+  const sel = view.state.selection.main;
+  const first = view.state.doc.lineAt(sel.from);
+  const last = view.state.doc.lineAt(Math.max(sel.from, sel.to > sel.from ? sel.to - 1 : sel.to));
+  if (dir === -1) {
+    if (first.number <= 1) return;
+    const prev = view.state.doc.line(first.number - 1);
+    const blockText = view.state.doc.sliceString(first.from, last.to);
+    const replacement = `${blockText}\n${prev.text}`;
+    const shift = -(prev.length + 1);
+    view.dispatch({
+      changes: { from: prev.from, to: last.to, insert: replacement },
+      selection: { anchor: Math.max(0, sel.anchor + shift), head: Math.max(0, sel.head + shift) },
+      scrollIntoView: true,
+    });
+  } else {
+    if (last.number >= view.state.doc.lines) return;
+    const next = view.state.doc.line(last.number + 1);
+    const blockText = view.state.doc.sliceString(first.from, last.to);
+    const replacement = `${next.text}\n${blockText}`;
+    const shift = next.length + 1;
+    view.dispatch({
+      changes: { from: first.from, to: next.to, insert: replacement },
+      selection: { anchor: sel.anchor + shift, head: sel.head + shift },
+      scrollIntoView: true,
+    });
+  }
+}
+
 export function TouchFormatToolbar(props: {
   visible: boolean;
+  onAttach?: () => void;
   run: (command: (view: EditorView) => void) => void;
 }) {
   const prevent = (e: PointerEvent | MouseEvent) => {
@@ -247,13 +306,48 @@ export function TouchFormatToolbar(props: {
         <div class="touch-format-scroll">
           <button
             type="button"
-            class="touch-fmt-btn"
-            aria-label="Heading"
+            class="touch-fmt-btn touch-fmt-insert"
+            aria-label="Quick insert"
+            title="Insert block, page, table, callout…"
             onPointerDown={prevent}
             onMouseDown={prevent}
-            onClick={() => props.run((view) => toggleLinePrefix(view, "## "))}
+            onClick={() =>
+              props.run((view) => {
+                const pos = view.state.selection.main.head;
+                const line = view.state.doc.lineAt(pos);
+                const before = line.text.slice(0, pos - line.from);
+                const needsSpace = before.length > 0 && !/\s$/.test(before);
+                const insert = needsSpace ? " /" : "/";
+                view.dispatch({
+                  changes: { from: pos, to: pos, insert },
+                  selection: { anchor: pos + insert.length },
+                  scrollIntoView: true,
+                });
+                view.focus();
+              })
+            }
           >
-            H
+            +
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Indent"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => indentSelectedLines(view, false))}
+          >
+            ⇥
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Outdent"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => indentSelectedLines(view, true))}
+          >
+            ⇤
           </button>
           <button
             type="button"
@@ -278,22 +372,22 @@ export function TouchFormatToolbar(props: {
           <button
             type="button"
             class="touch-fmt-btn"
-            aria-label="Bold"
+            aria-label="Numbered list"
             onPointerDown={prevent}
             onMouseDown={prevent}
-            onClick={() => props.run((view) => toggleWrapSelection(view, "**"))}
+            onClick={() => props.run((view) => toggleLinePrefix(view, "1. "))}
           >
-            <strong>B</strong>
+            1.
           </button>
           <button
             type="button"
             class="touch-fmt-btn"
-            aria-label="Italic"
+            aria-label="Heading"
             onPointerDown={prevent}
             onMouseDown={prevent}
-            onClick={() => props.run((view) => toggleWrapSelection(view, "*"))}
+            onClick={() => props.run((view) => cycleHeadingLine(view))}
           >
-            <em>I</em>
+            H
           </button>
           <button
             type="button"
@@ -317,34 +411,95 @@ export function TouchFormatToolbar(props: {
           <button
             type="button"
             class="touch-fmt-btn"
-            aria-label="Indent"
+            aria-label="Move line up"
             onPointerDown={prevent}
             onMouseDown={prevent}
-            onClick={() =>
-              props.run((view) => {
-                const line = view.state.doc.lineAt(view.state.selection.main.head);
-                view.dispatch({ changes: { from: line.from, to: line.from, insert: "  " } });
-              })
-            }
+            onClick={() => props.run((view) => moveSelectedLines(view, -1))}
           >
-            ⇥
+            ↑
           </button>
           <button
             type="button"
             class="touch-fmt-btn"
-            aria-label="Outdent"
+            aria-label="Move line down"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => moveSelectedLines(view, 1))}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Bold"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleWrapSelection(view, "**"))}
+          >
+            <strong>B</strong>
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Italic"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleWrapSelection(view, "*"))}
+          >
+            <em>I</em>
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Quote"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleLinePrefix(view, "> "))}
+          >
+            ❝
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Inline code"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => toggleWrapSelection(view, "`"))}
+          >
+            {"</>"}
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Divider"
             onPointerDown={prevent}
             onMouseDown={prevent}
             onClick={() =>
               props.run((view) => {
                 const line = view.state.doc.lineAt(view.state.selection.main.head);
-                const remove = line.text.startsWith("  ") ? 2 : line.text.startsWith("\t") || line.text.startsWith(" ") ? 1 : 0;
-                if (remove > 0) view.dispatch({ changes: { from: line.from, to: line.from + remove, insert: "" } });
+                const ins = line.text.trim().length > 0 ? "\n\n---\n\n" : "---\n";
+                view.dispatch({
+                  changes: { from: line.to, to: line.to, insert: ins },
+                  selection: { anchor: line.to + ins.length },
+                  scrollIntoView: true,
+                });
               })
             }
           >
-            ⇤
+            —
           </button>
+          <Show when={props.onAttach}>
+            <button
+              type="button"
+              class="touch-fmt-btn"
+              aria-label="Attach photo or file"
+              onPointerDown={prevent}
+              onMouseDown={prevent}
+              onClick={() => props.onAttach?.()}
+            >
+              📎
+            </button>
+          </Show>
           <button
             type="button"
             class="touch-fmt-btn"

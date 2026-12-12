@@ -91,6 +91,14 @@
   transform: scale(0.96);
 }
 
+.touch-fmt-insert {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+}
+
 .touch-fmt-done {
   background: var(--accent);
   border-color: var(--accent);
@@ -431,6 +439,30 @@
     background: var(--surface);
     border-bottom: 1px solid var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  }
+
+  /* Dock slash-insert & wikilink menus cleanly right under the touch toolbar on phones */
+  .slash-menu.floating,
+  .wikilink-suggest.floating {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: calc(96px + env(safe-area-inset-top, 0px)) !important;
+    bottom: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: 44dvh !important;
+    z-index: 97 !important;
+    border-radius: 12px !important;
+  }
+
+  .slash-menu.floating .slash-menu-kbd {
+    display: none;
+  }
+
+  .slash-menu.floating .popover-item,
+  .wikilink-suggest.floating .popover-item {
+    min-height: 40px;
   }
 
   /* Native-style bottom sheets for Modals, Quick Capture, Peek Cards & Palette */

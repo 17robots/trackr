@@ -62,6 +62,19 @@ export interface VaultSwitcherPopoverProps {
 
 type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 
+// Cache last ServerMeta per origin+token so reopening the Vault Switcher renders
+// immediately on frame 0 while revalidating quietly in the background.
+const serverMetaCache = new Map<string, ServerMeta>();
+
+export function prefetchVaultSwitcher(origin: string) {
+  if (!origin || serverMetaCache.has(`${origin}|`)) return;
+  void serverCall<ServerMeta>(origin, "GET", "/api/v1/meta")
+    .then((meta) => {
+      serverMetaCache.set(`${origin}|`, meta);
+    })
+    .catch(() => undefined);
+}
+
 /** What the groups share: this computer's copies, desktop mode, and whether it keeps them. */
 interface CopiesHere {
   origin: string;
@@ -99,12 +112,14 @@ interface ServerGroupProps {
 }
 
 function ServerGroup(props: ServerGroupProps) {
-  const [state, setState] = createSignal<GroupState>("loading");
-  const [meta, setMeta] = createSignal<ServerMeta | null>(null);
   // Read right after it changes (Solid batches signal writes), so a plain value.
   let token = props.current ? "" : (loadServerTokens()[props.origin] ?? "");
+  const initialMeta = serverMetaCache.get(`${props.origin}|${token}`) ?? null;
+  const [state, setState] = createSignal<GroupState>(initialMeta ? "ready" : "loading");
+  const [meta, setMeta] = createSignal<ServerMeta | null>(initialMeta);
   const [hasToken, setHasToken] = createSignal(!!token);
   const setToken = (t: string) => {
+    serverMetaCache.delete(`${props.origin}|${token}`);
     token = t;
     setHasToken(!!t);
     saveServerToken(props.origin, t);
@@ -151,6 +166,7 @@ function ServerGroup(props: ServerGroupProps) {
       ]);
       // A token the server no longer knows is forgotten; the group asks to sign in.
       if (!props.current && token && next.accounts && !next.user) setToken("");
+      serverMetaCache.set(`${props.origin}|${token}`, next);
       setMeta(next);
       setState("ready");
       if (props.current) {
@@ -171,7 +187,16 @@ function ServerGroup(props: ServerGroupProps) {
   }
 
   onSettled(() => {
-    if (props.current) props.here.onReload(() => void load());
+    if (props.current) {
+      props.here.onReload(() => void load());
+      if (initialMeta) {
+        props.here.set(
+          keepsCopies(props.origin, initialMeta),
+          copiesByHome(initialMeta.vaults ?? []),
+          !!initialMeta.desktop,
+        );
+      }
+    }
     void load();
   });
 

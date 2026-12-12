@@ -1370,6 +1370,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       {/* Touch-Native Mobile Markdown Toolbar (CSS-shown on narrow/touch screens while focused) */}
       <TouchFormatToolbar
         visible={editorFocused() && props.mode !== "preview" && canEdit()}
+        onAttach={props.onUploadFile ? () => triggerFileUploadPicker("*/*") : undefined}
         run={(command) => cmView && command(cmView)}
       />
 
