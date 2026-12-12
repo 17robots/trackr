@@ -23,6 +23,8 @@ if (emptyOnly && existsSync(outPath)) {
 
 const files: { webPath: string; data: Buffer }[] = [];
 
+const COMPRESSIBLE_EXT = /\.(js|mjs|css|html|svg|webmanifest|json)$/i;
+
 function walk(dir: string) {
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
@@ -31,7 +33,14 @@ function walk(dir: string) {
       walk(full);
     } else if (st.isFile()) {
       const rel = relative(distDir, full).replace(/\\/g, "/");
-      files.push({ webPath: `/${rel}`, data: readFileSync(full) });
+      const raw = readFileSync(full);
+      files.push({ webPath: `/${rel}`, data: raw });
+      if (COMPRESSIBLE_EXT.test(rel) && raw.length >= 1024) {
+        const gz = Buffer.from(Bun.gzipSync(raw, { level: 9 }));
+        if (gz.length < raw.length - 64) {
+          files.push({ webPath: `/${rel}.gz`, data: gz });
+        }
+      }
     }
   }
 }

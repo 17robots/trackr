@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import type { EditorView } from "@codemirror/view";
 import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
@@ -241,6 +242,7 @@ export function TouchFormatToolbar(props: {
   };
   return (
     <Show when={props.visible}>
+      <Portal>
       <div class="touch-format-toolbar" role="toolbar" aria-label="Formatting toolbar">
         <div class="touch-format-scroll">
           <button
@@ -375,6 +377,7 @@ export function TouchFormatToolbar(props: {
           ✓
         </button>
       </div>
+      </Portal>
     </Show>
   );
 }

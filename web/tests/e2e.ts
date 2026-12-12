@@ -8934,8 +8934,16 @@ async function run() {
         await openPage(mobileNode!.id);
         await until("editor mounts", () => safeEval(`!!document.querySelector('.page-editor-wrap .cm-content')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.page-editor-wrap .cm-content').focus()`);
-        await until("touch formatting toolbar visible", () =>
-          safeEval(`(() => { const el = document.querySelector('.touch-format-toolbar'); return !!el && getComputedStyle(el).display !== 'none'; })()`, false),
+        await until("touch formatting toolbar visible at top and bottom nav hidden while editing", () =>
+          safeEval(`(() => {
+            const tb = document.querySelector('.touch-format-toolbar');
+            const nav = document.querySelector('.mobile-nav-wrap');
+            if (!tb || !nav) return false;
+            const tbStyle = getComputedStyle(tb);
+            const navStyle = getComputedStyle(nav);
+            const r = tb.getBoundingClientRect();
+            return tbStyle.display !== 'none' && r.top <= 64 && navStyle.display === 'none';
+          })()`, false),
           (v) => v,
         );
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Checklist"]').click()`);

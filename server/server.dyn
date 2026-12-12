@@ -26,7 +26,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.3.1"
+pub const Version: str = "0.3.2"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -253,14 +253,14 @@ fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool 
   return true
 }
 
-fn try_serve_ui_path(res: *http.Response, arena: *mem.Arena, p: str, immutable: bool) bool !io.IoErr {
+fn try_serve_ui_path(res: *http.Response, req: *const http.Request, arena: *mem.Arena, p: str, immutable: bool) bool !io.IoErr {
   if !ui_enabled { return false }
   if ui_root.len > 0 {
     if try try_serve_static_file(res, strings.format(arena, "{}{}", ui_root, p), immutable) {
       return true
     }
   }
-  if try try_serve_embedded_ui(res, p, immutable) {
+  if try try_serve_embedded_ui(res, req, arena, p, immutable) {
     return true
   }
   if ui_root.len == 0 {
@@ -284,12 +284,12 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
     p := req.path
     if !bytes.contains(p, "..") && !bytes.contains(p, "\\") && !bytes.contains(p, "\x00") {
       is_asset := bytes.starts_with(p, "/assets/")
-      if try try_serve_ui_path(res, arena, p, is_asset) {
+      if try try_serve_ui_path(res, req, arena, p, is_asset) {
         return
       }
       // SPA fallback to index.html for client-side routes without a file extension
       if !bytes.contains(p, ".") {
-        if try try_serve_ui_path(res, arena, "/index.html", false) {
+        if try try_serve_ui_path(res, req, arena, "/index.html", false) {
           return
         }
       }
@@ -342,7 +342,7 @@ fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !
   if ui_enabled {
     arena := mem.arena_alloc(0)
     defer mem.arena_release(arena)
-    if try try_serve_ui_path(res, arena, "/index.html", false) {
+    if try try_serve_ui_path(res, req, arena, "/index.html", false) {
       return
     }
   }

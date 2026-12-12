@@ -35,20 +35,21 @@
     opacity: 0.65;
   }
 
-  /* Show touch editor formatting bar on coarse-pointer / touch tablets too */
+  /* Show touch editor formatting bar docked cleanly under the top bar (immune to iOS Safari fixed-bottom keyboard bugs) */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
     left: 0;
     right: 0;
-    bottom: var(--kb-inset, 0px);
-    z-index: 96;
+    top: calc(44px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    z-index: 86;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px;
     background: var(--surface);
-    border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.2);
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
   }
 }
 
@@ -218,7 +219,6 @@
   /* Smooth momentum scrolling on the main pane */
   .canvas-primary-pane {
     -webkit-overflow-scrolling: touch;
-    contain: layout style;
   }
 
   /* Reserve space for the fixed bottom navigation bar */
@@ -226,8 +226,9 @@
     padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
   }
 
-  html.mobile-kb-open .workspace {
-    padding-bottom: 48px;
+  html.mobile-kb-open .workspace,
+  html.mobile-editing-open .workspace {
+    padding-bottom: 0;
   }
 
   .canvas-split-host {
@@ -245,10 +246,68 @@
     display: none;
   }
 
+  .node-page-shell,
+  .page-header {
+    animation: none !important;
+  }
+
+  /* Fix double horizontal padding (.node-page-scroll had 28px + .node-page-inner had 14px) */
+  .node-page-scroll {
+    padding: 8px 14px 28px;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .node-page-inner {
-    padding-left: 14px;
-    padding-right: 14px;
-    padding-bottom: 36px;
+    padding-left: 0;
+    padding-right: 0;
+    padding-bottom: 20px;
+    gap: 4px;
+  }
+
+  /* Tighter, cleaner page header rhythm on narrow phones */
+  .page-header {
+    gap: 4px;
+  }
+
+  .page-header-hero {
+    gap: 6px;
+    padding-bottom: 2px;
+    align-items: center;
+  }
+
+  .page-icon-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 18px;
+  }
+
+  .page-title-input {
+    font-size: 24px !important;
+    line-height: 1.25;
+  }
+
+  /* Don't waste vertical space showing empty description placeholder on phones */
+  .page-desc-input:not(.has-desc):not(:focus) {
+    display: none;
+  }
+
+  /* Tighter embedded tile/block rhythm and no giant empty tail void */
+  .cm-embed-slot {
+    padding: 4px 0;
+  }
+
+  .cm-embed-slot:focus::after {
+    display: none;
+  }
+
+  .obsidian-tail-pad {
+    flex: 0 0 36px;
+    min-height: 36px;
+    padding: 6px 2px 12px;
+  }
+
+  .obsidian-tail-hint {
+    font-size: 12.5px;
   }
 
   .health-view-inner {
@@ -266,8 +325,9 @@
     z-index: 88;
   }
 
-  html.mobile-kb-open .mobile-nav-wrap {
-    display: none;
+  html.mobile-kb-open .mobile-nav-wrap,
+  html.mobile-editing-open .mobile-nav-wrap {
+    display: none !important;
   }
 
   .mobile-offline-strip {
@@ -356,25 +416,21 @@
     line-height: 1;
   }
 
-  /* Show touch editor toolbar on narrow viewports too (e.g. mobile emulation) */
+  /* Show touch editor toolbar docked cleanly right below the top bar while editing */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
     left: 0;
     right: 0;
-    bottom: var(--kb-inset, 0px);
-    z-index: 96;
+    top: calc(44px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    z-index: 86;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px;
     background: var(--surface);
-    border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.2);
-  }
-
-  html:not(.mobile-kb-open) .touch-format-toolbar {
-    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
-    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
   }
 
   /* Native-style bottom sheets for Modals, Quick Capture, Peek Cards & Palette */

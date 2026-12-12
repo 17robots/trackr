@@ -115,16 +115,48 @@ export function createMobileEnv() {
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
 
-    // Track iOS/Android software keyboard height so touch toolbars dock cleanly above it.
+    // Track software keyboard & text-editing focus on mobile so the bottom nav
+    // hides cleanly (avoiding iOS Safari's fixed-bottom mid-screen float bug).
+    const isEditableTarget = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        const t = ((el as HTMLInputElement).type || "text").toLowerCase();
+        return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "range";
+      }
+      return false;
+    };
+    let blurTimer: number | undefined;
+    const onFocusIn = (e: FocusEvent) => {
+      if (blurTimer !== undefined) {
+        window.clearTimeout(blurTimer);
+        blurTimer = undefined;
+      }
+      if (isEditableTarget(e.target)) {
+        document.documentElement.classList.add("mobile-editing-open");
+      }
+    };
+    const onFocusOut = () => {
+      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        blurTimer = undefined;
+        if (!isEditableTarget(document.activeElement)) {
+          document.documentElement.classList.remove("mobile-editing-open");
+        }
+      }, 80);
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("focusout", onFocusOut, true);
+
     const vv = window.visualViewport;
     const syncKeyboardInset = () => {
       if (!vv) return;
-      const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-      document.documentElement.style.setProperty("--kb-inset", `${kb}px`);
-      document.documentElement.classList.toggle("mobile-kb-open", kb > 100);
+      const kb = Math.max(0, Math.round(window.innerHeight - vv.height));
+      document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
     };
     vv?.addEventListener("resize", syncKeyboardInset);
-    vv?.addEventListener("scroll", syncKeyboardInset);
 
     return () => {
       mqNarrow.removeEventListener("change", syncMedia);
@@ -132,10 +164,12 @@ export function createMobileEnv() {
       mqFine.removeEventListener("change", syncMedia);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("focusout", onFocusOut, true);
+      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
       vv?.removeEventListener("resize", syncKeyboardInset);
-      vv?.removeEventListener("scroll", syncKeyboardInset);
-      document.documentElement.style.removeProperty("--kb-inset");
       document.documentElement.classList.remove("mobile-kb-open");
+      document.documentElement.classList.remove("mobile-editing-open");
     };
   });
 
