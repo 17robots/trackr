@@ -99,8 +99,10 @@ function ServerGroup(props: ServerGroupProps) {
   const [meta, setMeta] = createSignal<ServerMeta | null>(null);
   // Read right after it changes (Solid batches signal writes), so a plain value.
   let token = props.current ? "" : (loadServerTokens()[props.origin] ?? "");
+  const [hasToken, setHasToken] = createSignal(!!token);
   const setToken = (t: string) => {
     token = t;
+    setHasToken(!!t);
     saveServerToken(props.origin, t);
   };
   const [signingIn, setSigningIn] = createSignal(false);
@@ -232,11 +234,30 @@ function ServerGroup(props: ServerGroupProps) {
       window.location.reload();
       return;
     }
-    await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
+    const viewingThisRemote =
+      props.here.isDesktop() && serverOrigin(props.popover.activeUrl) === props.origin;
+    if (token) {
+      await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
+    }
     setToken("");
+    if (viewingThisRemote) {
+      saveDesktopRemoteVault("");
+      setVaultAccess("");
+      window.history.replaceState(null, "", "/");
+      props.popover.onConnectTo(props.here.origin);
+    }
     await load();
   }
 
+  function removeServer() {
+    if (props.here.isDesktop() && serverOrigin(props.popover.activeUrl) === props.origin) {
+      saveDesktopRemoteVault("");
+      setVaultAccess("");
+      window.history.replaceState(null, "", "/");
+      props.popover.onConnectTo(props.here.origin);
+    }
+    props.popover.onRemoveServer(props.origin);
+  }
   // This computer's copy of a vault of this (other) server, if it keeps one.
   const localCopy = (v: ServerVault): ServerVault | null =>
     props.current ? null : (props.here.copies()[vaultAddress(props.origin, v.path)] ?? null);
@@ -516,13 +537,27 @@ function ServerGroup(props: ServerGroupProps) {
     );
   };
 
+  const hostAddr = () => props.origin.replace(/^https?:\/\//, "");
+  const showHostSub = () => !thisComputer() && props.label.trim().toLowerCase() !== hostAddr().toLowerCase();
+  const isActiveServer = () => serverOrigin(props.popover.activeUrl) === props.origin;
+
   return (
-    <div class="vault-server-group" data-server={props.origin}>
+    <div
+      class={isActiveServer() ? "vault-server-group active-server" : "vault-server-group"}
+      data-server={props.origin}
+    >
       <div class="vault-server-heading">
         <span class={state() === "ready" ? "status-dot online" : "status-dot"} />
-        <span class="vault-server-heading-label" title={props.origin}>
-          {props.label}
-        </span>
+        <div class="vault-server-heading-main">
+          <span class="vault-server-heading-label" title={props.origin}>
+            {props.label}
+          </span>
+          <Show when={showHostSub()}>
+            <span class="vault-server-heading-addr" title={props.origin}>
+              {hostAddr()}
+            </span>
+          </Show>
+        </div>
         <span class="vault-server-heading-host">
           <Show
             when={user()}
@@ -607,69 +642,71 @@ function ServerGroup(props: ServerGroupProps) {
       </Show>
 
       <Show when={state() === "ready" && !needsSignIn() && !needsSetup()}>
-        <Show
-          when={vaultsMode()}
-          fallback={
-            <Show
-              when={props.current}
-              fallback={
-                <button
-                  type="button"
-                  class={activeVaultNorm() === normalizeVaultUrl(props.origin) ? "tree-item vault-row active" : "tree-item vault-row"}
-                  onClick={() => {
-                    props.popover.onClose();
-                    if (props.here.isDesktop()) {
-                      openRemoteInDesktop("", "");
-                    } else {
-                      go(`${props.origin}/`);
-                    }
-                  }}
-                >
-                  <span class="tree-label">{(meta()?.workspaces ?? [])[0]?.name ?? props.origin}</span>
-                  <span class="vault-marks">
-                    <Show when={!thisComputer()}>
-                      <span class="vault-mark online" title="Online: lives on this server">●</span>
-                    </Show>
-                  </span>
-                </button>
-              }
-            >
-              {/* A single-vault server: its workspaces, switched in place. */}
-              <For each={props.popover.connected ? props.popover.serverWorkspaces : []}>
-                {(w) => {
-                  const isCur = () => props.popover.workspace?.id === w.id;
-                  return (
-                    <button
-                      type="button"
-                      class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
-                      onClick={() => {
-                        props.popover.onClose();
-                        if (!isCur()) props.popover.onConnectTo(props.popover.activeUrl, w.id);
-                      }}
-                    >
-                      <span class="tree-label">{w.name}</span>
-                      <span class="vault-marks">
-                        <Show when={isCur() && props.popover.offlineCopy}>
-                          <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
-                        </Show>
-                        <Show when={!thisComputer()}>
-                          <span class="vault-mark online" title="Online: lives on this server">●</span>
-                        </Show>
-                      </span>
-                      <Show when={isCur()}>
-                        <span class="popover-check">✓</span>
+        <div class="vault-server-vaults">
+          <Show
+            when={vaultsMode()}
+            fallback={
+              <Show
+                when={props.current}
+                fallback={
+                  <button
+                    type="button"
+                    class={activeVaultNorm() === normalizeVaultUrl(props.origin) ? "tree-item vault-row active" : "tree-item vault-row"}
+                    onClick={() => {
+                      props.popover.onClose();
+                      if (props.here.isDesktop()) {
+                        openRemoteInDesktop("", "");
+                      } else {
+                        go(`${props.origin}/`);
+                      }
+                    }}
+                  >
+                    <span class="tree-label">{(meta()?.workspaces ?? [])[0]?.name ?? props.origin}</span>
+                    <span class="vault-marks">
+                      <Show when={!thisComputer()}>
+                        <span class="vault-mark online" title="Online: lives on this server">●</span>
                       </Show>
-                    </button>
-                  );
-                }}
-              </For>
+                    </span>
+                  </button>
+                }
+              >
+                {/* A single-vault server: its workspaces, switched in place. */}
+                <For each={props.popover.connected ? props.popover.serverWorkspaces : []}>
+                  {(w) => {
+                    const isCur = () => props.popover.workspace?.id === w.id;
+                    return (
+                      <button
+                        type="button"
+                        class={isCur() ? "tree-item vault-row active" : "tree-item vault-row"}
+                        onClick={() => {
+                          props.popover.onClose();
+                          if (!isCur()) props.popover.onConnectTo(props.popover.activeUrl, w.id);
+                        }}
+                      >
+                        <span class="tree-label">{w.name}</span>
+                        <span class="vault-marks">
+                          <Show when={isCur() && props.popover.offlineCopy}>
+                            <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
+                          </Show>
+                          <Show when={!thisComputer()}>
+                            <span class="vault-mark online" title="Online: lives on this server">●</span>
+                          </Show>
+                        </span>
+                        <Show when={isCur()}>
+                          <span class="popover-check">✓</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </Show>
+            }
+          >
+            <Show when={(meta()?.vaults ?? []).length > 0} fallback={<div class="vault-server-note muted">No vaults here yet.</div>}>
+              <For each={meta()?.vaults ?? []}>{(v) => VaultRow(v)}</For>
             </Show>
-          }
-        >
-          <Show when={(meta()?.vaults ?? []).length > 0} fallback={<div class="vault-server-note muted">No vaults here yet.</div>}>
-            <For each={meta()?.vaults ?? []}>{(v) => VaultRow(v)}</For>
           </Show>
-        </Show>
+        </div>
 
         <Show when={creating()}>
           <form class="vault-inline-form vault-new-form" onSubmit={createVault}>
@@ -753,16 +790,21 @@ function ServerGroup(props: ServerGroupProps) {
           <Show when={user()}>
             {(u) => (
               <button type="button" class="vault-link vault-sign-out" onClick={() => void signOut()}>
-                Sign out {u().username}
+                Log out {u().username}
               </button>
             )}
+          </Show>
+          <Show when={!props.current && !user() && hasToken()}>
+            <button type="button" class="vault-link vault-sign-out" onClick={() => void signOut()}>
+              Log out
+            </button>
           </Show>
           <Show when={!props.current}>
             <button
               type="button"
               class="vault-link vault-remove-server"
               title="Remove this server from the list"
-              onClick={() => props.popover.onRemoveServer(props.origin)}
+              onClick={() => removeServer()}
             >
               Remove
             </button>
@@ -772,7 +814,7 @@ function ServerGroup(props: ServerGroupProps) {
 
       <Show when={!props.current && (state() !== "ready" || needsSignIn() || needsSetup())}>
         <div class="vault-group-actions">
-          <button type="button" class="vault-link vault-remove-server" onClick={() => props.popover.onRemoveServer(props.origin)}>
+          <button type="button" class="vault-link vault-remove-server" onClick={() => removeServer()}>
             Remove
           </button>
         </div>

@@ -85,6 +85,13 @@ export function serverLabel(origin: string): string {
   return origin.replace(/^https?:\/\//, "");
 }
 
+/** Display name for a server origin, preferring the user's saved label if set. */
+export function savedServerLabel(saved: VaultConnection[], origin: string): string {
+  if (isLoopbackOrigin(origin)) return "This computer";
+  const found = saved.find((v) => serverOrigin(v.url) === origin && v.label.trim());
+  return found ? found.label.trim() : serverLabel(origin);
+}
+
 /**
  * Whether a page on pageProtocol can't call origin: an https page may not
  * fetch plain http (mixed content), except from this computer, which

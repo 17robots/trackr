@@ -83,6 +83,7 @@ export class CdpClient {
 
   send(method: string, params: Record<string, unknown> = {}, timeoutMs = 30000): Promise<any> {
     const id = this.nextId++;
+    const caller = new Error(`CDP ${method} failed`);
     return new Promise((res, rej) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -95,6 +96,9 @@ export class CdpClient {
         },
         reject: (e: any) => {
           clearTimeout(timer);
+          if (e instanceof Error && caller.stack) {
+            e.stack = `${e.message}\n${caller.stack}`;
+          }
           rej(e);
         },
       });
@@ -103,8 +107,21 @@ export class CdpClient {
   }
 
   async eval<T = any>(expression: string): Promise<T> {
+    // Pin pending promises on globalThis so V8 major GC during long shards
+    // cannot collect an awaited Runtime.evaluate promise ("Promise was collected").
+    const wrapped = `(() => {
+      const __r = (0, eval)(${JSON.stringify(expression)});
+      if (__r && typeof __r.then === "function") {
+        const __s = (globalThis.__cdpPinned ||= new Set());
+        const __p = __r.finally(() => { __s.delete(__r); __s.delete(__p); });
+        __s.add(__r);
+        __s.add(__p);
+        return __p;
+      }
+      return __r;
+    })()`;
     const res = await this.send("Runtime.evaluate", {
-      expression,
+      expression: wrapped,
       awaitPromise: true,
       returnByValue: true,
     });

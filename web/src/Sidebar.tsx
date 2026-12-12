@@ -12,7 +12,7 @@ import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
 import { pageIcon } from "./pageView";
-import { serverLabel, serverOrigin } from "./servers";
+import { isLoopbackOrigin, savedServerLabel, serverOrigin } from "./servers";
 import type { SyncPillState } from "./syncStatus";
 import { canEdit } from "./app/access";
 
@@ -601,8 +601,17 @@ export function Sidebar(props: SidebarProps) {
             </div>
             {/* Server · sync state */}
             <div class="vault-url">
-              <span class="vault-server-name">{serverLabel(serverOrigin(props.activeUrl))}</span>
-              {" · "}
+              <span
+                class={
+                  isLoopbackOrigin(serverOrigin(props.activeUrl))
+                    ? "vault-server-badge local"
+                    : "vault-server-badge remote"
+                }
+                title={serverOrigin(props.activeUrl)}
+              >
+                {savedServerLabel(props.vaults, serverOrigin(props.activeUrl))}
+              </span>
+              <span class="vault-url-sep">·</span>
               <span class={`vault-sync-state tone-${props.syncState?.tone ?? (props.connected ? "quiet" : "error")}`}>
                 {props.syncState?.label ?? (props.connected ? "Saved" : "Offline")}
               </span>

@@ -1,9 +1,11 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { formatFileSize, type BackupInfo, type VaultConnection, type Workspace } from "../api";
+import { setVaultAccess } from "../app/access";
 import {
   blockedByMixedContent,
   loadServerTokens,
   otherServers,
+  saveDesktopRemoteVault,
   saveServerToken,
   serverCall,
   ServerCallError,
@@ -27,6 +29,7 @@ interface SettingsServerRowProps {
   autoPrompt?: boolean;
   onRemove: () => void;
   onTokenChanged: () => void;
+  onLoggedOut?: () => void;
 }
 
 function SettingsServerRow(props: SettingsServerRowProps) {
@@ -153,6 +156,7 @@ function SettingsServerRow(props: SettingsServerRowProps) {
       await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
     }
     setToken("");
+    props.onLoggedOut?.();
     await load(false);
     setBusy(false);
   }
@@ -188,7 +192,7 @@ function SettingsServerRow(props: SettingsServerRowProps) {
             disabled={busy()}
             onClick={() => void signOut()}
           >
-            Sign out
+            Log out
           </button>
         </Show>
         <Show when={needsSetup()}>
@@ -321,9 +325,26 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [backingUp, setBackingUp] = createSignal(false);
   let vaultsSectionEl: HTMLDivElement | undefined;
   const [, setTokenTick] = createSignal(0);
+  const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
   const currentOrigin = () =>
     (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "") || serverOrigin(props.activeUrl);
   const others = () => otherServers(props.vaults, currentOrigin());
+
+  async function loadCurrentServerUser() {
+    const origin = currentOrigin();
+    if (!origin) return;
+    try {
+      const meta = await serverCall<ServerMeta>(origin, "GET", "/api/v1/meta");
+      setCurrentUser(meta.user ?? null);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function logOutCurrentServer() {
+    await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
+    window.location.reload();
+  }
 
   async function refreshBackups() {
     if (!props.connected || !props.onListBackups) return;
@@ -338,6 +359,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
 
   onSettled(() => {
     void refreshBackups();
+    void loadCurrentServerUser();
     if (props.initialSection !== "vaults") return;
     requestAnimationFrame(() => {
       vaultsSectionEl?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -466,7 +488,19 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 <div class="vault-server-row settings-server-row" data-server={origin()}>
                   <span class={props.connected ? "status-dot online" : "status-dot"} />
                   <span class="tree-label">{serverLabel(origin())}</span>
-                  <span class="muted settings-server-origin">{origin().replace(/^https?:\/\//, "")} · this page's server</span>
+                  <span class="muted settings-server-origin">
+                    {origin().replace(/^https?:\/\//, "")}
+                    {currentUser() ? ` · signed in as ${currentUser()!.username}` : " · this page's server"}
+                  </span>
+                  <Show when={currentUser()}>
+                    <button
+                      type="button"
+                      class="btn compact settings-sign-out"
+                      onClick={() => void logOutCurrentServer()}
+                    >
+                      Log out
+                    </button>
+                  </Show>
                 </div>
               )}
             </Show>
@@ -478,8 +512,22 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                   autoPrompt={justAddedOrigin() === srv.origin}
                   onRemove={() => {
                     if (justAddedOrigin() === srv.origin) setJustAddedOrigin("");
+                    if (serverOrigin(props.activeUrl) === srv.origin && currentOrigin()) {
+                      saveDesktopRemoteVault("");
+                      setVaultAccess("");
+                      window.history.replaceState(null, "", "/");
+                      props.onConnectTo(currentOrigin());
+                    }
                     props.onRemoveServer(srv.origin);
                     setTokenTick((n) => n + 1);
+                  }}
+                  onLoggedOut={() => {
+                    if (serverOrigin(props.activeUrl) === srv.origin && currentOrigin()) {
+                      saveDesktopRemoteVault("");
+                      setVaultAccess("");
+                      window.history.replaceState(null, "", "/");
+                      props.onConnectTo(currentOrigin());
+                    }
                   }}
                   onTokenChanged={() => setTokenTick((n) => n + 1)}
                 />

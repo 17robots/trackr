@@ -10,6 +10,7 @@ import {
   vaultAddress,
   isLoopbackOrigin,
   otherServers,
+  savedServerLabel,
   serverLabel,
   serverOrigin,
   takeHandoff,
@@ -31,6 +32,9 @@ describe("switcher servers", () => {
     expect(isLoopbackOrigin("https://trackr.example.com")).toBe(false);
     expect(serverLabel("http://127.0.0.1:7331")).toBe("This computer");
     expect(serverLabel("https://trackr.example.com")).toBe("trackr.example.com");
+    expect(savedServerLabel([{ label: "Desktop", url: "http://100.117.224.103:7331" }], "http://100.117.224.103:7331")).toBe("Desktop");
+    expect(savedServerLabel([{ label: "Desktop", url: "http://100.117.224.103:7331" }], "http://127.0.0.1:7331")).toBe("This computer");
+    expect(savedServerLabel([], "http://100.117.224.103:7331")).toBe("100.117.224.103:7331");
   });
 
   test("an https page can't call a plain http server, except this computer", () => {
