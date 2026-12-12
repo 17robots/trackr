@@ -268,11 +268,20 @@
   align-items: center;
   padding: 2px 7px;
   border-radius: 999px;
+  font: inherit;
   font-size: 10.5px;
   font-weight: 500;
   color: var(--text-soft);
   background: color-mix(in srgb, var(--text) 6%, transparent);
   border: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 90ms ease, border-color 90ms ease, color 90ms ease;
+}
+
+.vault-server-user:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .vault-server-note {
@@ -1817,6 +1826,34 @@
   padding: 1px 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.accounts-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 4px 0 6px;
+}
+
+.accounts-created-key {
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.accounts-key-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  word-break: break-all;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
 }
 
 .accounts-table td {

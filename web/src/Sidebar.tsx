@@ -8,6 +8,7 @@ import {
 } from "./api";
 import { IconChevron, IconPlus } from "./Icons";
 import { VaultSwitcherPopover } from "./modals/VaultSwitcherPopover";
+import type { AccountsTab } from "./modals/ServerAccountsModal";
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import type { ContainerTab } from "./workspacePrefs";
@@ -66,7 +67,7 @@ export interface SidebarProps {
   onOpenVaultSettings: () => void;
   onAddServer: (label: string, url: string) => void;
   onRemoveServer: (origin: string) => void;
-  onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
+  onOpenAccounts: (tab: AccountsTab, vault: { name: string; title: string }, origin?: string) => void;
   onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
 }
 

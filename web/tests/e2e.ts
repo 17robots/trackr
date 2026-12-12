@@ -6290,6 +6290,21 @@ async function run() {
         await until("back on this computer", vaultShown, (s) => s.vault === "Personal" && s.href.startsWith(urlA));
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
         await until("the other server is still signed in", () => groupState(urlB), (g) => g?.user === "ann" && g.newVault);
+        // Admin sees Users… on the remote server card even while viewing a local vault,
+        // and can open the admin modal + My Account (MCP API keys) directly for urlB.
+        await until("Users… shows on remote card from local vault", () => safeEval(`!!document.querySelector('.vault-server-group[data-server=${JSON.stringify(urlB)}] .vault-users')`, false), (v) => v);
+        await clickIn(urlB, ".vault-users");
+        await until("admin modal opens for urlB", () => safeEval(`({ ok: !!document.querySelector('.accounts-modal'), tab: !!document.querySelector('.accounts-tabs [data-tab=account]') })`, { ok: false, tab: false }), (v) => v.ok && v.tab);
+        await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=account]').click()`);
+        await until("My Account tab renders MCP key form", () => safeEval(`!!document.querySelector('.accounts-add-key')`, false), (v) => v);
+        await fill([[".accounts-key-name", "e2e-mcp"]]);
+        await cdp.eval(`document.querySelector('.accounts-create-key-btn').click()`);
+        await until("API key created and shown once", () => safeEval(`document.querySelector('.accounts-key-value')?.textContent ?? ''`, ""), (k) => k.startsWith("tka_"));
+        await cdp.eval(`document.querySelector('tr[data-key="e2e-mcp"] .accounts-revoke-key').click()`);
+        await until("API key revoked", () => safeEval(`!document.querySelector('tr[data-key="e2e-mcp"]')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-modal .icon-btn').click()`);
+        await cdp.eval(`document.querySelector('.vault-trigger').click()`);
+        await until("switcher re-opens with urlB", () => groupState(urlB), (g) => g?.user === "ann" && g.newVault);
         await clickIn(urlB, ".vault-new");
         await Bun.sleep(150);
         await fill([[".vault-new-name", "S136 Team"]]);

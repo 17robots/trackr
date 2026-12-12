@@ -38,6 +38,7 @@ import {
 import { copyState, homeHost } from "../syncStatus";
 import { normalizeVaultUrl, pageVaultPrefix } from "../workspacePrefs";
 import { AddServerForm } from "./AddServerForm";
+import type { AccountsTab } from "./ServerAccountsModal";
 
 export interface VaultSwitcherPopoverProps {
   vaults: VaultConnection[];
@@ -52,8 +53,8 @@ export interface VaultSwitcherPopoverProps {
   onOpenVaultSettings: () => void;
   onAddServer: (label: string, url: string) => void;
   onRemoveServer: (url: string) => void;
-  /** Opens the accounts window of the current server on users or members. */
-  onOpenAccounts: (tab: "users" | "members", vault: { name: string; title: string }) => void;
+  /** Opens the accounts window of a server on users, members, invites, or account. */
+  onOpenAccounts: (tab: AccountsTab, vault: { name: string; title: string }, origin?: string) => void;
   /** Called after a vault is renamed so the active sidebar footer updates immediately. */
   onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
 }
@@ -753,7 +754,20 @@ function ServerGroup(props: ServerGroupProps) {
               </>
             }
           >
-            {(u) => <span class="vault-server-user">{u().username}</span>}
+            {(u) => (
+              <button
+                type="button"
+                class="vault-server-user"
+                title={`My Account (${u().username}) — password & API keys`}
+                onClick={() => {
+                  const v = currentVault();
+                  props.popover.onClose();
+                  props.popover.onOpenAccounts("account", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
+                }}
+              >
+                {u().username}
+              </button>
+            )}
           </Show>
         </span>
       </div>
@@ -965,24 +979,36 @@ function ServerGroup(props: ServerGroupProps) {
                   const v = currentVault();
                   if (!v) return;
                   props.popover.onClose();
-                  props.popover.onOpenAccounts("members", { name: v.name, title: v.title });
+                  props.popover.onOpenAccounts("members", { name: v.name, title: v.title }, props.origin);
                 }}
               >
                 Members…
               </button>
             </Show>
-            <Show when={(props.current || !!currentVault()) && user()?.is_admin}>
+            <Show when={user()?.is_admin}>
               <button
                 type="button"
                 class="vault-chip vault-users"
                 onClick={() => {
                   const v = currentVault();
-                  if (!v) return;
                   props.popover.onClose();
-                  props.popover.onOpenAccounts("users", { name: v?.name ?? "", title: v?.title ?? "" });
+                  props.popover.onOpenAccounts("users", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
                 }}
               >
                 Users…
+              </button>
+            </Show>
+            <Show when={user()}>
+              <button
+                type="button"
+                class="vault-chip vault-account"
+                onClick={() => {
+                  const v = currentVault();
+                  props.popover.onClose();
+                  props.popover.onOpenAccounts("account", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
+                }}
+              >
+                Account…
               </button>
             </Show>
           </div>

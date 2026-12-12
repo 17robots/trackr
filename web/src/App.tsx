@@ -32,7 +32,7 @@ import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
 import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
-import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
+import { canEdit, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync } from "./app/serverSync";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
@@ -191,8 +191,8 @@ export function App() {
     isAdmin: boolean;
     tab: AccountsTab;
   } | null>(null);
-  async function openAccounts(tab: AccountsTab, vault: { name: string; title: string }) {
-    const origin = serverOrigin(activeUrl());
+  async function openAccounts(tab: AccountsTab, vault: { name: string; title: string }, targetOrigin?: string) {
+    const origin = targetOrigin || serverOrigin(activeUrl());
     const meta = await serverCall<ServerMeta>(origin, "GET", "/api/v1/meta", {
       token: foreignBearerFor(origin) || undefined,
     }).catch(() => null);
@@ -954,7 +954,7 @@ export function App() {
         }}
         onAddServer={addServer}
         onRemoveServer={removeServer}
-        onOpenAccounts={(tab, vault) => void openAccounts(tab, vault)}
+        onOpenAccounts={(tab, vault, origin) => void openAccounts(tab, vault, origin)}
         onVaultRenamed={(vaultUrl, newTitle) => {
           if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
           setServerWorkspaces((prev) => {
@@ -979,6 +979,15 @@ export function App() {
               isAdmin={m().isAdmin}
               initialTab={m().tab}
               onClose={() => setAccountsModal(null)}
+              onSignedOut={() => {
+                const host = typeof window !== "undefined" ? serverOrigin(window.location.origin) : "";
+                if (host && serverOrigin(activeUrl()) === m().origin && m().origin !== host) {
+                  saveDesktopRemoteVault("");
+                  setVaultAccess("");
+                  window.history.replaceState(null, "", "/");
+                  void connectTo(host);
+                }
+              }}
             />
           </Loading>
         )}

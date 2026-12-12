@@ -3,9 +3,14 @@
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
 import { For, Show, createSignal, onSettled } from "solid-js";
-import { foreignBearerFor, serverCall, type ServerUser, type ServerVault } from "../servers";
+import { foreignBearerFor, isForeignUrl, saveServerToken, serverCall, type ServerUser, type ServerVault } from "../servers";
 
-export type AccountsTab = "users" | "members" | "invites";
+export type AccountsTab = "users" | "members" | "invites" | "account";
+
+interface ServerApiKey {
+  name: string;
+  created_at: string;
+}
 
 interface ServerInvite {
   code: string;
@@ -23,6 +28,7 @@ export interface ServerAccountsModalProps {
   isAdmin: boolean;
   initialTab: AccountsTab;
   onClose: () => void;
+  onSignedOut?: () => void;
 }
 
 interface Member {
@@ -43,8 +49,18 @@ const FLAGS: { key: UserFlag; label: string; title: string }[] = [
 export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const canMembers = () => props.vault.name.length > 0;
   const [tab, setTab] = createSignal<AccountsTab>(
-    props.initialTab === "users" && !props.isAdmin ? "members" : props.initialTab,
+    (props.initialTab === "users" || props.initialTab === "invites") && !props.isAdmin
+      ? canMembers()
+        ? "members"
+        : "account"
+      : props.initialTab,
   );
+  const [me, setMe] = createSignal<ServerUser | null>(null);
+  const [apiKeys, setApiKeys] = createSignal<ServerApiKey[]>([]);
+  const [newKeyName, setNewKeyName] = createSignal("");
+  const [createdKey, setCreatedKey] = createSignal<{ name: string; key: string } | null>(null);
+  const [curPassword, setCurPassword] = createSignal("");
+  const [nextPassword, setNextPassword] = createSignal("");
   const [users, setUsers] = createSignal<ServerUser[]>([]);
   const [members, setMembers] = createSignal<Member[]>([]);
   const [serverVaults, setServerVaults] = createSignal<ServerVault[]>([]);
@@ -82,6 +98,17 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     }
   }
 
+  const loadMe = () =>
+    attempt(async () => {
+      const res = await call<{ user: ServerUser }>("GET", "/api/v1/auth/me");
+      setMe(res.user);
+      if (res.user?.mcp_allowed) {
+        const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys").catch(() => ({ keys: [] }));
+        setApiKeys(k.keys ?? []);
+      } else {
+        setApiKeys([]);
+      }
+    });
   const loadUsers = () =>
     attempt(async () => {
       if (!props.isAdmin) return;
@@ -106,6 +133,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     });
 
   onSettled(() => {
+    void loadMe();
     void loadUsers();
     void loadInvites();
     void loadMembers();
@@ -218,6 +246,49 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     );
   };
 
+  const changeOwnPassword = (e: Event) => {
+    e.preventDefault();
+    if (!curPassword() || !nextPassword()) return;
+    void attempt(async () => {
+      await call("POST", "/api/v1/auth/password", {
+        current: curPassword(),
+        password: nextPassword(),
+      });
+      setCurPassword("");
+      setNextPassword("");
+      if (isForeignUrl(props.origin)) {
+        saveServerToken(props.origin, "");
+        props.onSignedOut?.();
+        setNotice("Password updated. Sign in again to this server with your new password.");
+      } else {
+        window.location.reload();
+      }
+    });
+  };
+
+  const createKey = (e: Event) => {
+    e.preventDefault();
+    const name = newKeyName().trim();
+    if (!name) return;
+    void attempt(async () => {
+      const res = await call<{ name: string; key: string }>("POST", "/api/v1/auth/keys", { name });
+      setCreatedKey(res);
+      setNewKeyName("");
+      setNotice(`Created API key "${res.name}". Copy it now — it will not be shown again.`);
+      const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys");
+      setApiKeys(k.keys ?? []);
+    });
+  };
+
+  const revokeKey = (name: string) =>
+    attempt(async () => {
+      await call("DELETE", "/api/v1/auth/keys", { name });
+      if (createdKey()?.name === name) setCreatedKey(null);
+      setNotice(`Revoked API key "${name}".`);
+      const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys");
+      setApiKeys(k.keys ?? []);
+    });
+
   return (
     <div class="modal-backdrop" onClick={() => props.onClose()}>
       <div class="modal accounts-modal" style="max-width: 680px" onClick={(e) => e.stopPropagation()}>
@@ -247,6 +318,9 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               Members of {props.vault.title}
             </button>
           </Show>
+          <button type="button" class={tab() === "account" ? "btn compact primary" : "btn compact"} data-tab="account" onClick={() => setTab("account")}>
+            My Account
+          </button>
         </div>
 
         <Show when={tab() === "users" && props.isAdmin}>
@@ -479,6 +553,121 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           <div class="muted" style="font-size: 11.5px">
             Owners manage members; editors change pages; viewers only read.
           </div>
+        </Show>
+
+        <Show when={tab() === "account"}>
+          <Show when={me()}>
+            {(u) => (
+              <div class="accounts-signup-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+                  <strong>{u().username}</strong>
+                  <span class="muted" style="font-size: 11.5px">
+                    {[
+                      u().is_admin ? "Admin" : "Member",
+                      u().can_create_vaults ? "Can create vaults" : "",
+                      u().mcp_allowed ? "MCP enabled" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </div>
+              </div>
+            )}
+          </Show>
+
+          <div class="accounts-section-title">Change password</div>
+          <form class="accounts-form accounts-change-password" onSubmit={changeOwnPassword}>
+            <input
+              class="input compact accounts-cur-password"
+              type="password"
+              placeholder="Current password"
+              autocomplete="current-password"
+              value={curPassword()}
+              onInput={(e) => setCurPassword(e.currentTarget.value)}
+            />
+            <input
+              class="input compact accounts-next-password"
+              type="password"
+              placeholder="New password (8+ chars)"
+              autocomplete="new-password"
+              value={nextPassword()}
+              onInput={(e) => setNextPassword(e.currentTarget.value)}
+            />
+            <button type="submit" class="btn compact primary" disabled={!curPassword() || nextPassword().length < 8}>
+              Update password
+            </button>
+          </form>
+          <div class="muted" style="font-size: 11.5px; margin-bottom: 14px">
+            Changing your password signs out all active sessions on this server.
+          </div>
+
+          <div class="accounts-section-title">MCP &amp; API keys</div>
+          <Show
+            when={me()?.mcp_allowed}
+            fallback={
+              <div class="muted" style="font-size: 12px">
+                API keys for MCP and scripts are disabled on your account. Ask an admin to enable <strong>MCP</strong> under Users.
+              </div>
+            }
+          >
+            <Show when={createdKey()}>
+              {(k) => (
+                <div class="accounts-created-key">
+                  <div style="font-size: 11.5px; margin-bottom: 4px">
+                    New key <strong>{k().name}</strong> — copy it now, it won't be shown again:
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 8px">
+                    <code class="accounts-key-value">{k().key}</code>
+                    <button type="button" class="btn compact primary" onClick={() => copyText(k().key, "API key")}>
+                      Copy key
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Show>
+
+            <Show
+              when={apiKeys().length > 0}
+              fallback={<div class="muted" style="font-size: 12px; padding: 4px 0">No API keys created yet.</div>}
+            >
+              <table class="data-table accounts-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Created</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={apiKeys()}>
+                    {(k) => (
+                      <tr data-key={k.name}>
+                        <td class="accounts-name">{k.name}</td>
+                        <td class="muted" style="font-size: 11.5px">{k.created_at.slice(0, 10)}</td>
+                        <td class="accounts-actions">
+                          <button type="button" class="vault-link accounts-revoke-key" onClick={() => void revokeKey(k.name)}>
+                            Revoke
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </Show>
+
+            <form class="accounts-form accounts-add-key" onSubmit={createKey}>
+              <input
+                class="input compact accounts-key-name"
+                placeholder="Key name (e.g. laptop-mcp)"
+                value={newKeyName()}
+                onInput={(e) => setNewKeyName(e.currentTarget.value)}
+              />
+              <button type="submit" class="btn compact primary accounts-create-key-btn" disabled={!newKeyName().trim()}>
+                Create key
+              </button>
+            </form>
+          </Show>
         </Show>
 
         {notice() && <div class="accounts-notice muted">{notice()}</div>}
