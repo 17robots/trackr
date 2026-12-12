@@ -452,6 +452,11 @@ function ServerGroup(props: ServerGroupProps) {
           title={copy() ? `${v.title} · offline copy on this computer` : `${v.title} · ${props.origin}${v.path}/`}
           onClick={() => open(v)}
         >
+          <span class="vault-row-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+              <path d="M2.5 4.2A1.2 1.2 0 0 1 3.7 3h3.1l1.4 1.4h4.1a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V4.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+            </svg>
+          </span>
           <span class="vault-row-text">
             <span class="tree-label">{v.title}</span>
             <Show when={v.copy_of}>
@@ -471,16 +476,21 @@ function ServerGroup(props: ServerGroupProps) {
           </span>
           <span class="vault-marks">
             <Show when={m().offline}>
-              <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">⇅</span>
+              <span class="vault-mark offline" title="Offline copy: kept on this computer and synced">
+                {v.copy_of ? "⇅ Copy" : "⇅ Synced"}
+              </span>
             </Show>
             <Show when={m().online}>
-              <span class="vault-mark online" title="Online: lives on this server">●</span>
+              <span class="vault-mark online" title="Online: lives on this server">
+                <span class="vault-mark-dot" />
+                Online
+              </span>
             </Show>
             <Show when={m().shared}>
-              <span class="vault-mark shared" title="Shared with other accounts">👥</span>
+              <span class="vault-mark shared" title="Shared with other accounts">Shared</span>
             </Show>
             <Show when={vaultAccessOf(v) === "viewer"}>
-              <span class="vault-mark viewer" title="You can read this vault">view only</span>
+              <span class="vault-mark viewer" title="You can read this vault">View only</span>
             </Show>
           </span>
           <Show when={isCur()}>
@@ -489,8 +499,8 @@ function ServerGroup(props: ServerGroupProps) {
         </button>
         <Show when={!props.current && !copy() && props.here.canKeep()}>
           <div class="vault-row-actions">
-            <button type="button" class="vault-link vault-keep-copy" disabled={!!copying()} onClick={() => void keepCopy(v)}>
-              {copying() === v.name ? "Copying…" : "Keep offline copy"}
+            <button type="button" class="vault-chip vault-keep-copy" disabled={!!copying()} onClick={() => void keepCopy(v)}>
+              {copying() === v.name ? "Copying…" : "↓ Keep offline copy"}
             </button>
           </div>
         </Show>
@@ -498,18 +508,18 @@ function ServerGroup(props: ServerGroupProps) {
           <div class="vault-row-actions">
             <button
               type="button"
-              class="vault-link vault-unlink"
+              class="vault-chip vault-unlink"
               title="Remove from this list (keeps the .trackr file on disk)"
               disabled={busy()}
               onClick={() => void unlinkExternal(v)}
             >
-              Remove from list
+              Unlink file
             </button>
           </div>
         </Show>
         <Show when={props.current && v.copy_of && !isRemoving()}>
           <div class="vault-row-actions">
-            <button type="button" class="vault-link vault-remove-copy" onClick={() => setRemoving({ name: v.name, pending: 0, message: "" })}>
+            <button type="button" class="vault-chip danger-hover vault-remove-copy" onClick={() => setRemoving({ name: v.name, pending: 0, message: "" })}>
               Remove offline copy…
             </button>
           </div>
@@ -538,7 +548,8 @@ function ServerGroup(props: ServerGroupProps) {
   };
 
   const hostAddr = () => props.origin.replace(/^https?:\/\//, "");
-  const showHostSub = () => !thisComputer() && props.label.trim().toLowerCase() !== hostAddr().toLowerCase();
+  const isLocalHere = () => props.current && thisComputer();
+  const showHostSub = () => !props.current && props.label.trim().toLowerCase() !== hostAddr().toLowerCase();
   const isActiveServer = () => serverOrigin(props.popover.activeUrl) === props.origin;
 
   return (
@@ -547,11 +558,34 @@ function ServerGroup(props: ServerGroupProps) {
       data-server={props.origin}
     >
       <div class="vault-server-heading">
+        <span class="vault-server-kind-icon" aria-hidden="true" title={isLocalHere() ? "This computer" : "Remote server"}>
+          <Show
+            when={isLocalHere()}
+            fallback={
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <rect x="2.2" y="2.5" width="11.6" height="4.4" rx="1.2" stroke="currentColor" stroke-width="1.35" />
+                <rect x="2.2" y="9.1" width="11.6" height="4.4" rx="1.2" stroke="currentColor" stroke-width="1.35" />
+                <circle cx="4.8" cy="4.7" r="0.8" fill="currentColor" />
+                <circle cx="4.8" cy="11.3" r="0.8" fill="currentColor" />
+              </svg>
+            }
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+              <rect x="2.2" y="3" width="11.6" height="8" rx="1.2" stroke="currentColor" stroke-width="1.35" />
+              <path d="M1.5 13h13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+          </Show>
+        </span>
         <span class={state() === "ready" ? "status-dot online" : "status-dot"} />
         <div class="vault-server-heading-main">
-          <span class="vault-server-heading-label" title={props.origin}>
-            {props.label}
-          </span>
+          <div class="vault-server-heading-title-row">
+            <span class="vault-server-heading-label" title={props.origin}>
+              {props.label}
+            </span>
+            <span class={isLocalHere() ? "vault-server-tag local" : "vault-server-tag remote"}>
+              {isLocalHere() ? "Local" : "Server"}
+            </span>
+          </div>
           <Show when={showHostSub()}>
             <span class="vault-server-heading-addr" title={props.origin}>
               {hostAddr()}
@@ -564,17 +598,17 @@ function ServerGroup(props: ServerGroupProps) {
             fallback={
               <>
                 <Show when={needsSetup()}>
-                  <button type="button" class="vault-link vault-setup-btn" onClick={() => setSettingUp(true)}>
+                  <button type="button" class="vault-action-pill primary vault-setup-btn" onClick={() => setSettingUp(true)}>
                     Set up…
                   </button>
                 </Show>
                 <Show when={needsSignIn()}>
-                  <button type="button" class="vault-link vault-sign-in" onClick={() => setSigningIn(true)}>
+                  <button type="button" class="vault-action-pill primary vault-sign-in" onClick={() => setSigningIn(true)}>
                     Sign in…
                   </button>
                 </Show>
                 <Show when={state() === "token"}>
-                  <button type="button" class="vault-link vault-token-btn" onClick={() => setEnteringToken(true)}>
+                  <button type="button" class="vault-action-pill primary vault-token-btn" onClick={() => setEnteringToken(true)}>
                     Enter token…
                   </button>
                 </Show>
@@ -750,73 +784,80 @@ function ServerGroup(props: ServerGroupProps) {
         </Show>
 
         <div class="vault-group-actions">
-          <Show when={canCreateVaults(meta()) && !creating()}>
-            <button type="button" class="vault-link vault-new" onClick={() => { setOpeningFile(false); setCreating(true); }}>
-              + New vault
-            </button>
-          </Show>
-          <Show when={props.current && thisComputer() && vaultsMode() && !openingFile()}>
-            <button type="button" class="vault-link vault-open-file" onClick={() => { setCreating(false); setOpeningFile(true); }}>
-              + Open file…
-            </button>
-          </Show>
-          <Show when={currentVault() && meta()?.accounts && (user()?.is_admin || currentVault()?.role === "owner")}>
-            <button
-              type="button"
-              class="vault-link vault-members"
-              onClick={() => {
-                const v = currentVault();
-                if (!v) return;
-                props.popover.onClose();
-                props.popover.onOpenAccounts("members", { name: v.name, title: v.title });
-              }}
-            >
-              Members…
-            </button>
-          </Show>
-          <Show when={(props.current || !!currentVault()) && user()?.is_admin}>
-            <button
-              type="button"
-              class="vault-link vault-users"
-              onClick={() => {
-                const v = currentVault();
-                props.popover.onClose();
-                props.popover.onOpenAccounts("users", { name: v?.name ?? "", title: v?.title ?? "" });
-              }}
-            >
-              Users…
-            </button>
-          </Show>
-          <Show when={user()}>
-            {(u) => (
-              <button type="button" class="vault-link vault-sign-out" onClick={() => void signOut()}>
-                Log out {u().username}
+          <div class="vault-group-actions-left">
+            <Show when={canCreateVaults(meta()) && !creating()}>
+              <button type="button" class="vault-chip vault-new" onClick={() => { setOpeningFile(false); setCreating(true); }}>
+                + New vault
               </button>
-            )}
-          </Show>
-          <Show when={!props.current && !user() && hasToken()}>
-            <button type="button" class="vault-link vault-sign-out" onClick={() => void signOut()}>
-              Log out
-            </button>
-          </Show>
-          <Show when={!props.current}>
-            <button
-              type="button"
-              class="vault-link vault-remove-server"
-              title="Remove this server from the list"
-              onClick={() => removeServer()}
-            >
-              Remove
-            </button>
-          </Show>
+            </Show>
+            <Show when={props.current && thisComputer() && vaultsMode() && !openingFile()}>
+              <button type="button" class="vault-chip vault-open-file" onClick={() => { setCreating(false); setOpeningFile(true); }}>
+                + Open file…
+              </button>
+            </Show>
+            <Show when={currentVault() && meta()?.accounts && (user()?.is_admin || currentVault()?.role === "owner")}>
+              <button
+                type="button"
+                class="vault-chip vault-members"
+                onClick={() => {
+                  const v = currentVault();
+                  if (!v) return;
+                  props.popover.onClose();
+                  props.popover.onOpenAccounts("members", { name: v.name, title: v.title });
+                }}
+              >
+                Members…
+              </button>
+            </Show>
+            <Show when={(props.current || !!currentVault()) && user()?.is_admin}>
+              <button
+                type="button"
+                class="vault-chip vault-users"
+                onClick={() => {
+                  const v = currentVault();
+                  if (!v) return;
+                  props.popover.onClose();
+                  props.popover.onOpenAccounts("users", { name: v?.name ?? "", title: v?.title ?? "" });
+                }}
+              >
+                Users…
+              </button>
+            </Show>
+          </div>
+          <div class="vault-group-actions-right">
+            <Show when={user()}>
+              {(u) => (
+                <button type="button" class="vault-chip danger-hover vault-sign-out" onClick={() => void signOut()}>
+                  Log out {u().username}
+                </button>
+              )}
+            </Show>
+            <Show when={!props.current && !user() && hasToken()}>
+              <button type="button" class="vault-chip danger-hover vault-sign-out" onClick={() => void signOut()}>
+                Log out
+              </button>
+            </Show>
+            <Show when={!props.current}>
+              <button
+                type="button"
+                class="vault-chip danger-hover vault-remove-server"
+                title="Remove this server from the list"
+                onClick={() => removeServer()}
+              >
+                Remove
+              </button>
+            </Show>
+          </div>
         </div>
       </Show>
 
       <Show when={!props.current && (state() !== "ready" || needsSignIn() || needsSetup())}>
         <div class="vault-group-actions">
-          <button type="button" class="vault-link vault-remove-server" onClick={() => removeServer()}>
-            Remove
-          </button>
+          <div class="vault-group-actions-right">
+            <button type="button" class="vault-chip danger-hover vault-remove-server" onClick={() => removeServer()}>
+              Remove server
+            </button>
+          </div>
         </div>
       </Show>
 
@@ -858,6 +899,9 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
 
   return (
     <div class="vault-popover">
+      <div class="vault-popover-header">
+        <span class="vault-popover-title">Vaults &amp; Servers</span>
+      </div>
       <div class="vault-switcher-scroll">
         <Show when={hostOrigin()}>
           {(origin) => <ServerGroup origin={origin()} label={serverLabel(origin())} current popover={props} here={here} />}
