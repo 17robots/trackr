@@ -9006,6 +9006,21 @@ async function run() {
           (v) => !!v && v.thCount >= 4 && v.docScrollW <= 391 && v.thW > 0 && v.thW <= 200,
         );
         assert(colFit && colFit.docScrollW <= 391 && colFit.thW <= 200, `collection fits 390px phone cleanly: ${JSON.stringify(colFit)}`);
+
+        // Verify mobile Tab Switcher sheet opens cleanly from the count badge and closes cleanly.
+        await cdp.eval(`document.querySelector('.tabbar-mobile-count').click()`);
+        const switcherBox = await until("mobile tab switcher sheet opens inside 390x844 viewport", () =>
+          safeEval(`(() => {
+            const s = document.querySelector('.tab-switcher-sheet');
+            if (!s) return null;
+            const r = s.getBoundingClientRect();
+            return { left: r.left, right: r.right, bottom: r.bottom, rows: s.querySelectorAll('.tab-switcher-row').length };
+          })()`, null as { left: number; right: number; bottom: number; rows: number } | null),
+          (v) => !!v && v.rows >= 1 && v.left >= 0 && v.right <= 391 && v.bottom <= 845,
+        );
+        assert(switcherBox && switcherBox.rows >= 1, `tab switcher sheet fits phone: ${JSON.stringify(switcherBox)}`);
+        await cdp.eval(`document.querySelector('.tab-switcher-backdrop').click()`);
+        await until("mobile tab switcher closes", () => safeEval(`!document.querySelector('.tab-switcher-sheet')`, false), (v) => v);
       } finally {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");

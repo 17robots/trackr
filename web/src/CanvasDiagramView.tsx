@@ -76,6 +76,10 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
       }}
       onWheel={pointer.handleViewportWheel}
       onPointerDown={pointer.handleViewportPointerDown}
+      onTouchStart={pointer.handleViewportTouchStart}
+      onTouchMove={pointer.handleViewportTouchMove}
+      onTouchEnd={pointer.handleViewportTouchEnd}
+      onTouchCancel={pointer.handleViewportTouchEnd}
       onDblClick={pointer.handleViewportDblClick}
       onKeyDown={handleKeyDown}
     >

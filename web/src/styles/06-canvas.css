@@ -81,9 +81,15 @@
   overflow: hidden;
   outline: none;
   user-select: none;
+  touch-action: none;
   background-color: var(--bg);
   background-image: radial-gradient(circle, var(--cd-dot) 1.15px, transparent 1.15px);
   cursor: grab;
+}
+
+.cd-viewport textarea,
+.cd-viewport input {
+  touch-action: pan-y;
 }
 
 .cd-viewport:active,

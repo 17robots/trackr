@@ -28,15 +28,34 @@ import {
   type ResizeHandle,
 } from "./diagramState";
 
-/** Follow the pointer until it is released anywhere on the page. */
-function trackPointer(onMove: (ev: PointerEvent) => void, onUp: (ev: PointerEvent) => void) {
-  const up = (ev: PointerEvent) => {
-    window.removeEventListener("pointermove", onMove);
+/** Follow a single pointer until it is released or cancelled anywhere on the page. */
+function trackPointer(
+  onMove: (ev: PointerEvent) => void,
+  onUp: (ev: PointerEvent) => void,
+  pointerId?: number,
+) {
+  let active = true;
+  const move = (ev: PointerEvent) => {
+    if (!active) return;
+    if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+    onMove(ev);
+  };
+  const cleanup = () => {
+    active = false;
+    window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+  };
+  const up = (ev: PointerEvent) => {
+    if (!active) return;
+    if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+    cleanup();
     onUp(ev);
   };
-  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  return cleanup;
 }
 
 export function createDiagramPointerHandlers(state: DiagramState, actions: DiagramActions) {
@@ -118,17 +137,66 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     startPan(e);
   }
 
+  let cancelActivePan: (() => void) | null = null;
+  let pinchState: { dist: number; midX: number; midY: number } | null = null;
+
+  function handleViewportTouchStart(e: TouchEvent) {
+    if (e.touches.length === 2) {
+      if (cancelActivePan) {
+        cancelActivePan();
+        cancelActivePan = null;
+      }
+      const [a, b] = [e.touches[0], e.touches[1]];
+      pinchState = {
+        dist: Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2,
+      };
+    }
+  }
+
+  function handleViewportTouchMove(e: TouchEvent) {
+    if (e.touches.length === 2 && pinchState) {
+      e.preventDefault();
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      const dx = midX - pinchState.midX;
+      const dy = midY - pinchState.midY;
+      if (dx !== 0) setTx((v) => v + dx);
+      if (dy !== 0) setTy((v) => v + dy);
+      const factor = dist / pinchState.dist;
+      if (Math.abs(factor - 1) > 0.002) {
+        zoomByFactor(factor, midX, midY);
+      }
+      pinchState = { dist, midX, midY };
+    }
+  }
+
+  function handleViewportTouchEnd(e: TouchEvent) {
+    if (e.touches.length < 2) {
+      pinchState = null;
+    }
+  }
+
   function startPan(e: PointerEvent) {
+    if (pinchState) return;
     const startX = e.clientX;
     const startY = e.clientY;
     const origTx = tx();
     const origTy = ty();
-    trackPointer(
+    if (cancelActivePan) cancelActivePan();
+    cancelActivePan = trackPointer(
       (ev) => {
+        if (pinchState) return;
         setTx(origTx + (ev.clientX - startX));
         setTy(origTy + (ev.clientY - startY));
       },
-      () => {},
+      () => {
+        cancelActivePan = null;
+      },
+      e.pointerId,
     );
   }
 
@@ -364,6 +432,9 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
   return {
     handleViewportWheel,
     handleViewportPointerDown,
+    handleViewportTouchStart,
+    handleViewportTouchMove,
+    handleViewportTouchEnd,
     handleViewportDblClick,
     handleNodePointerDown,
     handleResizePointerDown,

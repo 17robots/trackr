@@ -2,7 +2,7 @@
 // tab or the split pane, the peek card, and back/forward jumps. A tab shows
 // one page, so opening a page puts that page in the tab, whatever its view.
 
-import type { Accessor, Setter } from "solid-js";
+import { createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
@@ -83,12 +83,14 @@ export function createNavigationActions(deps: NavigationDeps) {
   let navHistory: number[] = [];
   let navHistoryIdx = -1;
   let navJumping = false;
+  const [canGoBack, setCanGoBack] = createSignal(false);
 
   function recordNavJump(pageId: number) {
     if (navJumping) return;
     if (navHistory[navHistoryIdx] === pageId) return;
     navHistory = [...navHistory.slice(0, navHistoryIdx + 1), pageId].slice(-50);
     navHistoryIdx = navHistory.length - 1;
+    setCanGoBack(navHistoryIdx > 0);
   }
 
   function applyNavJump(pageId: number) {
@@ -108,6 +110,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function navJumpBack() {
     if (navHistoryIdx <= 0) return;
     navHistoryIdx -= 1;
+    setCanGoBack(navHistoryIdx > 0);
     const target = navHistory[navHistoryIdx];
     if (target !== undefined) applyNavJump(target);
   }
@@ -115,6 +118,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function navJumpForward() {
     if (navHistoryIdx >= navHistory.length - 1) return;
     navHistoryIdx += 1;
+    setCanGoBack(navHistoryIdx > 0);
     const target = navHistory[navHistoryIdx];
     if (target !== undefined) applyNavJump(target);
   }
@@ -229,7 +233,7 @@ export function createNavigationActions(deps: NavigationDeps) {
 
   return {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, canGoBack, openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   };
 }

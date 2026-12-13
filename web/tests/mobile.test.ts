@@ -6,6 +6,11 @@ import {
   saveOfflineCaptures,
   shouldSuspendVimForTouch,
 } from "../src/app/mobile";
+import {
+  computeRubberBandPull,
+  shouldDismissSheet,
+  shouldSettleDrawerOpen,
+} from "../src/app/mobileGestures";
 
 describe("mobile PWA helpers", () => {
   test("Vim mode suspends only on touch-only devices without a fine pointer", () => {
@@ -44,5 +49,21 @@ describe("mobile PWA helpers", () => {
     } finally {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, value: orig });
     }
+  });
+
+  test("mobile gesture physics: rubber-band pull, sheet dismiss, and drawer settle", () => {
+    expect(computeRubberBandPull(0)).toBe(0);
+    expect(computeRubberBandPull(120)).toBeGreaterThan(45);
+    expect(computeRubberBandPull(120)).toBeLessThan(112);
+
+    expect(shouldDismissSheet(120, 0.1, 400)).toBe(true); // past distance threshold
+    expect(shouldDismissSheet(45, 0.7, 400)).toBe(true); // quick downward flick
+    expect(shouldDismissSheet(30, 0.1, 400)).toBe(false); // short gentle drag springs back
+
+    expect(shouldSettleDrawerOpen(false, 100, 0.1, 280)).toBe(true); // dragged > 30% open
+    expect(shouldSettleDrawerOpen(false, 40, 0.6, 280)).toBe(true); // quick flick open
+    expect(shouldSettleDrawerOpen(false, 30, 0.05, 280)).toBe(false); // spring shut
+    expect(shouldSettleDrawerOpen(true, -100, -0.1, 280)).toBe(false); // dragged closed
+    expect(shouldSettleDrawerOpen(true, -20, -0.05, 280)).toBe(true); // stays open
   });
 });

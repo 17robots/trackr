@@ -40,6 +40,7 @@ import { createOverlayState } from "./app/overlayState";
 import { createQuickActions } from "./app/quickActions";
 import { createDisplayPrefs } from "./app/displayPrefs";
 import { createMobileEnv } from "./app/mobile";
+import { computeRubberBandPull, shouldSettleDrawerOpen } from "./app/mobileGestures";
 import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
@@ -632,7 +633,7 @@ export function App() {
 
   const {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, canGoBack, openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   } = createNavigationActions({
     patchFocusedPaneTab, openInNewTab, openTargetInSplit,
@@ -952,35 +953,140 @@ export function App() {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   };
 
+  let shellEl: HTMLDivElement | undefined;
+  const [pullState, setPullState] = createSignal<"idle" | "pulling" | "ready" | "syncing">("idle");
+  const [pullY, setPullY] = createSignal(0);
+
   let touchStartX = 0;
   let touchStartY = 0;
+  let touchLastX = 0;
+  let touchLastTime = 0;
+  let touchVelX = 0;
   let touchAtTop = false;
+  let touchMode: "none" | "drawer-open" | "drawer-close" | "ptr" | "ignored" = "none";
+  let drawerWidthPx = 280;
+
+  const clearDrawerDrag = () => {
+    if (!shellEl) return;
+    shellEl.classList.remove("drawer-dragging");
+    shellEl.style.removeProperty("--drawer-drag-x");
+    shellEl.style.removeProperty("--drawer-drag-progress");
+  };
+
   function onShellTouchStart(e: TouchEvent) {
     if (!isMobile() || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".cd-viewport, .modal, .quick-capture-card, .peek-panel, .cmd-palette, .tab-switcher-sheet")) {
+      touchMode = "ignored";
+      return;
+    }
     const t = e.touches[0];
     touchStartX = t.clientX;
     touchStartY = t.clientY;
-    const scroller = (e.target as HTMLElement | null)?.closest(".canvas-primary-pane, .node-page");
+    touchLastX = t.clientX;
+    touchLastTime = performance.now();
+    touchVelX = 0;
+    touchMode = "none";
+    const sb = shellEl?.querySelector(".sidebar") as HTMLElement | null;
+    drawerWidthPx = sb ? Math.max(240, sb.getBoundingClientRect().width) : 280;
+    const scroller = target?.closest(".canvas-primary-pane, .node-page-scroll, .node-page") as HTMLElement | null;
     touchAtTop = !scroller || scroller.scrollTop <= 1;
   }
-  function onShellTouchEnd(e: TouchEvent) {
-    if (!isMobile() || e.changedTouches.length !== 1) return;
-    const t = e.changedTouches[0];
+
+  function onShellTouchMove(e: TouchEvent) {
+    if (!isMobile() || touchMode === "ignored" || e.touches.length !== 1) return;
+    const t = e.touches[0];
     const dx = t.clientX - touchStartX;
     const dy = t.clientY - touchStartY;
-    if (Math.abs(dy) < 48) {
-      if (sidebarCollapsed() && touchStartX < 32 && dx > 56) {
-        setSidebarCollapsed(false);
+
+    if (touchMode === "none") {
+      if (sidebarCollapsed() && touchStartX < 32 && dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.25 && !hasOpenModal()) {
+        touchMode = "drawer-open";
+        shellEl?.classList.add("drawer-dragging");
+      } else if (!sidebarCollapsed() && dx < -12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        touchMode = "drawer-close";
+        shellEl?.classList.add("drawer-dragging");
+      } else if (
+        touchAtTop &&
+        sidebarCollapsed() &&
+        !hasOpenModal() &&
+        pullState() !== "syncing" &&
+        dy > 14 &&
+        dy > Math.abs(dx) * 1.4 &&
+        isOnline() &&
+        connected()
+      ) {
+        touchMode = "ptr";
+      } else if (Math.abs(dx) > 16 || Math.abs(dy) > 16) {
+        touchMode = "ignored";
         return;
-      }
-      if (!sidebarCollapsed() && dx < -56) {
-        setSidebarCollapsed(true);
+      } else {
         return;
       }
     }
-    if (touchAtTop && sidebarCollapsed() && !hasOpenModal() && dy > 85 && Math.abs(dx) < 48 && isOnline() && connected()) {
-      void reloadWorkspaceData().then(() => showToast("Synced"));
+
+    const now = performance.now();
+    const dt = Math.max(1, now - touchLastTime);
+    touchVelX = (t.clientX - touchLastX) / dt;
+    touchLastX = t.clientX;
+    touchLastTime = now;
+
+    if (touchMode === "drawer-open" && shellEl) {
+      const clamped = Math.max(0, Math.min(drawerWidthPx, dx));
+      const progress = clamped / drawerWidthPx;
+      shellEl.style.setProperty("--drawer-drag-x", `${Math.round(clamped - drawerWidthPx)}px`);
+      shellEl.style.setProperty("--drawer-drag-progress", progress.toFixed(3));
+    } else if (touchMode === "drawer-close" && shellEl) {
+      const clamped = Math.min(0, Math.max(-drawerWidthPx, dx));
+      const progress = 1 + clamped / drawerWidthPx;
+      shellEl.style.setProperty("--drawer-drag-x", `${Math.round(clamped)}px`);
+      shellEl.style.setProperty("--drawer-drag-progress", progress.toFixed(3));
+    } else if (touchMode === "ptr") {
+      const pulled = computeRubberBandPull(dy);
+      setPullY(pulled);
+      setPullState(pulled >= 56 ? "ready" : "pulling");
     }
+  }
+
+  function finishShellTouch(cancelled: boolean, endX: number) {
+    const mode = touchMode;
+    touchMode = "none";
+    if (!isMobile()) return;
+
+    if (mode === "drawer-open" || mode === "drawer-close") {
+      const dx = endX - touchStartX;
+      clearDrawerDrag();
+      if (!cancelled) {
+        const shouldOpen = shouldSettleDrawerOpen(mode === "drawer-close", dx, touchVelX, drawerWidthPx);
+        setSidebarCollapsed(!shouldOpen);
+      }
+      return;
+    }
+
+    if (mode === "ptr") {
+      if (!cancelled && pullState() === "ready" && isOnline() && connected()) {
+        setPullState("syncing");
+        setPullY(46);
+        void reloadWorkspaceData()
+          .then(() => showToast("Synced"))
+          .finally(() => {
+            setPullState("idle");
+            setPullY(0);
+          });
+      } else {
+        setPullState("idle");
+        setPullY(0);
+      }
+    }
+  }
+
+  function onShellTouchEnd(e: TouchEvent) {
+    const t = e.changedTouches[0];
+    finishShellTouch(false, t ? t.clientX : touchLastX);
+  }
+
+  function onShellTouchCancel() {
+    finishShellTouch(true, touchLastX);
   }
 
   return (
@@ -998,6 +1104,7 @@ export function App() {
       }
     >
       <div
+        ref={shellEl}
         class={[
           "shell",
           sidebarCollapsed() ? "collapsed" : "",
@@ -1006,7 +1113,9 @@ export function App() {
           .filter(Boolean)
           .join(" ")}
         onTouchStart={onShellTouchStart}
+        onTouchMove={onShellTouchMove}
         onTouchEnd={onShellTouchEnd}
+        onTouchCancel={onShellTouchCancel}
       >
       {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Pages + bottom Vault Switcher */}
       <Sidebar
@@ -1108,12 +1217,28 @@ export function App() {
           showToast(`Renamed vault to "${newTitle}"`);
         }}
       />
-      <Show when={!sidebarCollapsed()}>
+      <div
+        class={sidebarCollapsed() ? "mobile-drawer-backdrop" : "mobile-drawer-backdrop open"}
+        aria-hidden={sidebarCollapsed() ? "true" : "false"}
+        onClick={() => setSidebarCollapsed(true)}
+      />
+      <Show when={pullState() !== "idle"}>
         <div
-          class="mobile-drawer-backdrop"
-          aria-hidden="true"
-          onClick={() => setSidebarCollapsed(true)}
-        />
+          class={`mobile-ptr-pill ${pullState()}`}
+          style={{ transform: `translate3d(-50%, ${pullY()}px, 0)` }}
+          aria-live="polite"
+        >
+          <span class="mobile-ptr-icon" aria-hidden="true">
+            {pullState() === "syncing" ? "◌" : pullState() === "ready" ? "↑" : "↓"}
+          </span>
+          <span>
+            {pullState() === "syncing"
+              ? "Syncing…"
+              : pullState() === "ready"
+                ? "Release to sync"
+                : "Pull to sync"}
+          </span>
+        </div>
       </Show>
       <Show when={accountsModal()}>
         {(m) => (
@@ -1150,6 +1275,16 @@ export function App() {
           containerTab={containerTab()}
           saveStatus={effectiveSaveStatus()}
           canReopenClosedTab={canReopenClosedTab()}
+          canGoBack={canGoBack() || breadcrumbs().length > 0}
+          onGoBack={() => {
+            if (canGoBack()) {
+              navJumpBack();
+            } else {
+              const crumbs = breadcrumbs();
+              const parent = crumbs[crumbs.length - 1];
+              if (parent) openNode(parent);
+            }
+          }}
           tabDisplayInfo={tabDisplayInfo}
           getNewTabCandidates={(q) => buildPickerCandidates(q, false)}
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}

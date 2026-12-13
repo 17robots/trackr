@@ -4,6 +4,7 @@
 import { createSignal, onSettled } from "solid-js";
 import type { PropValue } from "../api";
 import type { PageView } from "../pageView";
+import { attachBottomSheetSwipeDismiss } from "./mobileGestures";
 
 export const MOBILE_BREAKPOINT_PX = 780;
 export const OFFLINE_CAPTURE_STORAGE_KEY = "trackr.offlineCaptures.v1";
@@ -179,8 +180,10 @@ export function createMobileEnv() {
     vv?.addEventListener("scroll", scheduleViewportSync);
     window.addEventListener("scroll", scheduleViewportSync, { passive: true });
     window.addEventListener("resize", scheduleViewportSync, { passive: true });
+    const detachSheetSwipe = attachBottomSheetSwipeDismiss(isMobile);
 
     return () => {
+      detachSheetSwipe();
       mqNarrow.removeEventListener("change", syncMedia);
       mqCoarse.removeEventListener("change", syncMedia);
       mqFine.removeEventListener("change", syncMedia);

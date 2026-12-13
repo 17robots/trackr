@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import type { TrackrNode } from "./api";
 import { IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
@@ -18,6 +19,8 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   saveStatus?: SaveStatus;
   /** A synced device's sync state; absent on home and unsynced vaults. */
   canReopenClosedTab?: boolean;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
   tabDisplayInfo: (tab: WorkspaceTab) => { icon: string; title: string };
   getNewTabCandidates: (query: string) => C[];
   onToggleSidebar: () => void;
@@ -44,6 +47,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
   const isSplitTab = createKeySelector(() => props.splitTabId);
   const [dragTabId, setDragTabId] = createSignal<string | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = createSignal<string | null>(null);
+  const [tabSheetOpen, setTabSheetOpen] = createSignal(false);
   const [ctxMenu, setCtxMenu] = createSignal<{
     tab: WorkspaceTab;
     tabIndex: number;
@@ -54,11 +58,12 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
   onSettled(() => {
     const closeMenu = () => setCtxMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && ctxMenu()) {
+      if (e.key === "Escape" && (ctxMenu() || tabSheetOpen())) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
         setCtxMenu(null);
+        setTabSheetOpen(false);
       }
     };
     window.addEventListener("click", closeMenu);
@@ -81,6 +86,19 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
       >
         <IconSidebar size={15} />
       </button>
+      <Show when={props.canGoBack && props.onGoBack}>
+        <button
+          type="button"
+          class="tabbar-mobile-back tabbar-mobile-only"
+          aria-label="Go back"
+          title="Back"
+          onClick={() => props.onGoBack?.()}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+      </Show>
       <div class="tab-strip">
         <For each={props.tabs}>
           {(t, idx) => {
@@ -370,7 +388,88 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <IconSearch size={13} />
           <span class="kbd" style="font-size: 10px; padding: 0 4px">⌘O</span>
         </button>
+
+        <button
+          type="button"
+          class="tabbar-mobile-count tabbar-mobile-only"
+          aria-label={`Open tabs (${props.tabs.length})`}
+          title="Switch or manage tabs"
+          onClick={() => setTabSheetOpen(true)}
+        >
+          <span class="tabbar-mobile-count-box">{props.tabs.length}</span>
+        </button>
       </div>
+
+      <Show when={tabSheetOpen()}>
+        <Portal>
+          <div class="tab-switcher-backdrop" onClick={() => setTabSheetOpen(false)}>
+            <div
+              class="tab-switcher-sheet"
+              role="dialog"
+              aria-label="Open tabs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="tab-switcher-header">
+                <strong>Tabs ({props.tabs.length})</strong>
+                <div class="tab-switcher-header-actions">
+                  <button
+                    type="button"
+                    class="btn compact primary"
+                    onClick={() => {
+                      setTabSheetOpen(false);
+                      props.onNewBlankTab();
+                    }}
+                  >
+                    + New tab
+                  </button>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => setTabSheetOpen(false)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+              <div class="tab-switcher-list">
+                <For each={props.tabs}>
+                  {(t) => {
+                    const info = () => props.tabDisplayInfo(t);
+                    const isAct = () => isActiveTab(t.id);
+                    return (
+                      <div
+                        class={isAct() ? "tab-switcher-row active" : "tab-switcher-row"}
+                        onClick={() => {
+                          props.onActivateTab(t.id);
+                          setTabSheetOpen(false);
+                        }}
+                      >
+                        <span class="tab-switcher-icon">{info().icon}</span>
+                        <span class="tab-switcher-title">{info().title}</span>
+                        <Show when={isAct()}>
+                          <span class="tab-switcher-badge">Current</span>
+                        </Show>
+                        <button
+                          type="button"
+                          class="tab-switcher-close"
+                          aria-label={`Close ${info().title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onCloseTab(t.id);
+                            if (props.tabs.length <= 1) setTabSheetOpen(false);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+          </div>
+        </Portal>
+      </Show>
     </div>
   );
 }
