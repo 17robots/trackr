@@ -1101,8 +1101,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         lastEmittedValue = nextVal;
         return;
       }
+      if (nextVal === lastEmittedValue) return;
       const cur = cmView.state.doc.toString();
-      if (nextVal !== cur && nextVal !== lastEmittedValue) {
+      if (nextVal !== cur) {
         // Never clobber an active editor's open newline / trailing whitespace with a trimmed save echo
         if (cmView.hasFocus && nextVal.trim() === cur.trim()) {
           lastEmittedValue = nextVal;

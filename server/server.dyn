@@ -9,6 +9,7 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
+use "heap/compress/gzip"
 use "heap/container/array"
 use json "heap/encoding/json"
 use "heap/mem"
@@ -26,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.3.5"
+pub const Version: str = "0.3.6"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -61,6 +62,8 @@ thread_local cors_origin: []const u8
 // Whether that Origin was let in only by the foreign-origin bearer rule. Such
 // a request is never signed in by a cookie, only by its own bearer token.
 thread_local foreign_origin: bool
+// Whether the client sent Accept-Encoding: gzip for this request.
+thread_local req_accepts_gzip: bool
 // The account behind this request to a vault on a --vaults server, and its
 // role there ("owner", "editor", "viewer" or ""), set by check_vault_access.
 thread_local vault_account: i64
@@ -200,9 +203,25 @@ fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
     console.eprintln("trackr: response for status {} could not be encoded; answering 500", status)
     code = 500
   }
-  headers: [5]http.Header
+  headers: [7]http.Header
   headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
   n := add_cors_headers(headers[..], 1)
+  if req_accepts_gzip && body.len >= 1024 {
+    gz_arena := mem.arena_alloc(0)
+    defer mem.arena_release(gz_arena)
+    gz := gzip.compress(gz_arena, body, 4)
+    if gz.len > 0 && gz.len < body.len {
+      headers[1] = http.Header{ name: "Vary", value: "Origin, Accept-Encoding" }
+      headers[n] = http.Header{ name: "Content-Encoding", value: "gzip" }
+      n += 1
+      try http.respond(res, gz, http.ResponseOptions{
+        status: code,
+        content_type: "application/json",
+        headers: headers[..n],
+      })
+      return
+    }
+  }
   try http.respond(res, body, http.ResponseOptions{
     status: code,
     content_type: "application/json",
@@ -1302,6 +1321,7 @@ fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
   cors_origin = ""
   foreign_origin = false
   head := req.raw[..req.header_length]
+  req_accepts_gzip = bytes.contains(http.header(head, "Accept-Encoding") catch "", "gzip")
   origin := bytes.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
   host := bytes.trim(http.header(head, "Host") catch "")
@@ -1316,6 +1336,7 @@ fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
 
 fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<ServerApp>) !io.IoErr {
   defer cors_origin = ""
+  defer req_accepts_gzip = false
   if !accept_origin(req, req.path, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return

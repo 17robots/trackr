@@ -331,6 +331,27 @@ export function getNodeTitleMap(
 
 type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
 const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
+const nodeBodyLinksCache = new WeakMap<TrackrNode, string[]>();
+
+function bodyWikilinksFor(n: TrackrNode): string[] {
+  const cached = nodeBodyLinksCache.get(n);
+  if (cached) return cached;
+  if (!n.body_md || !n.body_md.includes("[[")) {
+    nodeBodyLinksCache.set(n, []);
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const l of extractWikilinks(n.body_md)) {
+    const low = l.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      out.push(low);
+    }
+  }
+  nodeBodyLinksCache.set(n, out);
+  return out;
+}
 
 function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
   let index = wikilinkBacklinkIndexCache.get(allNodes);
@@ -345,15 +366,8 @@ function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBack
     list.push({ node, propKey });
   };
   for (const n of allNodes) {
-    if (n.body_md && n.body_md.includes("[[")) {
-      const seenBody = new Set<string>();
-      for (const l of extractWikilinks(n.body_md)) {
-        const low = l.toLowerCase();
-        if (!seenBody.has(low)) {
-          seenBody.add(low);
-          push(low, n, null);
-        }
-      }
+    for (const low of bodyWikilinksFor(n)) {
+      push(low, n, null);
     }
     const propsObj = n.props;
     if (propsObj) {
