@@ -959,3 +959,86 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
   }
   testing.expect(bytes.contains(reloaded.body_md, "Edited in Neovim!"), "DB node has external disk edit")
 }
+
+pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := "/tmp/trackr_cross_db_reconcile_v081"
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  defer { _ = fs.remove_tree_in(arena, dir) catch {} }
+
+  // PC A creates "Roadtrip" (id 1) and exports to a shared Git folder.
+  pc_a := open_memory(arena) catch {
+    testing.expect(false, "open_memory pc_a failed")
+    return
+  }
+  defer close_engine(pc_a)
+  ws_a := ensure_workspace(arena, pc_a, "a", "PC A") catch { break Workspace{} }
+  a_note := create_node(arena, pc_a, CreateNode{
+    workspace_id: ws_a.id,
+    title: "Roadtrip",
+    body_md: "Version 1 from PC A",
+    actor: "test",
+  }) catch { break Node{} }
+  _ = export_workspace_dir(arena, pc_a, ws_a.id, dir) catch {
+    testing.expect(false, "pc_a initial export failed")
+    return
+  }
+
+  // PC B already has its own "Local Only" (id 1), then pulls & imports "Roadtrip" (gets id 2).
+  pc_b := open_memory(arena) catch {
+    testing.expect(false, "open_memory pc_b failed")
+    return
+  }
+  defer close_engine(pc_b)
+  _ = ensure_workspace(arena, pc_b, "other", "Other") catch { break Workspace{} }
+  ws_b := ensure_workspace(arena, pc_b, "b", "PC B") catch { break Workspace{} }
+  b_local := create_node(arena, pc_b, CreateNode{
+    workspace_id: ws_b.id,
+    title: "Local Only",
+    body_md: "Keep untouched",
+    actor: "test",
+  }) catch { break Node{} }
+  r1 := import_workspace_dir(arena, pc_b, ws_b.id, dir) catch {
+    testing.expect(false, "pc_b first import failed")
+    return
+  }
+  testing.expect(r1.nodes_created == 1 && r1.nodes_updated == 0, "first pull creates Roadtrip on PC B")
+
+  // PC A edits "Roadtrip" (still id 1 on PC A!), exports & pushes.
+  _ = update_node(arena, pc_a, UpdateNode{
+    workspace_id: ws_a.id,
+    id: a_note.id,
+    body_md: orm.some<str>("Version 2 edited on PC A"),
+    actor: "test",
+  }) catch {
+    testing.expect(false, "pc_a update failed")
+    return
+  }
+  _ = export_workspace_dir(arena, pc_a, ws_a.id, dir) catch {
+    testing.expect(false, "pc_a second export failed")
+    return
+  }
+
+  // PC B pulls & imports again: must update PC B's existing Roadtrip in place with ZERO duplicates!
+  r2 := import_workspace_dir(arena, pc_b, ws_b.id, dir) catch {
+    testing.expect(false, "pc_b second import failed")
+    return
+  }
+  testing.expect(r2.nodes_created == 0 && r2.nodes_updated == 1, "second pull updates existing page in place without duplicating")
+  all_b := query_collection(arena, pc_b, CollectionQuery{
+    workspace_id: ws_b.id,
+    scope: .Global,
+    limit: NoLimit,
+  }) catch []
+  testing.expect(all_b.len == 2, "PC B still has exactly 2 pages (no duplicates)")
+  kept_local := get_node(arena, pc_b, ws_b.id, b_local.id) catch { break Node{} }
+  testing.expect(bytes.equal(kept_local.body_md, "Keep untouched"), "PC B local page stays untouched")
+  found_v2 := false
+  for n in all_b {
+    if bytes.equal(n.title, "Roadtrip") && bytes.contains(n.body_md, "Version 2 edited on PC A") {
+      found_v2 = true
+    }
+  }
+  testing.expect(found_v2, "PC B Roadtrip has updated Version 2 body")
+}

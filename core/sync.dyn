@@ -513,6 +513,23 @@ fn import_markdown_file(
       node_id = 0
     }
   }
+  // When importing from another machine/database whose internal SQLite IDs
+  // differ, match an existing sibling page in the same folder by exact title
+  // so repeated pulls update in place instead of creating duplicate pages.
+  if node_id == 0 {
+    siblings := query_collection(arena, eng, CollectionQuery{
+      workspace_id: workspace_id,
+      scope: .Local,
+      container_id: parent_container_id,
+      limit: NoLimit,
+    }) catch []
+    for s in siblings {
+      if bytes.equal(s.title, title) {
+        node_id = s.id
+        break
+      }
+    }
+  }
 
   if node_id > 0 {
     _ = try update_node(arena, eng, UpdateNode{
