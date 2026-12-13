@@ -705,7 +705,8 @@
 
   .page-header-hero {
     gap: 6px;
-    padding-bottom: 2px;
+    padding: 2px 4px;
+    margin: 0 -4px;
     align-items: center;
   }
 

@@ -216,15 +216,30 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       const visibleCount = isCollapsed() ? 0 : totalPropCount();
       const maxSlot = visibleCount; // 0..visibleCount-1 = prop rows, visibleCount = "+ Add property"
 
+      const clearInnerFocus = () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && rootEl?.contains(active)) {
+          active.blur();
+        }
+        if (openPropPicker() !== null) {
+          setOpenPropPicker(null);
+          setRelPickerFilter("");
+        }
+      };
+
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
+        clearInnerFocus();
         props.onFocusSlot(-1);
         return;
       }
       if (e.key === "ArrowDown" || (!e.shiftKey && low === "j")) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
+        clearInnerFocus();
         setFooterOnToggle(false);
         if (slot < maxSlot) {
           props.onFocusSlot(slot + 1);
@@ -242,6 +257,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       if (e.key === "ArrowUp" || (!e.shiftKey && low === "k")) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
+        clearInnerFocus();
         setFooterOnToggle(false);
         if (slot === 0 && props.onExitUp) {
           props.onFocusSlot(-1);
@@ -693,7 +710,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               props.onUpdateProp(props.node, f.name, val);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Enter" || e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.blur();
+              }
             }}
           />
           <Show when={parsedUrl()}>
@@ -730,7 +751,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           );
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Enter" || e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+          }
         }}
       />
     );

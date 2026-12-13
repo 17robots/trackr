@@ -540,7 +540,7 @@ td.inline-cell.editable:hover {
 }
 
 td.inline-cell.editing {
-  padding: 4px 6px;
+  padding: var(--cell-py) var(--cell-px);
 }
 
 .inline-cell-input {
@@ -550,7 +550,10 @@ td.inline-cell.editing {
   color: var(--text);
   border: 1px solid var(--accent);
   border-radius: 5px;
-  padding: 4px 7px;
+  padding: 2px 6px;
+  margin: -3px -7px;
+  line-height: 1.35;
+  box-sizing: border-box;
   font: inherit;
   font-size: 12.5px;
   outline: none;

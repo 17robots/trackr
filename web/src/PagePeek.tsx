@@ -178,6 +178,10 @@ export function PagePeek(props: PagePeekProps) {
   }
 
   function focusSlot(idx: number) {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".page-peek .page-header, .page-peek .page-props-section")) {
+      active.blur();
+    }
     const clamped = Math.max(0, Math.min(addPropSlot(), idx));
     setFocusedSlot(clamped);
     queueMicrotask(() => {

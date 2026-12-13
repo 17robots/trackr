@@ -179,6 +179,13 @@ export function DateRangeInput(p: {
         class={inputCls()}
         type="date"
         value={startVal()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+          }
+        }}
         onChange={(e) => {
           const nextStart = e.currentTarget.value.trim();
           if (!nextStart) {
@@ -217,6 +224,13 @@ export function DateRangeInput(p: {
           type="date"
           min={startVal() || undefined}
           value={endVal()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              e.currentTarget.blur();
+            }
+          }}
           onChange={(e) => {
             const nextEnd = e.currentTarget.value.trim();
             const curStart = startVal();

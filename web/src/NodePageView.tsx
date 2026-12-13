@@ -352,6 +352,10 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function focusSlot(idx: number) {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".page-header, .page-props-section")) {
+      active.blur();
+    }
     const maxSlot = totalNavSlots() - 1;
     if (diagramSlotIdx() >= 0 && idx >= diagramSlotIdx()) {
       if (!focusDiagram()) setFocusedSlot(diagramSlotIdx());
