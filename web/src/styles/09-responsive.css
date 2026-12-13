@@ -10,6 +10,7 @@
 .tabbar-mobile-only,
 .studio-mobile-pane-switch,
 .studio-mobile-top-actions,
+.studio-mobile-close-btn,
 .studio-format-mobile,
 .touch-format-toolbar,
 .calendar-mobile-dots,
@@ -879,6 +880,7 @@
   .peek-backdrop.center,
   .peek-backdrop.side,
   .cmd-backdrop {
+    z-index: 110 !important;
     align-items: flex-end !important;
     justify-content: center !important;
     padding: 0 !important;
@@ -1628,10 +1630,11 @@
 
   /* Full-screen Mobile Report Studio with clean Edit / Live Preview switcher */
   .modal.studio-modal {
+    box-sizing: border-box;
     height: 100dvh !important;
     max-height: 100dvh !important;
     border-radius: 0 !important;
-    padding: env(safe-area-inset-top, 0px) 0 0 !important;
+    padding: max(6px, env(safe-area-inset-top, 0px)) 0 0 !important;
     overflow: hidden !important;
     display: flex;
     flex-direction: column;
@@ -1654,6 +1657,8 @@
 
   .studio-topbar-main {
     width: 100%;
+    flex-wrap: nowrap !important;
+    align-items: center;
     gap: 6px !important;
   }
 
@@ -1664,8 +1669,14 @@
     display: none !important;
   }
 
+  .studio-mobile-close-btn {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
   .studio-mobile-top-actions {
     display: flex;
+    flex-shrink: 0;
   }
 
   .studio-name-input {

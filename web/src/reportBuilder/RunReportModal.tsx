@@ -5,6 +5,7 @@ import {
   For,
   Show,
 } from "solid-js";
+import { Portal } from "@solidjs/web";
 import type { PageBlock, ModelForm, TrackrNode } from "../api";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { executeDocumentReport, renderReportDocument } from "../reportRunner";
@@ -122,6 +123,7 @@ export function RunReportModal(props: {
   const isHtml = () => props.output.kind === "pdf" || props.output.kind === "html";
 
   return (
+    <Portal>
     <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <div class="modal" style="max-width: 920px; width: 94vw" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
@@ -200,5 +202,6 @@ export function RunReportModal(props: {
         </Show>
       </div>
     </div>
+    </Portal>
   );
 }

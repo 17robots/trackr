@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { parseFlatDcf } from "./api";
 import {
   REPORT_KIND_META,
@@ -325,7 +326,8 @@ export function ReportStudioModal(props: StudioModalProps) {
   };
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(requestClose)}>
+    <Portal>
+    <div class="modal-backdrop studio-modal-backdrop" {...backdropCloser(requestClose)}>
       <div class="modal studio-modal" ref={modalEl} onClick={(e) => e.stopPropagation()}>
         <Show when={confirmClose()}>
           <div
@@ -345,6 +347,13 @@ export function ReportStudioModal(props: StudioModalProps) {
         {/* Top Studio Toolbar */}
         <div class="studio-topbar">
           <div class="row studio-topbar-main" style="gap: 8px; flex: 1; min-width: 0">
+            <button
+              type="button"
+              class="btn compact studio-mobile-close-btn"
+              onClick={requestClose}
+            >
+              ✕ Close
+            </button>
             <span class="pill accent studio-kind-badge">
               {REPORT_KIND_META[kind()].icon} {REPORT_KIND_META[kind()].shortLabel}
             </span>
@@ -375,9 +384,6 @@ export function ReportStudioModal(props: StudioModalProps) {
                 onClick={() => void handleSave()}
               >
                 {saving() ? "Saving…" : "Save"}
-              </button>
-              <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
-                ×
               </button>
             </div>
           </div>
@@ -540,5 +546,6 @@ export function ReportStudioModal(props: StudioModalProps) {
         </div>
       </div>
     </div>
+    </Portal>
   );
 }

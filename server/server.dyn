@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.3.12"
+pub const Version: str = "0.3.13"
 
 struct ServerApp {
   engine: *core.Engine,
