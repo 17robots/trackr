@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.7.0"
+pub const Version: str = "0.8.0"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -69,7 +69,7 @@ thread_local req_accepts_gzip: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [66]http.Route<ServerApp> = [
+routes: [67]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -121,6 +121,7 @@ routes: [66]http.Route<ServerApp> = [
   http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
   http.get("/api/v1/workspaces/:ws/events", handle_list_events),
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
+  http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
   http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
   http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),

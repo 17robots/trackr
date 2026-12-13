@@ -102,9 +102,10 @@ export function createServerSync(deps: ServerSyncDeps) {
     };
   }
 
-  /** Polls the event log while the tab is visible; returns the cleanup. */
+  /** Polls the event log with sub-second delta sync while the tab is visible; returns the cleanup. */
   function startPolling(): () => void {
     let syncBusy = false;
+    let supportsDeltaEndpoint = true;
     let supportsHeadEndpoint = true;
     let lastActivityAt = Date.now();
     let syncTimer: number | undefined;
@@ -115,8 +116,8 @@ export function createServerSync(deps: ServerSyncDeps) {
 
     const nextPollDelay = () => {
       const idleMs = Date.now() - lastActivityAt;
-      if (idleMs > 30_000) return 3500;
-      return isNarrowViewport() ? 1500 : 900;
+      if (idleMs > 30_000) return 2500;
+      return isNarrowViewport() ? 750 : 450;
     };
 
     const scheduleNext = () => {
@@ -128,14 +129,90 @@ export function createServerSync(deps: ServerSyncDeps) {
       }, nextPollDelay());
     };
 
+    const applyDeltaNodes = (
+      wsId: number,
+      changedNodes: TrackrNode[],
+      deletedIds: number[],
+    ) => {
+      const delSet = new Set(deletedIds);
+      const changedById = new Map(changedNodes.map((n) => [n.id, n]));
+      setRawNodes((prev) => {
+        const seen = new Set<number>();
+        const next: TrackrNode[] = [];
+        for (const existing of prev) {
+          if (delSet.has(existing.id)) continue;
+          const upd = changedById.get(existing.id);
+          if (upd) {
+            seen.add(existing.id);
+            next.push(
+              isBodyDirty(`${wsId}:${existing.id}`)
+                ? { ...upd, body_md: existing.body_md }
+                : upd,
+            );
+          } else {
+            next.push(existing);
+          }
+        }
+        for (const upd of changedNodes) {
+          if (!seen.has(upd.id) && !delSet.has(upd.id)) {
+            next.push(upd);
+          }
+        }
+        return reconcileNodesById(prev, next);
+      });
+    };
+
+    const pullFullWorkspace = async (wsId: number) => {
+      const askedAt = Date.now();
+      const [nRes, bRes, meta] = await Promise.all([
+        client().listNodes(wsId),
+        client().listAllBlocks(wsId),
+        client().meta(),
+      ]);
+      setRawNodes((prev) => {
+        // Keep bodies that still have a queued or retrying save.
+        const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
+        const fresh = nRes.nodes.map((n) =>
+          isBodyDirty(`${wsId}:${n.id}`) && localBody.has(n.id)
+            ? { ...n, body_md: localBody.get(n.id)! }
+            : n,
+        );
+        return reconcileNodesById(prev, fresh);
+      });
+      setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
+      const fresh = (meta.workspaces ?? []).find((w) => w.id === wsId);
+      if (fresh) onWorkspacePulled(fresh, askedAt);
+    };
+
     const pollExternalEvents = async () => {
       if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
       const ws = workspace();
       if (!ws || !connected() || connecting()) return;
-      if (Date.now() - lastLocalMutationAt < 900) return;
+      if (Date.now() - lastLocalMutationAt < 700) return;
       if (isTypingTarget(document.activeElement)) return;
       syncBusy = true;
       try {
+        if (supportsDeltaEndpoint) {
+          try {
+            const delta = await client().eventsDelta(ws.id, lastSyncedEventSeq);
+            if (typeof delta?.seq === "number" && delta.seq > lastSyncedEventSeq) {
+              lastSyncedEventSeq = delta.seq;
+              if (delta.mode === "delta") {
+                applyDeltaNodes(ws.id, delta.nodes ?? [], delta.deleted_ids ?? []);
+              } else if (delta.mode === "full") {
+                await pullFullWorkspace(ws.id);
+              }
+            }
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("404")) {
+              supportsDeltaEndpoint = false;
+            } else {
+              throw err;
+            }
+          }
+        }
         let latestSeq = lastSyncedEventSeq;
         if (supportsHeadEndpoint) {
           try {
@@ -155,25 +232,7 @@ export function createServerSync(deps: ServerSyncDeps) {
         }
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
-          const askedAt = Date.now();
-          const [nRes, bRes, meta] = await Promise.all([
-            client().listNodes(ws.id),
-            client().listAllBlocks(ws.id),
-            client().meta(),
-          ]);
-          setRawNodes((prev) => {
-            // Keep bodies that still have a queued or retrying save.
-            const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
-            const fresh = nRes.nodes.map((n) =>
-              isBodyDirty(`${ws.id}:${n.id}`) && localBody.has(n.id)
-                ? { ...n, body_md: localBody.get(n.id)! }
-                : n,
-            );
-            return reconcileNodesById(prev, fresh);
-          });
-          setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
-          const fresh = (meta.workspaces ?? []).find((w) => w.id === ws.id);
-          if (fresh) onWorkspacePulled(fresh, askedAt);
+          await pullFullWorkspace(ws.id);
         }
       } catch {
         // Silent retry on next interval

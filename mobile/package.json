@@ -1,0 +1,26 @@
+{
+  "name": "trackr-mobile",
+  "version": "0.8.0",
+  "private": true,
+  "description": "Native iOS & Android Capacitor wrapper for Trackr",
+  "scripts": {
+    "build:web": "cd ../web && bun run build",
+    "sync": "bun run build:web && bunx cap sync",
+    "add:ios": "bunx cap add ios",
+    "add:android": "bunx cap add android",
+    "ios": "bun run sync && bunx cap open ios",
+    "android": "bun run sync && bunx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/haptics": "^7.0.0",
+    "@capacitor/keyboard": "^7.0.0",
+    "@capacitor/status-bar": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  }
+}

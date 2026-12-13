@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
+import { triggerHaptic } from "./app/nativeBridge";
 import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
 import { buildDailyAgendaEntries, isAgendaNodeDone } from "./dailyAgenda";
 import { todayIso } from "./dates";
@@ -95,6 +96,7 @@ export function DailyDueStrip(props: DailyDueStripProps) {
                     onTouchEnd={(e) => {
                       e.currentTarget.style.transform = "";
                       if (swipeOffset >= 56) {
+                        triggerHaptic("light");
                         toggleDone(!isDone());
                       }
                       swipeOffset = 0;

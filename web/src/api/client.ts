@@ -522,6 +522,15 @@ export class TrackrClient {
     return this.request<{ seq: number }>(`/api/v1/workspaces/${wsId}/events/head`);
   }
 
+  eventsDelta(wsId: number, since: number) {
+    return this.request<{
+      seq: number;
+      mode: "noop" | "delta" | "full";
+      nodes?: TrackrNode[];
+      deleted_ids?: number[];
+    }>(`/api/v1/workspaces/${wsId}/events/delta?since=${since}`);
+  }
+
   getPageShare(wsId: number, nodeId: number) {
     return this.request<{ shared: boolean; token?: string; created_at?: string }>(
       `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,

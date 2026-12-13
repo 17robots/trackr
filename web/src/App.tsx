@@ -49,6 +49,7 @@ import {
   reloadFreshApp,
   startServiceWorkerUpdateWatcher,
 } from "./app/versionWatcher";
+import { initNativeBridge } from "./app/nativeBridge";
 import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
@@ -918,6 +919,37 @@ export function App() {
       onOpenNode: (n) => openNode(n),
     });
     const stopUpdateWatch = startServiceWorkerUpdateWatcher(() => setSwUpdateReady(true));
+    const stopNativeBridge = initNativeBridge({
+      onDeepLink: (action) => {
+        if (action.kind === "daily") {
+          void openDailyNote();
+        } else if (action.kind === "search") {
+          setGlobalSearchOpen(true);
+        } else if (action.kind === "capture") {
+          setCapturePrefill({ title: action.title, body: action.body });
+          setQuickCaptureOpen(true);
+        }
+      },
+      onHardwareBack: () => {
+        if (peekState()) {
+          setPeekState(null);
+          return true;
+        }
+        if (quickCaptureOpen()) {
+          setQuickCaptureOpen(false);
+          return true;
+        }
+        if (globalSearchOpen()) {
+          setGlobalSearchOpen(false);
+          return true;
+        }
+        if (!sidebarCollapsed()) {
+          setSidebarCollapsed(true);
+          return true;
+        }
+        return false;
+      },
+    });
 
     return () => {
       stopMutationStatus();
@@ -925,6 +957,7 @@ export function App() {
       stopRunPolling();
       stopReminders();
       stopUpdateWatch();
+      stopNativeBridge();
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onDocPointerDown);

@@ -879,3 +879,83 @@ pub fn test_page_shares_and_events_head() {
   }
   testing.expect(!still_found, "revoked share token no longer resolves")
 }
+
+pub fn test_bidirectional_watch_step_syncs_both_ways() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+  ws := ensure_workspace(arena, eng, "watch", "Watch Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  page := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    title: "Neovim Note",
+    body_md: "Initial line",
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create_node failed")
+    return
+  }
+
+  dir := "/tmp/trackr_watch_test_v080"
+  _ = fs.remove_tree_in(arena, dir) catch {}
+  defer { _ = fs.remove_tree_in(arena, dir) catch {} }
+
+  _ = export_workspace_dir(arena, eng, ws.id, dir) catch {
+    testing.expect(false, "initial export failed")
+    return
+  }
+  last_seq := latest_event_seq(arena, eng, ws.id) catch 0
+  last_fp := sync_dir_fingerprint(arena, dir)
+  testing.expect(last_fp != 0, "sync_dir_fingerprint is non-zero after export")
+
+  // 1. No change -> Noop
+  s0 := sync_watch_step(arena, eng, ws.id, dir, &last_seq, &last_fp) catch {
+    testing.expect(false, "noop watch step failed")
+    return
+  }
+  testing.expect(s0.action == .Noop, "unchanged DB and folder returns Noop")
+
+  // 2. Edit in Trackr DB -> Exported to disk
+  _ = update_node(arena, eng, UpdateNode{
+    workspace_id: ws.id,
+    id: page.id,
+    body_md: orm.some<str>("Edited inside Trackr"),
+    actor: "test",
+  }) catch {
+    testing.expect(false, "update_node failed")
+    return
+  }
+  s1 := sync_watch_step(arena, eng, ws.id, dir, &last_seq, &last_fp) catch {
+    testing.expect(false, "export watch step failed")
+    return
+  }
+  testing.expect(s1.action == .Exported, "DB edit triggers Exported watch step")
+  disk_text := fs.read_all(arena, strings.format(arena, "{}/Neovim Note.md", dir), 1 * mem.MiB) catch {
+    testing.expect(false, "read_all exported file failed")
+    return
+  }
+  testing.expect(bytes.contains(disk_text, "Edited inside Trackr"), "exported file has updated DB body")
+
+  // 3. Edit Markdown file on disk -> Imported back into Trackr DB
+  new_md := "---\nid: 1\n---\n\nEdited in Neovim!\n"
+  fs.write_all(strings.format(arena, "{}/Neovim Note.md", dir), new_md) catch {
+    testing.expect(false, "write_all failed")
+    return
+  }
+  s2 := sync_watch_step(arena, eng, ws.id, dir, &last_seq, &last_fp) catch {
+    testing.expect(false, "import watch step failed")
+    return
+  }
+  testing.expect(s2.action == .Imported, "disk edit triggers Imported watch step")
+  reloaded := get_node(arena, eng, ws.id, page.id) catch {
+    testing.expect(false, "get_node failed")
+    return
+  }
+  testing.expect(bytes.contains(reloaded.body_md, "Edited in Neovim!"), "DB node has external disk edit")
+}

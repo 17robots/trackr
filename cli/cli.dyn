@@ -10,6 +10,7 @@ use "std/console"
 use "std/fs"
 use "std/net/http"
 use "std/process"
+use "std/time"
 use json "heap/encoding/json"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
@@ -61,6 +62,8 @@ fn print_help() i32 {
   console.println("  trackr blueprint [DB] [--workspace W]        Export workspace.dcf blueprint to stdout")
   console.println("  trackr sync export DIR [DB] [--workspace W]  Export workspace to plain .md + .dcf folder")
   console.println("  trackr sync import DIR [DB] [--workspace W]  Import edits & new .md/.dcf files into DB")
+  console.println("  trackr sync watch DIR [DB] [--workspace W] [--interval MS]")
+  console.println("                                               Live two-way mirror between DB and a .md folder")
   console.println("  trackr version                               Show version")
   console.println("  trackr help                                  Show this help")
   console.println("")
@@ -731,7 +734,7 @@ fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
     if bytes.equal(args[0], "remove") { return cmd_sync_remove(arena, args[1..]) }
   }
   if args.len < 2 {
-    console.eprintln("usage: trackr sync <export|import> <DIR> [DB] [--workspace W]")
+    console.eprintln("usage: trackr sync <export|import|watch> <DIR> [DB] [--workspace W] [--interval MS]")
     return 2
   }
   sub := args[0]
@@ -773,7 +776,67 @@ fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  console.eprintln("unknown sync subcommand: {} (expected export or import)", sub)
+  if bytes.equal(sub, "watch") {
+    iv_str := flag_value(args[2..], "--interval", "1000")
+    iv_ms := parse.value<i64>(iv_str) catch 1000
+    if iv_ms < 200 { iv_ms = 200 }
+    if iv_ms > 30000 { iv_ms = 30000 }
+
+    // Initial handshake: if folder already has .md/.dcf files, import external edits first,
+    // then export so both SQLite and disk start in lockstep.
+    if fs.exists(dir_path) && core.sync_dir_fingerprint(arena, dir_path) != 0 {
+      irep := core.import_workspace_dir(arena, eng, ws.id, dir_path) catch { break core.SyncReport{} }
+      if irep.nodes_updated > 0 || irep.nodes_created > 0 {
+        console.println(
+          "trackr sync watch: imported {} updated, {} created from {}",
+          irep.nodes_updated,
+          irep.nodes_created,
+          dir_path,
+        )
+      }
+    }
+    erep := core.export_workspace_dir(arena, eng, ws.id, dir_path) catch err {
+      console.eprintln("trackr: initial sync export failed: {}", err)
+      return 1
+    }
+    last_seq := core.latest_event_seq(arena, eng, ws.id) catch 0
+    last_fp := core.sync_dir_fingerprint(arena, dir_path)
+    console.println(
+      "trackr sync watch: mirroring {} <-> {} ({} nodes, every {}ms; Ctrl+C to stop)",
+      db_path,
+      dir_path,
+      erep.nodes_exported,
+      iv_ms,
+    )
+    for {
+      time.sleep(iv_ms * time.Millisecond)
+      tick_arena := mem.arena_alloc(0)
+      step := core.sync_watch_step(tick_arena, eng, ws.id, dir_path, &last_seq, &last_fp) catch err {
+        console.eprintln("trackr sync watch: {}", err)
+        mem.arena_release(tick_arena)
+        continue
+      }
+      case step.action {
+        .Exported => {
+          console.println("trackr sync watch: DB -> folder ({} nodes)", step.report.nodes_exported)
+        }
+        .Imported => {
+          if step.report.nodes_updated > 0 || step.report.nodes_created > 0 {
+            console.println(
+              "trackr sync watch: folder -> DB ({} updated, {} created)",
+              step.report.nodes_updated,
+              step.report.nodes_created,
+            )
+          }
+        }
+        .Noop => {}
+      }
+      mem.arena_release(tick_arena)
+    }
+    return 0
+  }
+
+  console.eprintln("unknown sync subcommand: {} (expected export, import, or watch)", sub)
   return 2
 }
 

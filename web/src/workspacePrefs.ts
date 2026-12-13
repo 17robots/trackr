@@ -185,6 +185,8 @@ export function loadSavedTheme(): ThemeId {
   return "notion";
 }
 
+import { syncNativeStatusBar } from "./app/nativeBridge";
+
 const THEME_META_COLOR: Record<ThemeId, string> = {
   notion: "#191919",
   "notion-light": "#ffffff",
@@ -196,8 +198,10 @@ const THEME_META_COLOR: Record<ThemeId, string> = {
 
 export function applyTheme(t: ThemeId) {
   document.documentElement.dataset.theme = t;
+  const color = THEME_META_COLOR[t] ?? "#191919";
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", THEME_META_COLOR[t] ?? "#191919");
+  if (meta) meta.setAttribute("content", color);
+  syncNativeStatusBar(color, t !== "notion-light" && t !== "paper");
   try {
     localStorage.setItem(THEME_STORAGE_KEY, t);
   } catch {

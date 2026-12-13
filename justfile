@@ -61,7 +61,7 @@ test-desktop: build-all build-desktop
 install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
     mkdir -p "{{prefix}}/bin" "{{prefix}}/share/applications" "{{prefix}}/share/mime/packages" \
       "{{prefix}}/share/icons/hicolor/scalable/apps" "{{prefix}}/share/icons/hicolor/256x256/apps"
-    install -m 755 build/trackr build/trackr-desktop "{{prefix}}/bin/"
+    install -m 755 build/trackr build/trackr-desktop packaging/trackr-quick-capture "{{prefix}}/bin/"
     install -m 644 desktop/trackr.desktop "{{prefix}}/share/applications/trackr.desktop"
     install -m 644 desktop/trackr-mime.xml "{{prefix}}/share/mime/packages/trackr.xml"
     install -m 644 desktop/assets/trackr.svg "{{prefix}}/share/icons/hicolor/scalable/apps/trackr.svg"
@@ -74,6 +74,11 @@ install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
 # Build downloadable Linux packages (tar.gz + AppImage when appimagetool is available) into build/dist/
 package-linux: build-all build-desktop
     ./packaging/linux/build-package.sh
+
+# Build the web UI and sync it into the native iOS/Android Capacitor wrapper (mobile/)
+mobile-sync:
+    cd web && bun run build
+    cd mobile && bun install && bunx cap sync
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).

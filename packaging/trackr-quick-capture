@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Global desktop quick-capture launcher for Trackr (Wayland / Niri / Hyprland / X11).
+# Pops up a lightweight prompt via fuzzel (or wofi / rofi / zenity) and saves
+# straight into your local or remote Trackr vault via `trackr capture`.
+#
+# Optional environment overrides (or ~/.config/trackr/capture.env):
+#   TRACKR_BIN=/path/to/trackr
+#   TRACKR_DB=$HOME/Trackr/Personal.trackr
+#   TRACKR_SERVER=https://arch-desktop.tail341698.ts.net
+#   TRACKR_VAULT=Personal
+#   TRACKR_TOKEN=trk_...
+
+set -euo pipefail
+
+if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/trackr/capture.env" ]]; then
+  # shellcheck disable=SC1090
+  source "${XDG_CONFIG_HOME:-$HOME/.config}/trackr/capture.env"
+fi
+
+TRACKR_BIN="${TRACKR_BIN:-$(command -v trackr || echo "$HOME/.local/share/mise/shims/trackr")}"
+if [[ ! -x "$TRACKR_BIN" ]]; then
+  command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Trackr" "trackr binary not found in PATH"
+  exit 1
+fi
+
+prompt_input() {
+  if command -v fuzzel >/dev/null 2>&1; then
+    printf '' | fuzzel --dmenu --prompt='Trackr ▸ ' --lines=0 --width=48
+  elif command -v wofi >/dev/null 2>&1; then
+    printf '' | wofi --dmenu --prompt='Trackr ▸ ' --lines=1
+  elif command -v rofi >/dev/null 2>&1; then
+    printf '' | rofi -dmenu -p 'Trackr' -lines 0
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --entry --title='Trackr Quick Capture' --text='Note title (#tag, !high):'
+  else
+    echo "No prompt tool found (install fuzzel, wofi, rofi, or zenity)" >&2
+    exit 1
+  fi
+}
+
+RAW="$(prompt_input || true)"
+RAW="$(printf '%s' "$RAW" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+[[ -z "$RAW" ]] && exit 0
+
+# Extract optional #tags and !priority tokens
+TAGS=()
+PRIO=""
+TITLE="$RAW"
+for tok in $RAW; do
+  if [[ "$tok" =~ ^#([A-Za-z0-9_-]+)$ ]]; then
+    TAGS+=("${BASH_REMATCH[1]}")
+    TITLE="${TITLE//$tok/}"
+  elif [[ "$tok" =~ ^!(high|medium|med|low)$ ]]; then
+    PRIO="${BASH_REMATCH[1]}"
+    [[ "$PRIO" == "med" ]] && PRIO="medium"
+    TITLE="${TITLE//$tok/}"
+  fi
+done
+TITLE="$(printf '%s' "$TITLE" | tr -s ' ' | sed 's/^ //;s/ $//')"
+[[ -z "$TITLE" ]] && TITLE="$RAW"
+
+ARGS=("capture" "$TITLE")
+if [[ ${#TAGS[@]} -gt 0 ]]; then
+  IFS=','; TAG_CSV="${TAGS[*]}"; unset IFS
+  ARGS+=("--prop" "tags=$TAG_CSV")
+fi
+if [[ -n "$PRIO" ]]; then
+  ARGS+=("--prop" "priority=$PRIO")
+fi
+
+if [[ -n "${TRACKR_SERVER:-}" ]]; then
+  ARGS+=("--server" "$TRACKR_SERVER")
+  [[ -n "${TRACKR_VAULT:-}" ]] && ARGS+=("--vault" "$TRACKR_VAULT")
+  [[ -n "${TRACKR_TOKEN:-}" ]] && ARGS+=("--token" "$TRACKR_TOKEN")
+else
+  DB="${TRACKR_DB:-}"
+  if [[ -z "$DB" ]]; then
+    if [[ -f "$HOME/Trackr/Personal.trackr" ]]; then
+      DB="$HOME/Trackr/Personal.trackr"
+    else
+      DB="$(ls -1 "$HOME"/Trackr/*.trackr 2>/dev/null | head -n 1 || true)"
+    fi
+  fi
+  if [[ -z "$DB" ]]; then
+    command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Trackr" "No local vault found (set TRACKR_DB or TRACKR_SERVER)"
+    exit 1
+  fi
+  ARGS+=("--db" "$DB")
+fi
+
+if "$TRACKR_BIN" "${ARGS[@]}" >/dev/null 2>&1; then
+  command -v notify-send >/dev/null 2>&1 && notify-send "Trackr" "Captured: $TITLE"
+else
+  command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Trackr" "Capture failed for: $TITLE"
+  exit 1
+fi

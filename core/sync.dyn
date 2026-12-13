@@ -695,3 +695,88 @@ pub fn import_workspace_dir(
   try walk_import_dir(arena, eng, workspace_id, trust_ids, dir_path, orm.none<i64>(), true, &report)
   return report
 }
+
+// --- Bidirectional Live Markdown Folder Watcher ---
+
+pub enum WatchStepAction { Noop, Exported, Imported }
+
+pub struct WatchStepResult {
+  action: WatchStepAction,
+  report: SyncReport,
+}
+
+fn mix_u64(h: u64, x: u64) u64 {
+  r := (((h & 0x01FFFFFFFFFFFFFF) << 7) | (h >> 57)) ^ x
+  return r ^ (r >> 17) ^ ((r & 0x000FFFFFFFFFFFFF) << 11)
+}
+
+fn fnv1a_bytes(h_in: u64, data: []const u8) u64 {
+  h := h_in
+  for b in data {
+    h = mix_u64(h, #cast(u64, b) ^ 0x9e3779b97f4a7c15)
+  }
+  return h
+}
+
+fn fnv1a_i64(h_in: u64, v: i64) u64 {
+  return mix_u64(h_in, #cast(u64, v) ^ 0xbf58476d1ce4e5b9)
+}
+
+fn walk_dir_fingerprint(arena: *mem.Arena, dir_path: str, prefix: str, depth: i32) u64 {
+  if depth > 32 || !fs.exists(dir_path) { return 0 }
+  entries := fs.list(arena, dir_path) catch { return 0 }
+  acc: u64 = 0
+  for entry in entries {
+    name := entry.name
+    if name.len == 0 || name[0] == '.' { continue }
+    full := strings.format(arena, "{}/{}", dir_path, name)
+    rel := name
+    if prefix.len > 0 { rel = strings.format(arena, "{}/{}", prefix, name) }
+    info := fs.metadata(full) catch { continue }
+    if fs.is_directory(info) {
+      acc ^= walk_dir_fingerprint(arena, full, rel, depth + 1)
+    } else if bytes.ends_with(name, ".md") || bytes.ends_with(name, ".dcf") {
+      // Order-independent hash of relative path + file size + modification timestamp.
+      fh: u64 = 14695981039346656037
+      fh = fnv1a_bytes(fh, rel)
+      fh = fnv1a_i64(fh, #cast(i64, info.size))
+      fh = fnv1a_i64(fh, info.modified_seconds)
+      fh = fnv1a_i64(fh, info.modified_nanoseconds)
+      acc ^= fh
+    }
+  }
+  return acc
+}
+
+// Fast metadata-only fingerprint of every .md / .dcf file in a synced folder.
+pub fn sync_dir_fingerprint(arena: *mem.Arena, dir_path: str) u64 {
+  return walk_dir_fingerprint(arena, dir_path, "", 0)
+}
+
+// Runs one bidirectional watch cycle:
+// - If SQLite advanced since `last_seq`, exports Trackr -> folder and refreshes both cursors.
+// - Else if the folder fingerprint changed since `last_fp`, imports folder -> Trackr and refreshes both cursors.
+pub fn sync_watch_step(
+  arena: *mem.Arena,
+  eng: *Engine,
+  workspace_id: i64,
+  dir_path: str,
+  last_seq: *i64,
+  last_fp: *u64,
+) WatchStepResult!io.IoErr {
+  cur_seq := try latest_event_seq(arena, eng, workspace_id)
+  if cur_seq > last_seq.* {
+    rep := try export_workspace_dir(arena, eng, workspace_id, dir_path)
+    last_seq.* = cur_seq
+    last_fp.* = sync_dir_fingerprint(arena, dir_path)
+    return WatchStepResult{ action: .Exported, report: rep }
+  }
+  cur_fp := sync_dir_fingerprint(arena, dir_path)
+  if cur_fp != last_fp.* {
+    rep := try import_workspace_dir(arena, eng, workspace_id, dir_path)
+    last_seq.* = latest_event_seq(arena, eng, workspace_id) catch cur_seq
+    last_fp.* = sync_dir_fingerprint(arena, dir_path)
+    return WatchStepResult{ action: .Imported, report: rep }
+  }
+  return WatchStepResult{ action: .Noop }
+}
