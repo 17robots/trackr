@@ -3,6 +3,8 @@
 /* Mobile-only UI chrome stays completely hidden on desktop viewports. */
 .mobile-nav-wrap,
 .mobile-drawer-backdrop,
+.mobile-sheet-backdrop,
+.mobile-only-tree-menu,
 .touch-format-toolbar {
   display: none;
 }
@@ -33,6 +35,14 @@
 
   .page-prop-row .page-prop-del {
     opacity: 0.65;
+  }
+
+  /* Reveal hover-only delete & menu actions on touch devices */
+  .tree-action,
+  .inline-rename-btn,
+  .notion-row-actions,
+  .block-actions {
+    opacity: 0.72;
   }
 
   /* Pin touch editor formatting bar flush to the top of the software keyboard via visualViewport */
@@ -162,6 +172,80 @@
   .sidebar .tree-item,
   .sidebar .vault-row {
     min-height: 40px;
+  }
+
+  /* Always show delete/menu controls on phone rows, tiles & blocks (no hover on touch) */
+  .tree-action,
+  .inline-rename-btn,
+  .notion-row-actions,
+  .block-actions {
+    opacity: 0.78 !important;
+  }
+
+  .mobile-only-tree-menu {
+    display: inline-flex;
+  }
+
+  .tree-action,
+  .inline-rename-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 14px;
+  }
+
+  .mobile-sheet-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 115;
+    background: rgba(0, 0, 0, 0.48);
+  }
+
+  /* Turn context menus & action popovers into clean, scrollable bottom action sheets on phones */
+  .block-context-menu,
+  .page-context-menu,
+  .page-menu-popover,
+  .row-context-popover,
+  .col-menu-popover,
+  .tpl-menu-popover,
+  .filter-popover,
+  .sort-popover,
+  .opt-cell-popover,
+  .prop-picker-popover,
+  .page-view-popover,
+  .text-cell-menu,
+  .add-prop-popover,
+  .board-opt-popover {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    max-height: 76dvh !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 16px !important;
+    padding: 8px !important;
+    z-index: 120 !important;
+    box-shadow: 0 -4px 28px rgba(0, 0, 0, 0.55) !important;
+  }
+
+  .block-context-menu .popover-item,
+  .page-context-menu .popover-item,
+  .page-menu-popover .popover-item,
+  .row-context-popover .popover-item {
+    min-height: 42px;
+    padding: 8px 12px;
+    font-size: 15px;
+    border-radius: 10px;
+  }
+
+  .page-context-menu .page-ctx-split {
+    display: none;
   }
 
   /* Safe-area aware top bar — hide desktop Split & redundant Search pill */

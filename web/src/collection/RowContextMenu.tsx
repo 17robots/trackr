@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { isRow, pageIcon } from "../pageView";
 
@@ -29,18 +30,28 @@ export function RowContextMenu(props: RowContextMenuProps) {
       .sort((a, b) => a.title.localeCompare(b.title));
 
   return (
-    <div
-      class="base-popover row-context-popover"
-      style={{
-        position: "fixed",
-        left: `${props.left}px`,
-        top: `${props.top}px`,
-        "min-width": "205px",
-        "z-index": "97",
-      }}
-      onClick={(e) => e.stopPropagation()}
-      onPointerDown={(e) => e.stopPropagation()}
-    >
+    <Portal>
+      <div
+        class="mobile-sheet-backdrop"
+        aria-hidden="true"
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onClose();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+      />
+      <div
+        class="base-popover row-context-popover"
+        style={{
+          position: "fixed",
+          left: `${props.left}px`,
+          top: `${props.top}px`,
+          "min-width": "205px",
+          "z-index": "120",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
       <button
         type="button"
         class="popover-item"
@@ -173,6 +184,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
           <span>Delete</span>
         </button>
       </Show>
-    </div>
+      </div>
+    </Portal>
   );
 }

@@ -8961,6 +8961,27 @@ async function run() {
         assert(outdented.startsWith("- [ ]"), `expected outdented checklist: ${JSON.stringify(outdented)}`);
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Quick insert"]').click()`);
         await until("quick insert opens slash menu", () => safeEval(`!!document.querySelector('.slash-menu.floating')`, false), (v) => v);
+        // Dismiss editor, open page ⋯ action sheet, and verify Delete page is inside the viewport & works!
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Done editing"]').click()`);
+        await until("page menu button visible", () => safeEval(`!!document.querySelector('.page-menu-btn')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.page-menu-btn').click()`);
+        const menuBox = await until("page menu opens cleanly inside 390x844 viewport with Delete visible", () =>
+          safeEval(`(() => {
+            const m = document.querySelector('.page-menu-popover');
+            const del = document.querySelector('.page-menu-delete');
+            if (!m || !del) return null;
+            const r = m.getBoundingClientRect();
+            return { left: r.left, right: r.right, bottom: r.bottom, hasDel: !!del };
+          })()`, null as { left: number; right: number; bottom: number; hasDel: boolean } | null),
+          (v) => !!v && v.hasDel && v.left >= 0 && v.right <= 391 && v.bottom <= 845,
+        );
+        assert(menuBox && menuBox.hasDel, `page menu fits cleanly on phone: ${JSON.stringify(menuBox)}`);
+        await cdp.eval(`document.querySelector('.page-menu-delete').click()`);
+        await until("deleted mobile note moves to Trash", async () => {
+          const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { id: number; props?: Record<string, unknown> }[] };
+          const found = res.nodes.find((n) => n.id === mobileNode!.id);
+          return !found || !!found.props?._trashed;
+        }, (v) => v);
       } finally {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");

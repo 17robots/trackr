@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import {
   encodeFlatDcf,
   parseCollectionFields,
@@ -99,18 +100,28 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
   };
 
   return (
-    <div
-      class="base-popover block-context-menu"
-      style={{
-        position: "fixed",
-        left: `${props.left}px`,
-        top: `${props.top}px`,
-        "min-width": "238px",
-        "z-index": "95",
-      }}
-      onClick={(e) => e.stopPropagation()}
-      onPointerDown={(e) => e.stopPropagation()}
-    >
+    <Portal>
+      <div
+        class="mobile-sheet-backdrop"
+        aria-hidden="true"
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onClose();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+      />
+      <div
+        class="base-popover block-context-menu"
+        style={{
+          position: "fixed",
+          left: `${props.left}px`,
+          top: `${props.top}px`,
+          "min-width": "238px",
+          "z-index": "120",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
       <Show when={colTargetBlock() !== null}>
         <div class="block-menu-open-in">
           <div class="popover-label" style="padding: 0 2px">
@@ -511,6 +522,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
           <span class="muted" style="margin-left: auto; font-size: 11px">Del</span>
         </button>
       </Show>
-    </div>
+      </div>
+    </Portal>
   );
 }

@@ -872,6 +872,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             left={pm().left}
             top={pm().top}
             pinned={isPinned(pm().page.id)}
+            onClose={() => setPageMenu(null)}
             onOpenNewTab={(p) => {
               setPageMenu(null);
               openInNewTab({ containerId: p.id });

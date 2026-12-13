@@ -148,6 +148,14 @@ export function PageMenu(props: PageMenuProps) {
       </button>
       <Show when={open()}>
         <div
+          class="mobile-sheet-backdrop"
+          aria-hidden="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            close();
+          }}
+        />
+        <div
           class="base-popover page-menu-popover"
           style="right: 0; top: calc(100% + 4px); min-width: 235px; max-height: 76vh; overflow-y: auto"
           onClick={(e) => e.stopPropagation()}

@@ -326,6 +326,17 @@ export function Sidebar(props: SidebarProps) {
                 <IconPlus size={12} />
               </span>
               <span
+                class="tree-action mobile-only-tree-menu"
+                title={`Options for "${page.title}"`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  props.onOpenContextMenu(page, r.left, r.bottom + 4);
+                }}
+              >
+                ⋯
+              </span>
+              <span
                 class="tree-action danger-hover edit-only"
                 title={`Delete "${page.title}"`}
                 onClick={(e) => {
