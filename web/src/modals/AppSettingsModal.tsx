@@ -15,6 +15,7 @@ import {
   type ServerUser,
 } from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
+import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
 import { AddServerForm } from "./AddServerForm";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
@@ -440,6 +441,50 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             Applies universally across all pages and inline editors (<code>:w</code> saves).
           </div>
         </div>
+
+        {(() => {
+          const [remOn, setRemOn] = createSignal(loadRemindersEnabled());
+          const toggleReminders = async (next: boolean) => {
+            if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+              try {
+                await Notification.requestPermission();
+              } catch {
+                // ignore
+              }
+            }
+            saveRemindersEnabled(next);
+            setRemOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Event Reminders</span>
+                <span class="muted">{remOn() ? "15 min before start" : "Off"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!remOn() ? "active" : ""}
+                  onClick={() => void toggleReminders(false)}
+                >
+                  Off
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={remOn() ? "active" : ""}
+                  onClick={() => void toggleReminders(true)}
+                >
+                  ⏰ Notify before events
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Alerts you 15 minutes before today's scheduled items with a Time property.
+              </div>
+            </div>
+          );
+        })()}
 
         <div
           ref={(el) => {

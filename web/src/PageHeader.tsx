@@ -1,8 +1,9 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { Model, PropValue, TrackrNode } from "./api";
+import type { Attachment, Model, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
+import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 
 /** The icons the icon picker offers. */
@@ -31,6 +32,11 @@ export interface PageHeaderProps {
   titleExtra?: JSX.Element;
 
   onUpdateProp: (node: TrackrNode, key: string, value: PropValue) => void;
+  /** Optional blob base URL + image upload handler for page cover banners. */
+  blobBaseUrl?: string;
+  onUploadCover?: (file: File) => Promise<Attachment | null>;
+  /** Bumped from the PageMenu to open the cover picker popover. */
+  coverPickerTick?: number;
 
   /** Models: tags with edit and detach, and "+ Model" to attach one. */
   availableModels?: Model[];
@@ -71,7 +77,11 @@ export function PageHeader(props: PageHeaderProps) {
   const [iconPickerOpen, setIconPickerOpen] = createSignal(false);
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [viewPickerOpen, setViewPickerOpen] = createSignal(false);
+  const [coverPickerOpen, setCoverPickerOpen] = createSignal(false);
+  const [coverUrlDraft, setCoverUrlDraft] = createSignal("");
+  const [coverUploading, setCoverUploading] = createSignal(false);
   const [descDraft, setDescDraft] = createSignal<string | null>(null);
+  let coverFileInput: HTMLInputElement | undefined;
 
   let lastModelTick = props.modelPickerTick ?? 0;
   createEffect(
@@ -80,6 +90,17 @@ export function PageHeader(props: PageHeaderProps) {
       if (tick === lastModelTick) return;
       lastModelTick = tick;
       setModelPickerOpen(!modelPickerOpen());
+    },
+  );
+
+  let lastCoverTick = props.coverPickerTick ?? 0;
+  createEffect(
+    () => props.coverPickerTick ?? 0,
+    (tick) => {
+      if (tick === lastCoverTick) return;
+      lastCoverTick = tick;
+      setCoverUrlDraft(typeof props.node.props.cover === "string" && !props.node.props.cover.startsWith("gradient:") ? props.node.props.cover : "");
+      setCoverPickerOpen(true);
     },
   );
 
@@ -92,6 +113,7 @@ export function PageHeader(props: PageHeaderProps) {
       setIconPickerOpen(false);
       setModelPickerOpen(false);
       setViewPickerOpen(false);
+      setCoverPickerOpen(false);
       setDescDraft(null);
     },
   );
@@ -102,16 +124,18 @@ export function PageHeader(props: PageHeaderProps) {
       if (iconPickerOpen() && !t?.closest(".page-icon-anchor")) setIconPickerOpen(false);
       if (modelPickerOpen() && !t?.closest(".model-picker-anchor")) setModelPickerOpen(false);
       if (viewPickerOpen() && !t?.closest(".page-view-anchor")) setViewPickerOpen(false);
+      if (coverPickerOpen() && !t?.closest(".page-cover-anchor")) setCoverPickerOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (!iconPickerOpen() && !modelPickerOpen() && !viewPickerOpen()) return;
+      if (!iconPickerOpen() && !modelPickerOpen() && !viewPickerOpen() && !coverPickerOpen()) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
       setIconPickerOpen(false);
       setModelPickerOpen(false);
       setViewPickerOpen(false);
+      setCoverPickerOpen(false);
       if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".base-popover")) {
         document.activeElement.blur();
       }
@@ -132,6 +156,21 @@ export function PageHeader(props: PageHeaderProps) {
     const raw = props.node.props.description;
     return typeof raw === "string" ? raw : "";
   };
+  const resolvedCover = () => resolveCoverValue(props.node.props.cover, props.blobBaseUrl);
+
+  async function handleCoverFileChange(file: File | null) {
+    if (!file || !props.onUploadCover) return;
+    setCoverUploading(true);
+    try {
+      const att = await props.onUploadCover(file);
+      if (att?.url) {
+        props.onUpdateProp(props.node, "cover", att.url);
+        setCoverPickerOpen(false);
+      }
+    } finally {
+      setCoverUploading(false);
+    }
+  }
 
   return (
     <header class={props.isPeek ? "page-header in-peek" : "page-header"} data-view={props.view}>
@@ -307,6 +346,122 @@ export function PageHeader(props: PageHeaderProps) {
           </Show>
         </div>
       </div>
+
+      <Show when={resolvedCover() || coverPickerOpen()}>
+        <div class="page-cover-anchor">
+          <Show when={resolvedCover()}>
+            {(cov) => (
+              <div
+                class={cov().kind === "gradient" ? "page-cover-banner is-gradient" : "page-cover-banner"}
+                style={cov().kind === "gradient" ? { background: (cov() as { kind: "gradient"; css: string }).css } : undefined}
+              >
+                <Show when={cov().kind === "image"}>
+                  <img
+                    class="page-cover-img"
+                    src={(cov() as { kind: "image"; url: string }).url}
+                    alt=""
+                    loading="lazy"
+                  />
+                </Show>
+                <Show when={canEdit()}>
+                  <div class="page-cover-actions">
+                    <button
+                      type="button"
+                      class="page-cover-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCoverUrlDraft(cov().kind === "image" ? cov().raw : "");
+                        setCoverPickerOpen(!coverPickerOpen());
+                      }}
+                    >
+                      Change cover
+                    </button>
+                    <button
+                      type="button"
+                      class="page-cover-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onUpdateProp(props.node, "cover", "");
+                        setCoverPickerOpen(false);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </Show>
+
+          <Show when={coverPickerOpen() && canEdit()}>
+            <div class="base-popover cover-picker-popover" onClick={(e) => e.stopPropagation()}>
+              <div class="popover-label">Cover gradient</div>
+              <div class="cover-gradient-grid">
+                <For each={COVER_GRADIENTS}>
+                  {(g) => (
+                    <button
+                      type="button"
+                      class={props.node.props.cover === g.id ? "cover-swatch active" : "cover-swatch"}
+                      style={{ background: g.css }}
+                      title={g.label}
+                      aria-label={g.label}
+                      onClick={() => {
+                        props.onUpdateProp(props.node, "cover", g.id);
+                        setCoverPickerOpen(false);
+                      }}
+                    />
+                  )}
+                </For>
+              </div>
+              <Show when={props.onUploadCover}>
+                <input
+                  ref={(el) => {
+                    coverFileInput = el;
+                  }}
+                  type="file"
+                  accept="image/*"
+                  style="display: none"
+                  onChange={(e) => {
+                    const f = e.currentTarget.files?.[0] ?? null;
+                    e.currentTarget.value = "";
+                    void handleCoverFileChange(f);
+                  }}
+                />
+                <button
+                  type="button"
+                  class="btn compact"
+                  style="width: 100%; margin-top: 8px"
+                  disabled={coverUploading()}
+                  onClick={() => coverFileInput?.click()}
+                >
+                  {coverUploading() ? "Uploading cover…" : "Upload image…"}
+                </button>
+              </Show>
+              <form
+                class="cover-url-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const u = coverUrlDraft().trim();
+                  if (!u) return;
+                  props.onUpdateProp(props.node, "cover", u);
+                  setCoverPickerOpen(false);
+                }}
+              >
+                <input
+                  type="url"
+                  class="input compact"
+                  placeholder="Or paste image URL (https://…)"
+                  value={coverUrlDraft()}
+                  onInput={(e) => setCoverUrlDraft(e.currentTarget.value)}
+                />
+                <button type="submit" class="btn primary compact">
+                  Apply
+                </button>
+              </form>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       <div
         data-item-slot={props.titleSlot}

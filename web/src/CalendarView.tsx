@@ -15,6 +15,7 @@ import {
   isTypingTarget,
 } from "./shortcuts";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
+import { buildIcsCalendar, extractNodeTime, formatHourLabel, formatMinutesLabel } from "./calendarIcal";
 import { createKeySelector } from "./reactive";
 import { diffIsoDays, isoDate, shiftIsoDay } from "./dates";
 
@@ -43,6 +44,8 @@ export interface CalendarViewProps {
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onFocusDateChange?: (iso: string | null) => void;
+  /** Optional live /calendar.ics subscription URL for Apple/Google Calendar. */
+  icsFeedUrl?: string;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -128,6 +131,8 @@ export function CalendarView(props: CalendarViewProps) {
 
   const [viewYear, setViewYear] = createSignal(initialMem?.year ?? now.getFullYear());
   const [viewMonth, setViewMonth] = createSignal(initialMem?.month ?? now.getMonth());
+  const [calSpan, setCalSpan] = createSignal<"month" | "week" | "day">("month");
+  const [icsCopied, setIcsCopied] = createSignal(false);
   const [draggingId, setDraggingId] = createSignal<number | null>(null);
   const [dragOverDate, setDragOverDate] = createSignal<string | null>(null);
   const [addingDate, setAddingDate] = createSignal<string | null>(null);
@@ -237,9 +242,115 @@ export function CalendarView(props: CalendarViewProps) {
   const canReschedule = () =>
     Boolean(props.onQuickPropChange) && props.dateField !== "updated_at";
 
-  function datePropsFor(iso: string | null): Record<string, PropValue> | undefined {
+  function datePropsFor(iso: string | null, timeLabel?: string): Record<string, PropValue> | undefined {
     if (!iso || props.dateField === "updated_at") return undefined;
-    return { [props.dateField]: iso };
+    const out: Record<string, PropValue> = { [props.dateField]: iso };
+    if (timeLabel) out.Time = timeLabel;
+    return out;
+  }
+
+  function syncMonthToIso(iso: string) {
+    const [y, m] = iso.split("-").map(Number);
+    if (y && m) {
+      setViewYear(y);
+      setViewMonth(m - 1);
+    }
+  }
+
+  const activeAnchorIso = () => focusedDate() || todayIso;
+
+  const weekDays = createMemo(() => {
+    const anchor = activeAnchorIso();
+    const [y, m, d] = anchor.split("-").map(Number);
+    const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+    const dow = dt.getDay();
+    const sunday = shiftIsoDay(anchor, -dow).iso;
+    return Array.from({ length: 7 }, (_, i) => {
+      const iso = shiftIsoDay(sunday, i).iso;
+      const parts = iso.split("-").map(Number);
+      return { iso, day: parts[2] ?? 1, dow: WEEKDAYS[i] };
+    });
+  });
+
+  const periodDays = createMemo(() => {
+    if (calSpan() === "day") {
+      const iso = activeAnchorIso();
+      const [y, m, d] = iso.split("-").map(Number);
+      const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+      return [{ iso, day: d || 1, dow: WEEKDAYS[dt.getDay()] }];
+    }
+    return weekDays();
+  });
+
+  const periodHours = createMemo(() => {
+    let minH = 6;
+    let maxH = 22;
+    const map = nodesByDate().map;
+    for (const d of periodDays()) {
+      for (const n of map.get(d.iso) ?? []) {
+        const t = extractNodeTime(n);
+        if (t.startMin !== null) {
+          const h = Math.floor(t.startMin / 60);
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+        }
+      }
+    }
+    const hrs: number[] = [];
+    for (let h = minH; h <= maxH; h++) hrs.push(h);
+    return hrs;
+  });
+
+  const headerPeriodTitle = () => {
+    if (calSpan() === "month") return `${MONTHS[viewMonth()]} ${viewYear()}`;
+    if (calSpan() === "day") {
+      const iso = activeAnchorIso();
+      const [y, m, d] = iso.split("-").map(Number);
+      if (!y || !m || !d) return iso;
+      return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    }
+    const wd = weekDays();
+    const first = wd[0]?.iso ?? "";
+    const last = wd[6]?.iso ?? "";
+    const yr = last.slice(0, 4);
+    return `${formatShortIso(first)} – ${formatShortIso(last)}, ${yr}`;
+  };
+
+  function stepPeriod(delta: -1 | 1) {
+    if (calSpan() === "month") {
+      if (delta < 0) prevMonth();
+      else nextMonth();
+      return;
+    }
+    const days = calSpan() === "week" ? 7 * delta : delta;
+    const nextIso = shiftIsoDay(activeAnchorIso(), days).iso;
+    setFocusedDate(nextIso);
+    setFocusedEventId(null);
+    syncMonthToIso(nextIso);
+  }
+
+  function exportOrCopyIcs(e: MouseEvent) {
+    if (props.icsFeedUrl && !e.shiftKey) {
+      void navigator.clipboard?.writeText(props.icsFeedUrl).then(() => {
+        setIcsCopied(true);
+        window.setTimeout(() => setIcsCopied(false), 2200);
+      });
+      return;
+    }
+    const endField = props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
+    const ics = buildIcsCalendar(props.nodes, props.dateField, endField, props.addLabel || "Trackr Calendar");
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "trackr-calendar.ics";
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   const cells = createMemo(() => {
@@ -798,12 +909,39 @@ export function CalendarView(props: CalendarViewProps) {
 
   return (
     <div ref={calRootEl} class="calendar-view" data-cal-focus={focusStateAttr()}>
-      {/* Month Controls */}
+      {/* Month / Week / Day Controls */}
       <div class="calendar-bar">
         <div class="row" style="gap: 8px; flex-wrap: wrap">
-          <strong class="calendar-month-title">
-            {MONTHS[viewMonth()]} {viewYear()}
-          </strong>
+          <strong class="calendar-month-title">{headerPeriodTitle()}</strong>
+          <div class="segmented calendar-span-toggle" role="group" aria-label="Calendar range">
+            <button
+              type="button"
+              class={calSpan() === "month" ? "active" : ""}
+              onClick={() => setCalSpan("month")}
+            >
+              Month
+            </button>
+            <button
+              type="button"
+              class={calSpan() === "week" ? "active" : ""}
+              onClick={() => {
+                if (!focusedDate()) setFocusedDate(todayIso);
+                setCalSpan("week");
+              }}
+            >
+              Week
+            </button>
+            <button
+              type="button"
+              class={calSpan() === "day" ? "active" : ""}
+              onClick={() => {
+                if (!focusedDate()) setFocusedDate(todayIso);
+                setCalSpan("day");
+              }}
+            >
+              Day
+            </button>
+          </div>
           <Show
             when={props.onChangeDateField && (props.dateFieldOptions?.length ?? 0) > 0}
             fallback={<span class="subtle-tag">by {props.dateField}</span>}
@@ -834,8 +972,20 @@ export function CalendarView(props: CalendarViewProps) {
           <button
             type="button"
             class="ghost-tool"
-            onClick={prevMonth}
-            title="Previous month ([ · PageUp · Shift+←)"
+            onClick={(e) => exportOrCopyIcs(e)}
+            title={
+              props.icsFeedUrl
+                ? "Copy live iCal (.ics) feed URL for Apple/Google Calendar · Shift+click to download .ics file"
+                : "Download iCal (.ics) file"
+            }
+          >
+            {icsCopied() ? "✓ .ics URL" : ".ics"}
+          </button>
+          <button
+            type="button"
+            class="ghost-tool"
+            onClick={() => stepPeriod(-1)}
+            title="Previous ([ · PageUp · Shift+←)"
           >
             ‹
           </button>
@@ -854,14 +1004,155 @@ export function CalendarView(props: CalendarViewProps) {
           <button
             type="button"
             class="ghost-tool"
-            onClick={nextMonth}
-            title="Next month (] · PageDown · Shift+→)"
+            onClick={() => stepPeriod(1)}
+            title="Next (] · PageDown · Shift+→)"
           >
             ›
           </button>
         </div>
       </div>
 
+      {/* Week & Day Hourly Time-Slot Views */}
+      <Show when={calSpan() !== "month"}>
+        {(() => {
+          const days = () => periodDays();
+          const nowMin = () => {
+            const d = new Date();
+            return d.getHours() * 60 + d.getMinutes();
+          };
+          return (
+            <div class={calSpan() === "day" ? "calendar-timegrid day-mode" : "calendar-timegrid week-mode"}>
+              <div
+                class="calendar-tg-head"
+                style={{ "grid-template-columns": `54px repeat(${days().length}, minmax(0, 1fr))` }}
+              >
+                <div class="calendar-tg-gutter muted">All-day</div>
+                <For each={days()}>
+                  {(d) => (
+                    <button
+                      type="button"
+                      class={d.iso === todayIso ? "calendar-tg-dayhead today" : "calendar-tg-dayhead"}
+                      onClick={() => {
+                        setFocusedDate(d.iso);
+                        if (calSpan() === "week") setCalSpan("day");
+                      }}
+                    >
+                      <span class="calendar-tg-dow">{d.dow}</span>
+                      <span class={d.iso === todayIso ? "calendar-day-num today" : "calendar-day-num"}>
+                        {d.day}
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+
+              {/* All-Day Events Strip */}
+              <div
+                class="calendar-tg-allday"
+                style={{ "grid-template-columns": `54px repeat(${days().length}, minmax(0, 1fr))` }}
+              >
+                <div class="calendar-tg-gutter" />
+                <For each={days()}>
+                  {(d) => {
+                    const allDayItems = () =>
+                      (nodesByDate().map.get(d.iso) ?? []).filter((n) => extractNodeTime(n).startMin === null);
+                    return (
+                      <div class="calendar-tg-allday-cell">
+                        <For each={allDayItems()}>
+                          {(n) => {
+                            const col = () => colorForNode(n);
+                            return (
+                              <button
+                                type="button"
+                                class={`calendar-event npill-${col()}`}
+                                onClick={() => openCalendarNode(n)}
+                              >
+                                <div class="calendar-event-head">
+                                  <span class={`status-mini-dot ndot-${col()}`} />
+                                  <span class="calendar-event-title">{n.title}</span>
+                                </div>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+
+              {/* Hourly Slots Grid */}
+              <div class="calendar-tg-scroll">
+                <For each={periodHours()}>
+                  {(hour) => (
+                    <div
+                      class="calendar-tg-row"
+                      style={{ "grid-template-columns": `54px repeat(${days().length}, minmax(0, 1fr))` }}
+                    >
+                      <div class="calendar-tg-hour">{formatHourLabel(hour)}</div>
+                      <For each={days()}>
+                        {(d) => {
+                          const slotItems = () =>
+                            (nodesByDate().map.get(d.iso) ?? []).filter((n) => {
+                              const t = extractNodeTime(n);
+                              return t.startMin !== null && Math.floor(t.startMin / 60) === hour;
+                            });
+                          const isNowHour = () =>
+                            d.iso === todayIso && Math.floor(nowMin() / 60) === hour;
+                          const nowPct = () => `${Math.round(((nowMin() % 60) / 60) * 100)}%`;
+                          return (
+                            <div
+                              class="calendar-tg-slot"
+                              onClick={() => {
+                                setFocusedDate(d.iso);
+                                const timeStr = formatMinutesLabel(hour * 60);
+                                if (props.onAddNew) {
+                                  props.onAddNew(datePropsFor(d.iso, timeStr));
+                                } else if (props.onQuickCreate && props.dateField !== "updated_at") {
+                                  openInlineAddOnDay(d.iso);
+                                }
+                              }}
+                            >
+                              <Show when={isNowHour()}>
+                                <div class="calendar-tg-nowline" style={{ top: nowPct() }} />
+                              </Show>
+                              <For each={slotItems()}>
+                                {(n) => {
+                                  const col = () => colorForNode(n);
+                                  const t = () => extractNodeTime(n);
+                                  return (
+                                    <button
+                                      type="button"
+                                      class={`calendar-event calendar-tg-event npill-${col()}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openCalendarNode(n, e.metaKey || e.ctrlKey);
+                                      }}
+                                    >
+                                      <div class="calendar-event-head">
+                                        <span class={`status-mini-dot ndot-${col()}`} />
+                                        <span class="calendar-tg-time">{t().label}</span>
+                                        <span class="calendar-event-title">{n.title}</span>
+                                      </div>
+                                    </button>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          );
+        })()}
+      </Show>
+
+      {/* Month View: Weekday Header + Days Grid + Mobile Selected-Day Agenda */}
+      <Show when={calSpan() === "month"}>
       {/* Weekday Header */}
       <div class="calendar-weekdays">
         <For each={WEEKDAYS}>{(wd) => <div class="calendar-weekday">{wd}</div>}</For>
@@ -1155,6 +1446,7 @@ export function CalendarView(props: CalendarViewProps) {
           </div>
         );
       })()}
+      </Show>
 
       {/* Unscheduled Drawer (drag onto any day to schedule!) */}
       <Show when={nodesByDate().unscheduled.length > 0}>

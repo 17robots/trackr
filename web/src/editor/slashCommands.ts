@@ -26,6 +26,7 @@ export const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "callout", category: "Blocks", label: "Callout", hint: "[!note]", icon: "◈", keywords: "callout note tip info", insert: () => ({ text: "> [!note]\n> " }) },
   { id: "callout-fold", category: "Blocks", label: "Collapsible callout", hint: "[!note]-", icon: "▸", keywords: "callout fold collapse toggle spoiler", insert: () => ({ text: "> [!note]- Details\n> " }) },
   { id: "code", category: "Blocks", label: "Code block", hint: "```", icon: "</>", keywords: "code snippet fence", insert: () => ({ text: "```\n\n```", cursorOffset: 4 }) },
+  { id: "mermaid", category: "Blocks", label: "Mermaid diagram", hint: "```mermaid", icon: "⬡", keywords: "mermaid diagram flowchart sequence pie graph chart", insert: () => ({ text: "```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```", cursorOffset: 24 }) },
   { id: "math", category: "Blocks", label: "Math block (LaTeX)", hint: "$$", icon: "Σ", keywords: "math latex formula equation tex", insert: () => ({ text: "$$\n\n$$", cursorOffset: 3 }) },
   { id: "divider", category: "Blocks", label: "Divider", hint: "---", icon: "—", keywords: "divider hr line separator", insert: () => ({ text: "---\n" }) },
   { id: "table", category: "Blocks", label: "Table", hint: "| col |", icon: "⊞", keywords: "table grid", insert: () => ({ text: "| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |", cursorOffset: 2 }) },

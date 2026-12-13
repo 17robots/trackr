@@ -41,6 +41,8 @@ import { createQuickActions } from "./app/quickActions";
 import { createDisplayPrefs } from "./app/displayPrefs";
 import { createMobileEnv } from "./app/mobile";
 import { computeRubberBandPull, shouldSettleDrawerOpen } from "./app/mobileGestures";
+import { countOfflineEditsFor, flushOfflineEditsFor, subscribeOfflineEdits } from "./app/offlineEdits";
+import { startReminderWatcher } from "./app/reminders";
 import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
@@ -288,27 +290,43 @@ export function App() {
     }
   };
 
+  const [offlineEditsTick, setOfflineEditsTick] = createSignal(0);
+  onCleanup(subscribeOfflineEdits(() => setOfflineEditsTick((n) => n + 1)));
+  const pendingOfflineEditCount = () => {
+    offlineEditsTick();
+    return countOfflineEditsFor(activeUrl(), workspace()?.id);
+  };
+
   let flushingOffline = false;
   async function flushOfflineCaptures() {
     if (flushingOffline || !isOnline() || !connected() || !workspace()) return;
+    const ws = workspace()!;
     const pending = offlineQueue();
-    if (pending.length === 0) return;
+    const pendingEdits = countOfflineEditsFor(activeUrl(), ws.id);
+    if (pending.length === 0 && pendingEdits === 0) return;
     flushingOffline = true;
-    let synced = 0;
+    let syncedCaptures = 0;
+    let syncedEdits = 0;
     const remaining = [...pending];
     try {
       for (const item of pending) {
         try {
           await submitQuickCaptureOnline({ ...item, openAfter: false });
           remaining.shift();
-          synced += 1;
+          syncedCaptures += 1;
         } catch {
           break;
         }
       }
-      replaceOfflineQueue(remaining);
-      if (synced > 0) {
-        showToast(`Synced ${synced} offline capture${synced === 1 ? "" : "s"}`);
+      if (pending.length > 0) replaceOfflineQueue(remaining);
+      if (pendingEdits > 0) {
+        syncedEdits = await flushOfflineEditsFor(activeUrl(), ws.id, client(), (updated) => {
+          setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        });
+      }
+      const totalSynced = syncedCaptures + syncedEdits;
+      if (totalSynced > 0) {
+        showToast(`Synced ${totalSynced} offline change${totalSynced === 1 ? "" : "s"}`);
       }
     } finally {
       flushingOffline = false;
@@ -316,7 +334,7 @@ export function App() {
   }
 
   createEffect(
-    () => [isOnline(), connected(), offlineQueue().length] as const,
+    () => [isOnline(), connected(), offlineQueue().length + pendingOfflineEditCount()] as const,
     ([online, conn, count]) => {
       if (online && conn && count > 0) void flushOfflineCaptures();
     },
@@ -740,7 +758,7 @@ export function App() {
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
-    setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
+    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
@@ -876,11 +894,17 @@ export function App() {
     void bootConnect();
     const stopPolling = startPolling();
     const stopRunPolling = autoActions.startRunPolling();
+    const stopReminders = startReminderWatcher({
+      getNodes: () => nodes(),
+      onNotify: (msg) => showToast(msg),
+      onOpenNode: (n) => openNode(n),
+    });
 
     return () => {
       stopMutationStatus();
       stopPolling();
       stopRunPolling();
+      stopReminders();
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onDocPointerDown);
@@ -1366,7 +1390,7 @@ export function App() {
         drawerOpen={!sidebarCollapsed()}
         connected={connected()}
         isOnline={isOnline()}
-        pendingOfflineCount={offlineQueue().length}
+        pendingOfflineCount={offlineQueue().length + pendingOfflineEditCount()}
         vaultName={workspace()?.name ?? "Vault"}
         onToggleDrawer={() => setSidebarCollapsed(!sidebarCollapsed())}
         onOpenSearch={() => {

@@ -208,13 +208,14 @@ export interface CollectionFieldSpec {
 export const SYSTEM_PROP_KEYS = [
   "full_width",
   "icon",
+  "cover",
   "description",
   "completed_dates",
   "source_format",
 ] as const;
 
 /** Props hidden from Create/Template forms that a template still carries onto pages made from it. */
-export const FORM_HIDDEN_PROP_KEYS = ["icon", "full_width", "source_format"] as const;
+export const FORM_HIDDEN_PROP_KEYS = ["icon", "cover", "full_width", "source_format"] as const;
 
 const SYSTEM_PROP_SET = new Set<string>(SYSTEM_PROP_KEYS);
 

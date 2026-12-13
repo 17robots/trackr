@@ -1,0 +1,48 @@
+// Rich media embed detection (audio, video, PDF) for Reading View & Live Preview.
+
+import { resolveBlobUrl } from "./api";
+
+export type RichMediaKind = "audio" | "video" | "pdf";
+
+const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|ogg|oga|flac|aac|opus)(?:[?#].*)?$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/i;
+const PDF_EXT_RE = /\.pdf(?:[?#].*)?$/i;
+
+export function classifyRichMediaUrl(url: string, label?: string): RichMediaKind | null {
+  const target = `${url} ${label ?? ""}`;
+  if (AUDIO_EXT_RE.test(url) || (label && AUDIO_EXT_RE.test(label))) return "audio";
+  if (VIDEO_EXT_RE.test(url) || (label && VIDEO_EXT_RE.test(label))) return "video";
+  if (PDF_EXT_RE.test(url) || (label && PDF_EXT_RE.test(label))) return "pdf";
+  if (target.includes("audio/")) return "audio";
+  return null;
+}
+
+export interface StandaloneMediaLine {
+  kind: RichMediaKind;
+  label: string;
+  url: string;
+  rawUrl: string;
+}
+
+/** Matches a standalone markdown embed/link line pointing to audio, video, or PDF. */
+export function parseStandaloneMediaLine(
+  lineText: string,
+  blobBaseUrl?: string,
+): StandaloneMediaLine | null {
+  const trimmed = lineText.trim();
+  const m = trimmed.match(/^!?\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+  if (!m) return null;
+  const label = m[1].trim();
+  const rawUrl = m[2].trim();
+  if (!rawUrl || !(rawUrl.startsWith("/") || /^https?:\/\//i.test(rawUrl))) return null;
+  const kind = classifyRichMediaUrl(rawUrl, label);
+  if (!kind) return null;
+  const resolved = resolveBlobUrl(blobBaseUrl, rawUrl);
+  const fallbackName = rawUrl.split("/").pop()?.split(/[?#]/)[0] || kind.toUpperCase();
+  return {
+    kind,
+    label: label || fallbackName,
+    url: resolved,
+    rawUrl,
+  };
+}

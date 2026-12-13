@@ -506,6 +506,46 @@ export class TrackrClient {
     );
   }
 
+  eventsHead(wsId: number) {
+    return this.request<{ seq: number }>(`/api/v1/workspaces/${wsId}/events/head`);
+  }
+
+  getPageShare(wsId: number, nodeId: number) {
+    return this.request<{ shared: boolean; token?: string; created_at?: string }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+    );
+  }
+
+  createPageShare(wsId: number, nodeId: number) {
+    return this.request<{ shared: boolean; token: string; created_at: string }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { method: "POST" },
+    );
+  }
+
+  revokePageShare(wsId: number, nodeId: number) {
+    return this.request<{ shared: boolean }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { method: "DELETE" },
+    );
+  }
+
+  publicShareUrl(token: string): string {
+    const base = this.baseUrl.replace(/\/+$/, "");
+    if (base) return `${base}/s/${encodeURIComponent(token)}`;
+    if (typeof window !== "undefined") return `${window.location.origin}/s/${encodeURIComponent(token)}`;
+    return `/s/${encodeURIComponent(token)}`;
+  }
+
+  calendarIcsUrl(wsId: number, dateField = "Date", name = "Trackr Calendar"): string {
+    const base = this.baseUrl.replace(/\/+$/, "");
+    const qs = `?date_field=${encodeURIComponent(dateField)}&name=${encodeURIComponent(name)}`;
+    const path = `/api/v1/workspaces/${wsId}/calendar.ics${qs}`;
+    if (base) return `${base}${path}`;
+    if (typeof window !== "undefined") return `${window.location.origin}${path}`;
+    return path;
+  }
+
   listAllBlocks(wsId: number) {
     return this.request<{ blocks: PageBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`);
   }

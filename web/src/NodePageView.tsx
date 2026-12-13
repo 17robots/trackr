@@ -23,7 +23,8 @@ import {
 } from "./canvasDiagram";
 import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
-import { PageMenu } from "./PageMenu";
+import { PageMenu, type PageShareActions } from "./PageMenu";
+import { extractOutlineHeadings, PageOutline } from "./PageOutline";
 import { createDraftOwner, createPageBody } from "./PageBody";
 import { createBlockSurface, type BlockArrangement, type BlockHandlers, type BlockSurfaceProps } from "./canvas/blockSurface";
 import { createCanvasModel } from "./canvas/canvasModel";
@@ -137,6 +138,8 @@ export interface NodePageViewProps {
   onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode, place?: BlockPlace) => Promise<number[]>;
   onOpenLocalGraph?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
+  /** Public read-only share link actions for this page. */
+  shareActions?: PageShareActions;
   /** Makes a child page (n). */
   onNewChildPage?: (parent: TrackrNode) => Promise<TrackrNode | null>;
 }
@@ -147,9 +150,12 @@ const READING_STEP_PX = 80;
 
 export function NodePageView(props: NodePageViewProps) {
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
-  // Bumped to toggle the header's model picker (m) and to open the add-property box (Shift+A, +).
+  // Bumped to toggle the header's model picker (m), cover picker, and to open the add-property box (Shift+A, +).
   const [modelPickerTick, setModelPickerTick] = createSignal(0);
+  const [coverPickerTick, setCoverPickerTick] = createSignal(0);
   const [startAddTick, setStartAddTick] = createSignal(0);
+  const [outlineOpen, setOutlineOpen] = createSignal(false);
+  const [outlineJumpHeading, setOutlineJumpHeading] = createSignal<string | null>(null);
 
   const isEditingTemplate = () => isTemplateNode(props.node);
 
@@ -173,7 +179,7 @@ export function NodePageView(props: NodePageViewProps) {
     get docBlocks() { return props.docBlocks; },
     get paneActive() { return props.paneActive; },
     get vimMode() { return props.vimMode; },
-    get scrollToHeading() { return props.scrollToHeading; },
+    get scrollToHeading() { return outlineJumpHeading() ?? props.scrollToHeading; },
     get blobBaseUrl() { return props.blobBaseUrl; },
     get currentTitle() { return titleDraft() ?? props.node.title; },
     get slot() { return notesSlotIdx(); },
@@ -223,6 +229,13 @@ export function NodePageView(props: NodePageViewProps) {
   });
   const displayBody = body.displayBody;
   const noteMode = body.noteMode;
+  const outlineHeadings = createMemo(() => extractOutlineHeadings(displayBody()));
+
+  function jumpToOutlineHeading(text: string) {
+    // Toggle through null so clicking the same heading twice still triggers scroll.
+    setOutlineJumpHeading(null);
+    queueMicrotask(() => setOutlineJumpHeading(text));
+  }
 
   // The title draft belongs to the page it was typed on, as the body's does.
   const titlePage = createDraftOwner(
@@ -422,6 +435,15 @@ export function NodePageView(props: NodePageViewProps) {
         e.stopPropagation();
         e.stopImmediatePropagation();
       }
+      return;
+    }
+
+    // Ctrl/⌘+Shift+O: toggle Document Outline.
+    if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      setOutlineOpen(!outlineOpen());
       return;
     }
 
@@ -852,6 +874,16 @@ export function NodePageView(props: NodePageViewProps) {
   function renderBarRight() {
     return (
       <>
+        <Show when={outlineHeadings().length >= 2 || outlineOpen()}>
+          <button
+            type="button"
+            class={outlineOpen() ? "ghost-tool active" : "ghost-tool"}
+            title="Toggle Document Outline (Ctrl+Shift+O)"
+            onClick={() => setOutlineOpen(!outlineOpen())}
+          >
+            ≡ Outline
+          </button>
+        </Show>
         <body.EmbedMenu />
         <body.ModeMenu />
       </>
@@ -876,6 +908,10 @@ export function NodePageView(props: NodePageViewProps) {
         onOpenHistory={body.openHistory}
         onAttach={props.onUploadFile ? body.openAttach : undefined}
         attachBusy={body.attUploading()}
+        onOpenCoverPicker={() => setCoverPickerTick((n) => n + 1)}
+        hasCover={typeof props.node.props.cover === "string" && props.node.props.cover.trim().length > 0}
+        onToggleOutline={() => setOutlineOpen(!outlineOpen())}
+        outlineOpen={outlineOpen()}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         fullWidth={isFullWidth()}
@@ -883,6 +919,7 @@ export function NodePageView(props: NodePageViewProps) {
         editorMode={noteMode()}
         onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
+        shareActions={props.shareActions}
         onDelete={() => void props.onDelete(props.node)}
         exportExtra={
           isCanvasPageNode(props.node)
@@ -961,6 +998,13 @@ export function NodePageView(props: NodePageViewProps) {
         onTitleRowClick={() => setFocusedSlot(0)}
         titleExtra={isCanvasPageNode(props.node) ? renderCanvasStats() : undefined}
         onUpdateProp={props.onUpdateProp}
+        blobBaseUrl={props.blobBaseUrl}
+        onUploadCover={
+          props.onUploadFile
+            ? (file) => props.onUploadFile!(file, props.node.id)
+            : undefined
+        }
+        coverPickerTick={coverPickerTick()}
         availableModels={props.availableModels}
         onEditModel={props.onEditModel}
         onUpdateModels={props.onUpdateModels}
@@ -1137,6 +1181,13 @@ export function NodePageView(props: NodePageViewProps) {
         >
           {renderHeader()}
           {renderProps()}
+          <Show when={outlineOpen()}>
+            <PageOutline
+              headings={outlineHeadings()}
+              onJump={(h) => jumpToOutlineHeading(h.text)}
+              onClose={() => setOutlineOpen(false)}
+            />
+          </Show>
           <body.View />
           <Show when={isCollectionPage(props.node)}>
             {renderCollection()}

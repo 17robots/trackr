@@ -5,6 +5,14 @@ import type { ObsidianMode } from "./ObsidianEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { canEdit } from "./app/access";
+import { writeClipboardText } from "./clipboardText";
+
+export interface PageShareActions {
+  getShare: () => Promise<{ shared: boolean; url?: string }>;
+  createShare: () => Promise<{ shared: boolean; url?: string }>;
+  revokeShare: () => Promise<void>;
+  onToast?: (msg: string) => void;
+}
 
 export interface PageViewPickerProps {
   view: PageView;
@@ -63,6 +71,10 @@ export interface PageMenuProps {
   onOpenHistory?: () => void;
   onAttach?: () => void;
   attachBusy?: boolean;
+  onOpenCoverPicker?: () => void;
+  hasCover?: boolean;
+  onToggleOutline?: () => void;
+  outlineOpen?: boolean;
   isPinned?: boolean;
   onTogglePin?: () => void;
   fullWidth?: boolean;
@@ -73,6 +85,7 @@ export interface PageMenuProps {
   peekMode?: "center" | "side";
   onTogglePeekMode?: () => void;
   onSaveAsTemplate?: () => void;
+  shareActions?: PageShareActions;
   onDelete?: () => void;
   /** Extra export formats only some pages have (a canvas file). */
   exportExtra?: (close: () => void) => JSX.Element;
@@ -84,11 +97,64 @@ export interface PageMenuProps {
  */
 export function PageMenu(props: PageMenuProps) {
   const [open, setOpen] = createSignal(false);
-  // The menu shows the Export menu in its place while this is on.
+  // The menu shows the Export or Share submenu in its place while active.
   const [exportOpen, setExportOpen] = createSignal(false);
+  const [shareOpen, setShareOpen] = createSignal(false);
+  const [shareLoading, setShareLoading] = createSignal(false);
+  const [shareUrl, setShareUrl] = createSignal<string | null>(null);
+  const [shareCopied, setShareCopied] = createSignal(false);
   createEffect(open, (isOpen) => {
-    if (!isOpen) setExportOpen(false);
+    if (!isOpen) {
+      setExportOpen(false);
+      setShareOpen(false);
+      setShareCopied(false);
+    }
   });
+
+  async function openShareMenu() {
+    if (!props.shareActions) return;
+    props.onBeforeAction?.();
+    setShareOpen(true);
+    setShareLoading(true);
+    try {
+      const res = await props.shareActions.getShare();
+      setShareUrl(res.shared && res.url ? res.url : null);
+    } catch {
+      setShareUrl(null);
+    } finally {
+      setShareLoading(false);
+    }
+  }
+
+  async function handleCreateShare() {
+    if (!props.shareActions) return;
+    setShareLoading(true);
+    try {
+      const res = await props.shareActions.createShare();
+      const url = res.shared && res.url ? res.url : null;
+      setShareUrl(url);
+      if (url) {
+        await writeClipboardText(url);
+        setShareCopied(true);
+        props.shareActions.onToast?.("Public read-only link copied");
+      }
+    } finally {
+      setShareLoading(false);
+    }
+  }
+
+  async function handleRevokeShare() {
+    if (!props.shareActions) return;
+    setShareLoading(true);
+    try {
+      await props.shareActions.revokeShare();
+      setShareUrl(null);
+      setShareCopied(false);
+      props.shareActions.onToast?.("Public share link revoked");
+    } finally {
+      setShareLoading(false);
+    }
+  }
   const close = () => setOpen(false);
   const isTemplate = () => isTemplateNode(props.page());
 
@@ -170,7 +236,87 @@ export function PageMenu(props: PageMenuProps) {
               extra={props.exportExtra?.(close)}
             />
           </Show>
-          <Show when={!exportOpen()}>
+          <Show when={shareOpen() && props.shareActions}>
+            <div style="padding: 8px 10px; display: flex; flex-direction: column; gap: 8px">
+              <div class="row" style="justify-content: space-between; align-items: center">
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 12px; padding: 2px 6px"
+                  onClick={() => setShareOpen(false)}
+                >
+                  ← Back
+                </button>
+                <span class="popover-label" style="margin: 0; padding: 0">Share link</span>
+              </div>
+              <Show
+                when={!shareLoading()}
+                fallback={<div class="muted" style="font-size: 12px; padding: 6px 2px">Loading…</div>}
+              >
+                <Show
+                  when={shareUrl()}
+                  fallback={
+                    <>
+                      <div class="muted" style="font-size: 12px; line-height: 1.4">
+                        Anyone with the link can view a read-only copy of this page without signing in.
+                      </div>
+                      <button
+                        type="button"
+                        class="btn primary compact"
+                        onClick={() => void handleCreateShare()}
+                      >
+                        Create &amp; copy link
+                      </button>
+                    </>
+                  }
+                >
+                  {(url) => (
+                    <>
+                      <input
+                        class="input compact"
+                        readonly
+                        value={url()}
+                        onClick={(e) => e.currentTarget.select()}
+                      />
+                      <div class="row" style="gap: 6px">
+                        <button
+                          type="button"
+                          class="btn primary compact"
+                          style="flex: 1"
+                          onClick={() => {
+                            void writeClipboardText(url()).then((ok) => {
+                              if (!ok) return;
+                              setShareCopied(true);
+                              props.shareActions?.onToast?.("Share link copied");
+                            });
+                          }}
+                        >
+                          {shareCopied() ? "✓ Copied" : "Copy link"}
+                        </button>
+                        <a
+                          class="btn compact"
+                          href={url()}
+                          target="_blank"
+                          rel="noreferrer"
+                          style="text-decoration: none"
+                        >
+                          Open ↗
+                        </a>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn compact danger-text"
+                        onClick={() => void handleRevokeShare()}
+                      >
+                        Revoke link
+                      </button>
+                    </>
+                  )}
+                </Show>
+              </Show>
+            </div>
+          </Show>
+          <Show when={!exportOpen() && !shareOpen()}>
             <Show when={props.onChangeView && !isTemplate()}>
               <div class="popover-label">View</div>
               <PageViewPicker
@@ -206,6 +352,23 @@ export function PageMenu(props: PageMenuProps) {
                 </Show>
                 <Show when={props.onAttach}>
                   {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
+                </Show>
+                <Show when={props.onOpenCoverPicker && canEdit()}>
+                  {item(
+                    "page-menu-cover",
+                    "▧",
+                    <>{props.hasCover ? "Change cover" : "Add cover"}</>,
+                    run(() => props.onOpenCoverPicker?.()),
+                  )}
+                </Show>
+                <Show when={props.onToggleOutline}>
+                  {item(
+                    "page-menu-outline",
+                    "≡",
+                    <>{props.outlineOpen ? "Hide outline" : "Show outline"}</>,
+                    run(() => props.onToggleOutline?.()),
+                    <span class="popover-item-meta">⌘⇧O</span>,
+                  )}
                 </Show>
                 <Show when={props.onTogglePin && canEdit()}>
                   {item(
@@ -292,6 +455,9 @@ export function PageMenu(props: PageMenuProps) {
             <Show when={!isTemplate()}>
               <div class="popover-sep" />
               <div class="popover-list">
+                <Show when={props.shareActions && canEdit()}>
+                  {item("page-share-open", "↗", "Share read-only link…", () => void openShareMenu())}
+                </Show>
                 {item("page-export-open", "⤓", "Export…", () => {
                   props.onBeforeAction?.();
                   setExportOpen(true);

@@ -5,6 +5,7 @@ import type { Accessor, Setter } from "solid-js";
 import type { TrackrClient, TrackrNode, Workspace } from "../api";
 import { swapUploadPlaceholder } from "../markdownHelpers";
 import { createBodySaveQueue } from "./bodySaveQueue";
+import { clearOfflineBodyEdit, isNetworkLikeError, queueOfflineBodyEdit } from "./offlineEdits";
 import type { BodyChangeHow, HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 
@@ -27,7 +28,9 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   // retries, and a late reply to an older save can't overwrite newer text.
   const bodySaves = createBodySaveQueue<TrackrNode>({
     // Only the body was saved: take its fields, so a reply can't undo a rename in flight.
-    onSaved: (_key, updated) => {
+    onSaved: (key, updated) => {
+      const [wsId, id] = key.split(":").map(Number);
+      clearOfflineBodyEdit(client().baseUrl, wsId, id);
       setNodes((prev) =>
         prev.map((n) =>
           n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
@@ -35,8 +38,12 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       );
     },
     onError: (key, err, attempt) => {
+      const [wsId, id] = key.split(":").map(Number);
+      if (isNetworkLikeError(err)) {
+        const latest = bodySaves.latestBody(key);
+        if (latest !== undefined) queueOfflineBodyEdit(client().baseUrl, wsId, id, latest);
+      }
       if (attempt > 1) return;
-      const id = Number(key.split(":")[1]);
       const title = nodesById().get(id)?.title ?? "page";
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalError(`Couldn't save "${title}" (${msg}). Your text is kept; retrying…`);

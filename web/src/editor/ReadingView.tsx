@@ -11,6 +11,8 @@ import {
   type FootnoteDef,
 } from "../markdownHelpers";
 import { renderMathHtml } from "../mathRender";
+import { renderMermaidSvg } from "../mermaidRender";
+import { classifyRichMediaUrl } from "../mediaEmbeds";
 import { resolveTransclusionData } from "./transclusion";
 
 /* ============================================================================
@@ -86,6 +88,36 @@ function InlineRich(props: {
         }
         if (tok.kind === "image") {
           const src = resolveBlobUrl(props.blobBaseUrl, tok.src);
+          const mediaKind = classifyRichMediaUrl(tok.src, tok.alt);
+          if (mediaKind === "audio") {
+            return (
+              <div class="md-media-card" onClick={(e) => e.stopPropagation()}>
+                <div class="md-media-head">
+                  <span>♫ {tok.alt || "Audio"}</span>
+                  <a class="md-link" href={src} target="_blank" rel="noreferrer">Open ↗</a>
+                </div>
+                <audio class="md-audio-player" controls preload="metadata" src={src} />
+              </div>
+            );
+          }
+          if (mediaKind === "video") {
+            return (
+              <div class="md-media-card" onClick={(e) => e.stopPropagation()}>
+                <video class="md-video-player" controls playsinline preload="metadata" src={src} />
+              </div>
+            );
+          }
+          if (mediaKind === "pdf") {
+            return (
+              <div class="md-media-card md-pdf-card" onClick={(e) => e.stopPropagation()}>
+                <div class="md-media-head">
+                  <span>▤ {tok.alt || "PDF Document"}</span>
+                  <a class="md-link" href={src} target="_blank" rel="noreferrer">Open PDF ↗</a>
+                </div>
+                <iframe class="md-pdf-embed" src={src} title={tok.alt || "PDF Document"} loading="lazy" />
+              </div>
+            );
+          }
           return (
             <img
               class="md-preview-img"
@@ -157,26 +189,77 @@ function InlineRich(props: {
 
 function CodeBlockPreview(props: { lang: string; code: string }) {
   const [copied, setCopied] = createSignal(false);
+  const [showSource, setShowSource] = createSignal(false);
   const lines = () => props.code.split("\n");
+  const isMermaid = () => props.lang.trim().toLowerCase() === "mermaid";
+  const mermaidRes = () => (isMermaid() ? renderMermaidSvg(props.code) : null);
+
   return (
+    <Show
+      when={!isMermaid() || showSource() || !mermaidRes()?.svg}
+      fallback={
+        <div class="md-mermaid-card" onClick={(e) => e.stopPropagation()}>
+          <div class="md-pre-head">
+            <span class="md-pre-lang">mermaid</span>
+            <div class="row" style="gap: 4px">
+              <button
+                type="button"
+                class="cm-md-copy-btn"
+                onClick={() => setShowSource(true)}
+              >
+                Source
+              </button>
+              <button
+                type="button"
+                class={copied() ? "cm-md-copy-btn copied" : "cm-md-copy-btn"}
+                onClick={() => {
+                  void writeClipboardText(props.code).then((ok) => {
+                    if (!ok) return;
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1400);
+                  });
+                }}
+              >
+                {copied() ? "✓ Copied" : "Copy"}
+              </button>
+            </div>
+          </div>
+          <div class="md-mermaid-body" innerHTML={mermaidRes()!.svg!} />
+        </div>
+      }
+    >
     <pre class="md-pre">
       <div class="md-pre-head">
         <span class="md-pre-lang">{props.lang || "code"}</span>
-        <button
-          type="button"
-          class={copied() ? "cm-md-copy-btn copied" : "cm-md-copy-btn"}
-          title="Copy code block"
-          onClick={(e) => {
-            e.stopPropagation();
-            void writeClipboardText(props.code).then((ok) => {
-              if (!ok) return;
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1400);
-            });
-          }}
-        >
-          {copied() ? "✓ Copied" : "Copy"}
-        </button>
+        <div class="row" style="gap: 4px">
+          <Show when={isMermaid() && mermaidRes()?.svg}>
+            <button
+              type="button"
+              class="cm-md-copy-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowSource(false);
+              }}
+            >
+              Diagram
+            </button>
+          </Show>
+          <button
+            type="button"
+            class={copied() ? "cm-md-copy-btn copied" : "cm-md-copy-btn"}
+            title="Copy code block"
+            onClick={(e) => {
+              e.stopPropagation();
+              void writeClipboardText(props.code).then((ok) => {
+                if (!ok) return;
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1400);
+              });
+            }}
+          >
+            {copied() ? "✓ Copied" : "Copy"}
+          </button>
+        </div>
       </div>
       <code>
         <For each={lines()}>
@@ -197,6 +280,7 @@ function CodeBlockPreview(props: { lang: string; code: string }) {
         </For>
       </code>
     </pre>
+    </Show>
   );
 }
 

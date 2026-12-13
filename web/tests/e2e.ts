@@ -4281,8 +4281,8 @@ async function run() {
       assert(hubPage!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
       const order = [
         "page-view-option:text", "page-view-option:canvas", "page-view-option:collection",
-        "page-menu-new-tab", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-pin",
-        "page-export-open", "page-menu-template", "page-menu-delete",
+        "page-menu-new-tab", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-cover", "page-menu-outline", "page-menu-pin",
+        "page-share-open", "page-export-open", "page-menu-template", "page-menu-delete",
       ];
       const shared = order.filter((c) => !["page-menu-history", "page-menu-attach"].includes(c));
       for (const [name, got] of [["hub", hubPage!.items], ["text", text!.items]] as const) {
@@ -9078,6 +9078,66 @@ async function run() {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");
       }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
+    await test("170. [v0.5.0] Events head, server .ics feed, public /s/:token share link, cover banner, outline & mermaid diagram", async () => {
+      const page = (await post(`${wsPath}/nodes`, {
+        title: "v050 Showcase",
+        body_md: [
+          "# Architecture",
+          "Overview text",
+          "## Diagram",
+          "```mermaid",
+          "flowchart TD",
+          "  A[Client] --> B[Server]",
+          "```",
+        ].join("\n"),
+        props: { cover: "gradient:aurora", Date: "2026-12-20", Status: "Ready" },
+      })) as { id: number };
+
+      // 1. /events/head returns monotonically positive seq
+      const headRes = await fetch(`${baseUrl}${wsPath}/events/head`);
+      assert(headRes.ok, `events/head status ${headRes.status}`);
+      const headJson = (await headRes.json()) as { seq: number };
+      assert(typeof headJson.seq === "number" && headJson.seq > 0, `events/head seq: ${JSON.stringify(headJson)}`);
+
+      // 2. /calendar.ics returns RFC-5545 calendar including our dated page
+      const icsRes = await fetch(`${baseUrl}${wsPath}/calendar.ics?date_field=Date`);
+      assert(icsRes.ok, `calendar.ics status ${icsRes.status}`);
+      const icsText = await icsRes.text();
+      assert(
+        icsText.includes("BEGIN:VCALENDAR") && icsText.includes("SUMMARY:v050 Showcase") && icsText.includes("DTSTART;VALUE=DATE:20261220"),
+        `calendar.ics payload: ${icsText.slice(0, 400)}`,
+      );
+
+      // 3. Share link create -> unauthenticated GET /s/:token -> revoke -> 404
+      const shCreate = (await post(`${wsPath}/nodes/${page.id}/share`, {})) as { shared: boolean; token: string };
+      assert(shCreate.shared && shCreate.token.length >= 16, `share create: ${JSON.stringify(shCreate)}`);
+      const pubRes = await fetch(`${baseUrl}/s/${shCreate.token}`);
+      assert(pubRes.ok, `public /s/:token status ${pubRes.status}`);
+      const pubHtml = await pubRes.text();
+      assert(
+        pubHtml.includes("v050 Showcase") && pubHtml.includes("Status:") && pubHtml.includes("Ready") && pubHtml.includes("Shared read-only page"),
+        `public HTML missing content`,
+      );
+      const revRes = await fetch(`${baseUrl}${wsPath}/nodes/${page.id}/share`, { method: "DELETE" });
+      assert(revRes.ok, `share revoke status ${revRes.status}`);
+      const afterRev = await fetch(`${baseUrl}/s/${shCreate.token}`);
+      assert(afterRev.status === 404, `revoked share should return 404, got ${afterRev.status}`);
+
+      // 4. UI renders Cover Banner, Outline button, and Mermaid SVG diagram cleanly
+      await openPage(page.id);
+      const uiState = await until("v0.5.0 page features render", () =>
+        safeEval(`(() => {
+          const cover = Boolean(document.querySelector('.page-cover-banner.is-gradient'));
+          const outlineBtn = [...document.querySelectorAll('.ghost-tool')].find((b) => (b.textContent || '').includes('Outline'));
+          const mermaidSvg = Boolean(document.querySelector('.md-mermaid-svg'));
+          return { cover, hasOutlineBtn: Boolean(outlineBtn), mermaidSvg };
+        })()`, null as { cover: boolean; hasOutlineBtn: boolean; mermaidSvg: boolean } | null),
+        (v) => !!v && v.cover && v.hasOutlineBtn && v.mermaidSvg,
+      );
+      assert(uiState && uiState.cover && uiState.hasOutlineBtn && uiState.mermaidSvg, `v0.5.0 UI state: ${JSON.stringify(uiState)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

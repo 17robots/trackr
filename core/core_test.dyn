@@ -820,3 +820,62 @@ pub fn test_backups_and_bm25_fts_search() {
   // ensure_daily_backup skips when today's snapshot already exists
   testing.expect(!ensure_daily_backup(arena, eng, 5), "ensure_daily_backup is idempotent for same day")
 }
+
+pub fn test_page_shares_and_events_head() {
+  arena := mem.arena_alloc(2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  eng := open_memory(arena) catch {
+    testing.expect(false, "open_memory failed")
+    return
+  }
+  defer close_engine(eng)
+
+  ws := ensure_workspace(arena, eng, "shares", "Share Test") catch {
+    testing.expect(false, "ensure_workspace failed")
+    return
+  }
+  seq0 := latest_event_seq(arena, eng, ws.id) catch -1
+  testing.expect(seq0 >= 0, "latest_event_seq starts >= 0")
+
+  page := create_node(arena, eng, CreateNode{
+    workspace_id: ws.id,
+    title: "Public Roadmap",
+    body_md: "# Q4 Plan\n- Ship v0.5.0",
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create_node failed")
+    return
+  }
+  seq1 := latest_event_seq(arena, eng, ws.id) catch -1
+  testing.expect(seq1 > seq0, "latest_event_seq advances on create_node")
+
+  sh := create_page_share(arena, eng, ws.id, page.id) catch {
+    testing.expect(false, "create_page_share failed")
+    return
+  }
+  testing.expect(sh.token.len == 32, "share token is 32 hex chars")
+
+  sh2 := create_page_share(arena, eng, ws.id, page.id) catch {
+    testing.expect(false, "idempotent create_page_share failed")
+    return
+  }
+  testing.expect(bytes.equal(sh.token, sh2.token), "create_page_share is idempotent per page")
+
+  resolved := resolve_page_share(arena, eng, sh.token) catch {
+    testing.expect(false, "resolve_page_share failed")
+    return
+  }
+  testing.expect(resolved.id == page.id && bytes.equal(resolved.title, "Public Roadmap"), "resolve_page_share returns the shared page")
+
+  revoke_page_share(arena, eng, ws.id, page.id) catch {
+    testing.expect(false, "revoke_page_share failed")
+    return
+  }
+  still_found := true
+  _ = resolve_page_share(arena, eng, sh.token) catch {
+    still_found = false
+    break page
+  }
+  testing.expect(!still_found, "revoked share token no longer resolves")
+}

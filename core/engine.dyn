@@ -372,6 +372,17 @@ pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, sin
   )
 }
 
+pub fn latest_event_seq(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) i64!io.IoErr {
+  rows := try orm.query_sql<IdRow>(
+    arena,
+    &eng.db,
+    "SELECT COALESCE(MAX(seq), 0) AS id FROM events_log WHERE workspace_id = {}",
+    workspace_id,
+  )
+  if rows.len == 0 { return 0 }
+  return rows[0].id
+}
+
 // --- Nodes (Containers, Docs, Items) ---
 
 // A page's view: "text", "canvas" or "collection", or "" for the default

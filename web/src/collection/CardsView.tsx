@@ -1,6 +1,7 @@
 import { For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import { stripAllEmbedMarkers } from "../docEmbeds";
+import { resolveCardThumbnail } from "../pageCovers";
 
 export interface CardsViewProps {
   visibleNodes: TrackrNode[];
@@ -35,12 +36,14 @@ export function CardsView(props: CardsViewProps) {
       <For each={props.visibleNodes}>
         {(n) => {
           const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
+          const thumb = () => resolveCardThumbnail(n);
           return (
             <div
               data-item-id={n.id}
               draggable="true"
               class={[
                 "base-card",
+                thumb() ? "has-cover" : "",
                 isChecked() ? "row-selected" : "",
                 props.isRowFocused(n.id) ? "row-focused" : "",
               ]
@@ -67,6 +70,23 @@ export function CardsView(props: CardsViewProps) {
               }}
               onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
             >
+              <Show when={thumb()}>
+                {(cov) => (
+                  <div
+                    class="base-card-cover"
+                    style={cov().kind === "gradient" ? { background: (cov() as { kind: "gradient"; css: string }).css } : undefined}
+                  >
+                    <Show when={cov().kind === "image"}>
+                      <img
+                        class="base-card-cover-img"
+                        src={(cov() as { kind: "image"; url: string }).url}
+                        alt=""
+                        loading="lazy"
+                      />
+                    </Show>
+                  </div>
+                )}
+              </Show>
               <div class="base-card-head">
                 <div
                   data-col-idx={0}

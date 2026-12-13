@@ -29,8 +29,10 @@ import {
 } from "./PagePropertiesPanel";
 import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "./pagePeekPreview";
 import { viewSwitchBlocked, type PageView } from "./pageView";
+import { canEdit } from "./app/access";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
+const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 
 /** A key the full page should act on once the peek has opened it. */
 export type PeekEditKey = "i" | "a" | "o" | "c";
@@ -80,6 +82,8 @@ export interface PagePeekProps {
 
 export function PagePeek(props: PagePeekProps) {
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
+  const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
+  const [inlineEditing, setInlineEditing] = createSignal(false);
   // -1 none, 0 the title, 1..n the property rows, n+1 "+ Add property".
   const [focusedSlot, setFocusedSlot] = createSignal(-1);
   const [propsCollapsed, setPropsCollapsedRaw] = createSignal(loadPropsCollapsed());
@@ -102,25 +106,35 @@ export function PagePeek(props: PagePeekProps) {
   const visiblePropCount = () => (propsCollapsed() ? 0 : modelFields().length + customKeys().length);
   const addPropSlot = () => visiblePropCount() + 1;
 
-  // The page the title draft belongs to; the peek can step to a sibling before blur.
+  // The page the drafts belong to; the peek can step to a sibling before blur.
   let draftOwner: TrackrNode = props.node;
   function flushTitle() {
     const d = titleDraft();
     setTitleDraft(null);
     if (d !== null && d.trim() && d.trim() !== draftOwner.title) props.onUpdateTitle(draftOwner, d.trim());
   }
+  function flushBody() {
+    const b = bodyDraft();
+    setBodyDraft(null);
+    if (b !== null && b !== draftOwner.body_md) props.onUpdateBody(draftOwner, b);
+  }
+  function flushAll() {
+    flushTitle();
+    flushBody();
+  }
   const node = () => props.node;
   createEffect(
     () => props.node,
     (n) => {
       if (n.id !== draftOwner.id) {
-        flushTitle();
+        flushAll();
+        setInlineEditing(false);
         setFocusedSlot(-1);
       }
       draftOwner = n;
     },
   );
-  onCleanup(() => flushTitle());
+  onCleanup(() => flushAll());
 
   const isFullWidth = () => {
     const raw = node().props.full_width;
@@ -139,12 +153,14 @@ export function PagePeek(props: PagePeekProps) {
   );
 
   function openFull(edit?: PeekEditKey) {
-    flushTitle();
+    flushAll();
+    setInlineEditing(false);
     props.onOpenFull(props.view === "text" ? edit : undefined);
   }
 
   function close() {
-    flushTitle();
+    flushAll();
+    setInlineEditing(false);
     props.onClose();
   }
 
@@ -155,7 +171,8 @@ export function PagePeek(props: PagePeekProps) {
     if (idx < 0) return false;
     const next = list[(idx + delta + list.length) % list.length];
     if (!next || next.id === node().id) return false;
-    flushTitle();
+    flushAll();
+    setInlineEditing(false);
     props.onSelectSibling(next);
     return true;
   }
@@ -339,7 +356,30 @@ export function PagePeek(props: PagePeekProps) {
   const isTemplate = () => isTemplateNode(node());
   const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
 
-  const textBody = createMemo(() => normalizeBlockMarkers(node().body_md, props.docBlocks ?? []));
+  const canInlineEditBody = () =>
+    props.view === "text" && canEdit() && pageBlocks().length === 0;
+
+  function startInlineEdit() {
+    if (!canInlineEditBody()) {
+      openFull(props.view === "text" ? "i" : undefined);
+      return;
+    }
+    setBodyDraft(node().body_md);
+    setInlineEditing(true);
+    queueMicrotask(() => {
+      const cm = previewBox?.querySelector(".cm-content") as HTMLElement | null;
+      cm?.focus();
+    });
+  }
+
+  function stopInlineEdit() {
+    flushBody();
+    setInlineEditing(false);
+  }
+
+  const textBody = createMemo(() =>
+    normalizeBlockMarkers(bodyDraft() ?? node().body_md, props.docBlocks ?? []),
+  );
   const collectionRows = createMemo(() =>
     peekCollectionRows(node(), pageBlocks(), props.allNodes, props.allBlocks ?? [], props.formsByModel),
   );
@@ -537,48 +577,108 @@ export function PagePeek(props: PagePeekProps) {
 
       <section class={cut() ? "page-peek-preview cut" : "page-peek-preview"} aria-label="Preview">
         <div
-          class={props.view === "text" ? "page-peek-preview-box editable-tap" : "page-peek-preview-box"}
+          class={[
+            "page-peek-preview-box",
+            props.view === "text" ? "editable-tap" : "",
+            inlineEditing() ? "is-inline-editing" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
           ref={(el) => (previewBox = el)}
           onClick={(e) => {
+            if (inlineEditing()) return;
             const t = e.target as HTMLElement | null;
-            if (t?.closest("a, button, input, textarea, .md-wikilink, .md-tag")) return;
-            openFull(props.view === "text" ? "i" : undefined);
+            if (t?.closest("a, button, input, textarea, .md-wikilink, .md-tag, .cm-editor")) return;
+            if (canInlineEditBody()) startInlineEdit();
+            else openFull(props.view === "text" ? "i" : undefined);
           }}
         >
           <div class="page-peek-preview-inner" ref={(el) => (previewInner = el)}>
             <Switch>
               <Match when={props.view === "text"}>
                 <Show
-                  when={textBody().trim().length > 0}
+                  when={!inlineEditing()}
                   fallback={
-                    <button
-                      type="button"
-                      class="page-peek-empty-edit"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openFull("i");
-                      }}
-                    >
-                      Tap to write notes…
-                    </button>
+                    <div class="page-peek-inline-editor" onClick={(e) => e.stopPropagation()}>
+                      <div class="page-peek-inline-bar">
+                        <span class="muted" style="font-size: 11.5px">Editing notes</span>
+                        <div class="row" style="gap: 6px">
+                          <button
+                            type="button"
+                            class="ghost-tool"
+                            style="font-size: 11.5px"
+                            onClick={() => openFull()}
+                          >
+                            ⤢ Full page
+                          </button>
+                          <button
+                            type="button"
+                            class="btn primary compact"
+                            onClick={() => stopInlineEdit()}
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </div>
+                      <Loading fallback={<div class="page-peek-empty">Loading editor…</div>}>
+                        <ObsidianEditor
+                          value={bodyDraft() ?? node().body_md}
+                          mode="live"
+                          compact={true}
+                          tailPad={false}
+                          linkPanels={false}
+                          placeholder="Write notes…"
+                          allNodes={props.allNodes}
+                          currentNode={node()}
+                          blobBaseUrl={props.blobBaseUrl}
+                          onModeChange={() => {}}
+                          onOpenWikilink={props.onOpenWikilink}
+                          onClickTag={props.onClickTag}
+                          onOpenNode={props.onOpenNode}
+                          onOpenNodeNewTab={props.onOpenNodeNewTab}
+                          onEscape={() => stopInlineEdit()}
+                          onChange={(next) => setBodyDraft(next)}
+                          onSave={(next) => {
+                            setBodyDraft(next);
+                            if (next !== node().body_md) props.onUpdateBody(node(), next);
+                          }}
+                        />
+                      </Loading>
+                    </div>
                   }
                 >
-                  <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
-                    <MarkdownPreview
-                      value={textBody()}
-                      readOnly={true}
-                      allNodes={props.allNodes}
-                      blobBaseUrl={props.blobBaseUrl}
-                      renderEmbed={(id) => embedChips(id)}
-                      onModeChange={() => openFull("i")}
-                      onOpenWikilink={props.onOpenWikilink}
-                      onClickTag={props.onClickTag}
-                      onJumpToHeading={() => {}}
-                      onOpenLightbox={() => {}}
-                      onToggleTask={() => {}}
-                      onToggleCalloutFold={() => {}}
-                    />
-                  </Loading>
+                  <Show
+                    when={textBody().trim().length > 0}
+                    fallback={
+                      <button
+                        type="button"
+                        class="page-peek-empty-edit"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startInlineEdit();
+                        }}
+                      >
+                        Tap to write notes…
+                      </button>
+                    }
+                  >
+                    <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
+                      <MarkdownPreview
+                        value={textBody()}
+                        readOnly={true}
+                        allNodes={props.allNodes}
+                        blobBaseUrl={props.blobBaseUrl}
+                        renderEmbed={(id) => embedChips(id)}
+                        onModeChange={() => startInlineEdit()}
+                        onOpenWikilink={props.onOpenWikilink}
+                        onClickTag={props.onClickTag}
+                        onJumpToHeading={() => {}}
+                        onOpenLightbox={() => {}}
+                        onToggleTask={() => {}}
+                        onToggleCalloutFold={() => {}}
+                      />
+                    </Loading>
+                  </Show>
                 </Show>
               </Match>
               <Match when={props.view === "collection"}>
@@ -629,7 +729,7 @@ export function PagePeek(props: PagePeekProps) {
             </Switch>
           </div>
         </div>
-        <Show when={cut()}>
+        <Show when={cut() && !inlineEditing()}>
           <button type="button" class="page-peek-more" title="Open the full page (Enter)" onClick={() => openFull()}>
             … Open full page
           </button>
@@ -637,9 +737,16 @@ export function PagePeek(props: PagePeekProps) {
         <button
           type="button"
           class="btn compact peek-mobile-open-btn"
-          onClick={() => openFull(props.view === "text" ? "i" : undefined)}
+          onClick={() => {
+            if (inlineEditing()) stopInlineEdit();
+            else openFull(props.view === "text" ? "i" : undefined);
+          }}
         >
-          {props.view === "text" ? "✎ Edit notes in full page" : "⤢ Open full page"}
+          {inlineEditing()
+            ? "✓ Done editing"
+            : props.view === "text"
+              ? "⤢ Open full page"
+              : "⤢ Open full page"}
         </button>
       </section>
     </div>

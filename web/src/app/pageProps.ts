@@ -11,6 +11,7 @@ import {
   type Model,
   type ModelForm,
   type PropValue,
+  type TrackrClient,
   type TrackrNode,
   type Workspace,
 } from "../api";
@@ -101,6 +102,7 @@ export interface PagePropsDeps {
   handleDropNodesToHostPage: NonNullable<NodePageViewProps["onDropNodesToHostPage"]>;
   setModalError: Setter<string>;
   setCreateModal: Setter<CreateModalState | null>;
+  client: () => TrackrClient;
   workspace: Accessor<Workspace | null>;
   settingsSection: Accessor<PageSettingsTab>;
   setSettingsSection: Setter<PageSettingsTab>;
@@ -160,7 +162,7 @@ export function createPageProps(deps: PagePropsDeps) {
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
-    setModalError, setCreateModal, workspace, settingsSection, setSettingsSection, showToast,
+    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast,
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
@@ -243,6 +245,25 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocCanvas: handleAddDocCanvas,
       onInsertTemplate: insertTemplate,
       onDropNodesToHostPage: handleDropNodesToHostPage,
+      get shareActions() {
+        const ws = workspace();
+        const cur = node();
+        if (!ws || isTemplateNode(cur)) return undefined;
+        return {
+          getShare: async () => {
+            const r = await client().getPageShare(ws.id, cur.id);
+            return { shared: r.shared, url: r.token ? client().publicShareUrl(r.token) : undefined };
+          },
+          createShare: async () => {
+            const r = await client().createPageShare(ws.id, cur.id);
+            return { shared: r.shared, url: r.token ? client().publicShareUrl(r.token) : undefined };
+          },
+          revokeShare: async () => {
+            await client().revokePageShare(ws.id, cur.id);
+          },
+          onToast: (msg: string) => showToast(msg),
+        };
+      },
       blockHandlers: sharedBlockProps(node),
     } satisfies Partial<NodePageViewProps>;
   }

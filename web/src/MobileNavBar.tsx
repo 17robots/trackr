@@ -22,9 +22,9 @@ export function MobileNavBar(props: MobileNavBarProps) {
           <span>
             {!props.isOnline
               ? props.pendingOfflineCount > 0
-                ? `Offline · ${props.pendingOfflineCount} capture${props.pendingOfflineCount === 1 ? "" : "s"} queued`
+                ? `Offline · ${props.pendingOfflineCount} change${props.pendingOfflineCount === 1 ? "" : "s"} queued`
                 : "Offline · showing cached notes"
-              : `${props.pendingOfflineCount} offline capture${props.pendingOfflineCount === 1 ? "" : "s"} waiting`}
+              : `${props.pendingOfflineCount} offline change${props.pendingOfflineCount === 1 ? "" : "s"} waiting`}
           </span>
           <Show when={props.isOnline && props.pendingOfflineCount > 0 && props.onFlushOffline}>
             <button type="button" class="btn compact" onClick={() => props.onFlushOffline?.()}>

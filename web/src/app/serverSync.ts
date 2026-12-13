@@ -105,15 +105,54 @@ export function createServerSync(deps: ServerSyncDeps) {
   /** Polls the event log while the tab is visible; returns the cleanup. */
   function startPolling(): () => void {
     let syncBusy = false;
+    let supportsHeadEndpoint = true;
+    let lastActivityAt = Date.now();
+    let syncTimer: number | undefined;
+
+    const noteActivity = () => {
+      lastActivityAt = Date.now();
+    };
+
+    const nextPollDelay = () => {
+      const idleMs = Date.now() - lastActivityAt;
+      if (idleMs > 30_000) return 3500;
+      return isNarrowViewport() ? 1500 : 900;
+    };
+
+    const scheduleNext = () => {
+      if (syncTimer !== undefined) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        void pollExternalEvents().finally(() => {
+          if (syncTimer !== undefined) scheduleNext();
+        });
+      }, nextPollDelay());
+    };
+
     const pollExternalEvents = async () => {
       if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
       const ws = workspace();
       if (!ws || !connected() || connecting()) return;
-      if (Date.now() - lastLocalMutationAt < 1200) return;
+      if (Date.now() - lastLocalMutationAt < 900) return;
       if (isTypingTarget(document.activeElement)) return;
       syncBusy = true;
       try {
-        const latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+        let latestSeq = lastSyncedEventSeq;
+        if (supportsHeadEndpoint) {
+          try {
+            const head = await client().eventsHead(ws.id);
+            latestSeq = typeof head?.seq === "number" ? head.seq : lastSyncedEventSeq;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("404")) {
+              supportsHeadEndpoint = false;
+              latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+            } else {
+              throw err;
+            }
+          }
+        } else {
+          latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+        }
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
           const askedAt = Date.now();
@@ -142,12 +181,19 @@ export function createServerSync(deps: ServerSyncDeps) {
         syncBusy = false;
       }
     };
-    const pollMs = isNarrowViewport() ? 5000 : 1500;
-    const syncTimer = window.setInterval(() => void pollExternalEvents(), pollMs);
+    scheduleNext();
     const onVisChange = () => {
-      if (document.visibilityState === "visible") void pollExternalEvents();
+      if (document.visibilityState === "visible") {
+        noteActivity();
+        void pollExternalEvents();
+      }
     };
     const onFocus = () => {
+      noteActivity();
+      void pollExternalEvents();
+    };
+    const onOnline = () => {
+      noteActivity();
       void pollExternalEvents();
     };
     const onBroadcast = (ev: MessageEvent) => {
@@ -159,11 +205,20 @@ export function createServerSync(deps: ServerSyncDeps) {
     };
     document.addEventListener("visibilitychange", onVisChange);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pointerdown", noteActivity, { passive: true });
+    window.addEventListener("keydown", noteActivity, { passive: true });
     channel?.addEventListener("message", onBroadcast);
     return () => {
-      window.clearInterval(syncTimer);
+      if (syncTimer !== undefined) {
+        window.clearTimeout(syncTimer);
+        syncTimer = undefined;
+      }
       document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pointerdown", noteActivity);
+      window.removeEventListener("keydown", noteActivity);
       channel?.removeEventListener("message", onBroadcast);
     };
   }

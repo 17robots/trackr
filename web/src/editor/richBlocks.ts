@@ -10,6 +10,8 @@ import {
   splitMarkdownTableRow,
 } from "../markdownHelpers";
 import { renderMathHtml } from "../mathRender";
+import { renderMermaidSvg } from "../mermaidRender";
+import { parseStandaloneMediaLine, type StandaloneMediaLine } from "../mediaEmbeds";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
 import { MarkdownTableWidget } from "./tableWidget";
 import { resolveTransclusionData } from "./transclusion";
@@ -43,6 +45,141 @@ class MathBlockWidget extends WidgetType {
       view.focus();
     });
     return blockGap(div);
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class MermaidBlockWidget extends WidgetType {
+  constructor(
+    readonly code: string,
+    readonly svg: string,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+  eq(other: MermaidBlockWidget) {
+    return other.code === this.code && other.editPos === this.editPos;
+  }
+  toDOM(view: EditorView) {
+    const card = document.createElement("div");
+    card.className = "md-mermaid-card cm-md-mermaid-block";
+    card.title = "Click to edit Mermaid diagram";
+
+    const head = document.createElement("div");
+    head.className = "md-pre-head";
+    const lbl = document.createElement("span");
+    lbl.className = "md-pre-lang";
+    lbl.textContent = "mermaid";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "cm-md-copy-btn";
+    editBtn.textContent = "✎ Edit";
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: this.editPos } });
+      view.focus();
+    });
+    head.appendChild(lbl);
+    head.appendChild(editBtn);
+
+    const body = document.createElement("div");
+    body.className = "md-mermaid-body";
+    body.innerHTML = this.svg;
+    body.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: this.editPos } });
+      view.focus();
+    });
+
+    card.appendChild(head);
+    card.appendChild(body);
+    return blockGap(card);
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class MediaBlockWidget extends WidgetType {
+  constructor(
+    readonly media: StandaloneMediaLine,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+  eq(other: MediaBlockWidget) {
+    return (
+      other.media.url === this.media.url &&
+      other.media.kind === this.media.kind &&
+      other.media.label === this.media.label &&
+      other.editPos === this.editPos
+    );
+  }
+  toDOM(view: EditorView) {
+    const card = document.createElement("div");
+    card.className =
+      this.media.kind === "pdf" ? "md-media-card md-pdf-card" : "md-media-card";
+
+    const head = document.createElement("div");
+    head.className = "md-media-head";
+    const title = document.createElement("span");
+    const icon = this.media.kind === "audio" ? "♫" : this.media.kind === "video" ? "▶" : "▤";
+    title.textContent = `${icon} ${this.media.label}`;
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "8px";
+    const link = document.createElement("a");
+    link.className = "md-link";
+    link.href = this.media.url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = "Open ↗";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "cm-md-copy-btn";
+    editBtn.textContent = "✎";
+    editBtn.title = "Edit markdown";
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: this.editPos } });
+      view.focus();
+    });
+    actions.appendChild(link);
+    actions.appendChild(editBtn);
+    head.appendChild(title);
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    if (this.media.kind === "audio") {
+      const audio = document.createElement("audio");
+      audio.className = "md-audio-player";
+      audio.controls = true;
+      audio.preload = "metadata";
+      audio.src = this.media.url;
+      card.appendChild(audio);
+    } else if (this.media.kind === "video") {
+      const video = document.createElement("video");
+      video.className = "md-video-player";
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.src = this.media.url;
+      card.appendChild(video);
+    } else {
+      const iframe = document.createElement("iframe");
+      iframe.className = "md-pdf-embed";
+      iframe.src = this.media.url;
+      iframe.title = this.media.label;
+      iframe.loading = "lazy";
+      card.appendChild(iframe);
+    }
+    return blockGap(card);
   }
   ignoreEvent() {
     return true;
@@ -206,6 +343,34 @@ function buildRichBlockDecorations(
     }
 
     if (trimmed.startsWith("```")) {
+      if (!inCode) {
+        const fenceLang = trimmed.slice(3).trim().toLowerCase();
+        if (fenceLang === "mermaid") {
+          let endLn = ln + 1;
+          const buf: string[] = [];
+          while (endLn <= doc.lines && !doc.line(endLn).text.trim().startsWith("```")) {
+            buf.push(doc.line(endLn).text);
+            endLn++;
+          }
+          if (endLn <= doc.lines) {
+            const code = buf.join("\n").trim();
+            const blockFrom = line.from;
+            const blockTo = doc.line(endLn).to;
+            const rendered = renderMermaidSvg(code);
+            if (rendered.svg && !touches(blockFrom, blockTo)) {
+              const editPos = endLn > ln + 1 ? doc.line(ln + 1).from : line.to;
+              decos.push(
+                Decoration.replace({
+                  widget: new MermaidBlockWidget(code, rendered.svg, editPos),
+                  block: true,
+                }).range(blockFrom, blockTo),
+              );
+            }
+            ln = endLn + 1;
+            continue;
+          }
+        }
+      }
       inCode = !inCode;
       ln++;
       continue;
@@ -304,6 +469,19 @@ function buildRichBlockDecorations(
             line.from,
             opts,
           ),
+          block: true,
+        }).range(line.from, line.to),
+      );
+      ln++;
+      continue;
+    }
+
+    // 3b. Standalone rich media line (audio / video / PDF)
+    const mediaLine = parseStandaloneMediaLine(trimmed, opts.getBlobBaseUrl?.());
+    if (mediaLine && !touches(line.from, line.to)) {
+      decos.push(
+        Decoration.replace({
+          widget: new MediaBlockWidget(mediaLine, line.from),
           block: true,
         }).range(line.from, line.to),
       );

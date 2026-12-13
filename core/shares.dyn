@@ -1,0 +1,105 @@
+// Public read-only page share links: one random token per shared page,
+// resolved without authentication via GET /s/:token (or /v/<vault>/s/:token).
+
+use "core/bytes"
+use "core/io"
+use "heap/encoding/hex"
+use "heap/mem"
+use random "std/crypto/random"
+use orm "../deps/dyn_orm/orm"
+
+pub struct PageShare {
+  token: str,
+  workspace_id: i64,
+  node_id: i64,
+  created_at: str,
+}
+
+pub fn ensure_share_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS page_shares (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(
+    arena,
+    db,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_shares_node ON page_shares(workspace_id, node_id)",
+  ) catch 0
+}
+
+fn random_share_token(arena: *mem.Arena) str!io.IoErr {
+  raw: [16]u8
+  random.fill(raw[..]) catch { fail .Unsupported }
+  return hex.encode(arena, raw[..])
+}
+
+pub fn get_page_share(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, node_id: i64) PageShare!io.IoErr {
+  rows := try orm.query_sql<PageShare>(
+    arena,
+    &eng.db,
+    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE workspace_id = {} AND node_id = {} LIMIT 1",
+    workspace_id,
+    node_id,
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn create_page_share(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64) PageShare!io.IoErr {
+  // Confirm page exists and is not in Trash.
+  _ = try get_node(arena, eng, workspace_id, node_id)
+  if is_trashed_node(arena, eng, workspace_id, node_id) { fail .NotFound }
+
+  existing := orm.query_sql<PageShare>(
+    arena,
+    &eng.db,
+    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE workspace_id = {} AND node_id = {} LIMIT 1",
+    workspace_id,
+    node_id,
+  ) catch []
+  if existing.len > 0 { return existing[0] }
+
+  tok := try random_share_token(arena)
+  now := now_iso(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "INSERT INTO page_shares (token, workspace_id, node_id, created_at) VALUES ({}, {}, {}, {})",
+    tok,
+    workspace_id,
+    node_id,
+    now,
+  )
+  return PageShare{
+    token: tok,
+    workspace_id: workspace_id,
+    node_id: node_id,
+    created_at: now,
+  }
+}
+
+pub fn revoke_page_share(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "DELETE FROM page_shares WHERE workspace_id = {} AND node_id = {}",
+    workspace_id,
+    node_id,
+  )
+}
+
+pub fn resolve_page_share(arena: *mem.Arena, eng: *const Engine, token: str) Node!io.IoErr {
+  t := bytes.trim(token)
+  if t.len < 8 || t.len > 128 { fail .NotFound }
+  rows := try orm.query_sql<PageShare>(
+    arena,
+    &eng.db,
+    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE token = {} LIMIT 1",
+    t,
+  )
+  if rows.len == 0 { fail .NotFound }
+  sh := rows[0]
+  if is_trashed_node(arena, eng, sh.workspace_id, sh.node_id) { fail .NotFound }
+  return try get_node(arena, eng, sh.workspace_id, sh.node_id)
+}

@@ -25,6 +25,7 @@ import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView }
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
+import { isNetworkLikeError, queueOfflinePropEdit } from "./offlineEdits";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface NodeEditDeps {
@@ -321,6 +322,11 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         });
       }
     } catch (e) {
+      if (isNetworkLikeError(e)) {
+        queueOfflinePropEdit(client().baseUrl, ws.id, node.id, key, val);
+        showToast("Saved offline — will sync when online");
+        return;
+      }
       // Rollback cleanly if validation failed
       setNodes((prev) => prev.map((n) => (n.id === prevNode.id ? prevNode : n)));
       setGlobalError(e instanceof Error ? e.message : String(e));
