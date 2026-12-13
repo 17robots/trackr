@@ -938,6 +938,14 @@ export function CalendarView(props: CalendarViewProps) {
                   </Show>
                 </div>
 
+                <Show when={items().length > 0}>
+                  <div class="calendar-mobile-dots" aria-hidden="true">
+                    <For each={items().slice(0, 4)}>
+                      {(n) => <span class={`calendar-mobile-dot ndot-${colorForNode(n)}`} />}
+                    </For>
+                  </div>
+                </Show>
+
                 <div class="calendar-cell-items">
                   <For each={items()}>
                     {(n) => {
@@ -1041,6 +1049,83 @@ export function CalendarView(props: CalendarViewProps) {
           }}
         </For>
       </div>
+
+      {/* Mobile Selected-Day Agenda (Apple/Notion Calendar style on narrow screens) */}
+      {(() => {
+        const selectedIso = () => focusedDate() || todayIso;
+        const dayItems = () => nodesByDate().map.get(selectedIso()) ?? [];
+        const formattedDay = () => {
+          const iso = selectedIso();
+          const [y, m, d] = iso.split("-").map(Number);
+          if (!y || !m || !d) return iso;
+          const dt = new Date(y, m - 1, d);
+          return dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+        };
+        return (
+          <div class="calendar-mobile-agenda">
+            <div class="calendar-mobile-agenda-head">
+              <span class="calendar-mobile-agenda-date">{formattedDay()}</span>
+              <Show when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}>
+                <button
+                  type="button"
+                  class="btn compact primary"
+                  onClick={() => {
+                    const iso = selectedIso();
+                    if (props.onAddNew && (!props.onQuickCreate || props.dateField === "updated_at")) {
+                      props.onAddNew(datePropsFor(iso));
+                    } else {
+                      openInlineAddOnDay(iso);
+                    }
+                  }}
+                >
+                  + Add
+                </button>
+              </Show>
+            </div>
+            <Show when={addingDate() === selectedIso()}>
+              <form
+                class="calendar-mobile-add-form"
+                onSubmit={(e) => void submitDayAdd(e, selectedIso())}
+              >
+                <input
+                  class="input compact"
+                  style="flex: 1"
+                  value={addDraft()}
+                  onInput={(e) => setAddDraft(e.currentTarget.value)}
+                  placeholder={`New ${props.addLabel || "event"}...`}
+                  autofocus
+                />
+                <button type="submit" class="btn compact primary" disabled={!addDraft().trim()}>
+                  Add
+                </button>
+              </form>
+            </Show>
+            <Show
+              when={dayItems().length > 0}
+              fallback={<div class="muted calendar-mobile-agenda-empty">No items scheduled</div>}
+            >
+              <div class="calendar-mobile-agenda-list">
+                <For each={dayItems()}>
+                  {(n) => {
+                    const col = () => colorForNode(n);
+                    return (
+                      <button
+                        type="button"
+                        class="calendar-mobile-agenda-item"
+                        onClick={() => openCalendarNode(n)}
+                      >
+                        <span class={`status-mini-dot ndot-${col()}`} />
+                        <span class="calendar-mobile-agenda-title">{n.title}</span>
+                        <span class="muted" style="font-size: 12px">›</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        );
+      })()}
 
       {/* Unscheduled Drawer (drag onto any day to schedule!) */}
       <Show when={nodesByDate().unscheduled.length > 0}>

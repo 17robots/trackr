@@ -5,7 +5,9 @@
 .mobile-drawer-backdrop,
 .mobile-sheet-backdrop,
 .mobile-only-tree-menu,
-.touch-format-toolbar {
+.touch-format-toolbar,
+.calendar-mobile-dots,
+.calendar-mobile-agenda {
   display: none;
 }
 
@@ -631,15 +633,88 @@
     max-width: calc(100vw - 24px);
   }
 
-  /* Touch-friendly Collection views: sticky first column on Tables + swipeable Kanban Board */
+  /* ============================================================================
+   * Mobile-Native Collection Views (Notion Mobile + Obsidian Bases Mobile style)
+   * ============================================================================ */
+
+  .base-wrap {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
   .base-header {
     flex-wrap: wrap;
     gap: 6px;
+    padding: 4px 0 6px;
   }
 
+  .base-header-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .base-header-left::-webkit-scrollbar,
+  .base-header-right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .base-header-right {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px;
+    padding-bottom: 2px;
+  }
+
+  .base-header-right > * {
+    flex-shrink: 0;
+  }
+
+  .base-header-right.base-tools-quiet > .ghost-tool:not(.active),
+  .base-header-right.base-tools-quiet > .popover-anchor > .ghost-tool:not(.active) {
+    opacity: 0.88;
+  }
+
+  .bulk-action-bar {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .bulk-prop-col-select,
+  .bulk-prop-val-input {
+    max-width: none;
+    width: auto;
+    flex: 1 1 120px;
+  }
+
+  /* 1. Table View: Notion Mobile sticky title column + crisp horizontal scroll */
   .table-wrap {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+    margin: 0 -4px;
+    padding: 0 4px;
+  }
+
+  table.data-table {
+    font-size: 13.5px;
+  }
+
+  table.data-table th,
+  table.data-table td {
+    padding: 9px 10px;
+    max-width: 210px;
+    white-space: nowrap;
+  }
+
+  table.data-table th.table-prop-th {
+    min-width: 84px !important;
+    max-width: 210px !important;
   }
 
   .data-table th:first-child,
@@ -648,7 +723,12 @@
     left: 0;
     z-index: 2;
     background: var(--bg);
-    box-shadow: 1px 0 0 var(--border);
+    min-width: 140px !important;
+    max-width: 48vw !important;
+    width: 44vw !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 2px 0 6px rgba(0, 0, 0, 0.16), 1px 0 0 var(--border);
   }
 
   .data-table thead th:first-child {
@@ -656,25 +736,248 @@
     background: var(--surface);
   }
 
+  .col-resize-handle,
+  .th-resize-handle {
+    display: none !important;
+  }
+
+  /* 2. List View: Notion/Obsidian 2-line row with full-width title + wrapping chips */
+  .list-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 10px 6px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--row-sep);
+  }
+
+  .list-row-title {
+    flex: 1 1 calc(100% - 36px);
+    min-width: 0;
+    font-size: 15px;
+  }
+
+  .list-row-meta {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-left: 2px;
+  }
+
+  /* 3. Cards / Gallery View: full-width single column on phones, 2-col on wider screens */
+  .cards-view,
+  .cards-view.large {
+    grid-template-columns: 1fr !important;
+    gap: 10px;
+  }
+
+  .base-card {
+    padding: 12px 13px;
+    border-radius: 10px;
+  }
+
+  /* 4. Board / Kanban View: smooth swipeable snap columns */
   .board-view {
     display: flex;
     overflow-x: auto;
     scroll-snap-type: x mandatory;
+    scroll-padding-inline: 8px;
     -webkit-overflow-scrolling: touch;
-    gap: 12px;
-    padding-bottom: 8px;
+    gap: 10px;
+    padding: 2px 2px 10px;
   }
 
   .board-col {
-    flex: 0 0 84vw;
-    min-width: 260px;
-    max-width: 340px;
+    flex: 0 0 82vw;
+    min-width: 256px;
+    max-width: 330px;
     scroll-snap-align: center;
+    padding: 10px;
+  }
+
+  /* 5. Calendar View: compact Apple/Notion month grid with dots + selected-day Agenda */
+  .calendar-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .calendar-kbd-hint {
+    display: none;
+  }
+
+  .calendar-weekday {
+    text-align: center;
+    padding: 4px 2px;
+    font-size: 11px;
+  }
+
+  .calendar-cell {
+    min-height: 46px;
+    padding: 4px 2px;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+
+  .calendar-cell.cell-focused {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+
+  .calendar-cell-head {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .calendar-day-add,
+  .calendar-cell-items {
+    display: none !important;
+  }
+
+  .calendar-mobile-dots {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-wrap: wrap;
+    min-height: 6px;
+  }
+
+  .calendar-mobile-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    display: inline-block;
+  }
+
+  .calendar-mobile-agenda {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+  }
+
+  .calendar-mobile-agenda-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .calendar-mobile-agenda-date {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .calendar-mobile-add-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .calendar-mobile-agenda-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .calendar-mobile-agenda-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 9px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .calendar-mobile-agenda-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .calendar-mobile-agenda-empty {
+    font-size: 13px;
+    padding: 4px 0;
+  }
+
+  /* 6. Timeline View: narrow sticky title column so Gantt bars have room to swipe */
+  .timeline-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .timeline-canvas {
+    min-width: calc(124px + var(--tl-days) * var(--tl-col));
+  }
+
+  .timeline-label-col {
+    width: 124px;
+    padding: 6px 8px;
+  }
+
+  .timeline-label-props {
+    display: none;
+  }
+
+  /* 7. Tracker View: sticky habit column + tap-friendly day circles */
+  .tracker-bar {
+    padding: 6px 4px;
+    gap: 6px;
+  }
+
+  .tracker-table th.tracker-day-th {
+    width: 44px;
+    min-width: 44px;
+  }
+
+  .tracker-dot {
+    width: 28px;
+    height: 28px;
+  }
+
+  /* 8. Chart View: responsive horizontal labels & scrollable bars */
+  .chart-summary-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chart-bars-vertical,
+  .chart-line-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .chart-hlabel {
+    width: 96px;
+    min-width: 96px;
+    font-size: 12px;
   }
 
   /* Comfortable reading & editing type size on phones */
   .cm-editor .cm-content {
     font-size: 16px;
     line-height: 1.6;
+  }
+}
+
+@media (min-width: 540px) and (max-width: 780px) {
+  .cards-view,
+  .cards-view.large {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }

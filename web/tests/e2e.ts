@@ -8982,6 +8982,30 @@ async function run() {
           const found = res.nodes.find((n) => n.id === mobileNode!.id);
           return !found || !!found.props?._trashed;
         }, (v) => v);
+
+        // Verify a multi-column Collection page fits 390px cleanly without overflowing the document horizontally.
+        const colPage = (await post(`${wsPath}/nodes`, { title: "Mobile Tasks", view_mode: "collection" })) as { id: number };
+        await post(`${wsPath}/nodes`, {
+          title: "Mobile Row One",
+          parent_id: colPage.id,
+          props: { Status: "In Progress", Priority: "High", Owner: "Alex", Due: "2026-12-20" },
+        });
+        await openPage(colPage.id);
+        const colFit = await until("multi-column collection table fits 390px viewport cleanly", () =>
+          safeEval(`(() => {
+            const table = document.querySelector('table.data-table');
+            if (!table) return null;
+            const firstTh = table.querySelector('th:first-child');
+            const thCount = table.querySelectorAll('thead th').length;
+            return {
+              docScrollW: document.documentElement.scrollWidth,
+              thW: firstTh ? Math.round(firstTh.getBoundingClientRect().width) : 0,
+              thCount,
+            };
+          })()`, null as { docScrollW: number; thW: number; thCount: number } | null),
+          (v) => !!v && v.thCount >= 4 && v.docScrollW <= 391 && v.thW > 0 && v.thW <= 200,
+        );
+        assert(colFit && colFit.docScrollW <= 391 && colFit.thW <= 200, `collection fits 390px phone cleanly: ${JSON.stringify(colFit)}`);
       } finally {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");
