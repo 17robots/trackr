@@ -22,9 +22,10 @@ describe("mobile PWA helpers", () => {
 
   test("offline capture queue persists and clears cleanly", () => {
     const store = new Map<string, string>();
-    const orig = globalThis.localStorage;
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
+      writable: true,
       value: {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => { store.set(k, v); },
@@ -47,7 +48,8 @@ describe("mobile PWA helpers", () => {
       saveOfflineCaptures([]);
       expect(store.has(OFFLINE_CAPTURE_STORAGE_KEY)).toBe(false);
     } finally {
-      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: orig });
+      if (origDesc) Object.defineProperty(globalThis, "localStorage", origDesc);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
   });
 
