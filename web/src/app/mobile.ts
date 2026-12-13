@@ -129,6 +129,26 @@ export function createMobileEnv() {
       return false;
     };
     let blurTimer: number | undefined;
+    const vv = window.visualViewport;
+    let vvRaf = 0;
+    const writeViewportVars = () => {
+      vvRaf = 0;
+      const h = vv ? vv.height : window.innerHeight;
+      const top = vv ? vv.offsetTop : 0;
+      const bottom = Math.round(top + h);
+      const kb = Math.max(0, Math.round(window.innerHeight - h));
+      document.documentElement.style.setProperty("--vv-bottom", `${bottom}px`);
+      document.documentElement.style.setProperty("--vv-height", `${Math.round(h)}px`);
+      document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
+    };
+    const scheduleViewportSync = () => {
+      if (vvRaf) return;
+      vvRaf = window.requestAnimationFrame(writeViewportVars);
+    };
+    writeViewportVars();
+
+    let focusSyncT1: number | undefined;
+    let focusSyncT2: number | undefined;
     const onFocusIn = (e: FocusEvent) => {
       if (blurTimer !== undefined) {
         window.clearTimeout(blurTimer);
@@ -136,6 +156,11 @@ export function createMobileEnv() {
       }
       if (isEditableTarget(e.target)) {
         document.documentElement.classList.add("mobile-editing-open");
+        scheduleViewportSync();
+        if (focusSyncT1 !== undefined) window.clearTimeout(focusSyncT1);
+        if (focusSyncT2 !== undefined) window.clearTimeout(focusSyncT2);
+        focusSyncT1 = window.setTimeout(writeViewportVars, 150);
+        focusSyncT2 = window.setTimeout(writeViewportVars, 350);
       }
     };
     const onFocusOut = () => {
@@ -144,19 +169,16 @@ export function createMobileEnv() {
         blurTimer = undefined;
         if (!isEditableTarget(document.activeElement)) {
           document.documentElement.classList.remove("mobile-editing-open");
+          writeViewportVars();
         }
       }, 80);
     };
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
-
-    const vv = window.visualViewport;
-    const syncKeyboardInset = () => {
-      if (!vv) return;
-      const kb = Math.max(0, Math.round(window.innerHeight - vv.height));
-      document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
-    };
-    vv?.addEventListener("resize", syncKeyboardInset);
+    vv?.addEventListener("resize", scheduleViewportSync);
+    vv?.addEventListener("scroll", scheduleViewportSync);
+    window.addEventListener("scroll", scheduleViewportSync, { passive: true });
+    window.addEventListener("resize", scheduleViewportSync, { passive: true });
 
     return () => {
       mqNarrow.removeEventListener("change", syncMedia);
@@ -167,7 +189,15 @@ export function createMobileEnv() {
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
       if (blurTimer !== undefined) window.clearTimeout(blurTimer);
-      vv?.removeEventListener("resize", syncKeyboardInset);
+      if (focusSyncT1 !== undefined) window.clearTimeout(focusSyncT1);
+      if (focusSyncT2 !== undefined) window.clearTimeout(focusSyncT2);
+      if (vvRaf) window.cancelAnimationFrame(vvRaf);
+      vv?.removeEventListener("resize", scheduleViewportSync);
+      vv?.removeEventListener("scroll", scheduleViewportSync);
+      window.removeEventListener("scroll", scheduleViewportSync);
+      window.removeEventListener("resize", scheduleViewportSync);
+      document.documentElement.style.removeProperty("--vv-bottom");
+      document.documentElement.style.removeProperty("--vv-height");
       document.documentElement.classList.remove("mobile-kb-open");
       document.documentElement.classList.remove("mobile-editing-open");
     };

@@ -35,21 +35,25 @@
     opacity: 0.65;
   }
 
-  /* Show touch editor formatting bar docked cleanly under the top bar (immune to iOS Safari fixed-bottom keyboard bugs) */
+  /* Pin touch editor formatting bar flush to the top of the software keyboard via visualViewport */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
     left: 0;
     right: 0;
-    top: calc(44px + env(safe-area-inset-top, 0px));
+    top: 0;
     bottom: auto;
-    z-index: 86;
+    height: 48px;
+    box-sizing: border-box;
+    transform: translate3d(0, calc(var(--vv-bottom, 100dvh) - 48px), 0);
+    will-change: transform;
+    z-index: 96;
     align-items: center;
     gap: 4px;
     padding: 6px 8px;
     background: var(--surface);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.22);
   }
 }
 
@@ -424,34 +428,38 @@
     line-height: 1;
   }
 
-  /* Show touch editor toolbar docked cleanly right below the top bar while editing */
+  /* Pin touch editor toolbar flush to the top of the keyboard using visualViewport (--vv-bottom) */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
     left: 0;
     right: 0;
-    top: calc(44px + env(safe-area-inset-top, 0px));
+    top: 0;
     bottom: auto;
-    z-index: 86;
+    height: 48px;
+    box-sizing: border-box;
+    transform: translate3d(0, calc(var(--vv-bottom, 100dvh) - 48px), 0);
+    will-change: transform;
+    z-index: 96;
     align-items: center;
     gap: 4px;
     padding: 6px 8px;
     background: var(--surface);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.22);
   }
 
-  /* Dock slash-insert & wikilink menus cleanly right under the touch toolbar on phones */
+  /* Dock slash-insert & wikilink menus cleanly above the keyboard toolbar on phones */
   .slash-menu.floating,
   .wikilink-suggest.floating {
     position: fixed !important;
     left: 8px !important;
     right: 8px !important;
-    top: calc(96px + env(safe-area-inset-top, 0px)) !important;
+    top: calc(50px + env(safe-area-inset-top, 0px)) !important;
     bottom: auto !important;
     width: auto !important;
     max-width: none !important;
-    max-height: 44dvh !important;
+    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 108px)) !important;
     z-index: 97 !important;
     border-radius: 12px !important;
   }
