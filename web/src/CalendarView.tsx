@@ -875,6 +875,7 @@ export function CalendarView(props: CalendarViewProps) {
             const isToday = () => cell.iso === todayIso;
             const isOver = () => isDayDragOverKey(cell.iso);
             const isDayFocused = () => isDayFocusedKey(cell.iso);
+            const isMobileSelected = () => (focusedDate() || todayIso) === cell.iso;
 
             return (
               <div
@@ -885,6 +886,7 @@ export function CalendarView(props: CalendarViewProps) {
                   isToday() ? "today" : "",
                   isOver() ? "drag-over" : "",
                   isDayFocused() ? "cell-focused" : "",
+                  isMobileSelected() ? "mobile-selected" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -1064,7 +1066,14 @@ export function CalendarView(props: CalendarViewProps) {
         return (
           <div class="calendar-mobile-agenda">
             <div class="calendar-mobile-agenda-head">
-              <span class="calendar-mobile-agenda-date">{formattedDay()}</span>
+              <div class="calendar-mobile-agenda-title-group">
+                <span class="calendar-mobile-agenda-date">{formattedDay()}</span>
+                <span class="calendar-mobile-agenda-count">
+                  {dayItems().length === 0
+                    ? "No events"
+                    : `${dayItems().length} ${dayItems().length === 1 ? "event" : "events"}`}
+                </span>
+              </div>
               <Show when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}>
                 <button
                   type="button"
@@ -1102,12 +1111,13 @@ export function CalendarView(props: CalendarViewProps) {
             </Show>
             <Show
               when={dayItems().length > 0}
-              fallback={<div class="muted calendar-mobile-agenda-empty">No items scheduled</div>}
+              fallback={<div class="muted calendar-mobile-agenda-empty">Tap any day with dots to view its events</div>}
             >
               <div class="calendar-mobile-agenda-list">
                 <For each={dayItems()}>
                   {(n) => {
                     const col = () => colorForNode(n);
+                    const isRecOcc = () => nodesByDate().recurringKeys.has(`${n.id}:${selectedIso()}`);
                     return (
                       <button
                         type="button"
@@ -1115,8 +1125,27 @@ export function CalendarView(props: CalendarViewProps) {
                         onClick={() => openCalendarNode(n)}
                       >
                         <span class={`status-mini-dot ndot-${col()}`} />
-                        <span class="calendar-mobile-agenda-title">{n.title}</span>
-                        <span class="muted" style="font-size: 12px">›</span>
+                        <div class="calendar-mobile-agenda-body">
+                          <div class="calendar-mobile-agenda-title-row">
+                            <Show when={isRecOcc()}>
+                              <span class="calendar-rec-glyph" title="Recurring occurrence">↻</span>
+                            </Show>
+                            <span class="calendar-mobile-agenda-title">{n.title}</span>
+                          </div>
+                          <Show
+                            when={
+                              props.renderPropBadge &&
+                              (props.visibleCols?.length ?? 0) > 0
+                            }
+                          >
+                            <div class="calendar-mobile-agenda-props">
+                              <For each={props.visibleCols ?? []}>
+                                {(propCol) => props.renderPropBadge!(n, propCol)}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                        <span class="muted" style="font-size: 15px">›</span>
                       </button>
                     );
                   }}

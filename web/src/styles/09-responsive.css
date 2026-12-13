@@ -1214,14 +1214,28 @@
     padding: 10px;
   }
 
-  /* 5. Calendar View: compact Apple/Notion month grid with dots + selected-day Agenda */
+  /* 5. Calendar View: compact Apple/Notion month grid with dots + immediately visible Agenda */
+  :is(.expanded-block, .notion-db-block.fullpage) .calendar-view,
+  .calendar-view {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .calendar-bar {
     flex-wrap: wrap;
     gap: 6px;
+    flex-shrink: 0;
   }
 
   .calendar-kbd-hint {
     display: none;
+  }
+
+  .calendar-weekdays {
+    flex-shrink: 0;
   }
 
   .calendar-weekday {
@@ -1230,16 +1244,27 @@
     font-size: 11px;
   }
 
-  .calendar-cell {
-    min-height: 46px;
-    padding: 4px 2px;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 4px;
+  /* Override desktop fullpage minmax(108px, 1fr) so the month grid stays compact (~220-264px)
+     and the selected-day Agenda sits immediately visible right below it on phones! */
+  :is(.expanded-block, .notion-db-block.fullpage) .calendar-grid,
+  .calendar-grid {
+    flex: 0 0 auto !important;
+    grid-auto-rows: 44px !important;
   }
 
-  .calendar-cell.cell-focused {
-    background: var(--accent-soft);
+  .calendar-cell {
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 4px 2px !important;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 3px;
+    cursor: pointer;
+  }
+
+  .calendar-cell.cell-focused,
+  .calendar-cell.mobile-selected {
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
 
@@ -1258,13 +1283,13 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     min-height: 6px;
   }
 
   .calendar-mobile-dot {
-    width: 5px;
-    height: 5px;
+    width: 6px;
+    height: 6px;
     border-radius: 999px;
     display: inline-block;
   }
@@ -1272,9 +1297,10 @@
   .calendar-mobile-agenda {
     display: flex;
     flex-direction: column;
+    flex: 1 0 auto;
     gap: 8px;
-    margin-top: 4px;
-    padding: 10px 12px;
+    margin-top: 2px;
+    padding: 10px 12px 14px;
     border-radius: 12px;
     background: var(--card-bg);
     border: 1px solid var(--border);
@@ -1287,10 +1313,43 @@
     gap: 8px;
   }
 
+  .calendar-mobile-agenda-title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .calendar-mobile-agenda-date {
     font-size: 14px;
     font-weight: 600;
     color: var(--text);
+  }
+
+  .calendar-mobile-agenda-count {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .calendar-mobile-agenda-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .calendar-mobile-agenda-title-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .calendar-mobile-agenda-props {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .calendar-mobile-add-form {

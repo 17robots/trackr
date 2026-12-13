@@ -9014,6 +9014,52 @@ async function run() {
         );
         assert(colFit && colFit.noColOverlap && colFit.openPillHidden, `collection fits 390px phone cleanly without overlap: ${JSON.stringify(colFit)}`);
 
+        // Verify Calendar view on a 390x844 phone keeps a compact month grid and shows selected-day events immediately below it.
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const calPage = (await post(`${wsPath}/nodes`, { title: "Mobile Calendar", view_mode: "collection" })) as { id: number };
+        await post(`${wsPath}/nodes`, {
+          title: "Dentist Appointment",
+          parent_id: calPage.id,
+          props: { Date: todayIso, Status: "Planned" },
+        });
+        await openPage(calPage.id);
+        await until("collection toolbar renders", () => safeEval(`!!document.querySelector('.base-header')`, false), (v) => v);
+        // Add a Calendar view via the '+' view button if not present, or switch directly via view tab / menu.
+        const calAddBtn = await safeEval(`(() => {
+          const btns = Array.from(document.querySelectorAll('.base-header button'));
+          const add = btns.find((b) => b.getAttribute('title')?.includes('Add view') || b.textContent?.trim() === '+');
+          if (add) { add.click(); return true; }
+          return false;
+        })()`, false);
+        if (calAddBtn) {
+          await until("Calendar option in add-view menu", () =>
+            safeEval(`(() => {
+              const b = Array.from(document.querySelectorAll('.popover-item')).find((x) => x.textContent?.includes('Calendar'));
+              if (b) { b.click(); return true; }
+              return false;
+            })()`, false),
+            (v) => v,
+          );
+          const calCheck = await until("mobile calendar grid is compact and Agenda shows today's event on screen", () =>
+            safeEval(`(() => {
+              const grid = document.querySelector('.calendar-grid');
+              const agenda = document.querySelector('.calendar-mobile-agenda');
+              if (!grid || !agenda) return null;
+              const gRect = grid.getBoundingClientRect();
+              const aRect = agenda.getBoundingClientRect();
+              const text = agenda.textContent || '';
+              return {
+                gridH: Math.round(gRect.height),
+                agendaTop: Math.round(aRect.top),
+                agendaVisible: getComputedStyle(agenda).display !== 'none' && aRect.top < 740,
+                hasEvent: text.includes('Dentist Appointment'),
+              };
+            })()`, null as { gridH: number; agendaTop: number; agendaVisible: boolean; hasEvent: boolean } | null),
+            (v) => !!v && v.gridH <= 320 && v.agendaVisible && v.hasEvent,
+          );
+          assert(calCheck && calCheck.hasEvent && calCheck.agendaVisible, `mobile calendar shows day events cleanly: ${JSON.stringify(calCheck)}`);
+        }
+
         // Verify mobile Tab Switcher sheet opens cleanly from the count badge and closes cleanly.
         await cdp.eval(`document.querySelector('.tabbar-mobile-count').click()`);
         const switcherBox = await until("mobile tab switcher sheet opens inside 390x844 viewport", () =>
