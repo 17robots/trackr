@@ -1546,7 +1546,67 @@
     gap: 6px;
   }
 
-  /* Automations, Settings & Report Builder: stack multi-column desktop rows cleanly */
+  /* Automations, Page Settings & Report Builder: remove double padding & stack card actions cleanly */
+  .csettings-shell {
+    padding: 6px 0 36px;
+  }
+
+  .csettings-header {
+    padding: 8px 14px 0;
+    gap: 8px;
+  }
+
+  .csettings-header > .row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .csettings-tabs {
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .csettings-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .csettings-body {
+    padding: 14px 14px 36px;
+  }
+
+  .auto-page-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .auto-row-main {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .auto-row-text {
+    flex: 1 1 calc(100% - 42px);
+    min-width: 0;
+  }
+
+  .auto-row-last {
+    white-space: normal;
+  }
+
+  .auto-row-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle, var(--border));
+  }
+
+  .run-log-row,
+  .model-card > .row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .auto-choice-grid,
   .auto-input-row,
   .auto-pair-row,
