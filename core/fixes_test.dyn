@@ -177,8 +177,10 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
     return
   }
   testing.expect(!fs.exists(strings.format(arena, "{}/_container.dcf", parent)), ".. container does not write into the parent")
-  testing.expect(fs.exists(strings.format(arena, "{}/Untitled/_container.dcf", dir)), ".. container gets a safe folder")
-  testing.expect(fs.exists(strings.format(arena, "{}/models ({})/_container.dcf", dir, models_box.id)), "root container named models is renamed")
+  testing.expect(!fs.exists(strings.format(arena, "{}/_sync.dcf", dir)), "no visible _sync.dcf plumbing at root")
+  testing.expect(fs.exists(strings.format(arena, "{}/.trackr/folders.dcf", dir)), "folder metadata lives inside hidden .trackr/")
+  testing.expect(fs.exists(strings.format(arena, "{}/Untitled", dir)) && fs.exists(strings.format(arena, "{}/Untitled.md", dir)), ".. container gets a safe folder + sibling .md")
+  testing.expect(fs.exists(strings.format(arena, "{}/models", dir)) && fs.exists(strings.format(arena, "{}/models.md", dir)), "root container named models keeps its clean name now that schemas live in .trackr/models/")
   testing.expect(fs.exists(strings.format(arena, "{}/Dup.md", dir)), "first Dup keeps its name")
   testing.expect(fs.exists(strings.format(arena, "{}/dup ({}).md", dir, second.id)), "second dup gets its id appended")
 
@@ -231,12 +233,11 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
   testing.expect(ok_colon_key, "a key with a colon and quotes round-trips")
   testing.expect(ok_hash_key, "a key starting with # round-trips")
 
-  // Folder names are lossy; _container.dcf keeps the real title and id.
-  root := strings.format(arena, "{}/models ({})", dir, models_box.id)
-  meta := read_container_meta(arena, root)
-  testing.expect(meta.found && meta.id == models_box.id && bytes.equal(meta.title, "models"), "_container.dcf is read back")
-  dots_meta := read_container_meta(arena, strings.format(arena, "{}/Untitled", dir))
-  testing.expect(bytes.equal(dots_meta.title, ".."), "_container.dcf keeps the .. title")
+  // Folder names are lossy; hidden .trackr/folders.dcf keeps the real title and id.
+  meta := read_folder_meta(arena, dir, "models")
+  testing.expect(meta.found && meta.id == models_box.id && bytes.equal(meta.title, "models"), ".trackr/folders.dcf is read back for models")
+  dots_meta := read_folder_meta(arena, dir, "Untitled")
+  testing.expect(bytes.equal(dots_meta.title, ".."), ".trackr/folders.dcf keeps the .. title")
 }
 
 fn count_kind(list: []const BackupInfo, kind: str) usize {
@@ -585,12 +586,15 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
     testing.expect(false, "export failed")
     return
   }
-  testing.expect(fs.exists(strings.format(arena, "{}/Notes/_container.dcf", dir)), "a text page with children becomes a folder")
-  testing.expect(!fs.exists(strings.format(arena, "{}/Notes.md", dir)), "the folder page is not also a file beside it")
-  page_md := read_folder_page(arena, strings.format(arena, "{}/Notes", dir))
-  testing.expect(has_text(page_md, "Notes body") && has_text(page_md, "mood: calm"), "_page.md keeps the folder page's body and properties")
-  meta := read_container_meta(arena, strings.format(arena, "{}/Notes", dir))
-  testing.expect(meta.id == notes.id && bytes.equal(meta.view, notes.view_mode), "_container.dcf keeps the id and the view")
+  testing.expect(fs.exists(strings.format(arena, "{}/Notes", dir)) && fs.exists(strings.format(arena, "{}/Notes.md", dir)), "a text page with children gets Notes/ and Notes.md beside it")
+  testing.expect(!fs.exists(strings.format(arena, "{}/Notes/_container.dcf", dir)) && !fs.exists(strings.format(arena, "{}/Notes/_page.md", dir)), "no visible _container.dcf or _page.md plumbing inside Notes/")
+  page_md := fs.read_all(arena, strings.format(arena, "{}/Notes.md", dir), 1 * mem.MiB) catch {
+    testing.expect(false, "read Notes.md failed")
+    return
+  }
+  testing.expect(has_text(page_md, "Notes body") && has_text(page_md, "mood: calm"), "Notes.md keeps the folder page's body and properties")
+  meta := read_folder_meta(arena, dir, "Notes")
+  testing.expect(meta.id == notes.id && bytes.equal(meta.view, notes.view_mode), ".trackr/folders.dcf keeps the id and the view")
   testing.expect(fs.exists(strings.format(arena, "{}/Notes/Child.md", dir)), "the child is a file in the folder")
   testing.expect(fs.exists(strings.format(arena, "{}/Board.md", dir)) && !fs.exists(strings.format(arena, "{}/Board", dir)), "a layout page without children is a file")
 
@@ -601,9 +605,9 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
     return
   }
   back := get_node(arena, eng, ws.id, notes.id) catch { break Node{} }
-  testing.expect(bytes.equal(back.body_md, "Notes body\n") && bytes.equal(back.view_mode, notes.view_mode), "the folder page reads back from _page.md and keeps its view")
+  testing.expect(bytes.equal(back.body_md, "Notes body\n") && bytes.equal(back.view_mode, notes.view_mode), "the folder page reads back from Notes.md and keeps its view")
   kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(notes.id), limit: NoLimit }) catch []
-  testing.expect(kids.len == 1 && kids[0].id == child.id, "_page.md is not imported as a child page")
+  testing.expect(kids.len == 1 && kids[0].id == child.id, "Notes.md is not imported as a duplicate child page")
 
   // A fresh database makes the folder a text page with that body.
   other := open_memory(arena) catch {

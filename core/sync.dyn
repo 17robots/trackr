@@ -66,8 +66,9 @@ struct ExportNames {
 }
 
 fn name_reserved(parent_id: i64, lower: str) bool {
-  if bytes.equal(lower, "_container.dcf") || bytes.equal(lower, "_page") { return true }
-  return parent_id == 0 && (bytes.equal(lower, "models") || bytes.equal(lower, "workspace.dcf"))
+  _ = parent_id
+  // Legacy safety: never collide with hidden dotfiles or old _container.dcf/_page
+  return bytes.equal(lower, "_container.dcf") || bytes.equal(lower, "_page")
 }
 
 fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
@@ -278,13 +279,86 @@ fn workspace_origin(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) st
   return ""
 }
 
-// The origin a folder's _sync.dcf records, or "" when it has none.
+// The origin a folder's .trackr/sync.dcf (or legacy _sync.dcf) records, or "".
 fn read_sync_origin(arena: *mem.Arena, dir: str) str {
-  path := strings.format(arena, "{}/_sync.dcf", dir)
-  if !fs.exists(path) { return "" }
+  path := strings.format(arena, "{}/.trackr/sync.dcf", dir)
+  if !fs.exists(path) {
+    path = strings.format(arena, "{}/_sync.dcf", dir)
+    if !fs.exists(path) { return "" }
+  }
   src := fs.read_all(arena, path, 64 * mem.KiB) catch { return "" }
   root := dcf.parse_value(arena, src) catch { return "" }
   return dcf.text(dcf.get(root, "origin"))
+}
+
+struct EmbeddedColFolder {
+  host_id: i64,
+  tag: str,
+  title: str,
+  segment: str,
+}
+
+fn find_embedded_col_folder(
+  cols: []const EmbeddedColFolder,
+  host_id: i64,
+  tag: str,
+) str {
+  if tag.len == 0 { return "" }
+  for c in cols {
+    if c.host_id == host_id && bytes.equal(c.tag, tag) {
+      return c.segment
+    }
+  }
+  return ""
+}
+
+fn node_collection_tag_from(props: []const NodeProp, node_id: i64) str {
+  for p in props {
+    if p.node_id == node_id && bytes.equal(p.key, "_collection") {
+      return bytes.trim(p.val_text)
+    }
+  }
+  return ""
+}
+
+// Builds clean relative directory path for a node's parent, including any
+// embedded collection subfolder when the node belongs to one.
+fn node_parent_rel_path(
+  arena: *mem.Arena,
+  nodes: []const Node,
+  names: *const ExportNames,
+  all_props: []const NodeProp,
+  emb_cols: []const EmbeddedColFolder,
+  n: Node,
+) str {
+  if !n.parent_id.valid { return "" }
+  // Walk ancestors so nested pages inside embedded collection items also resolve cleanly.
+  parts := array.make_in<str>(arena)
+  cur := n
+  guard: i32 = 0
+  for cur.parent_id.valid && guard < 64 {
+    pid := cur.parent_id.value
+    tag := node_collection_tag_from(all_props, cur.id)
+    col_seg := find_embedded_col_folder(emb_cols, pid, tag)
+    if col_seg.len > 0 {
+      array.push(&parts, col_seg)
+    }
+    pidx := map.get(&names.index_of, pid) catch { break }
+    parent_node := nodes[pidx]
+    array.push(&parts, names.segments[pidx])
+    cur = parent_node
+    guard += 1
+  }
+  b := strings.make_builder(arena, 128)
+  wrote := false
+  i := parts.items.len
+  for i > 0 {
+    i -= 1
+    if wrote { strings.push_byte(&b, '/') }
+    strings.push(&b, parts.items[i])
+    wrote = true
+  }
+  return strings.bytes(&b)
 }
 
 pub fn export_workspace_dir(
@@ -294,21 +368,21 @@ pub fn export_workspace_dir(
   dir_path: str,
 ) SyncReport!io.IoErr {
   try fs.make_directory_all(dir_path)
-  models_dir := strings.format(arena, "{}/models", dir_path)
+  meta_dir := strings.format(arena, "{}/.trackr", dir_path)
+  models_dir := strings.format(arena, "{}/.trackr/models", dir_path)
   try fs.make_directory_all(models_dir)
 
   report := SyncReport{}
 
-  // 1. Export workspace.dcf blueprint
+  // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
   bp := try export_blueprint_dcf(arena, eng, workspace_id)
-  try fs.write_all(strings.format(arena, "{}/workspace.dcf", dir_path), bp)
+  try fs.write_all(strings.format(arena, "{}/workspace.dcf", meta_dir), bp)
 
-  // Marks the folder as this workspace's, so a later import trusts its ids.
   sb := strings.make_builder(arena, 96)
   strings.push_format(&sb, "origin = {}\n", dcf_str_lit(arena, workspace_origin(arena, eng, workspace_id)))
-  try fs.write_all(strings.format(arena, "{}/_sync.dcf", dir_path), strings.bytes(&sb))
+  try fs.write_all(strings.format(arena, "{}/sync.dcf", meta_dir), strings.bytes(&sb))
 
-  // 2. Export DCF 0.6 Model schemas as models/<name>.schema.dcf
+  // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
   models := try list_models(arena, eng, workspace_id)
   for m in models {
     mpath := strings.format(arena, "{}/{}.schema.dcf", models_dir, sanitize_filename(arena, m.name))
@@ -316,53 +390,126 @@ pub fn export_workspace_dir(
     report.models_synced += 1
   }
 
-  // 3. A page with child pages becomes a folder: _container.dcf keeps its
-  // id, title and view, and _page.md its properties and body.
+  // 3. Gather all active nodes, props, and embedded collection blocks.
   nodes := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
     limit: NoLimit,
   })
+  all_props := list_workspace_props(arena, eng, workspace_id) catch []
+  all_blocks := list_all_blocks(arena, eng, workspace_id) catch []
   names := build_export_names(arena, nodes)
 
-  parents := map.make_in<i64, bool>(arena)
+  // Track which nodes own a folder: any page with children, any collection page
+  // (even when empty), and any page hosting embedded collection subfolders.
+  has_folder := map.make_in<i64, bool>(arena)
   for n in nodes {
-    if n.parent_id.valid { map.insert(&parents, n.parent_id.value, true) }
+    if n.parent_id.valid { map.insert(&has_folder, n.parent_id.value, true) }
+    if bytes.equal(n.view_mode, "collection") { map.insert(&has_folder, n.id, true) }
   }
 
+  // Identify embedded collection blocks that deserve their own subfolder under their host page.
+  // (A collection page's own primary collection already lives directly in that page's folder.)
+  emb_cols := array.make_borrowing<EmbeddedColFolder>(arena)
+  col_page_primary_seen := map.make_in<i64, bool>(arena)
+  used_col_seg := map.make_in<[]const u8, bool>(arena)
   for i in 0..nodes.len {
     n := nodes[i]
-    if map.contains(&parents, n.id) {
-      rel := container_rel_path(arena, nodes, &names, n.id)
-      cdir := strings.format(arena, "{}/{}", dir_path, rel)
-      try fs.make_directory_all(cdir)
-      cb := strings.make_builder(arena, 256)
-      strings.push_format(&cb, "id = {}\n", n.id)
-      strings.push_format(&cb, "title = {}\n", dcf_str_lit(arena, n.title))
-      strings.push_format(&cb, "view_mode = {}\n", dcf_str_lit(arena, n.view_mode))
-      try fs.write_all(strings.format(arena, "{}/_container.dcf", cdir), strings.bytes(&cb))
-      try fs.write_all(strings.format(arena, "{}/_page.md", cdir), format_node_markdown(arena, eng, n))
-      report.nodes_exported += 1
+    pid: i64 = 0
+    if n.parent_id.valid { pid = n.parent_id.value }
+    k := strings.format(arena, "{}/{}", pid, strings.ascii_lower(arena, names.segments[i]))
+    map.insert(&used_col_seg, k, true)
+  }
+  for blk in all_blocks {
+    if !bytes.equal(blk.kind, "collection") || blk.container_id <= 0 { continue }
+    cfg := dcf.parse_value(arena, blk.config_dcf) catch { continue }
+    tag := bytes.trim(dcf.text(dcf.get(cfg, "collection_tag")))
+    if tag.len == 0 { continue }
+    // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
+    hidx := map.get(&names.index_of, blk.container_id) catch { continue }
+    host := nodes[hidx]
+    if bytes.equal(host.view_mode, "collection") && !map.contains(&col_page_primary_seen, host.id) {
+      map.insert(&col_page_primary_seen, host.id, true)
+      continue
     }
+    raw_title := bytes.trim(dcf.text(dcf.get(cfg, "title")))
+    if raw_title.len == 0 { raw_title = "Collection" }
+    base := sanitize_filename(arena, raw_title)
+    seg := base
+    attempt: i64 = 0
+    for {
+      k := strings.format(arena, "{}/{}", host.id, strings.ascii_lower(arena, seg))
+      if !map.contains(&used_col_seg, k) {
+        map.insert(&used_col_seg, k, true)
+        break
+      }
+      attempt += 1
+      seg = strings.format(arena, "{} ({})", base, blk.id)
+      if attempt > 1 { seg = strings.format(arena, "{} ({}-{})", base, blk.id, attempt) }
+    }
+    array.push(&emb_cols, EmbeddedColFolder{
+      host_id: host.id,
+      tag: tag,
+      title: raw_title,
+      segment: seg,
+    })
+    map.insert(&has_folder, host.id, true)
   }
 
-  // 4. Every other page is a .md file in its parent's folder.
+  // 4. Write every page as <Name>.md (clean, zero _page.md/_container.dcf clutter!),
+  //    and create <Name>/ folder for every page that has children or is a collection,
+  //    plus <Host>/<CollectionName>/ subfolders for embedded collection blocks.
+  fb := strings.make_builder(arena, 512)
+  strings.push(&fb, "folders = [\n")
+
   for i in 0..nodes.len {
     n := nodes[i]
-    if map.contains(&parents, n.id) { continue }
+    parent_rel := node_parent_rel_path(arena, nodes, &names, all_props, emb_cols.items, n)
     target_dir := dir_path
-    if n.parent_id.valid {
-      rel := container_rel_path(arena, nodes, &names, n.parent_id.value)
-      if rel.len > 0 {
-        target_dir = strings.format(arena, "{}/{}", dir_path, rel)
-        try fs.make_directory_all(target_dir)
-      }
+    node_rel := names.segments[i]
+    if parent_rel.len > 0 {
+      target_dir = strings.format(arena, "{}/{}", dir_path, parent_rel)
+      node_rel = strings.format(arena, "{}/{}", parent_rel, names.segments[i])
+      try fs.make_directory_all(target_dir)
     }
     fname := strings.format(arena, "{}/{}.md", target_dir, names.segments[i])
-    md := format_node_markdown(arena, eng, n)
-    try fs.write_all(fname, md)
+    try fs.write_all(fname, format_node_markdown(arena, eng, n))
     report.nodes_exported += 1
+
+    if map.contains(&has_folder, n.id) {
+      fdir := strings.format(arena, "{}/{}", target_dir, names.segments[i])
+      try fs.make_directory_all(fdir)
+      strings.push_format(
+        &fb,
+        "  { path = {}, id = {}, title = {}, view_mode = {} },\n",
+        dcf_str_lit(arena, node_rel),
+        n.id,
+        dcf_str_lit(arena, n.title),
+        dcf_str_lit(arena, n.view_mode),
+      )
+    }
   }
+
+  for c in emb_cols.items {
+    hidx := map.get(&names.index_of, c.host_id) catch { continue }
+    host := nodes[hidx]
+    h_parent_rel := node_parent_rel_path(arena, nodes, &names, all_props, emb_cols.items, host)
+    h_rel := names.segments[hidx]
+    if h_parent_rel.len > 0 { h_rel = strings.format(arena, "{}/{}", h_parent_rel, names.segments[hidx]) }
+    col_rel := strings.format(arena, "{}/{}", h_rel, c.segment)
+    try fs.make_directory_all(strings.format(arena, "{}/{}", dir_path, col_rel))
+    strings.push_format(
+      &fb,
+      "  { path = {}, host_id = {}, collection_tag = {}, title = {} },\n",
+      dcf_str_lit(arena, col_rel),
+      c.host_id,
+      dcf_str_lit(arena, c.tag),
+      dcf_str_lit(arena, c.title),
+    )
+  }
+
+  strings.push(&fb, "]\n")
+  try fs.write_all(strings.format(arena, "{}/folders.dcf", meta_dir), strings.bytes(&fb))
 
   return report
 }
@@ -393,6 +540,7 @@ fn import_markdown_file(
   folder_page_id: i64,
   fallback_title: str,
   content: str,
+  forced_collection_tag: str,
   report: *SyncReport,
 ) !io.IoErr {
   node_id: i64 = 0
@@ -531,6 +679,23 @@ fn import_markdown_file(
     }
   }
 
+  if forced_collection_tag.len > 0 {
+    has_col_prop := false
+    for p in props.items {
+      if bytes.equal(p.key, "_collection") {
+        has_col_prop = true
+        break
+      }
+    }
+    if !has_col_prop {
+      array.push(&props, PropInput{
+        key: "_collection",
+        val_type: .String,
+        val_text: forced_collection_tag,
+      })
+    }
+  }
+
   if node_id > 0 {
     _ = try update_node(arena, eng, UpdateNode{
       workspace_id: workspace_id,
@@ -589,11 +754,47 @@ fn ensure_container_by_title(
 struct ContainerMeta {
   found: bool,
   id: i64,
+  host_id: i64,
   title: str,
   view: str,
+  collection_tag: str,
 }
 
-// id and title from a folder's _container.dcf, when it has one.
+// Reads folder metadata from hidden .trackr/folders.dcf (zero plumbing files inside user folders).
+fn load_folders_meta_map(arena: *mem.Arena, root_dir: str) map.Map<[]const u8, ContainerMeta> {
+  out := map.make_borrowing<[]const u8, ContainerMeta>(arena)
+  path := strings.format(arena, "{}/.trackr/folders.dcf", root_dir)
+  if !fs.exists(path) { return #take(&out) }
+  src := fs.read_all(arena, path, 2 * mem.MiB) catch { return #take(&out) }
+  root := dcf.parse_value(arena, src) catch { return #take(&out) }
+  list := dcf.get(root, "folders")
+  count := dcf.length(list)
+  for i in 0..count {
+    item := dcf.at(list, i)
+    p := bytes.trim(dcf.text(dcf.get(item, "path")))
+    if p.len == 0 { continue }
+    map.insert(&out, p, ContainerMeta{
+      found: true,
+      id: dcf.int64(dcf.get(item, "id")),
+      host_id: dcf.int64(dcf.get(item, "host_id")),
+      title: dcf.text(dcf.get(item, "title")),
+      view: dcf.text(dcf.get(item, "view_mode")),
+      collection_tag: bytes.trim(dcf.text(dcf.get(item, "collection_tag"))),
+    })
+  }
+  return #take(&out)
+}
+
+// Looks up metadata for a folder at `rel_path` under `root_dir`, checking
+// .trackr/folders.dcf first and falling back to legacy _container.dcf.
+fn read_folder_meta(arena: *mem.Arena, root_dir: str, rel_path: str) ContainerMeta {
+  m := load_folders_meta_map(arena, root_dir)
+  hit := map.get(&m, rel_path) catch { break ContainerMeta{} }
+  if hit.found { return hit }
+  return read_container_meta(arena, strings.format(arena, "{}/{}", root_dir, rel_path))
+}
+
+// Legacy fallback: id and title from a folder's _container.dcf, when it has one.
 fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
   path := strings.format(arena, "{}/_container.dcf", dir)
   if !fs.exists(path) { return ContainerMeta{} }
@@ -607,9 +808,9 @@ fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
   }
 }
 
-// The page a folder stands for: the one its _container.dcf names when it
-// still exists here, else one titled by that file (or the folder name).
-// A folder without _container.dcf (made by hand) becomes a text page.
+// The page a folder stands for: the one its metadata names when it still exists
+// here, else one titled by that metadata (or the folder name).
+// A folder made by hand becomes a text page.
 fn import_container(
   arena: *mem.Arena,
   eng: *Engine,
@@ -631,11 +832,14 @@ fn import_container(
   return try ensure_container_by_title(arena, eng, workspace_id, parent_id, title, view, report)
 }
 
-// A folder's _page.md (its page's properties and body), or "" without one.
-fn read_folder_page(arena: *mem.Arena, dir: str) str {
-  path := strings.format(arena, "{}/_page.md", dir)
+fn read_md_or_empty(arena: *mem.Arena, path: str) str {
   if !fs.exists(path) { return "" }
   return fs.read_all(arena, path, 4 * mem.MiB) catch { return "" }
+}
+
+// Legacy fallback: a folder's _page.md (its page's properties and body), or "".
+fn read_folder_page(arena: *mem.Arena, dir: str) str {
+  return read_md_or_empty(arena, strings.format(arena, "{}/_page.md", dir))
 }
 
 fn walk_import_dir(
@@ -644,35 +848,147 @@ fn walk_import_dir(
   workspace_id: i64,
   trust_ids: bool,
   dir_path: str,
+  rel_prefix: str,
+  folders_meta: *const map.Map<[]const u8, ContainerMeta>,
   parent_container_id: orm.Null<i64>,
+  forced_collection_tag: str,
   is_root: bool,
   report: *SyncReport,
 ) !io.IoErr {
   entries := try fs.list(arena, dir_path)
+  handled_md := map.make_in<[]const u8, bool>(arena)
+
+  // Pass 1: directories (page folders, collection page folders, and embedded collection subfolders).
   for entry in entries {
     name := entry.name
     if name.len == 0 || name[0] == '.' { continue }
     full := strings.format(arena, "{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
+    if !fs.is_directory(info) { continue }
 
-    if fs.is_directory(info) {
-      meta := read_container_meta(arena, full)
-      // The root models/ folder holds schemas; an exported container is
-      // never written there (it gets "models (id)"), but one placed there by
-      // hand is recognised by its _container.dcf.
-      if is_root && bytes.equal(name, "models") && !meta.found { continue }
-      cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
-      page_raw := read_folder_page(arena, full)
+    rel := name
+    if rel_prefix.len > 0 { rel = strings.format(arena, "{}/{}", rel_prefix, name) }
+    meta := map.get(folders_meta, rel) catch { break ContainerMeta{} }
+    if !meta.found {
+      meta = read_container_meta(arena, full)
+    }
+
+    // Legacy root models/ folder holds schemas if it has no container metadata and no sibling models.md.
+    sibling_md_path := strings.format(arena, "{}/{}.md", dir_path, name)
+    has_sibling_md := fs.exists(sibling_md_path)
+    if is_root && bytes.equal(name, "models") && !meta.found && !has_sibling_md {
+      continue
+    }
+
+    // Embedded collection subfolder (e.g. Home/Tasks/): its .md files belong to parent_container_id with _collection = tag.
+    if meta.collection_tag.len > 0 {
+      try walk_import_dir(
+        arena,
+        eng,
+        workspace_id,
+        trust_ids,
+        full,
+        rel,
+        folders_meta,
+        parent_container_id,
+        meta.collection_tag,
+        false,
+        report,
+      )
+      continue
+    }
+
+    cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
+    if has_sibling_md {
+      map.insert(&handled_md, strings.ascii_lower(arena, name), true)
+      page_raw := read_md_or_empty(arena, sibling_md_path)
       if page_raw.len > 0 {
-        try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, cont.id, cont.title, page_raw, report)
+        try import_markdown_file(
+          arena,
+          eng,
+          workspace_id,
+          trust_ids,
+          parent_container_id,
+          cont.id,
+          cont.title,
+          page_raw,
+          forced_collection_tag,
+          report,
+        )
       }
-      try walk_import_dir(arena, eng, workspace_id, trust_ids, full, orm.some<i64>(cont.id), false, report)
-    } else if bytes.ends_with(name, ".md") {
-      // A folder's own page, read with the folder above.
-      if !is_root && bytes.equal(name, "_page.md") { continue }
-      raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }
-      stem := name[..name.len - 3]
-      try import_markdown_file(arena, eng, workspace_id, trust_ids, parent_container_id, 0, stem, raw, report)
+    } else {
+      legacy_raw := read_folder_page(arena, full)
+      if legacy_raw.len > 0 {
+        try import_markdown_file(
+          arena,
+          eng,
+          workspace_id,
+          trust_ids,
+          parent_container_id,
+          cont.id,
+          cont.title,
+          legacy_raw,
+          forced_collection_tag,
+          report,
+        )
+      }
+    }
+    try walk_import_dir(
+      arena,
+      eng,
+      workspace_id,
+      trust_ids,
+      full,
+      rel,
+      folders_meta,
+      orm.some<i64>(cont.id),
+      "",
+      false,
+      report,
+    )
+  }
+
+  // Pass 2: standalone leaf .md files (skipping sibling Name.md files already imported with Name/).
+  for entry in entries {
+    name := entry.name
+    if name.len == 0 || name[0] == '.' { continue }
+    if !bytes.ends_with(name, ".md") { continue }
+    if !is_root && bytes.equal(name, "_page.md") { continue }
+    stem := name[..name.len - 3]
+    if map.contains(&handled_md, strings.ascii_lower(arena, stem)) { continue }
+    full := strings.format(arena, "{}/{}", dir_path, name)
+    info := fs.metadata(full) catch { continue }
+    if fs.is_directory(info) { continue }
+    raw := fs.read_all(arena, full, 4 * mem.MiB) catch { continue }
+    try import_markdown_file(
+      arena,
+      eng,
+      workspace_id,
+      trust_ids,
+      parent_container_id,
+      0,
+      stem,
+      raw,
+      forced_collection_tag,
+      report,
+    )
+  }
+}
+
+fn import_models_from_dir(arena: *mem.Arena, eng: *Engine, workspace_id: i64, models_dir: str, report: *SyncReport) {
+  if !fs.exists(models_dir) { return }
+  mentries := fs.list(arena, models_dir) catch []
+  for e in mentries {
+    if bytes.ends_with(e.name, ".schema.dcf") {
+      mname := e.name[..e.name.len - 11]
+      mpath := strings.format(arena, "{}/{}", models_dir, e.name)
+      src := fs.read_all(arena, mpath, 1 * mem.MiB) catch { continue }
+      _ = upsert_model(arena, eng, CreateModel{
+        workspace_id: workspace_id,
+        name: mname,
+        schema_dcf: src,
+      }) catch { continue }
+      report.models_synced += 1
     }
   }
 }
@@ -685,31 +1001,32 @@ pub fn import_workspace_dir(
 ) SyncReport!io.IoErr {
   report := SyncReport{}
 
-  // 1. Import models/*.schema.dcf first so node validation sees updated schemas
-  models_dir := strings.format(arena, "{}/models", dir_path)
-  if fs.exists(models_dir) {
-    mentries := fs.list(arena, models_dir) catch []
-    for e in mentries {
-      if bytes.ends_with(e.name, ".schema.dcf") {
-        mname := e.name[..e.name.len - 11]
-        mpath := strings.format(arena, "{}/{}", models_dir, e.name)
-        src := fs.read_all(arena, mpath, 1 * mem.MiB) catch { continue }
-        _ = upsert_model(arena, eng, CreateModel{
-          workspace_id: workspace_id,
-          name: mname,
-          schema_dcf: src,
-        }) catch { continue }
-        report.models_synced += 1
-      }
-    }
+  // 1. Import model schemas from .trackr/models/ (fallback to legacy models/).
+  dot_models := strings.format(arena, "{}/.trackr/models", dir_path)
+  if fs.exists(dot_models) {
+    import_models_from_dir(arena, eng, workspace_id, dot_models, &report)
+  } else {
+    import_models_from_dir(arena, eng, workspace_id, strings.format(arena, "{}/models", dir_path), &report)
   }
 
-  // 2. Recursively import containers & Markdown files. Node ids are only
-  // trusted when this workspace wrote the folder.
+  // 2. Recursively import folders, embedded collections & Markdown files.
   origin := workspace_origin(arena, eng, workspace_id)
   marker := read_sync_origin(arena, dir_path)
   trust_ids := origin.len > 0 && bytes.equal(origin, marker)
-  try walk_import_dir(arena, eng, workspace_id, trust_ids, dir_path, orm.none<i64>(), true, &report)
+  folders_meta := load_folders_meta_map(arena, dir_path)
+  try walk_import_dir(
+    arena,
+    eng,
+    workspace_id,
+    trust_ids,
+    dir_path,
+    "",
+    &folders_meta,
+    orm.none<i64>(),
+    "",
+    true,
+    &report,
+  )
   return report
 }
 
