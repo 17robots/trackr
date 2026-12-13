@@ -126,6 +126,7 @@ export function GraphModal(props: GraphModalProps) {
   let panCamStartX = 0;
   let panCamStartY = 0;
   let movedDuringDrag = false;
+  let graphPinch: { dist: number; midX: number; midY: number } | null = null;
   let rafId = 0;
   let alpha = 1;
 
@@ -143,7 +144,7 @@ export function GraphModal(props: GraphModalProps) {
     let best: SimNode | null = null;
     let bestDist = Infinity;
     for (const n of simNodes) {
-      const hitR = Math.max(n.radius + 5, 10 / camScale);
+      const hitR = Math.max(n.radius + 9, 13 / camScale);
       const dx = n.x - pt.x;
       const dy = n.y - pt.y;
       const d = Math.hypot(dx, dy);
@@ -390,7 +391,7 @@ export function GraphModal(props: GraphModalProps) {
   });
 
   function handlePointerDown(e: PointerEvent) {
-    if (!canvasEl) return;
+    if (!canvasEl || graphPinch) return;
     canvasEl.setPointerCapture(e.pointerId);
     movedDuringDrag = false;
     const hit = findNodeAt(e.clientX, e.clientY);
@@ -407,7 +408,7 @@ export function GraphModal(props: GraphModalProps) {
   }
 
   function handlePointerMove(e: PointerEvent) {
-    if (!canvasEl) return;
+    if (!canvasEl || graphPinch) return;
     const rect = canvasEl.getBoundingClientRect();
     if (dragNode) {
       movedDuringDrag = true;
@@ -457,6 +458,42 @@ export function GraphModal(props: GraphModalProps) {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     camScale = Math.max(0.25, Math.min(4.5, camScale * factor));
+  }
+
+  function handleTouchStart(e: TouchEvent) {
+    if (e.touches.length === 2) {
+      dragNode = null;
+      panning = false;
+      const [a, b] = [e.touches[0], e.touches[1]];
+      graphPinch = {
+        dist: Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2,
+      };
+    }
+  }
+
+  function handleTouchMove(e: TouchEvent) {
+    if (e.touches.length === 2 && graphPinch) {
+      e.preventDefault();
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      camX += (midX - graphPinch.midX) / camScale;
+      camY += (midY - graphPinch.midY) / camScale;
+      const factor = dist / graphPinch.dist;
+      if (Math.abs(factor - 1) > 0.002) {
+        camScale = Math.max(0.25, Math.min(4.5, camScale * factor));
+      }
+      graphPinch = { dist, midX, midY };
+    }
+  }
+
+  function handleTouchEnd(e: TouchEvent) {
+    if (e.touches.length < 2) {
+      graphPinch = null;
+    }
   }
 
   return (
@@ -595,6 +632,11 @@ export function GraphModal(props: GraphModalProps) {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
           onWheel={handleWheel}
         />
         <Show when={hovered()}>

@@ -1786,6 +1786,70 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  /* Knowledge Graph touch canvas + compact swipeable legend */
+  .graph-canvas {
+    touch-action: none;
+  }
+
+  .graph-header {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .graph-header input.input {
+    width: 100% !important;
+    flex: 1 1 160px;
+  }
+
+  .graph-legend {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 10px;
+  }
+
+  .graph-legend::-webkit-scrollbar {
+    display: none;
+  }
+
+  .graph-legend-pill {
+    flex-shrink: 0;
+  }
+
+  /* App Settings, Server Accounts, Trash & Import Modals mobile fit */
+  .modal-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .settings-server-row,
+  .vault-server-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .settings-server-origin {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  /* Bigger tappable Undo toast above mobile nav bar */
+  .toast-pill {
+    padding: 9px 14px;
+    gap: 10px;
+  }
+
+  .toast-pill .btn {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+
   /* Comfortable reading & editing type size on phones */
   .cm-editor .cm-content {
     font-size: 16px;

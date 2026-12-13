@@ -4,6 +4,7 @@ import {
   isTemplateNode,
   isTrashedNode,
   templatesInContext,
+  type Attachment,
   type FormField,
   type PageTemplate,
   type PropValue,
@@ -77,6 +78,7 @@ export function QuickCaptureModal(props: {
   onClose: () => void;
   onOpenNode?: (n: TrackrNode) => void;
   onMoveNode?: (n: TrackrNode) => void;
+  onUploadFile?: (file: File) => Promise<Attachment | null>;
   onSaveAsTemplate?: (opts: {
     name: string;
     body_md: string;
@@ -98,6 +100,26 @@ export function QuickCaptureModal(props: {
 }) {
   const [input, setInput] = createSignal(props.initialTitle ?? "");
   const [notes, setNotes] = createSignal(props.initialBody ?? "");
+  const [uploadingPhoto, setUploadingPhoto] = createSignal(false);
+  let photoInputEl: HTMLInputElement | undefined;
+
+  async function handleAttachFile(file: File) {
+    if (!props.onUploadFile || uploadingPhoto()) return;
+    setUploadingPhoto(true);
+    try {
+      const att = await props.onUploadFile(file);
+      if (!att) return;
+      const isImg = att.mime_type.startsWith("image/");
+      const md = isImg ? `![${att.filename}](${att.url})` : `[${att.filename}](${att.url})`;
+      setNotes((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${md}` : md));
+      if (!input().trim()) {
+        const stem = att.filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+        if (stem) setInput(stem);
+      }
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
   const [createKind, setCreateKind] = createSignal<CaptureCreateKind>(
     props.defaultCollectionBlockId ? "item" : "page",
   );
@@ -1009,6 +1031,28 @@ export function QuickCaptureModal(props: {
         {/* Row 6: Clean Action Footer */}
         <div class="qc-footer">
           <div class="row" style="gap: 10px; flex-wrap: wrap">
+            <Show when={props.onUploadFile && createKind() !== "canvas"}>
+              <input
+                ref={photoInputEl}
+                type="file"
+                accept="image/*,*/*"
+                style="display: none"
+                onChange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (f) void handleAttachFile(f);
+                }}
+              />
+              <button
+                type="button"
+                class="btn compact"
+                disabled={uploadingPhoto()}
+                title="Attach photo or file"
+                onClick={() => photoInputEl?.click()}
+              >
+                {uploadingPhoto() ? "Uploading…" : "📷 Attach"}
+              </button>
+            </Show>
             <label class="qc-more-toggle" title="Keep open to rapidly create multiple pages">
               <input
                 type="checkbox"

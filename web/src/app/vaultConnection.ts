@@ -27,6 +27,7 @@ import {
 } from "../workspacePrefs";
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
+import { readVaultSnapshot, writeVaultSnapshot } from "./vaultSnapshotCache";
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -198,11 +199,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  async function loadAllWorkspaceBlocks(c: TrackrClient, wsId: number) {
-    const res = await c.listAllBlocks(wsId);
-    setAllBlocks(res.blocks);
-  }
-
   async function connectTo(url: string, preferredWsId?: number, preferredPageId?: number) {
     const normUrl = normalizeVaultUrl(url);
     if (!normUrl) {
@@ -214,9 +210,93 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setCachedClient(new TrackrClient(normUrl));
     setConnecting(true);
     setGlobalError("");
+
+    let hydratedFromCache = false;
+    let networkDone = false;
+    const c = getCachedClient();
+    const initialHashNodeId = parseNodeIdFromHash(window.location.hash);
+
+    const applySnapshot = (snap: Awaited<ReturnType<typeof readVaultSnapshot>>) => {
+      if (!snap || networkDone || !snap.workspace || snap.nodes.length === 0) return;
+      if (preferredWsId !== undefined && snap.workspace.id !== preferredWsId) return;
+      const liveIds = new Set(snap.nodes.map((n) => n.id));
+      // If the URL asks for a specific page that isn't in the cached snapshot yet, wait for live data.
+      if (initialHashNodeId !== null && !liveIds.has(initialHashNodeId)) return;
+      if (preferredPageId !== undefined && !liveIds.has(preferredPageId)) return;
+
+      hydratedFromCache = true;
+      setSuppressHashPush(true);
+      try {
+        setServerWorkspaces(snap.serverWorkspaces ?? [snap.workspace]);
+        setWorkspace(snap.workspace);
+        setServerVersion(snap.version || "");
+        setStorageVault(normUrl, snap.workspace.id);
+        loadRecent();
+        setModels(snap.models ?? []);
+        setRawNodes(snap.nodes);
+        setAllBlocks(snap.blocks ?? []);
+        setFormsByModelId(snap.formsByModelId ?? {});
+        setBlocksLoaded(true);
+        const wsPrefs = parseFlatDcf(snap.workspace.settings_dcf || "");
+        if (wsPrefs.pinned !== undefined) setPinnedIdsRaw(idList(wsPrefs.pinned));
+        if (wsPrefs.sidebar_order !== undefined) setSidebarOrderRaw(idList(wsPrefs.sidebar_order));
+        setDefaultPageTemplateIdRaw((wsPrefs.default_page_template ?? "").trim());
+
+        const rootPage =
+          (initialHashNodeId !== null && liveIds.has(initialHashNodeId)
+            ? snap.nodes.find((n) => n.id === initialHashNodeId)
+            : undefined) ??
+          (preferredPageId !== undefined && liveIds.has(preferredPageId)
+            ? snap.nodes.find((n) => n.id === preferredPageId)
+            : undefined) ??
+          snap.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
+          snap.nodes[0] ??
+          null;
+        if (rootPage) {
+          const savedTabs = loadSavedTabsState(normUrl, snap.workspace.id);
+          const restored =
+            savedTabs &&
+            reconcileSavedTabs(
+              savedTabs,
+              liveIds,
+              new Map(snap.nodes.map((n) => [n.id, n.parent_id])),
+              new Map((snap.blocks ?? []).map((b) => [b.id, b.container_id])),
+              rootPage.id,
+            );
+          if (restored) {
+            setTabs(restored.tabs);
+            setActiveTabId(restored.activeTabId);
+            setSplitTabId(restored.splitTabId);
+            setSplitRatio(restored.splitRatio);
+            setActivePane("primary");
+          } else {
+            const id = makeTabId();
+            setTabs([
+              { id, containerId: rootPage.id, containerTab: "page", expandedBlockId: null, openNodeId: null },
+            ]);
+            setActiveTabId(id);
+            setSplitTabId(null);
+          }
+        }
+        setConnecting(false);
+        flush();
+      } finally {
+        setSuppressHashPush(false);
+      }
+    };
+
+    // Hydrate from IndexedDB immediately when offline, or after a brief 140ms grace window
+    // on slow mobile connections (so fast local/LAN loads never flash stale cached data).
+    const snapPromise = readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
+    const cacheDelayMs = typeof navigator !== "undefined" && !navigator.onLine ? 0 : 140;
+    const cacheTimer = window.setTimeout(() => {
+      void snapPromise.then((snap) => applySnapshot(snap));
+    }, cacheDelayMs);
+
     try {
-      const c = getCachedClient();
       const meta = await c.meta();
+      window.clearTimeout(cacheTimer);
+      networkDone = true;
       setServerWorkspaces(meta.workspaces ?? []);
       const ws =
         (preferredWsId !== undefined
@@ -229,13 +309,13 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       setConnected(true);
       persistLastVault(normUrl);
       if (ws) {
-        setBlocksLoaded(false);
+        if (!hydratedFromCache) setBlocksLoaded(false);
         saveLastSession({ url: normUrl, workspaceId: ws.id });
         setStorageVault(normUrl, ws.id);
         loadRecent();
         const [mRes, nRes] = await Promise.all([c.listModels(ws.id), c.listNodes(ws.id)]);
         setModels(mRes.models);
-        setRawNodes(nRes.nodes);
+        setRawNodes((prev) => (hydratedFromCache ? reconcileNodesById(prev, nRes.nodes) : nRes.nodes));
 
         // The vault's settings hold its pinned pages, sidebar order and default
         // page template. Ids once kept in browser storage are taken once, by
@@ -284,8 +364,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           });
 
         const loadedById: Record<number, ModelForm> = {};
-        const [, formEntries] = await Promise.all([
-          loadAllWorkspaceBlocks(c, ws.id),
+        const [bRes, formEntries] = await Promise.all([
+          c.listAllBlocks(ws.id),
           Promise.all(
             mRes.models.map(async (m) => {
               try {
@@ -296,6 +376,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             }),
           ),
         ]);
+        setAllBlocks((prev) => (hydratedFromCache ? reconcileBlocksById(prev, bRes.blocks) : bRes.blocks));
         setBlocksLoaded(true);
         const liveIds = new Set(nodes().map((n) => n.id));
         const staleIds = new Set(
@@ -306,6 +387,18 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           if (entry) loadedById[entry[0]] = entry[1];
         }
         setFormsByModelId(loadedById);
+
+        void writeVaultSnapshot({
+          url: normUrl,
+          workspaceId: ws.id,
+          version: meta.version,
+          workspace: ws,
+          serverWorkspaces: meta.workspaces ?? [ws],
+          models: mRes.models,
+          nodes: nRes.nodes,
+          blocks: bRes.blocks,
+          formsByModelId: loadedById,
+        });
 
         // The page open last, else the first top-level page.
         const rootPage =
@@ -350,7 +443,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           // Honor direct URL deep-link (#node/<id>) if present on initial load.
           // Read the hash first: flushing runs the title/hash sync effect, which rewrites it.
           // Solid batches writes, so flush before openNode reads the nodes and tabs set above.
-          const hashNodeId = parseNodeIdFromHash(window.location.hash);
+          const hashNodeId = initialHashNodeId ?? parseNodeIdFromHash(window.location.hash);
           if (hashNodeId !== null) setSuppressHashPush(true);
           try {
             flush();
@@ -375,9 +468,20 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
       }
     } catch (e) {
+      window.clearTimeout(cacheTimer);
+      if (!hydratedFromCache) {
+        const snap = await snapPromise;
+        applySnapshot(snap);
+      }
+      networkDone = true;
       setConnected(false);
-      setGlobalError(e instanceof Error ? e.message : String(e));
+      if (hydratedFromCache) {
+        showToast("Offline — showing cached vault");
+      } else {
+        setGlobalError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
+      window.clearTimeout(cacheTimer);
       setConnecting(false);
     }
   }

@@ -8,6 +8,7 @@ import {
   parseFlatDcf,
   type PageTemplate,
   type PageBlock,
+  type Attachment,
   type Model,
   type ModelForm,
   type PropValue,
@@ -239,6 +240,7 @@ export interface AppModalsCtx {
   expandedBlockId: () => number | null;
   handleSaveTemplateFromQuickCapture: (opts: { name: string; body_md: string; props: Record<string, PropValue>; collectionBlockId: number | null; openInEditor: boolean; }) => Promise<string | null>;
   handleQuickCaptureSubmit: (opts: { title: string; body_md: string; view: PageView | null; containerId: number | null; collectionBlockId: number | null; props: Record<string, PropValue>; models?: string[]; templateId?: string | null; openAfter: boolean; }) => Promise<TrackrNode | null>;
+  handleUploadFile: (file: File, nodeId?: number) => Promise<Attachment | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   handleAssignNodeToCollection: (node: TrackrNode, col: CaptureCollectionTarget) => Promise<void>;
@@ -333,7 +335,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
     setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
-    handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, moveNodeTarget,
+    handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, handleUploadFile, moveNodeTarget,
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
@@ -803,6 +805,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             }}
             onOpenNode={openNode}
             onMoveNode={(n) => setMoveNodeTarget(n)}
+            onUploadFile={(file) => handleUploadFile(file)}
             onSaveAsTemplate={handleSaveTemplateFromQuickCapture}
             onCapture={handleQuickCaptureSubmit}
           />

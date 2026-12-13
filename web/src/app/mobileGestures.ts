@@ -230,3 +230,120 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     document.removeEventListener("touchcancel", onTouchCancel);
   };
 }
+
+const LONG_PRESS_TARGET_SELECTOR = [
+  ".tree-item",
+  ".list-row",
+  ".base-card",
+  ".board-card",
+  "table.data-table tbody tr",
+].join(", ");
+
+const SWIPE_ROW_SELECTOR = ".list-row, .base-card";
+
+/**
+ * Enables native iOS-style long-press (450ms) to open the bottom action sheet on
+ * sidebar pages and collection rows/cards, plus swipe-left on List/Card rows.
+ */
+export function attachMobileRowGestures(isMobile: () => boolean): () => void {
+  if (typeof document === "undefined") return () => {};
+
+  let timer: number | undefined;
+  let targetEl: HTMLElement | null = null;
+  let startX = 0;
+  let startY = 0;
+  let longPressFired = false;
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const dispatchContextMenu = (el: HTMLElement, x: number, y: number) => {
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // ignore
+    }
+    el.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        button: 2,
+      }),
+    );
+  };
+
+  const onTouchStart = (e: TouchEvent) => {
+    clearTimer();
+    longPressFired = false;
+    targetEl = null;
+    if (!isMobile() || e.touches.length !== 1) return;
+    const raw = e.target as HTMLElement | null;
+    if (!raw || raw.closest("input, textarea, select, button, .cm-editor")) return;
+    const row = raw.closest(LONG_PRESS_TARGET_SELECTOR) as HTMLElement | null;
+    if (!row) return;
+    const t = e.touches[0];
+    targetEl = row;
+    startX = t.clientX;
+    startY = t.clientY;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      if (!targetEl) return;
+      longPressFired = true;
+      dispatchContextMenu(targetEl, startX, startY);
+    }, 440);
+  };
+
+  const onTouchMove = (e: TouchEvent) => {
+    if (!targetEl || e.touches.length !== 1) {
+      clearTimer();
+      return;
+    }
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+      clearTimer();
+    }
+  };
+
+  const onTouchEnd = (e: TouchEvent) => {
+    clearTimer();
+    const row = targetEl;
+    targetEl = null;
+    if (!row || longPressFired || e.changedTouches.length !== 1) return;
+    if (!row.matches(SWIPE_ROW_SELECTOR)) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    if (dx < -64 && Math.abs(dy) < 28) {
+      longPressFired = true;
+      dispatchContextMenu(row, t.clientX, t.clientY);
+    }
+  };
+
+  const onClickCapture = (e: MouseEvent) => {
+    if (!longPressFired) return;
+    longPressFired = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  document.addEventListener("touchstart", onTouchStart, { passive: true });
+  document.addEventListener("touchmove", onTouchMove, { passive: true });
+  document.addEventListener("touchend", onTouchEnd, { passive: true });
+  document.addEventListener("touchcancel", clearTimer, { passive: true });
+  document.addEventListener("click", onClickCapture, true);
+
+  return () => {
+    clearTimer();
+    document.removeEventListener("touchstart", onTouchStart);
+    document.removeEventListener("touchmove", onTouchMove);
+    document.removeEventListener("touchend", onTouchEnd);
+    document.removeEventListener("touchcancel", clearTimer);
+    document.removeEventListener("click", onClickCapture, true);
+  };
+}

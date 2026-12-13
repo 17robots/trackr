@@ -332,6 +332,26 @@ export function TouchFormatToolbar(props: {
           <button
             type="button"
             class="touch-fmt-btn"
+            aria-label="Undo"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => cmUndo(view))}
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
+            aria-label="Redo"
+            onPointerDown={prevent}
+            onMouseDown={prevent}
+            onClick={() => props.run((view) => cmRedo(view))}
+          >
+            ↷
+          </button>
+          <button
+            type="button"
+            class="touch-fmt-btn"
             aria-label="Indent"
             onPointerDown={prevent}
             onMouseDown={prevent}
@@ -500,26 +520,6 @@ export function TouchFormatToolbar(props: {
               📎
             </button>
           </Show>
-          <button
-            type="button"
-            class="touch-fmt-btn"
-            aria-label="Undo"
-            onPointerDown={prevent}
-            onMouseDown={prevent}
-            onClick={() => props.run((view) => cmUndo(view))}
-          >
-            ↶
-          </button>
-          <button
-            type="button"
-            class="touch-fmt-btn"
-            aria-label="Redo"
-            onPointerDown={prevent}
-            onMouseDown={prevent}
-            onClick={() => props.run((view) => cmRedo(view))}
-          >
-            ↷
-          </button>
         </div>
         <button
           type="button"
