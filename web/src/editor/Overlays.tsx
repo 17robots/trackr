@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { EditorView } from "@codemirror/view";
 import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
@@ -296,6 +296,15 @@ export function TouchFormatToolbar(props: {
   onAttach?: () => void;
   run: (command: (view: EditorView) => void) => void;
 }) {
+  createEffect(
+    () => props.visible,
+    (vis) => {
+      document.documentElement.classList.toggle("mobile-toolbar-open", vis);
+    },
+  );
+  onCleanup(() => {
+    document.documentElement.classList.remove("mobile-toolbar-open");
+  });
   const prevent = (e: PointerEvent | MouseEvent) => {
     e.preventDefault();
   };

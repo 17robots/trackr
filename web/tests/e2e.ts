@@ -8934,7 +8934,7 @@ async function run() {
         await openPage(mobileNode!.id);
         await until("editor mounts", () => safeEval(`!!document.querySelector('.page-editor-wrap .cm-content')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.page-editor-wrap .cm-content').focus()`);
-        await until("touch formatting toolbar pinned to bottom of visualViewport and bottom nav hidden while editing", () =>
+        await until("touch formatting toolbar docked cleanly at top of visualViewport and bottom nav hidden while editing", () =>
           safeEval(`(() => {
             const tb = document.querySelector('.touch-format-toolbar');
             const nav = document.querySelector('.mobile-nav-wrap');
@@ -8942,8 +8942,8 @@ async function run() {
             const tbStyle = getComputedStyle(tb);
             const navStyle = getComputedStyle(nav);
             const r = tb.getBoundingClientRect();
-            const vvBottom = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
-            return tbStyle.display !== 'none' && Math.abs(r.bottom - vvBottom) <= 2 && navStyle.display === 'none';
+            const vvTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
+            return tbStyle.display !== 'none' && Math.abs(r.top - vvTop) <= 2 && Number(tbStyle.zIndex) >= 120 && navStyle.display === 'none';
           })()`, false),
           (v) => v,
         );

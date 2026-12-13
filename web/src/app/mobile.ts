@@ -120,7 +120,7 @@ export function createMobileEnv() {
     // hides cleanly (avoiding iOS Safari's fixed-bottom mid-screen float bug).
     const isEditableTarget = (el: EventTarget | null): boolean => {
       if (!(el instanceof HTMLElement)) return false;
-      if (el.isContentEditable) return true;
+      if (el.isContentEditable || el.closest(".cm-editor, [contenteditable='true']")) return true;
       const tag = el.tagName;
       if (tag === "TEXTAREA") return true;
       if (tag === "INPUT") {
@@ -138,6 +138,7 @@ export function createMobileEnv() {
       const top = vv ? vv.offsetTop : 0;
       const bottom = Math.round(top + h);
       const kb = Math.max(0, Math.round(window.innerHeight - h));
+      document.documentElement.style.setProperty("--vv-top", `${Math.round(top)}px`);
       document.documentElement.style.setProperty("--vv-bottom", `${bottom}px`);
       document.documentElement.style.setProperty("--vv-height", `${Math.round(h)}px`);
       document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
@@ -201,6 +202,7 @@ export function createMobileEnv() {
       vv?.removeEventListener("scroll", scheduleViewportSync);
       window.removeEventListener("scroll", scheduleViewportSync);
       window.removeEventListener("resize", scheduleViewportSync);
+      document.documentElement.style.removeProperty("--vv-top");
       document.documentElement.style.removeProperty("--vv-bottom");
       document.documentElement.style.removeProperty("--vv-height");
       document.documentElement.classList.remove("mobile-kb-open");

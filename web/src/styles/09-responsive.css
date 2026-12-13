@@ -114,7 +114,8 @@
     opacity: 0.72;
   }
 
-  /* Pin touch editor formatting bar flush to the top of the software keyboard via visualViewport */
+  /* Dock touch editor formatting bar cleanly at the top of the visual viewport
+     so it never fights iOS Safari's keyboard animation, URL pill, or accessory bar. */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
@@ -122,17 +123,19 @@
     right: 0;
     top: 0;
     bottom: auto;
-    height: 48px;
+    height: calc(46px + env(safe-area-inset-top, 0px));
     box-sizing: border-box;
-    transform: translate3d(0, calc(var(--vv-bottom, 100dvh) - 48px), 0);
+    transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
-    z-index: 96;
+    z-index: 120;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px;
-    background: var(--surface);
-    border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.22);
+    padding: calc(5px + env(safe-area-inset-top, 0px)) 8px 5px;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   }
 }
 
@@ -211,12 +214,12 @@
     font-size: 16px !important;
   }
 
-  /* Keep main workspace fixed at 1fr on mobile so toggling the sidebar drawer
-     never animates grid-template-columns or reflows CodeMirror / tables! */
+  /* Keep main workspace sized to the visible visualViewport so scrolling works cleanly
+     above the software keyboard without iOS Safari panning the viewport off-screen. */
   .shell,
   .shell.collapsed {
     position: relative;
-    height: 100dvh;
+    height: var(--vv-height, 100dvh);
     grid-template-columns: 1fr !important;
     transition: none !important;
   }
@@ -766,7 +769,8 @@
   }
 
   html.mobile-kb-open .mobile-nav-wrap,
-  html.mobile-editing-open .mobile-nav-wrap {
+  html.mobile-editing-open .mobile-nav-wrap,
+  html.mobile-toolbar-open .mobile-nav-wrap {
     display: none !important;
   }
 
@@ -856,7 +860,7 @@
     line-height: 1;
   }
 
-  /* Pin touch editor toolbar flush to the top of the keyboard using visualViewport (--vv-bottom) */
+  /* Dock touch editor toolbar cleanly at the top of the visual viewport (immune to iOS keyboard jump) */
   .touch-format-toolbar {
     display: flex;
     position: fixed;
@@ -864,31 +868,33 @@
     right: 0;
     top: 0;
     bottom: auto;
-    height: 48px;
+    height: calc(46px + env(safe-area-inset-top, 0px));
     box-sizing: border-box;
-    transform: translate3d(0, calc(var(--vv-bottom, 100dvh) - 48px), 0);
+    transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
-    z-index: 96;
+    z-index: 120;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px;
-    background: var(--surface);
-    border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.22);
+    padding: calc(5px + env(safe-area-inset-top, 0px)) 8px 5px;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   }
 
-  /* Dock slash-insert & wikilink menus cleanly above the keyboard toolbar on phones */
+  /* Dock slash-insert & wikilink menus cleanly below the top formatting toolbar on phones */
   .slash-menu.floating,
   .wikilink-suggest.floating {
     position: fixed !important;
     left: 8px !important;
     right: 8px !important;
-    top: calc(50px + env(safe-area-inset-top, 0px)) !important;
+    top: calc(var(--vv-top, 0px) + 52px + env(safe-area-inset-top, 0px)) !important;
     bottom: auto !important;
     width: auto !important;
     max-width: none !important;
-    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 108px)) !important;
-    z-index: 97 !important;
+    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 68px)) !important;
+    z-index: 121 !important;
     border-radius: 12px !important;
   }
 
