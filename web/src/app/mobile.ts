@@ -141,6 +141,7 @@ export function createMobileEnv() {
       document.documentElement.style.setProperty("--vv-top", `${Math.round(top)}px`);
       document.documentElement.style.setProperty("--vv-bottom", `${bottom}px`);
       document.documentElement.style.setProperty("--vv-height", `${Math.round(h)}px`);
+      document.documentElement.style.setProperty("--kb-height", `${kb}px`);
       document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
     };
     const scheduleViewportSync = () => {
@@ -205,6 +206,7 @@ export function createMobileEnv() {
       document.documentElement.style.removeProperty("--vv-top");
       document.documentElement.style.removeProperty("--vv-bottom");
       document.documentElement.style.removeProperty("--vv-height");
+      document.documentElement.style.removeProperty("--kb-height");
       document.documentElement.classList.remove("mobile-kb-open");
       document.documentElement.classList.remove("mobile-editing-open");
     };

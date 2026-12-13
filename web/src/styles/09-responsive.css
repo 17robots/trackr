@@ -214,14 +214,21 @@
     font-size: 16px !important;
   }
 
-  /* Keep main workspace sized to the visible visualViewport so scrolling works cleanly
-     above the software keyboard without iOS Safari panning the viewport off-screen. */
+  /* Keep main workspace full 100dvh so iOS Safari never exposes a black gap below .shell
+     when the keyboard pans the visualViewport; keyboard clearance comes from scroll padding. */
   .shell,
   .shell.collapsed {
     position: relative;
-    height: var(--vv-height, 100dvh);
+    height: 100dvh;
     grid-template-columns: 1fr !important;
     transition: none !important;
+  }
+
+  html.mobile-kb-open .node-page-scroll,
+  html.mobile-editing-open .node-page-scroll,
+  html.mobile-kb-open .page-peek,
+  html.mobile-editing-open .page-peek {
+    padding-bottom: calc(96px + var(--kb-height, 0px));
   }
 
   /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop (pure GPU transform + live finger drag) */
