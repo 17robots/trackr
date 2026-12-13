@@ -3607,3 +3607,63 @@ table.md-table tbody tr:hover td {
   padding: 8px 10px;
   min-height: 120px;
 }
+
+/* --- Compact Collapsible Property Summary Strip --- */
+.page-props-toggle.has-summary {
+  max-width: 100%;
+  background: var(--subtle-bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 10px;
+  color: var(--text-soft);
+  opacity: 1;
+}
+
+.page-props-summary-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-props-summary-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-props-summary-sep,
+.page-props-summary-caret {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* --- Floating New Version Available Banner --- */
+.app-update-banner {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 115;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--popover);
+  color: var(--text);
+  font-size: 12.5px;
+  box-shadow: 0 12px 28px var(--shadow);
+}
+
+@media (max-width: 720px) {
+  .app-update-banner {
+    left: 12px;
+    right: 12px;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    justify-content: space-between;
+  }
+}

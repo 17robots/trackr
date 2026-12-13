@@ -16,6 +16,7 @@ import {
 } from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
+import { currentClientVersion, reloadFreshApp } from "../app/versionWatcher";
 import { AddServerForm } from "./AddServerForm";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
@@ -350,6 +351,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             <h3>Trackr Settings</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
               Appearance, editor, servers &amp; backups (Ctrl+Shift+,)
+              <Show when={currentClientVersion()}>
+                <span> · v{currentClientVersion()}</span>
+              </Show>
             </div>
           </div>
           <button
@@ -822,8 +826,37 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
+        {(() => {
+          const isStandalone =
+            typeof window !== "undefined" &&
+            (window.matchMedia?.("(display-mode: standalone)").matches ||
+              Boolean((navigator as { standalone?: boolean }).standalone) ||
+              "__TAURI__" in window);
+          const isMobileUa =
+            typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+          const isIos =
+            typeof navigator !== "undefined" && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+          return (
+            <Show when={!isStandalone && isMobileUa}>
+              <div
+                class="field"
+                style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+              >
+                <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 3px">
+                  📱 Install Trackr on your Home Screen
+                </div>
+                <div class="muted" style="font-size: 12px; line-height: 1.45">
+                  {isIos
+                    ? "Tap Safari's Share button (□↑) → \"Add to Home Screen\" to hide the browser URL bar and get full-screen keyboard room."
+                    : "Open your browser menu (⋮) → \"Add to Home screen\" / \"Install app\" for a full-screen app experience."}
+                </div>
+              </div>
+            </Show>
+          );
+        })()}
+
         <div class="modal-footer" style="justify-content: space-between">
-          <div class="row" style="gap: 6px">
+          <div class="row" style="gap: 6px; flex-wrap: wrap">
             <Show when={props.onOpenImport}>
               <button
                 type="button"
@@ -845,6 +878,14 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               }}
             >
               Export workspace.dcf
+            </button>
+            <button
+              type="button"
+              class="btn"
+              title="Clear cached assets and reload the latest version from the server"
+              onClick={() => void reloadFreshApp()}
+            >
+              ↻ Reload latest
             </button>
             <button
               type="button"

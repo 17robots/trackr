@@ -18,6 +18,7 @@ export interface CaptureCollectionTarget {
 export interface ParsedCapture {
   title: string;
   due?: string;
+  time?: string;
   priority?: "low" | "medium" | "high";
   tags: string[];
   targetPageId: number | null;
@@ -158,8 +159,50 @@ export function fuzzyMatch(
   return { score: Math.max(10, score), indices };
 }
 
-function isoDateOffset(days: number): string {
-  return isoDate(addDays(new Date(), days));
+function isoDateOffset(days: number, now = new Date()): string {
+  return isoDate(addDays(now, days));
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  sun: 0, sunday: 0,
+  mon: 1, monday: 1,
+  tue: 2, tues: 2, tuesday: 2,
+  wed: 3, weds: 3, wednesday: 3,
+  thu: 4, thur: 4, thurs: 4, thursday: 4,
+  fri: 5, friday: 5,
+  sat: 6, saturday: 6,
+};
+
+const MONTH_MAP: Record<string, number> = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2,
+  apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6,
+  aug: 7, august: 7, sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function formatPrettyTime(hour24: number, minute: number): string {
+  const h = ((hour24 % 24) + 24) % 24;
+  const ap = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(minute).padStart(2, "0")} ${ap}`;
+}
+
+function parseSingleClock(raw: string): { h: number; m: number } | null {
+  const m = raw.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = m[2] !== undefined ? Number(m[2]) : 0;
+  const ap = m[3]?.toLowerCase();
+  if (min < 0 || min > 59) return null;
+  if (ap) {
+    if (h < 1 || h > 12) return null;
+    if (ap === "pm" && h !== 12) h += 12;
+    if (ap === "am" && h === 12) h = 0;
+    return { h, m: min };
+  }
+  if (m[2] === undefined) return null; // bare integer like "2" without am/pm or :mm is not a time
+  if (h < 0 || h > 23) return null;
+  return { h, m: min };
 }
 
 export function parseQuickCaptureInput(
@@ -168,9 +211,11 @@ export function parseQuickCaptureInput(
   collections: CaptureCollectionTarget[],
   defaultParentId: number | null,
   defaultCollectionBlockId: number | null,
+  now = new Date(),
 ): ParsedCapture {
   let text = raw.trim();
   let due: string | undefined;
+  let time: string | undefined;
   let priority: "low" | "medium" | "high" | undefined;
   const tags: string[] = [];
   let targetPageId = defaultParentId;
@@ -230,20 +275,81 @@ export function parseQuickCaptureInput(
     return "";
   });
 
-  // Date tokens: YYYY-MM-DD, today, tomorrow, next week
+  // Natural time tokens: "at 2pm", "9:30am - 10:30am", "14:00", "2pm"
+  const rangeTimeRe =
+    /(?:\bat\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2})\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2})\b/i;
+  const singleTimeRe = /(?:\bat\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)|\b(?:[01]?\d|2[0-3]):[0-5]\d)\b/i;
+  const rtm = text.match(rangeTimeRe);
+  if (rtm) {
+    const t1 = parseSingleClock(rtm[1]);
+    const t2 = parseSingleClock(rtm[2]);
+    if (t1 && t2) {
+      time = `${formatPrettyTime(t1.h, t1.m)} - ${formatPrettyTime(t2.h, t2.m)}`;
+      text = text.replace(rtm[0], "");
+    }
+  } else {
+    const stm = text.match(singleTimeRe);
+    if (stm) {
+      const t1 = parseSingleClock(stm[1]);
+      if (t1) {
+        time = formatPrettyTime(t1.h, t1.m);
+        text = text.replace(stm[0], "");
+      }
+    }
+  }
+
+  // Date tokens: YYYY-MM-DD, today, tomorrow, next week, in N days/weeks, (next) weekday, Month Day
   const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
   if (isoMatch) {
     due = isoMatch[1];
     text = text.replace(isoMatch[0], "");
   } else if (/\btomorrow\b/i.test(text)) {
-    due = isoDateOffset(1);
+    due = isoDateOffset(1, now);
     text = text.replace(/\btomorrow\b/i, "");
   } else if (/\btoday\b/i.test(text)) {
-    due = isoDateOffset(0);
+    due = isoDateOffset(0, now);
     text = text.replace(/\btoday\b/i, "");
   } else if (/\bnext\s+week\b/i.test(text)) {
-    due = isoDateOffset(7);
+    due = isoDateOffset(7, now);
     text = text.replace(/\bnext\s+week\b/i, "");
+  } else {
+    const inRel = text.match(/\bin\s+(\d{1,2})\s+(days?|weeks?)\b/i);
+    if (inRel) {
+      const mult = inRel[2].toLowerCase().startsWith("w") ? 7 : 1;
+      due = isoDateOffset(Number(inRel[1]) * mult, now);
+      text = text.replace(inRel[0], "");
+    } else {
+      const wdMatch = text.match(
+        /\b(next\s+)?(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:s|nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)\b/i,
+      );
+      if (wdMatch) {
+        const targetDow = WEEKDAY_MAP[wdMatch[2].toLowerCase()];
+        const curDow = now.getDay();
+        let delta = (targetDow - curDow + 7) % 7;
+        if (delta === 0 || wdMatch[1]) delta += 7;
+        due = isoDateOffset(delta, now);
+        text = text.replace(wdMatch[0], "");
+      } else {
+        const mdMatch = text.match(
+          /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b/i,
+        );
+        if (mdMatch) {
+          const mo = MONTH_MAP[mdMatch[1].toLowerCase()];
+          const day = Number(mdMatch[2]);
+          if (mo !== undefined && day >= 1 && day <= 31) {
+            let yr = now.getFullYear();
+            const candidate = new Date(yr, mo, day);
+            const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            if (candidate < todayStart) yr += 1;
+            due = isoDate(new Date(yr, mo, day));
+            text = text.replace(mdMatch[0], "");
+          }
+        }
+      }
+    }
+  }
+  if (!due && time) {
+    due = isoDateOffset(0, now);
   }
 
   const cleanTitle = text.replace(/\s+/g, " ").trim();
@@ -261,6 +367,7 @@ export function parseQuickCaptureInput(
   return {
     title: cleanTitle,
     due,
+    time,
     priority,
     tags,
     targetPageId,

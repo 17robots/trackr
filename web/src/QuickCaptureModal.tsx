@@ -384,8 +384,12 @@ export function QuickCaptureModal(props: {
 
     const nextProps: Record<string, PropValue> = {};
     if (p.due) {
-      const dueKey = findFieldName(["due", "due date", "date"]) ?? "due";
+      const dueKey = findFieldName(["due", "due date", "date"]) ?? "Date";
       nextProps[dueKey] = p.due;
+    }
+    if (p.time) {
+      const timeKey = findFieldName(["time", "start time", "starts"]) ?? "Time";
+      nextProps[timeKey] = p.time;
     }
     if (p.priority) {
       const prioKey = findFieldName(["priority", "prio"]) ?? "priority";
@@ -898,6 +902,7 @@ export function QuickCaptureModal(props: {
           when={
             editableCollectionFields().length > 0 ||
             parsed().due ||
+            parsed().time ||
             parsed().priority ||
             parsed().tags.length > 0
           }
@@ -973,6 +978,9 @@ export function QuickCaptureModal(props: {
 
             <Show when={parsed().due}>
               {(d) => <span class="npill npill-blue">◷ {d()}</span>}
+            </Show>
+            <Show when={parsed().time}>
+              {(tm) => <span class="npill npill-blue">⏰ {tm()}</span>}
             </Show>
             <Show when={parsed().priority}>
               {(pr) => (

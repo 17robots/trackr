@@ -764,6 +764,41 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
   const footerSlot = () => (isCollapsed() ? 0 : totalPropCount());
 
+  const collapsedSummary = createMemo(() => {
+    if (!isCollapsed() || totalPropCount() === 0) return [] as Array<{ label: string; value: string }>;
+    const items: Array<{ label: string; value: string }> = [];
+    for (const f of modelFields()) {
+      const raw = props.node.props[f.name];
+      if (raw === undefined || raw === null || raw === "") continue;
+      if (typeof raw === "boolean") {
+        if (raw) items.push({ label: f.name, value: `✓ ${f.name}` });
+        continue;
+      }
+      const relTarget = relationTargetOf(f);
+      if (relTarget) {
+        const linked = resolveRelationNode(props.allNodes, raw);
+        if (linked) items.push({ label: f.name, value: linked.title });
+        continue;
+      }
+      if (isMultiSelectField(f)) {
+        const arr = parseMultiValue(raw);
+        if (arr.length > 0) items.push({ label: f.name, value: arr.join(", ") });
+        continue;
+      }
+      const s = String(raw).trim();
+      if (s) items.push({ label: f.name, value: s.length > 28 ? `${s.slice(0, 27)}…` : s });
+      if (items.length >= 4) break;
+    }
+    if (items.length < 4) {
+      for (const k of customKeys()) {
+        const s = String(props.node.props[k] ?? "").trim();
+        if (s) items.push({ label: k, value: s.length > 28 ? `${s.slice(0, 27)}…` : s });
+        if (items.length >= 4) break;
+      }
+    }
+    return items;
+  });
+
   return (
     <div
       ref={(el) => {
@@ -870,17 +905,38 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               type="button"
               // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
               data-item-slot={slotAttr(footerSlot())}
-              class={
-                props.focusedSlot === footerSlot() && footerOnToggle()
-                  ? "page-add-prop-quiet page-props-toggle item-row-focused"
-                  : "page-add-prop-quiet page-props-toggle"
-              }
+              class={[
+                "page-add-prop-quiet page-props-toggle",
+                isCollapsed() && collapsedSummary().length > 0 ? "has-summary" : "",
+                props.focusedSlot === footerSlot() && footerOnToggle() ? "item-row-focused" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               title="Show / hide properties (P)"
               onClick={() => setCollapsed(!isCollapsed())}
             >
-              {isCollapsed()
-                ? `Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`
-                : "Hide"}
+              <Show
+                when={isCollapsed()}
+                fallback="Hide"
+              >
+                <Show
+                  when={collapsedSummary().length > 0}
+                  fallback={`Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`}
+                >
+                  <span class="page-props-summary-strip">
+                    <span class="page-props-summary-prefix">Show </span>
+                    <For each={collapsedSummary()}>
+                      {(it) => (
+                        <>
+                          <span class="page-props-summary-sep">·</span>
+                          <span class="page-props-summary-val">{it.value}</span>
+                        </>
+                      )}
+                    </For>
+                    <span class="page-props-summary-caret">▾</span>
+                  </span>
+                </Show>
+              </Show>
             </button>
           </Show>
         </div>

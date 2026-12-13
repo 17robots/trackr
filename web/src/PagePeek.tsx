@@ -7,7 +7,9 @@ import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCl
 import {
   isCanvasBlock,
   isComputedField,
+  isImageMime,
   isTemplateNode,
+  type Attachment,
   type CollectionFieldSpec,
   type PageBlock,
   type Model,
@@ -59,6 +61,7 @@ export interface PagePeekProps {
   onMoveToCollection?: (node: TrackrNode) => void;
   onUpdateTitle: (node: TrackrNode, title: string) => void;
   onUpdateBody: (node: TrackrNode, body: string) => void;
+  onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
   onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
@@ -84,6 +87,8 @@ export function PagePeek(props: PagePeekProps) {
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
   const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
   const [inlineEditing, setInlineEditing] = createSignal(false);
+  const [uploadingFile, setUploadingFile] = createSignal(false);
+  let peekFileInputEl: HTMLInputElement | undefined;
   // -1 none, 0 the title, 1..n the property rows, n+1 "+ Add property".
   const [focusedSlot, setFocusedSlot] = createSignal(-1);
   const [propsCollapsed, setPropsCollapsedRaw] = createSignal(loadPropsCollapsed());
@@ -117,6 +122,24 @@ export function PagePeek(props: PagePeekProps) {
     const b = bodyDraft();
     setBodyDraft(null);
     if (b !== null && b !== draftOwner.body_md) props.onUpdateBody(draftOwner, b);
+  }
+  async function handleInlineAttach(file: File) {
+    if (!props.onUploadFile || uploadingFile()) return;
+    setUploadingFile(true);
+    try {
+      const target = node();
+      const att = await props.onUploadFile(file, target.id);
+      if (!att) return;
+      const md = isImageMime(att.mime_type, att.filename)
+        ? `![${att.filename}](${att.url})`
+        : `[${att.filename}](${att.url})`;
+      const cur = bodyDraft() ?? target.body_md;
+      const next = cur.trim() ? `${cur.trimEnd()}\n\n${md}` : md;
+      setBodyDraft(next);
+      props.onUpdateBody(target, next);
+    } finally {
+      setUploadingFile(false);
+    }
   }
   function flushAll() {
     flushTitle();
@@ -607,6 +630,28 @@ export function PagePeek(props: PagePeekProps) {
                       <div class="page-peek-inline-bar">
                         <span class="muted" style="font-size: 11.5px">Editing notes</span>
                         <div class="row" style="gap: 6px">
+                          <Show when={props.onUploadFile && canEdit()}>
+                            <input
+                              ref={(el) => (peekFileInputEl = el)}
+                              type="file"
+                              style="display: none"
+                              onChange={(e) => {
+                                const f = e.currentTarget.files?.[0];
+                                e.currentTarget.value = "";
+                                if (f) void handleInlineAttach(f);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              class="ghost-tool"
+                              style="font-size: 11.5px"
+                              disabled={uploadingFile()}
+                              title="Attach photo or file"
+                              onClick={() => peekFileInputEl?.click()}
+                            >
+                              {uploadingFile() ? "Uploading…" : "📎 Attach"}
+                            </button>
+                          </Show>
                           <button
                             type="button"
                             class="ghost-tool"
@@ -640,6 +685,11 @@ export function PagePeek(props: PagePeekProps) {
                           onClickTag={props.onClickTag}
                           onOpenNode={props.onOpenNode}
                           onOpenNodeNewTab={props.onOpenNodeNewTab}
+                          onUploadFile={
+                            props.onUploadFile
+                              ? (file) => props.onUploadFile!(file, node().id)
+                              : undefined
+                          }
                           onEscape={() => stopInlineEdit()}
                           onChange={(next) => setBodyDraft(next)}
                           onSave={(next) => {

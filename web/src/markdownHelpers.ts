@@ -1188,3 +1188,120 @@ export function swapUploadPlaceholder(body: string, placeholder: string, replace
   if (body.includes(placeholder)) return body.replace(placeholder, () => replacement);
   return replacement ? `${body.trimEnd()}\n\n${replacement}\n` : body;
 }
+
+/* ============================================================================
+ * Checklist Quick Actions (Sort open first, Clear completed)
+ * ============================================================================ */
+
+const CHECKLIST_LINE_RE = /^([ \t]*)([-*])\s+\[([ xX])\]\s*/;
+
+interface ChecklistGroupItem {
+  checked: boolean;
+  lines: string[];
+}
+
+function isFencedCodeToggle(line: string): boolean {
+  return /^\s*(?:`{3,}|~{3,})/.test(line);
+}
+
+/**
+ * Sorts each contiguous block of same-indentation checklist items so unchecked
+ * (`- [ ]`) items appear before completed (`- [x]`) items, preserving relative
+ * order and keeping any nested sub-lines attached to their parent item.
+ */
+export function sortChecklistLinesUncheckedFirst(md: string): string {
+  if (!md) return md;
+  const lines = md.split(/\r?\n/);
+  const out: string[] = [];
+  let inCode = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isFencedCodeToggle(line)) {
+      inCode = !inCode;
+      out.push(line);
+      i++;
+      continue;
+    }
+    const m = !inCode ? line.match(CHECKLIST_LINE_RE) : null;
+    if (!m) {
+      out.push(line);
+      i++;
+      continue;
+    }
+
+    const baseIndent = m[1].length;
+    const items: ChecklistGroupItem[] = [];
+    while (i < lines.length) {
+      const cur = lines[i];
+      if (isFencedCodeToggle(cur)) break;
+      const cm = cur.match(CHECKLIST_LINE_RE);
+      if (!cm || cm[1].length !== baseIndent) break;
+      const itemLines = [cur];
+      const checked = cm[3].toLowerCase() === "x";
+      i++;
+      // Attach any immediately following deeper-indented sub-lines (nested tasks, notes)
+      while (i < lines.length) {
+        const sub = lines[i];
+        if (!sub.trim()) break;
+        const subIndent = sub.match(/^([ \t]*)/)?.[1].length ?? 0;
+        if (subIndent > baseIndent) {
+          itemLines.push(sub);
+          i++;
+        } else {
+          break;
+        }
+      }
+      items.push({ checked, lines: itemLines });
+    }
+
+    const open = items.filter((it) => !it.checked);
+    const done = items.filter((it) => it.checked);
+    for (const it of [...open, ...done]) {
+      out.push(...it.lines);
+    }
+  }
+  return out.join("\n");
+}
+
+/**
+ * Removes all completed checklist items (`- [x]` / `* [X]`) and their nested
+ * deeper-indented sub-lines, skipping fenced code blocks.
+ */
+export function clearCompletedChecklistLines(md: string): string {
+  if (!md) return md;
+  const lines = md.split(/\r?\n/);
+  const out: string[] = [];
+  let inCode = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isFencedCodeToggle(line)) {
+      inCode = !inCode;
+      out.push(line);
+      i++;
+      continue;
+    }
+    const m = !inCode ? line.match(CHECKLIST_LINE_RE) : null;
+    if (m && m[3].toLowerCase() === "x") {
+      const baseIndent = m[1].length;
+      i++;
+      while (i < lines.length) {
+        const sub = lines[i];
+        if (!sub.trim()) break;
+        const subIndent = sub.match(/^([ \t]*)/)?.[1].length ?? 0;
+        if (subIndent > baseIndent) {
+          i++;
+        } else {
+          break;
+        }
+      }
+      continue;
+    }
+    out.push(line);
+    i++;
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+}

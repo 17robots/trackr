@@ -11,6 +11,11 @@ import {
   orderCommandsWithMru,
   recordRecentCommandId,
 } from "./paletteHelpers";
+import {
+  entryMatchesStructuredFilters,
+  getSearchIndex,
+  parseSearchQuery,
+} from "./searchEngine";
 
 export { fuzzyMatch, loadRecentCommandIds, orderCommandsWithMru, recordRecentCommandId };
 
@@ -404,25 +409,24 @@ export function CommandPaletteModal(props: {
       return [...pinned, ...recents, ...colEntries, ...restNodes, ...workspacePlaces];
     }
 
-    const rawTokens = rawQ.toLowerCase().split(/\s+/).filter(Boolean);
-    let inFilter = "";
-    let modelFilter = "";
-    let isFilter = "";
-    const terms: string[] = [];
-    for (const tok of rawTokens) {
-      if (tok.startsWith("in:") && tok.length > 3) inFilter = tok.slice(3);
-      else if (tok.startsWith("model:") && tok.length > 6) modelFilter = tok.slice(6);
-      else if (tok.startsWith("is:") && tok.length > 3) isFilter = tok.slice(3);
-      else if (tok.startsWith("#") && tok.length > 1) terms.push(tok.slice(1));
-      else terms.push(tok);
-    }
+    const parsed = parseSearchQuery(rawQ, false);
+    const inFilter = parsed.inFilter;
+    const modelFilter = parsed.modelFilter;
+    const isFilter = parsed.isFilter;
+    const terms = parsed.terms;
     const joinedTerms = terms.join(" ");
+    const hasStructured =
+      parsed.tags.length > 0 ||
+      Boolean(inFilter) ||
+      Boolean(modelFilter) ||
+      Boolean(isFilter) ||
+      parsed.propFilters.length > 0;
 
     const scoredEntries: PaletteEntry[] = [];
     const seenNodeIds = new Set<number>();
 
     // Built-in workspace destinations (e.g., Trash) searchable via Ctrl+O
-    if (scope === "all" && props.onOpenTrash && !inFilter && !modelFilter && !isFilter) {
+    if (scope === "all" && props.onOpenTrash && !hasStructured) {
       const trashCount = props.trashCount ?? 0;
       const trashTitleHit = joinedTerms ? fuzzyMatch(joinedTerms, "Trash") : null;
       const trashHay = "trash deleted bin restore permanently remove orphans";
@@ -442,7 +446,7 @@ export function CommandPaletteModal(props: {
       }
     }
 
-    if (allowCollections && !modelFilter && (!isFilter || "collection".startsWith(isFilter) || "base".startsWith(isFilter))) {
+    if (allowCollections && !modelFilter && parsed.tags.length === 0 && parsed.propFilters.length === 0 && (!isFilter || "collection".startsWith(isFilter) || "base".startsWith(isFilter))) {
       for (const c of cols) {
         const ce = toCollectionEntry(c);
         if (inFilter && !(ce.parentName && ce.parentName.includes(inFilter))) continue;
@@ -459,41 +463,70 @@ export function CommandPaletteModal(props: {
       }
     }
 
-    for (const n of nodesList) {
+    // Ultra-fast cached search index: O(N) scan with zero per-keystroke allocations;
+    // only build full PaletteEntry + snippet for top hits.
+    const sIndex = getSearchIndex(props.nodes);
+    const matchedIdxEntries: Array<{
+      entry: (typeof sIndex.entries)[number];
+      score: number;
+      matchIndices?: number[];
+      titleMatched: boolean;
+    }> = [];
+
+    for (let i = 0; i < sIndex.entries.length; i++) {
+      const idxEntry = sIndex.entries[i];
+      const n = idxEntry.node;
       if (!matchesScopeNode(n)) continue;
-      if (isFilter) {
-        const matchCollection = "collection".startsWith(isFilter) && isCollectionPage(n);
-        const matchCanvas = "canvas".startsWith(isFilter) && isCanvasPageNode(n);
-        const matchPage = ("page".startsWith(isFilter) || "text".startsWith(isFilter)) && !isCollectionPage(n) && !isCanvasPageNode(n);
-        const matchPinned = "pinned".startsWith(isFilter) && pinnedSet.has(n.id);
-        if (!matchCollection && !matchCanvas && !matchPage && !matchPinned) continue;
-      }
-      const e = toEntry(n);
-      if (inFilter && !(e.parentName && e.parentName.includes(inFilter))) continue;
-      if (modelFilter && !(e.modelNames && e.modelNames.some((m) => m.includes(modelFilter)))) {
+      if (isFilter === "pinned" || ("pinned".startsWith(isFilter) && isFilter.length > 0 && !("page".startsWith(isFilter) || "text".startsWith(isFilter) || "collection".startsWith(isFilter) || "canvas".startsWith(isFilter)))) {
+        if (!pinnedSet.has(n.id)) continue;
+      } else if (!entryMatchesStructuredFilters(idxEntry, parsed)) {
         continue;
       }
 
-      const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, e.label) : { score: 200, indices: [] };
-      const hay = `${e.label} ${e.hint ?? ""} ${e.keywords ?? ""} ${e.bodyText ?? ""}`.toLowerCase();
-      const allTermsInHay = terms.every((t) => hay.includes(t));
+      const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
+      let allTermsInHay = true;
+      for (let t = 0; t < terms.length; t++) {
+        if (!idxEntry.haystackLow.includes(terms[t])) {
+          allTermsInHay = false;
+          break;
+        }
+      }
       if (!titleHit && !allTermsInHay) continue;
 
       let score = titleHit ? titleHit.score : 160;
+      if (joinedTerms) {
+        if (idxEntry.titleLow === joinedTerms) score += 260;
+        else if (idxEntry.titleLow.startsWith(joinedTerms)) score += 140;
+      }
       if (pinnedSet.has(n.id)) score += 60;
       const rRank = recentRank.get(n.id);
       if (rRank !== undefined) score += Math.max(0, 45 - rRank * 4);
       if (openSet.has(n.id)) score += 25;
 
+      matchedIdxEntries.push({
+        entry: idxEntry,
+        score,
+        matchIndices: titleHit?.indices,
+        titleMatched: Boolean(titleHit),
+      });
+    }
+
+    matchedIdxEntries.sort(
+      (a, b) => b.score - a.score || a.entry.node.title.localeCompare(b.entry.node.title),
+    );
+    const topIdxEntries = matchedIdxEntries.slice(0, 24);
+    for (const m of topIdxEntries) {
+      const n = m.entry.node;
+      const e = toEntry(n);
       const snippet =
-        e.bodyText && terms.length > 0 && !titleHit
-          ? buildBodySnippet(e.bodyText, terms)
+        n.body_md && terms.length > 0 && !m.titleMatched
+          ? buildBodySnippet(n.body_md, terms)
           : undefined;
       seenNodeIds.add(n.id);
       scoredEntries.push({
         ...e,
-        score,
-        matchIndices: titleHit?.indices,
+        score: m.score,
+        matchIndices: m.matchIndices,
         snippet,
       });
     }
@@ -502,7 +535,7 @@ export function CommandPaletteModal(props: {
     const matched = scoredEntries.slice(0, 22);
 
     // Merge SQLite FTS5 BM25 server results for deep-body / stemmed hits
-    if (!inFilter && !modelFilter && !isFilter && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
+    if (!hasStructured && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
       for (const hit of serverHits()) {
         if (seenNodeIds.has(hit.id)) continue;
         if (isTemplateNode(hit) || isTrashedNode(hit)) {

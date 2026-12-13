@@ -43,6 +43,12 @@ import { createMobileEnv } from "./app/mobile";
 import { computeRubberBandPull, shouldSettleDrawerOpen } from "./app/mobileGestures";
 import { countOfflineEditsFor, flushOfflineEditsFor, subscribeOfflineEdits } from "./app/offlineEdits";
 import { startReminderWatcher } from "./app/reminders";
+import {
+  currentClientVersion,
+  isNewerServerVersion,
+  reloadFreshApp,
+  startServiceWorkerUpdateWatcher,
+} from "./app/versionWatcher";
 import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
@@ -124,6 +130,16 @@ export function App() {
   const [connecting, setConnecting] = createSignal(true);
   const [connected, setConnected] = createSignal(false);
   const [serverVersion, setServerVersion] = createSignal("");
+  const [swUpdateReady, setSwUpdateReady] = createSignal(false);
+  const [updateDismissed, setUpdateDismissed] = createSignal(false);
+  const updateAvailableLabel = () => {
+    if (updateDismissed()) return "";
+    const sv = serverVersion();
+    const cv = currentClientVersion();
+    if (cv && sv && isNewerServerVersion(cv, sv)) return `Trackr v${sv} available`;
+    if (swUpdateReady()) return "New Trackr update ready";
+    return "";
+  };
   const [serverWorkspaces, setServerWorkspaces] = createSignal<Workspace[]>([]);
   const [workspace, setWorkspace] = createSignal<Workspace | null>(null);
   const [globalError, setGlobalErrorRaw] = createSignal("");
@@ -899,12 +915,14 @@ export function App() {
       onNotify: (msg) => showToast(msg),
       onOpenNode: (n) => openNode(n),
     });
+    const stopUpdateWatch = startServiceWorkerUpdateWatcher(() => setSwUpdateReady(true));
 
     return () => {
       stopMutationStatus();
       stopPolling();
       stopRunPolling();
       stopReminders();
+      stopUpdateWatch();
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onDocPointerDown);
@@ -1415,6 +1433,27 @@ export function App() {
         }}
         onFlushOffline={() => void flushOfflineCaptures()}
       />
+
+      <Show when={updateAvailableLabel()}>
+        {(msg) => (
+          <div class="app-update-banner" role="status">
+            <span>✦ {msg()}</span>
+            <div class="row" style="gap: 6px">
+              <button type="button" class="btn primary compact" onClick={() => void reloadFreshApp()}>
+                Reload
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                title="Dismiss"
+                onClick={() => setUpdateDismissed(true)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
 
       <AppModals ctx={modalsCtx} />
     </div>

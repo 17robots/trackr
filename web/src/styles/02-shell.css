@@ -1261,6 +1261,33 @@
   color: var(--text-soft);
 }
 
+.daily-due-head-btn {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.daily-time-pill {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  flex-shrink: 0;
+}
+
+.daily-overdue-pill {
+  font-size: 11px;
+  background: color-mix(in srgb, var(--danger, #e05a5a) 14%, transparent);
+  color: var(--danger, #e05a5a);
+  border-color: color-mix(in srgb, var(--danger, #e05a5a) 30%, transparent);
+  flex-shrink: 0;
+}
+
 .daily-due-list {
   display: flex;
   flex-direction: column;

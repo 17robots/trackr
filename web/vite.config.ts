@@ -1,8 +1,12 @@
 import { defineConfig } from "vite";
 import solid from "@solidjs/vite-plugin";
+import pkg from "./package.json" with { type: "json" };
 
 export default defineConfig({
   plugins: [solid()],
+  define: {
+    __TRACKR_APP_VERSION__: JSON.stringify(pkg.version),
+  },
   server: {
     port: 5173,
   },

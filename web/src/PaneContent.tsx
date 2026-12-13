@@ -10,7 +10,6 @@ import type { createPageProps } from "./app/pageProps";
 import type { AutomationsPageProps } from "./AutomationsView";
 import type { PageSettingsTab } from "./PageSettingsView";
 import { DailyDueStrip } from "./DailyDueStrip";
-import { todayIso } from "./dates";
 import { EmptyTabView } from "./EmptyTabView";
 import { PageSettingsView, GraphModal, VaultHealthModal } from "./lazyViews";
 import { NodePageView, type OpenDisplayMode } from "./NodePageView";
@@ -226,8 +225,10 @@ export function PaneContent(props: PaneContentProps) {
 
       <Match when={page()}>
         <>
-          <Show when={cur().title.trim() === todayIso() && ctx.dueTodayNodes().length > 0}>
+          <Show when={/^\d{4}-\d{2}-\d{2}$/.test(cur().title.trim())}>
             <DailyDueStrip
+              dateIso={cur().title.trim()}
+              allNodes={ctx.nonTemplateNodes()}
               nodes={ctx.dueTodayNodes()}
               onOpenNode={props.openPage}
               onQuickPropChange={(item, k, v) => void ctx.handleQuickPropChange(item, k, v)}

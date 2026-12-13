@@ -60,7 +60,12 @@ import type { RowColumnSpec } from "./canvas/canvasDragDrop";
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
 import { canEdit } from "./app/access";
-import { replaceEmbedMarkerWithText, swapUploadPlaceholder } from "./markdownHelpers";
+import {
+  clearCompletedChecklistLines,
+  replaceEmbedMarkerWithText,
+  sortChecklistLinesUncheckedFirst,
+  swapUploadPlaceholder,
+} from "./markdownHelpers";
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
 import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
@@ -1126,6 +1131,32 @@ export function createPageBody(props: PageBodyProps) {
           <span class="muted" style="font-size: 11px">
             {Math.round((checklist().done / checklist().total) * 100)}%
           </span>
+          <Show when={canEdit() && !isTemplate() && checklist().done > 0 && checklist().done < checklist().total}>
+            <button
+              type="button"
+              class="ghost-pill"
+              title="Move unchecked items to the top of each checklist"
+              onClick={() => {
+                const next = sortChecklistLinesUncheckedFirst(editorText());
+                if (next !== editorText()) save(next);
+              }}
+            >
+              ↑ Open first
+            </button>
+          </Show>
+          <Show when={canEdit() && !isTemplate() && checklist().done > 0}>
+            <button
+              type="button"
+              class="ghost-pill"
+              title="Remove completed checklist items (Undo supported)"
+              onClick={() => {
+                const next = clearCompletedChecklistLines(editorText());
+                if (next !== editorText()) save(next);
+              }}
+            >
+              × Clear done
+            </button>
+          </Show>
           <Show when={props.onPromoteChecklistLine && openChecklistItems().length > 0 && !isTemplate()}>
             <div class="popover-anchor" style="margin-left: 6px">
               <button

@@ -1,6 +1,13 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Model, TrackrNode } from "../api";
-import { searchWorkspaceMatches, type SearchMatchLine } from "../searchEngine";
+import {
+  clearRecentSearches,
+  getSearchIndex,
+  loadRecentSearches,
+  recordRecentSearch,
+  searchWorkspaceMatches,
+  type SearchMatchLine,
+} from "../searchEngine";
 import { pageIcon, type PageView } from "../pageView";
 
 export interface GlobalSearchModalProps {
@@ -33,8 +40,11 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [caseSensitive, setCaseSensitive] = createSignal(false);
   const [viewFilter, setViewFilter] = createSignal<"all" | PageView>("all");
   const [modelFilter, setModelFilter] = createSignal("");
+  const [recentSearches, setRecentSearches] = createSignal<string[]>(loadRecentSearches());
+  const [activeHitIdx, setActiveHitIdx] = createSignal(0);
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   let ftsTimer: number | undefined;
+  const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
 
   createEffect(
     () => query().trim(),
@@ -91,12 +101,29 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   });
 
   function openMatch(node: TrackrNode, m?: SearchMatchLine, inNewTab?: boolean) {
+    if (query().trim().length >= 2) {
+      setRecentSearches(recordRecentSearch(query()));
+    }
     props.onClose();
     if (inNewTab && props.onOpenNodeNewTab) {
       props.onOpenNodeNewTab(node);
     } else {
       props.onOpenNode(node, m?.headingContext);
     }
+  }
+
+  function appendChipToken(tok: string) {
+    const cur = query().trim();
+    const parts = cur ? cur.split(/\s+/) : [];
+    const exists = parts.some((p) => p.toLowerCase() === tok.toLowerCase());
+    const next = exists
+      ? parts.filter((p) => p.toLowerCase() !== tok.toLowerCase()).join(" ")
+      : cur
+        ? `${cur} ${tok}`
+        : tok;
+    setQuery(next);
+    setActiveHitIdx(0);
+    inputEl?.focus();
   }
 
   return (
@@ -116,13 +143,22 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               }}
               class="gsearch-input"
               value={query()}
-              placeholder="Search across all titles, properties, and notes…"
-              onInput={(e) => setQuery(e.currentTarget.value)}
+              placeholder="Search titles, notes, #tag, model:Name, status:done…"
+              onInput={(e) => {
+                setQuery(e.currentTarget.value);
+                setActiveHitIdx(0);
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && hits().length > 0) {
+                if (e.key === "ArrowDown" && hits().length > 0) {
                   e.preventDefault();
-                  const first = hits()[0];
-                  openMatch(first.node, first.matches[0], e.metaKey || e.ctrlKey);
+                  setActiveHitIdx((idx) => (idx + 1) % hits().length);
+                } else if (e.key === "ArrowUp" && hits().length > 0) {
+                  e.preventDefault();
+                  setActiveHitIdx((idx) => (idx - 1 + hits().length) % hits().length);
+                } else if (e.key === "Enter" && hits().length > 0) {
+                  e.preventDefault();
+                  const chosen = hits()[Math.min(activeHitIdx(), hits().length - 1)] ?? hits()[0];
+                  openMatch(chosen.node, chosen.matches[0], e.metaKey || e.ctrlKey);
                 }
               }}
             />
@@ -182,6 +218,26 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               </Show>
             </span>
           </div>
+
+          <Show when={topTags().length > 0}>
+            <div class="gsearch-chip-strip">
+              <For each={topTags()}>
+                {(tag) => {
+                  const active = () =>
+                    query().toLowerCase().split(/\s+/).includes(`#${tag}`);
+                  return (
+                    <button
+                      type="button"
+                      class={active() ? "ghost-pill active" : "ghost-pill"}
+                      onClick={() => appendChipToken(`#${tag}`)}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
         </div>
 
         <div class="gsearch-results">
@@ -189,9 +245,46 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             when={query().trim().length > 0}
             fallback={
               <div class="gsearch-empty muted">
-                Type to search full text across every page, property, and note in your workspace.
+                <Show when={recentSearches().length > 0}>
+                  <div class="gsearch-recent-wrap">
+                    <div class="gsearch-recent-head">
+                      <span>Recent searches</span>
+                      <button
+                        type="button"
+                        class="ghost-tool"
+                        style="font-size: 11px"
+                        onClick={() => {
+                          clearRecentSearches();
+                          setRecentSearches([]);
+                        }}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div class="gsearch-chip-strip">
+                      <For each={recentSearches()}>
+                        {(rq) => (
+                          <button
+                            type="button"
+                            class="ghost-pill"
+                            onClick={() => {
+                              setQuery(rq);
+                              setActiveHitIdx(0);
+                              inputEl?.focus();
+                            }}
+                          >
+                            ⌕ {rq}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+                <div>
+                  Instant search across every title, property, tag, and note line.
+                </div>
                 <div style="margin-top: 6px; font-size: 11.5px">
-                  Tip: Click any matching line to open that page · ⌘/Ctrl-click opens in a new tab.
+                  Filters: <code>#tag</code> · <code>model:Name</code> · <code>status:done</code> · <code>"exact phrase"</code> · ↑/↓ + Enter
                 </div>
               </div>
             }
@@ -205,8 +298,8 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               }
             >
               <For each={hits()}>
-                {(hit) => (
-                  <div class="gsearch-group">
+                {(hit, hitIdx) => (
+                  <div class={activeHitIdx() === hitIdx() ? "gsearch-group active" : "gsearch-group"}>
                     <button
                       type="button"
                       class="gsearch-group-head"
