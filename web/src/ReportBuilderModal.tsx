@@ -62,6 +62,7 @@ export function ReportStudioModal(props: StudioModalProps) {
     resolveDefaultRuntimeParams(starter.spec),
   );
   const [tab, setTab] = createSignal<"blocks" | "data" | "params" | "style">("blocks");
+  const [mobilePane, setMobilePane] = createSignal<"edit" | "preview">("edit");
   const [expandedBlockId, setExpandedBlockId] = createSignal<string>(
     starter.spec.blocks.find((b) => b.kind === "table")?.id ?? starter.spec.blocks[0]?.id ?? "",
   );
@@ -343,8 +344,8 @@ export function ReportStudioModal(props: StudioModalProps) {
         </Show>
         {/* Top Studio Toolbar */}
         <div class="studio-topbar">
-          <div class="row" style="gap: 8px; flex: 1; min-width: 0">
-            <span class="pill accent">
+          <div class="row studio-topbar-main" style="gap: 8px; flex: 1; min-width: 0">
+            <span class="pill accent studio-kind-badge">
               {REPORT_KIND_META[kind()].icon} {REPORT_KIND_META[kind()].shortLabel}
             </span>
             <input
@@ -353,7 +354,7 @@ export function ReportStudioModal(props: StudioModalProps) {
               onInput={(e) => setName(e.currentTarget.value)}
               placeholder="Report name (e.g. Customer invoice)"
             />
-            <div class="segmented">
+            <div class="segmented studio-format-desktop">
               <For each={REPORT_FORMATS}>
                 {(k) => (
                   <button
@@ -366,9 +367,35 @@ export function ReportStudioModal(props: StudioModalProps) {
                 )}
               </For>
             </div>
+            <div class="row studio-mobile-top-actions" style="gap: 4px; flex-shrink: 0">
+              <button
+                type="button"
+                class="btn compact primary"
+                disabled={saving()}
+                onClick={() => void handleSave()}
+              >
+                {saving() ? "Saving…" : "Save"}
+              </button>
+              <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
+                ×
+              </button>
+            </div>
           </div>
 
-          <div class="row" style="gap: 6px; flex-shrink: 0">
+          <div class="row studio-topbar-tools" style="gap: 6px; flex-shrink: 0">
+            <div class="segmented studio-format-mobile">
+              <For each={REPORT_FORMATS}>
+                {(k) => (
+                  <button
+                    type="button"
+                    class={kind() === k ? "active" : ""}
+                    onClick={() => setKind(k)}
+                  >
+                    {REPORT_KIND_META[k].shortLabel}
+                  </button>
+                )}
+              </For>
+            </div>
             <div class="row studio-bp-strip" style="gap: 4px">
               <span class="muted" style="font-size: 11px">Starter:</span>
               <button type="button" class="ghost-pill" onClick={() => applyBlueprint("invoice")}>
@@ -389,20 +416,40 @@ export function ReportStudioModal(props: StudioModalProps) {
             </button>
             <button
               type="button"
-              class="btn compact primary"
+              class="btn compact primary studio-desktop-save"
               disabled={saving()}
               onClick={() => void handleSave()}
             >
               {saving() ? "Saving…" : "Save report"}
             </button>
-            <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
+            <button type="button" class="icon-btn studio-desktop-close" title="Close" onClick={requestClose}>
               ×
             </button>
           </div>
         </div>
 
+        {/* Mobile Edit / Live Preview Switcher (hidden on desktop side-by-side layout) */}
+        <div class="studio-mobile-pane-switch">
+          <div class="segmented" style="width: 100%; display: grid; grid-template-columns: 1fr 1fr">
+            <button
+              type="button"
+              class={mobilePane() === "edit" ? "active" : ""}
+              onClick={() => setMobilePane("edit")}
+            >
+              Edit ({spec().blocks.length})
+            </button>
+            <button
+              type="button"
+              class={mobilePane() === "preview" ? "active" : ""}
+              onClick={() => setMobilePane("preview")}
+            >
+              Preview · {rendered().itemCount} {rendered().itemCount === 1 ? "row" : "rows"}
+            </button>
+          </div>
+        </div>
+
         {/* 2-Pane Studio Body: Left Controls | Right Live Preview */}
-        <div class="studio-body">
+        <div class="studio-body" data-mobile-pane={mobilePane()}>
           {/* LEFT BUILDER PANE */}
           <div class="studio-sidebar">
             <div class="segmented studio-tabs">

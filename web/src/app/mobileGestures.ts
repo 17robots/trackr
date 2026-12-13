@@ -97,7 +97,7 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     const target = e.target as HTMLElement | null;
     if (!target) return;
     const sheet = target.closest(MOBILE_SHEET_SELECTOR) as HTMLElement | null;
-    if (!sheet) return;
+    if (!sheet || sheet.classList.contains("studio-modal")) return;
     // Don't hijack drag gestures inside inputs/sliders or code editors
     if (target.closest('input[type="range"], .cm-content')) return;
 
