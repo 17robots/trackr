@@ -16,7 +16,12 @@ import {
 } from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
-import { currentClientVersion, reloadFreshApp } from "../app/versionWatcher";
+import {
+  checkLatestGithubRelease,
+  currentClientVersion,
+  reloadFreshApp,
+  type GithubReleaseCheck,
+} from "../app/versionWatcher";
 import { AddServerForm } from "./AddServerForm";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
@@ -252,6 +257,7 @@ export interface AppSettingsModalProps {
   onExportMarkdownVault?: () => void;
   onListBackups?: () => Promise<{ directory: string; backups: BackupInfo[] }>;
   onCreateBackup?: () => Promise<BackupInfo | null>;
+  onDownloadBackup?: (filename: string) => Promise<void>;
   onOpenImport?: (source?: "obsidian" | "notion") => void;
   onOpenShortcuts: () => void;
 }
@@ -267,7 +273,10 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [backups, setBackups] = createSignal<BackupInfo[]>([]);
   const [backupDir, setBackupDir] = createSignal("");
   const [backingUp, setBackingUp] = createSignal(false);
-  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli">("");
+  const [downloadingBackup, setDownloadingBackup] = createSignal<string | null>(null);
+  const [checkingRelease, setCheckingRelease] = createSignal(false);
+  const [releaseInfo, setReleaseInfo] = createSignal<GithubReleaseCheck | "error" | null>(null);
+  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mise">("");
   let vaultsSectionEl: HTMLDivElement | undefined;
   const [, setTokenTick] = createSignal(0);
   const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
@@ -294,7 +303,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
       ? `trackr capture "Quick note" --url "https://example.com"`
       : `trackr capture "Quick note" --server ${base} --token YOUR_API_KEY`;
   };
-  function copyClipText(kind: "bookmarklet" | "cli", text: string) {
+  const clipIosShortcutUrl = () =>
+    `${clipBaseUrl()}/#capture?title=REPLACE_WITH_SHORTCUT_INPUT`;
+  function copyClipText(kind: "bookmarklet" | "cli" | "ios" | "mise", text: string) {
     navigator.clipboard?.writeText(text).then(() => {
       setClipCopied(kind);
       window.setTimeout(() => setClipCopied((cur) => (cur === kind ? "" : cur)), 1800);
@@ -752,6 +763,14 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               >
                 {clipCopied() === "cli" ? "Copied CLI command" : "Copy CLI capture"}
               </button>
+              <button
+                type="button"
+                class="btn compact"
+                title="Copy URL template for an Apple iOS Shortcut (Open URLs action)"
+                onClick={() => copyClipText("ios", clipIosShortcutUrl())}
+              >
+                {clipCopied() === "ios" ? "Copied iOS URL" : "Copy iOS Shortcut URL"}
+              </button>
             </div>
             <div
               class="muted"
@@ -813,11 +832,28 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 </Show>
                 <For each={backups().slice(0, 4)}>
                   {(b) => (
-                    <div style="display: flex; justify-content: space-between; gap: 8px; padding: 3px 6px; border-radius: 5px; background: var(--subtle-bg)">
-                      <span style="font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 6px; border-radius: 5px; background: var(--subtle-bg)">
+                      <span style="font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; flex: 1">
                         {b.filename}
                       </span>
                       <span style="flex-shrink: 0">{formatFileSize(b.size_bytes)}</span>
+                      <Show when={props.onDownloadBackup}>
+                        <button
+                          type="button"
+                          class="ghost-tool"
+                          style="font-size: 11px; padding: 1px 6px; flex-shrink: 0"
+                          disabled={downloadingBackup() === b.filename}
+                          title={`Download ${b.filename}`}
+                          onClick={() => {
+                            setDownloadingBackup(b.filename);
+                            void props.onDownloadBackup!(b.filename).finally(() =>
+                              setDownloadingBackup((cur) => (cur === b.filename ? null : cur)),
+                            );
+                          }}
+                        >
+                          {downloadingBackup() === b.filename ? "…" : "⤓"}
+                        </button>
+                      </Show>
                     </div>
                   )}
                 </For>
@@ -855,6 +891,80 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           );
         })()}
 
+        <div
+          class="field"
+          style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px"
+        >
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+            <span class="muted" style="font-size: 12px">
+              Trackr {currentClientVersion() ? `v${currentClientVersion()}` : ""}
+            </span>
+            <div class="row" style="gap: 6px">
+              <button
+                type="button"
+                class="btn compact"
+                disabled={checkingRelease()}
+                onClick={() => {
+                  setCheckingRelease(true);
+                  void checkLatestGithubRelease()
+                    .then((res) => setReleaseInfo(res ?? "error"))
+                    .finally(() => setCheckingRelease(false));
+                }}
+              >
+                {checkingRelease() ? "Checking…" : "Check for updates"}
+              </button>
+              <button
+                type="button"
+                class="btn compact"
+                title="Clear cached assets and reload the latest version from the server"
+                onClick={() => void reloadFreshApp()}
+              >
+                ↻ Reload latest
+              </button>
+            </div>
+          </div>
+          <Show when={releaseInfo()}>
+            {(info) => {
+              const r = info();
+              if (r === "error") {
+                return (
+                  <div class="muted" style="font-size: 11.5px">
+                    Could not reach GitHub Releases right now.
+                  </div>
+                );
+              }
+              if (!r.newer) {
+                return (
+                  <div class="muted" style="font-size: 11.5px">
+                    ✓ You are up to date (latest release: v{r.version}).
+                  </div>
+                );
+              }
+              const miseCmd = `mise use -g github:17robots/trackr@${r.version}`;
+              return (
+                <div style="font-size: 12px; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--accent); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 4px">
+                  <div class="row" style="justify-content: space-between; gap: 6px">
+                    <strong>New release available: v{r.version}</strong>
+                    <a href={r.url} target="_blank" rel="noreferrer" style="color: var(--accent)">
+                      Release notes ↗
+                    </a>
+                  </div>
+                  <div class="row" style="gap: 6px; align-items: center">
+                    <code style="font-size: 11px; flex: 1; overflow-x: auto">{miseCmd}</code>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => copyClipText("mise", miseCmd)}
+                    >
+                      {clipCopied() === "mise" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+              );
+            }}
+          </Show>
+        </div>
+
         <div class="modal-footer" style="justify-content: space-between">
           <div class="row" style="gap: 6px; flex-wrap: wrap">
             <Show when={props.onOpenImport}>
@@ -878,14 +988,6 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               }}
             >
               Export workspace.dcf
-            </button>
-            <button
-              type="button"
-              class="btn"
-              title="Clear cached assets and reload the latest version from the server"
-              onClick={() => void reloadFreshApp()}
-            >
-              ↻ Reload latest
             </button>
             <button
               type="button"

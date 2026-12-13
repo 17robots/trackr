@@ -25,6 +25,7 @@ import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView }
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
+import { computeRecurringCompletionPatch } from "../calendarRecurrence";
 import { isNetworkLikeError, queueOfflinePropEdit } from "./offlineEdits";
 import type { NodesUpdate } from "./workspaceHelpers";
 
@@ -287,43 +288,56 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   async function handleQuickPropChange(node: TrackrNode, key: string, val: PropValue) {
     const ws = workspace();
     if (!ws) return;
-    const prevVal = node.props[key];
+    const roll = computeRecurringCompletionPatch(node, key, val);
+    const patch: Record<string, PropValue> = roll ? roll.patch : { [key]: val };
+    const prevPatch: Record<string, PropValue> = {};
+    for (const k of Object.keys(patch)) {
+      prevPatch[k] = node.props[k] !== undefined ? node.props[k] : "";
+    }
     const prevNode = node;
     // Optimistic UI update on frame 0!
     setNodes(
-      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, [key]: val } } : n)),
+      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, ...patch } } : n)),
     );
     try {
-      const updated = await client().updateNode(ws.id, node.id, { props: { [key]: val } });
+      const updated = await client().updateNode(ws.id, node.id, { props: patch });
       setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       markLocalMutation();
-      if (prevVal !== val) {
-        const undoVal: PropValue = prevVal !== undefined ? prevVal : "";
+      const changed = Object.keys(patch).some((k) => node.props[k] !== patch[k]);
+      if (changed) {
+        const label = roll
+          ? `Rolled "${node.title}" to ${roll.nextDate}`
+          : `Set ${key} on "${node.title}"`;
         pushHistory({
-          label: `Set ${key} on "${node.title}"`,
+          label,
           undo: async () => {
             setNodes(
               (prev) => prev.map((n) =>
-                n.id === node.id ? { ...n, props: { ...n.props, [key]: undoVal } } : n,
+                n.id === node.id ? { ...n, props: { ...n.props, ...prevPatch } } : n,
               ),
             );
-            const r = await client().updateNode(ws.id, node.id, { props: { [key]: undoVal } });
+            const r = await client().updateNode(ws.id, node.id, { props: prevPatch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
           redo: async () => {
             setNodes(
               (prev) => prev.map((n) =>
-                n.id === node.id ? { ...n, props: { ...n.props, [key]: val } } : n,
+                n.id === node.id ? { ...n, props: { ...n.props, ...patch } } : n,
               ),
             );
-            const r = await client().updateNode(ws.id, node.id, { props: { [key]: val } });
+            const r = await client().updateNode(ws.id, node.id, { props: patch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
         });
+        if (roll) {
+          showToast(`↻ Rolled "${node.title}" forward to ${roll.nextDate}`, true);
+        }
       }
     } catch (e) {
       if (isNetworkLikeError(e)) {
-        queueOfflinePropEdit(client().baseUrl, ws.id, node.id, key, val);
+        for (const [k, v] of Object.entries(patch)) {
+          queueOfflinePropEdit(client().baseUrl, ws.id, node.id, k, v);
+        }
         showToast("Saved offline — will sync when online");
         return;
       }

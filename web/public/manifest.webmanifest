@@ -32,6 +32,25 @@
       "name": "Quick Capture",
       "short_name": "Capture",
       "url": "/#capture?"
+    },
+    {
+      "name": "Today's Daily Note",
+      "short_name": "Daily",
+      "url": "/#daily"
+    },
+    {
+      "name": "Search Vault",
+      "short_name": "Search",
+      "url": "/#search"
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  }
 }

@@ -32,6 +32,7 @@ export function DailyDueStrip(props: DailyDueStripProps) {
         sortMin: tm.startMin ?? 1440,
         location: String(n.props.Location ?? n.props.location ?? "").trim(),
         overdue: false,
+        recurring: false,
         dateVal: targetDate(),
       };
     });
@@ -57,23 +58,52 @@ export function DailyDueStrip(props: DailyDueStripProps) {
               {(entry) => {
                 const dueItem = entry.node;
                 const isDone = () => isAgendaNodeDone(dueItem);
+                const toggleDone = (checked: boolean) => {
+                  if ("done" in dueItem.props) {
+                    props.onQuickPropChange(dueItem, "done", checked);
+                  } else if ("Done" in dueItem.props) {
+                    props.onQuickPropChange(dueItem, "Done", checked);
+                  } else if ("Status" in dueItem.props) {
+                    props.onQuickPropChange(dueItem, "Status", checked ? "Done" : "Todo");
+                  } else {
+                    props.onQuickPropChange(dueItem, "status", checked ? "done" : "todo");
+                  }
+                };
+                let touchStartX = 0;
+                let touchStartY = 0;
+                let swipeOffset = 0;
                 return (
-                  <div class={isDone() ? "daily-due-row done" : "daily-due-row"}>
+                  <div
+                    class={isDone() ? "daily-due-row done" : "daily-due-row"}
+                    onTouchStart={(e) => {
+                      const t = e.touches[0];
+                      if (!t) return;
+                      touchStartX = t.clientX;
+                      touchStartY = t.clientY;
+                      swipeOffset = 0;
+                    }}
+                    onTouchMove={(e) => {
+                      const t = e.touches[0];
+                      if (!t) return;
+                      const dx = t.clientX - touchStartX;
+                      const dy = t.clientY - touchStartY;
+                      if (dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                        swipeOffset = Math.min(84, dx);
+                        e.currentTarget.style.transform = `translateX(${swipeOffset}px)`;
+                      }
+                    }}
+                    onTouchEnd={(e) => {
+                      e.currentTarget.style.transform = "";
+                      if (swipeOffset >= 56) {
+                        toggleDone(!isDone());
+                      }
+                      swipeOffset = 0;
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={isDone()}
-                      onChange={(e) => {
-                        const checked = e.currentTarget.checked;
-                        if ("done" in dueItem.props) {
-                          props.onQuickPropChange(dueItem, "done", checked);
-                        } else if ("Done" in dueItem.props) {
-                          props.onQuickPropChange(dueItem, "Done", checked);
-                        } else if ("Status" in dueItem.props) {
-                          props.onQuickPropChange(dueItem, "Status", checked ? "Done" : "Todo");
-                        } else {
-                          props.onQuickPropChange(dueItem, "status", checked ? "done" : "todo");
-                        }
-                      }}
+                      onChange={(e) => toggleDone(e.currentTarget.checked)}
                     />
                     <Show when={entry.timeLabel}>
                       <span class="pill daily-time-pill">{entry.timeLabel}</span>
@@ -88,6 +118,11 @@ export function DailyDueStrip(props: DailyDueStripProps) {
                     <Show when={entry.location}>
                       <span class="muted" style="font-size: 11.5px; white-space: nowrap">
                         {entry.location}
+                      </span>
+                    </Show>
+                    <Show when={entry.recurring}>
+                      <span class="pill" title="Recurring item" style="font-size: 10.5px">
+                        ↻
                       </span>
                     </Show>
                     <Show when={entry.overdue}>

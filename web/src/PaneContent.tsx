@@ -4,7 +4,7 @@
 // empty tab, the graph, vault health and a page's automations.
 
 import { lazy, Loading, Match, Show, Switch, type Accessor, type Setter } from "solid-js";
-import type { PageBlock, ModelForm, PropValue, TrackrNode } from "./api";
+import type { Attachment, PageBlock, ModelForm, PropValue, TrackrNode } from "./api";
 import type { CreateModalState, PeekState } from "./app/modalState";
 import type { createPageProps } from "./app/pageProps";
 import type { AutomationsPageProps } from "./AutomationsView";
@@ -58,6 +58,9 @@ export interface PaneContentCtx {
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; collectionBlock?: number; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   automationPageProps: (containerId: () => number | null) => AutomationsPageProps;
+  activeUrl: Accessor<string>;
+  handleListAttachments: (nodeId?: number) => Promise<Attachment[]>;
+  handleDeleteAttachment: (attachmentId: number) => Promise<boolean>;
 }
 
 export interface PaneContentProps {
@@ -161,6 +164,9 @@ export function PaneContent(props: PaneContentProps) {
           <VaultHealthModal
             allNodes={ctx.nonTemplateNodes()}
             allBlocks={ctx.allBlocks()}
+            blobBaseUrl={ctx.activeUrl()}
+            onListAllAttachments={() => ctx.handleListAttachments()}
+            onDeleteAttachment={ctx.handleDeleteAttachment}
             backLabel={props.split ? "Close split" : (page()?.title ?? "Back")}
             paneActive={paneActive()}
             onClose={() => (props.split ? ctx.closeSplitPane() : props.patchTab({ containerTab: "page" }))}

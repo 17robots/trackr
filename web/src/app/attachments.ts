@@ -36,11 +36,11 @@ export function createAttachmentActions(deps: AttachmentDeps) {
     }
   }
 
-  async function handleListAttachments(nodeId: number): Promise<Attachment[]> {
+  async function handleListAttachments(nodeId?: number): Promise<Attachment[]> {
     const ws = workspace();
     if (!ws) return [];
     try {
-      const res = await client().listAttachments(ws.id, nodeId);
+      const res = await client().listAttachments(ws.id, nodeId ?? null);
       return res.attachments;
     } catch {
       return [];

@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.6.0"
+pub const Version: str = "0.7.0"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -69,11 +69,12 @@ thread_local req_accepts_gzip: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [65]http.Route<ServerApp> = [
+routes: [66]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
   http.post("/api/v1/backups", handle_create_backup),
+  http.get("/api/v1/backups/:name", handle_download_backup),
   http.get("/api/v1/workspaces", handle_list_workspaces),
   http.post("/api/v1/workspaces", handle_create_workspace),
   http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
@@ -392,6 +393,62 @@ fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *Serv
   defer sync.unlock(&app.lock)
   list := core.list_backups(arena, app.engine) catch []
   try send_json(res, 200, encode_backups(arena, core.backups_dir(app.engine), list))
+}
+
+fn is_safe_backup_filename(name: str) bool {
+  if name.len < 12 || name.len > 96 { return false }
+  if !bytes.starts_with(name, "snapshot-") && !bytes.starts_with(name, "manual-") {
+    return false
+  }
+  if !bytes.ends_with(name, ".trackr") { return false }
+  for i in 0..name.len {
+    c := name[i]
+    ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+    if !ok { return false }
+  }
+  return true
+}
+
+fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  name := http.param(req, "name") catch {
+    try send_json(res, 400, encode_error(arena, "missing backup name"))
+    return
+  }
+  if !is_safe_backup_filename(name) {
+    try send_json(res, 400, encode_error(arena, "invalid backup filename"))
+    return
+  }
+  fpath: str = ""
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    bdir := core.backups_dir(app.engine)
+    if bdir.len > 0 {
+      fpath = strings.format(arena, "{}/{}", bdir, name)
+    }
+  }
+  if fpath.len == 0 || !fs.exists(fpath) {
+    try send_json(res, 404, encode_error(arena, "backup not found"))
+    return
+  }
+  max_bytes: usize = 256 * mem.MiB
+  data := fs.read_all(arena, fpath, max_bytes) catch {
+    try send_json(res, 500, encode_error(arena, "failed to read backup"))
+    return
+  }
+  disp := strings.format(arena, "attachment; filename=\"{}\"", name)
+  headers: [6]http.Header
+  headers[0] = http.Header{ name: "Content-Disposition", value: disp }
+  headers[1] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+  headers[2] = http.Header{ name: "Cache-Control", value: "no-store" }
+  n := add_cors_headers(headers[..], 3)
+  try http.respond(res, data, http.ResponseOptions{
+    status: 200,
+    content_type: "application/octet-stream",
+    headers: headers[..n],
+  })
 }
 
 fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

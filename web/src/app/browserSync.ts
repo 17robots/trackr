@@ -20,11 +20,36 @@ export function parseCaptureHash(hash: string): CapturePrefill | null {
   const params = new URLSearchParams(qIdx >= 0 ? hash.slice(qIdx + 1) : "");
   const title = (params.get("title") ?? "").trim();
   const url = (params.get("url") ?? "").trim();
-  const rawBody = (params.get("body") ?? "").trim();
+  const rawBody = (params.get("body") ?? params.get("text") ?? "").trim();
   const body = url
     ? (rawBody ? `Source: ${url}\n\n${rawBody}` : `Source: ${url}`)
     : rawBody;
   return { title, body };
+}
+
+/** Parse Web Share Target query params (`?share_title=...&share_text=...&share_url=...`). */
+export function parseShareSearch(search: string): CapturePrefill | null {
+  if (!search || search === "?") return null;
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const title = (params.get("share_title") ?? "").trim();
+  const text = (params.get("share_text") ?? "").trim();
+  const url = (params.get("share_url") ?? "").trim();
+  if (!title && !text && !url) return null;
+  // Many mobile share sheets place the URL inside `text`; avoid duplicating it.
+  const effectiveUrl = url || (text.match(/https?:\/\/\S+/)?.[0] ?? "");
+  const cleanText = effectiveUrl && text === effectiveUrl ? "" : text;
+  const body = effectiveUrl
+    ? (cleanText ? `Source: ${effectiveUrl}\n\n${cleanText}` : `Source: ${effectiveUrl}`)
+    : cleanText;
+  return { title: title || effectiveUrl, body };
+}
+
+/** Parse PWA app shortcut hashes (`#daily`, `#search`). */
+export function parseShortcutHash(hash: string): "daily" | "search" | null {
+  const low = hash.trim().toLowerCase();
+  if (low === "#daily") return "daily";
+  if (low === "#search") return "search";
+  return null;
 }
 
 export interface BrowserSyncDeps {
@@ -36,17 +61,41 @@ export interface BrowserSyncDeps {
   nodesById: Accessor<Map<number, TrackrNode>>;
   openNode: (n: TrackrNode) => void;
   onCaptureHash?: (prefill: CapturePrefill) => void;
+  onDailyHash?: () => void;
+  onSearchHash?: () => void;
 }
 
 export function createBrowserSync(deps: BrowserSyncDeps) {
-  const { workspace, connected, activeUrl, focusedTab, currentPageId, nodesById, openNode, onCaptureHash } = deps;
+  const {
+    workspace,
+    connected,
+    activeUrl,
+    focusedTab,
+    currentPageId,
+    nodesById,
+    openNode,
+    onCaptureHash,
+    onDailyHash,
+    onSearchHash,
+  } = deps;
 
   const [intakeFormId, setIntakeFormId] = createSignal<number | null>(parseFormHash());
   const [pendingCapture, setPendingCapture] = createSignal<CapturePrefill | null>(
-    typeof window !== "undefined" ? parseCaptureHash(window.location.hash) : null,
+    typeof window !== "undefined"
+      ? (parseCaptureHash(window.location.hash) ?? parseShareSearch(window.location.search))
+      : null,
+  );
+  const [pendingShortcut, setPendingShortcut] = createSignal<"daily" | "search" | null>(
+    typeof window !== "undefined" ? parseShortcutHash(window.location.hash) : null,
   );
   function consumeCaptureHash() {
     if (typeof window === "undefined") return;
+    const sc = parseShortcutHash(window.location.hash);
+    if (sc) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setPendingShortcut(sc);
+      return;
+    }
     const parsed = parseCaptureHash(window.location.hash);
     if (!parsed) return;
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -62,10 +111,27 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     ([isConn, cap]) => {
       if (!isConn || !cap) return;
       setPendingCapture(null);
-      if (typeof window !== "undefined" && window.location.hash.startsWith("#capture")) {
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (typeof window !== "undefined") {
+        if (window.location.hash.startsWith("#capture")) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        } else if (parseShareSearch(window.location.search)) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+        }
       }
       onCaptureHash?.(cap);
+    },
+  );
+
+  createEffect(
+    () => [connected(), pendingShortcut()] as const,
+    ([isConn, sc]) => {
+      if (!isConn || !sc) return;
+      setPendingShortcut(null);
+      if (typeof window !== "undefined" && parseShortcutHash(window.location.hash)) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      if (sc === "daily") onDailyHash?.();
+      else if (sc === "search") onSearchHash?.();
     },
   );
 
@@ -107,7 +173,13 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       if (typeof document !== "undefined") {
         document.title = title;
       }
-      if (typeof window !== "undefined" && nodeId !== null && !suppressHashPush && !window.location.hash.startsWith("#capture")) {
+      if (
+        typeof window !== "undefined" &&
+        nodeId !== null &&
+        !suppressHashPush &&
+        !window.location.hash.startsWith("#capture") &&
+        !parseShortcutHash(window.location.hash)
+      ) {
         const desiredHash = buildNodeHash(nodeId);
         if (window.location.hash !== desiredHash) {
           if (!window.location.hash) {

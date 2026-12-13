@@ -1,5 +1,6 @@
 import type { TrackrNode } from "./api";
 import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
+import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
 import { todayIso } from "./dates";
 
 export interface AgendaEntry {
@@ -8,6 +9,7 @@ export interface AgendaEntry {
   sortMin: number;
   location: string;
   overdue: boolean;
+  recurring: boolean;
   dateVal: string;
 }
 
@@ -47,8 +49,12 @@ export function buildDailyAgendaEntries(
     const d = firstIsoDateOf(n);
     if (!d) continue;
     const onDay = d === dateIso;
-    const overdue = !onDay && includeOverdue && d < dateIso && d >= cutoffIso && !isAgendaNodeDone(n);
-    if (!onDay && !overdue) continue;
+    const rule = detectRecurrenceRule(n);
+    const recursOnDay =
+      !onDay && rule !== null && d < dateIso && expandRecurrenceInRange(d, rule, dateIso, dateIso).includes(dateIso);
+    const overdue =
+      !onDay && !recursOnDay && includeOverdue && d < dateIso && d >= cutoffIso && !isAgendaNodeDone(n);
+    if (!onDay && !recursOnDay && !overdue) continue;
     const tm = extractNodeTime(n);
     const loc = String(n.props.Location ?? n.props.location ?? "").trim();
     out.push({
@@ -57,7 +63,8 @@ export function buildDailyAgendaEntries(
       sortMin: overdue ? -1 : tm.startMin ?? 1440,
       location: loc,
       overdue,
-      dateVal: d,
+      recurring: rule !== null,
+      dateVal: recursOnDay ? dateIso : d,
     });
   }
   out.sort((a, b) => a.sortMin - b.sortMin || a.node.title.localeCompare(b.node.title));

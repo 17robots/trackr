@@ -122,16 +122,48 @@ export function UnlinkedMentionsPanel(props: {
       }
     >
       <div class="backlinks-panel unlinked-panel">
-        <button
-          type="button"
-          class="backlinks-toggle"
-          onClick={() => setUnlinkedOpen(!unlinkedOpen())}
-        >
-          <span>{unlinkedOpen() ? "▾" : "▸"}</span>
-          <span>
-            Unlinked Mentions{unlinkedOpen() ? ` (${unlinkedMentions().length})` : ""}
-          </span>
-        </button>
+        <div class="row" style="align-items: center; justify-content: space-between; gap: 8px">
+          <button
+            type="button"
+            class="backlinks-toggle"
+            onClick={() => setUnlinkedOpen(!unlinkedOpen())}
+          >
+            <span>{unlinkedOpen() ? "▾" : "▸"}</span>
+            <span>
+              Unlinked Mentions{unlinkedOpen() ? ` (${unlinkedMentions().length})` : ""}
+            </span>
+          </button>
+          <Show
+            when={
+              unlinkedOpen() &&
+              unlinkedMentions().length > 1 &&
+              props.onLinkUnlinkedMention &&
+              props.currentNode
+            }
+          >
+            <button
+              type="button"
+              class="ghost-pill"
+              title={`Link all ${unlinkedMentions().length} mentions to [[${props.currentNode!.title}]]`}
+              onClick={() => {
+                const targetTitle = props.currentNode!.title;
+                const bySource = new Map<number, { node: TrackrNode; body: string }>();
+                for (const um of unlinkedMentions()) {
+                  const prev = bySource.get(um.node.id) ?? { node: um.node, body: um.node.body_md };
+                  const nextBody = linkUnlinkedMentionInBody(prev.body, um, targetTitle);
+                  bySource.set(um.node.id, { node: um.node, body: nextBody });
+                }
+                for (const entry of bySource.values()) {
+                  if (entry.body !== entry.node.body_md) {
+                    props.onLinkUnlinkedMention!(entry.node, entry.body);
+                  }
+                }
+              }}
+            >
+              Link all ({unlinkedMentions().length})
+            </button>
+          </Show>
+        </div>
         <Show when={unlinkedOpen()}>
           <Show
             when={unlinkedMentions().length > 0}

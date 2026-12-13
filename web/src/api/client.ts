@@ -260,6 +260,18 @@ export class TrackrClient {
     });
   }
 
+  async downloadBackupBlob(filename: string): Promise<Blob> {
+    const auth = this.authOptions();
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/backups/${encodeURIComponent(filename)}`,
+      { method: "GET", headers: auth.headers, credentials: auth.credentials },
+    );
+    if (!res.ok) {
+      throwHttpError(await res.text(), res.status);
+    }
+    return res.blob();
+  }
+
   createWorkspace(name: string, slug?: string) {
     return this.request<Workspace>("/api/v1/workspaces", {
       method: "POST",

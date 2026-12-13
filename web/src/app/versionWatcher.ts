@@ -86,3 +86,32 @@ export function startServiceWorkerUpdateWatcher(onUpdate: () => void): () => voi
     document.removeEventListener("visibilitychange", onVis);
   };
 }
+
+export interface GithubReleaseCheck {
+  version: string;
+  url: string;
+  newer: boolean;
+}
+
+/**
+ * Checks GitHub Releases on demand to see if a newer Trackr binary/release exists.
+ */
+export async function checkLatestGithubRelease(): Promise<GithubReleaseCheck | null> {
+  try {
+    const res = await fetch("https://api.github.com/repos/17robots/trackr/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { tag_name?: string; html_url?: string };
+    const latest = String(data.tag_name ?? "").replace(/^v/i, "").trim();
+    if (!latest) return null;
+    const cur = currentClientVersion();
+    return {
+      version: latest,
+      url: data.html_url || `https://github.com/17robots/trackr/releases/tag/v${latest}`,
+      newer: cur ? isNewerServerVersion(cur, latest) : false,
+    };
+  } catch {
+    return null;
+  }
+}

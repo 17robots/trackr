@@ -1012,6 +1012,22 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             showToast(`Saved DB snapshot: ${res.backup.filename}`);
             return res.backup;
           }}
+          onDownloadBackup={async (filename) => {
+            try {
+              const blob = await client().downloadBackupBlob(filename);
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = filename;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+              showToast(`Downloaded ${filename}`);
+            } catch (e) {
+              showToast(`Download failed: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }}
           onOpenImport={(src) => setImportModalSource(src ?? "obsidian")}
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />

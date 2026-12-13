@@ -49,6 +49,7 @@ export interface BoardViewProps {
 export function BoardView(props: BoardViewProps) {
   const [draggingNodeId, setDraggingNodeId] = createSignal<number | null>(null);
   const [dragOverCol, setDragOverCol] = createSignal<string | null>(null);
+  const [moveMenuNodeId, setMoveMenuNodeId] = createSignal<number | null>(null);
   const [quickAddColText, setQuickAddColText] = createSignal("");
   const [addingBoardGroup, setAddingBoardGroup] = createSignal(false);
   const [newBoardGroupText, setNewBoardGroupText] = createSignal("");
@@ -204,7 +205,63 @@ export function BoardView(props: BoardViewProps) {
                           : "board-card-title"
                       }
                     >
-                      {props.renderEditableTitle(n)}
+                      <div class="board-card-title-row">
+                        <div style="flex: 1; min-width: 0">{props.renderEditableTitle(n)}</div>
+                        <Show when={props.canQuickPropChange && props.isEditableProp && props.colNames.length > 1}>
+                          <div class="popover-anchor board-card-move-anchor" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              class="board-card-move-btn"
+                              title="Move card to another column"
+                              aria-label="Move card to another column"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMoveMenuNodeId(moveMenuNodeId() === n.id ? null : n.id);
+                              }}
+                            >
+                              ⇄
+                            </button>
+                            <Show when={moveMenuNodeId() === n.id}>
+                              <div
+                                class="base-popover board-card-move-popover"
+                                style="right: 0; top: calc(100% + 4px); min-width: 170px; z-index: 40"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div class="popover-label">Move to column</div>
+                                <div class="popover-list">
+                                  <For each={props.colNames}>
+                                    {(targetCol) => {
+                                      const isCurrent = () => targetCol === colName;
+                                      const tColor = () => notionColorForValue(targetCol, props.groupColors);
+                                      return (
+                                        <button
+                                          type="button"
+                                          class={isCurrent() ? "popover-item active" : "popover-item"}
+                                          onClick={() => {
+                                            setMoveMenuNodeId(null);
+                                            if (isCurrent()) return;
+                                            props.onQuickPropChange?.(
+                                              n,
+                                              props.groupKey,
+                                              groupValueForColumn(targetCol),
+                                            );
+                                          }}
+                                        >
+                                          <span class={`status-mini-dot ndot-${tColor()}`} />
+                                          <span class="popover-item-label">{targetCol}</span>
+                                          <Show when={isCurrent()}>
+                                            <span class="popover-check">✓</span>
+                                          </Show>
+                                        </button>
+                                      );
+                                    }}
+                                  </For>
+                                </div>
+                              </div>
+                            </Show>
+                          </div>
+                        </Show>
+                      </div>
                     </div>
                     <div class="card-props-wrap">
                       <For each={props.cardCols}>

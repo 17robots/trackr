@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { getSearchIndex } from "../searchEngine";
 import { buildWorkspaceGraph, extractLocalSubgraph, type GraphVertex } from "../vaultGraph";
 
 export interface GraphModalProps {
@@ -54,6 +55,7 @@ export function GraphModal(props: GraphModalProps) {
   const [query, setQuery] = createSignal("");
   const [hideOrphans, setHideOrphans] = createSignal(true);
   const [hiddenTypes, setHiddenTypes] = createSignal<Set<string>>(new Set());
+  const [activeTag, setActiveTag] = createSignal<string>("");
   const [hovered, setHovered] = createSignal<{ v: GraphVertex; x: number; y: number } | null>(null);
   const [selectedId, setSelectedId] = createSignal<number | null>(props.initialFocusNodeId ?? null);
 
@@ -61,6 +63,8 @@ export function GraphModal(props: GraphModalProps) {
   let stageEl: HTMLDivElement | undefined;
 
   const fullGraph = createMemo(() => buildWorkspaceGraph(props.allNodes));
+  const searchIndex = createMemo(() => getSearchIndex(props.allNodes));
+  const topTags = createMemo(() => searchIndex().topTags.slice(0, 10));
 
   const allTypes = createMemo(() => {
     const counts = new Map<string, number>();
@@ -80,6 +84,8 @@ export function GraphModal(props: GraphModalProps) {
         : fullGraph();
     const q = query().trim().toLowerCase();
     const hidden = hiddenTypes();
+    const tagFilter = activeTag().trim().toLowerCase();
+    const idxById = searchIndex().byId;
     const dropOrphans = scope() === "global" && hideOrphans();
 
     const keptIds = new Set<number>();
@@ -87,11 +93,23 @@ export function GraphModal(props: GraphModalProps) {
       const tKey = v.type || "other";
       if (hidden.has(tKey)) continue;
       if (dropOrphans && v.degree === 0) continue;
-      if (q && !v.title.toLowerCase().includes(q) && !tKey.includes(q)) continue;
+      const idxEntry = idxById.get(v.id);
+      if (tagFilter && (!idxEntry || !idxEntry.tagsLow.has(tagFilter))) continue;
+      if (q) {
+        if (q.startsWith("#")) {
+          const wantTag = q.slice(1);
+          if (!idxEntry || !Array.from(idxEntry.tagsLow).some((t) => t.includes(wantTag))) continue;
+        } else if (q.startsWith("model:")) {
+          const wantModel = q.slice(6);
+          if (!idxEntry || !idxEntry.modelsLow.some((m) => m.includes(wantModel))) continue;
+        } else if (!v.title.toLowerCase().includes(q) && !tKey.includes(q)) {
+          continue;
+        }
+      }
       keptIds.add(v.id);
     }
     // If searching, also include immediate neighbors of matched vertices so context stays visible
-    if (q) {
+    if (q || tagFilter) {
       for (const e of base.edges) {
         if (keptIds.has(e.source)) keptIds.add(e.target);
         else if (keptIds.has(e.target)) keptIds.add(e.source);
@@ -547,7 +565,7 @@ export function GraphModal(props: GraphModalProps) {
           <input
             class="input compact"
             style="width: 190px"
-            placeholder="Filter pages..."
+            placeholder="Filter pages, #tag, model:…"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />
@@ -623,6 +641,25 @@ export function GraphModal(props: GraphModalProps) {
             );
           }}
         </For>
+        <Show when={topTags().length > 0}>
+          <span class="muted" style="font-size: 11px; margin-left: 6px">Tags:</span>
+          <For each={topTags()}>
+            {(tag) => {
+              const on = () => activeTag() === tag;
+              return (
+                <button
+                  type="button"
+                  class={on() ? "graph-legend-pill active" : "graph-legend-pill"}
+                  style={on() ? "border-color: var(--accent); color: var(--accent)" : undefined}
+                  onClick={() => setActiveTag(on() ? "" : tag)}
+                  title={on() ? `Clear #${tag} filter` : `Focus graph on #${tag}`}
+                >
+                  #{tag}
+                </button>
+              );
+            }}
+          </For>
+        </Show>
       </div>
 
       <div class="graph-stage" ref={stageEl}>

@@ -39,6 +39,9 @@ export interface ListViewProps {
 export function ListView(props: ListViewProps) {
   function renderRow(n: TrackrNode) {
     const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let swipeLeftDx = 0;
     return (
       <div
         data-item-id={n.id}
@@ -51,6 +54,40 @@ export function ListView(props: ListViewProps) {
           .filter(Boolean)
           .join(" ")}
         draggable="true"
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (!t) return;
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+          swipeLeftDx = 0;
+        }}
+        onTouchMove={(e) => {
+          const t = e.touches[0];
+          if (!t) return;
+          const dx = t.clientX - touchStartX;
+          const dy = t.clientY - touchStartY;
+          if (dx < -14 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            swipeLeftDx = Math.max(-72, dx);
+            e.currentTarget.style.transform = `translateX(${swipeLeftDx}px)`;
+          }
+        }}
+        onTouchEnd={(e) => {
+          const el = e.currentTarget;
+          el.style.transform = "";
+          if (swipeLeftDx <= -52) {
+            const rect = el.getBoundingClientRect();
+            props.onOpenRowContextMenu(
+              n,
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.max(16, rect.right - 24),
+                clientY: Math.max(16, rect.top + rect.height / 2),
+              }),
+            );
+          }
+          swipeLeftDx = 0;
+        }}
         onDragStart={(e) => {
           props.onSetDragRowId(n.id);
           if (props.onStartItemDrag) {

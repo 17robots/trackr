@@ -416,6 +416,8 @@ export function App() {
       setCapturePrefill(prefill);
       setQuickCaptureOpen(true);
     },
+    onDailyHash: () => void openDailyNote(),
+    onSearchHash: () => setGlobalSearchOpen(true),
   });
 
   // The page the active tab shows.
@@ -938,6 +940,7 @@ export function App() {
     activePane, setActivePane, setPeekState, openWikilink, openModelCollection,
     formsByModel, setModalError, setCreateModal, handleQuickCreate,
     handleQuickRename, handleCopyNodes, handlePasteNodes, itemClipboard, automationPageProps,
+    activeUrl, handleListAttachments, handleDeleteAttachment,
   };
 
   const mainPaneCtx: AppMainPaneCtx = {

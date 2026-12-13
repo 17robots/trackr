@@ -391,6 +391,10 @@ export function QuickCaptureModal(props: {
       const timeKey = findFieldName(["time", "start time", "starts"]) ?? "Time";
       nextProps[timeKey] = p.time;
     }
+    if (p.recurrence) {
+      const recKey = findFieldName(["recurrence", "repeat", "frequency"]) ?? "Recurrence";
+      nextProps[recKey] = p.recurrence;
+    }
     if (p.priority) {
       const prioKey = findFieldName(["priority", "prio"]) ?? "priority";
       const prioField = fields.find((f) => f.name === prioKey);
@@ -903,6 +907,7 @@ export function QuickCaptureModal(props: {
             editableCollectionFields().length > 0 ||
             parsed().due ||
             parsed().time ||
+            parsed().recurrence ||
             parsed().priority ||
             parsed().tags.length > 0
           }
@@ -981,6 +986,9 @@ export function QuickCaptureModal(props: {
             </Show>
             <Show when={parsed().time}>
               {(tm) => <span class="npill npill-blue">⏰ {tm()}</span>}
+            </Show>
+            <Show when={parsed().recurrence}>
+              {(rc) => <span class="npill npill-green">↻ {rc()}</span>}
             </Show>
             <Show when={parsed().priority}>
               {(pr) => (

@@ -19,6 +19,8 @@ export interface ParsedCapture {
   title: string;
   due?: string;
   time?: string;
+  /** Optional parsed recurrence rule ("daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly"). */
+  recurrence?: string;
   priority?: "low" | "medium" | "high";
   tags: string[];
   targetPageId: number | null;
@@ -216,6 +218,7 @@ export function parseQuickCaptureInput(
   let text = raw.trim();
   let due: string | undefined;
   let time: string | undefined;
+  let recurrence: string | undefined;
   let priority: "low" | "medium" | "high" | undefined;
   const tags: string[] = [];
   let targetPageId = defaultParentId;
@@ -298,6 +301,23 @@ export function parseQuickCaptureInput(
     }
   }
 
+  // Natural recurrence tokens: "every day"/"daily", "every weekday"/"weekdays", "every week"/"weekly", "every 2 weeks"/"biweekly", "every month"/"monthly", "every year"/"yearly"
+  const recPatterns: Array<[RegExp, string]> = [
+    [/\b(?:every\s+weekday|weekdays)\b/i, "weekdays"],
+    [/\b(?:every\s+2\s+weeks|every\s+two\s+weeks|biweekly|fortnightly)\b/i, "biweekly"],
+    [/\b(?:every\s+day|daily)\b/i, "daily"],
+    [/\b(?:every\s+week|weekly)\b/i, "weekly"],
+    [/\b(?:every\s+month|monthly)\b/i, "monthly"],
+    [/\b(?:every\s+year|yearly|annually)\b/i, "yearly"],
+  ];
+  for (const [re, rule] of recPatterns) {
+    if (re.test(text)) {
+      recurrence = rule;
+      text = text.replace(re, "");
+      break;
+    }
+  }
+
   // Date tokens: YYYY-MM-DD, today, tomorrow, next week, in N days/weeks, (next) weekday, Month Day
   const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
   if (isoMatch) {
@@ -348,7 +368,7 @@ export function parseQuickCaptureInput(
       }
     }
   }
-  if (!due && time) {
+  if (!due && (time || recurrence)) {
     due = isoDateOffset(0, now);
   }
 
@@ -368,6 +388,7 @@ export function parseQuickCaptureInput(
     title: cleanTitle,
     due,
     time,
+    recurrence,
     priority,
     tags,
     targetPageId,

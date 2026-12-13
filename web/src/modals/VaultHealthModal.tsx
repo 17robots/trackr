@@ -1,10 +1,22 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { parseFlatDcf, type PageBlock, type PropValue, type TrackrNode } from "../api";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  formatFileSize,
+  isImageMime,
+  parseFlatDcf,
+  resolveBlobUrl,
+  type Attachment,
+  type PageBlock,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
 import { analyzeVaultHealth } from "../vaultGraph";
 
 export interface VaultHealthModalProps {
   allNodes: TrackrNode[];
   allBlocks: PageBlock[];
+  blobBaseUrl?: string;
+  onListAllAttachments?: () => Promise<Attachment[]>;
+  onDeleteAttachment?: (attachmentId: number) => Promise<boolean>;
   backLabel?: string;
   paneActive?: boolean;
   onClose: () => void;
@@ -19,11 +31,44 @@ export interface VaultHealthModalProps {
 }
 
 export function VaultHealthModal(props: VaultHealthModalProps) {
-  const [tab, setTab] = createSignal<"unresolved" | "orphans" | "progress">("unresolved");
+  const [tab, setTab] = createSignal<"unresolved" | "orphans" | "progress" | "media">("unresolved");
   const [query, setQuery] = createSignal("");
   const [creatingKey, setCreatingKey] = createSignal<string | null>(null);
+  const [attachments, setAttachments] = createSignal<Attachment[]>([]);
+  const [mediaLoaded, setMediaLoaded] = createSignal(false);
+  const [mediaLoading, setMediaLoading] = createSignal(false);
 
   const report = createMemo(() => analyzeVaultHealth(props.allNodes));
+  const nodesById = createMemo(() => new Map(props.allNodes.map((n) => [n.id, n])));
+
+  createEffect(
+    () => tab(),
+    (t) => {
+      if (t !== "media" || mediaLoaded() || mediaLoading() || !props.onListAllAttachments) return;
+      setMediaLoading(true);
+      void props.onListAllAttachments().then((list) => {
+        setAttachments(list);
+        setMediaLoaded(true);
+      }).finally(() => setMediaLoading(false));
+    },
+  );
+
+  const filteredMedia = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return attachments().filter((att) => {
+      if (!q) return true;
+      const host = att.node_id ? nodesById().get(att.node_id)?.title ?? "" : "";
+      return (
+        att.filename.toLowerCase().includes(q) ||
+        att.mime_type.toLowerCase().includes(q) ||
+        host.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  const totalMediaBytes = createMemo(() =>
+    attachments().reduce((sum, a) => sum + (a.size_bytes || 0), 0),
+  );
 
   // Target collections that accept new local items (sorted nicely by host + title)
   const targetCollections = createMemo(() => {
@@ -185,6 +230,15 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
           >
             Writing Progress
           </button>
+          <Show when={props.onListAllAttachments}>
+            <button
+              type="button"
+              class={tab() === "media" ? "health-tab active" : "health-tab"}
+              onClick={() => setTab("media")}
+            >
+              Media &amp; Files{mediaLoaded() ? ` (${attachments().length})` : ""}
+            </button>
+          </Show>
           <div style="margin-left: auto; display: flex; gap: 8px; align-items: center">
             <Show when={tab() === "unresolved" && targetCollections().length > 0}>
               <select
@@ -347,6 +401,115 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
                 </div>
               );
             })()}
+          </Show>
+
+          <Show when={tab() === "media"}>
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <div class="row muted" style="justify-content: space-between; font-size: 12px">
+                <span>
+                  {attachments().length} {attachments().length === 1 ? "file" : "files"} · {formatFileSize(totalMediaBytes())} total
+                </span>
+                <Show when={props.onListAllAttachments}>
+                  <button
+                    type="button"
+                    class="ghost-tool"
+                    disabled={mediaLoading()}
+                    onClick={() => {
+                      setMediaLoading(true);
+                      void props.onListAllAttachments!().then((list) => {
+                        setAttachments(list);
+                        setMediaLoaded(true);
+                      }).finally(() => setMediaLoading(false));
+                    }}
+                  >
+                    {mediaLoading() ? "Refreshing…" : "↻ Refresh"}
+                  </button>
+                </Show>
+              </div>
+              <Show
+                when={!mediaLoading() || mediaLoaded()}
+                fallback={<div class="muted" style="padding: 20px; text-align: center">Loading vault files…</div>}
+              >
+                <Show
+                  when={filteredMedia().length > 0}
+                  fallback={<div class="muted" style="padding: 20px; text-align: center">No uploaded images or files in this workspace yet.</div>}
+                >
+                  <div class="attachments-grid" style="grid-template-columns: repeat(auto-fill, minmax(220px, 1fr))">
+                    <For each={filteredMedia()}>
+                      {(att) => {
+                        const url = () => resolveBlobUrl(props.blobBaseUrl, att.url);
+                        const img = () => isImageMime(att.mime_type, att.filename);
+                        const hostNode = () => (att.node_id ? nodesById().get(att.node_id) ?? null : null);
+                        return (
+                          <div class="attachment-chip" style="align-items: center">
+                            <Show
+                              when={img()}
+                              fallback={
+                                <a
+                                  class="attachment-icon-box"
+                                  href={url()}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title={`Open ${att.filename}`}
+                                >
+                                  ⎙
+                                </a>
+                              }
+                            >
+                              <a
+                                class="attachment-thumb-btn"
+                                href={url()}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Open ${att.filename}`}
+                              >
+                                <img src={url()} alt={att.filename} loading="lazy" />
+                              </a>
+                            </Show>
+                            <div class="attachment-meta" style="min-width: 0; flex: 1">
+                              <a class="attachment-name" href={url()} target="_blank" rel="noreferrer" title={att.filename}>
+                                {att.filename}
+                              </a>
+                              <span class="attachment-size">
+                                {formatFileSize(att.size_bytes)}
+                                <Show when={hostNode()}>
+                                  {(hn) => (
+                                    <>
+                                      {" · "}
+                                      <button
+                                        type="button"
+                                        style="background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit"
+                                        onClick={(e) => props.onOpenNode(hn(), e.ctrlKey || e.metaKey)}
+                                      >
+                                        {hn().title}
+                                      </button>
+                                    </>
+                                  )}
+                                </Show>
+                              </span>
+                            </div>
+                            <Show when={props.onDeleteAttachment}>
+                              <button
+                                type="button"
+                                class="attachment-act-btn danger"
+                                title="Delete attachment"
+                                onClick={() => {
+                                  void props.onDeleteAttachment!(att.id).then((ok) => {
+                                    if (ok) setAttachments((prev) => prev.filter((x) => x.id !== att.id));
+                                  });
+                                }}
+                              >
+                                ×
+                              </button>
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+            </div>
           </Show>
         </div>
       </div>
