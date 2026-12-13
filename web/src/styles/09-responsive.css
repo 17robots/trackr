@@ -5,6 +5,7 @@
 .mobile-drawer-backdrop,
 .mobile-sheet-backdrop,
 .mobile-only-tree-menu,
+.mobile-only-row-menu,
 .mobile-ptr-pill,
 .tabbar-mobile-only,
 .touch-format-toolbar,
@@ -995,7 +996,11 @@
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     gap: 4px;
-    padding-bottom: 2px;
+    padding: 0 4px 2px 0;
+  }
+
+  .collection-desktop-only {
+    display: none !important;
   }
 
   .base-header-right > * {
@@ -1036,6 +1041,7 @@
     padding: 9px 10px;
     max-width: 210px;
     white-space: nowrap;
+    box-sizing: border-box;
   }
 
   table.data-table th.table-prop-th {
@@ -1043,23 +1049,110 @@
     max-width: 210px !important;
   }
 
-  .data-table th:first-child,
-  .data-table td:first-child {
+  /* Only stick real Name cells (never colspan quick-add or group-header rows!)
+     and always keep an 100% opaque background so scrolled columns never bleed through. */
+  table.data-table th.table-name-th,
+  table.data-table td.table-name-cell {
     position: sticky;
     left: 0;
     z-index: 2;
-    background: var(--bg);
+    background: var(--bg) !important;
     min-width: 140px !important;
-    max-width: 48vw !important;
+    max-width: 46vw !important;
     width: 44vw !important;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    box-shadow: 2px 0 6px rgba(0, 0, 0, 0.16), 1px 0 0 var(--border);
+    overflow: hidden !important;
+    padding-left: 8px;
+    padding-right: 6px;
+    box-shadow: 2px 0 6px rgba(0, 0, 0, 0.22), inset -1px 0 0 var(--border);
   }
 
-  .data-table thead th:first-child {
+  table.data-table thead th.table-name-th {
     z-index: 4;
-    background: var(--surface);
+    background: var(--surface) !important;
+  }
+
+  table.data-table tbody tr:hover td.table-name-cell,
+  table.data-table tbody tr.row-focused td.table-name-cell,
+  table.data-table tbody tr.row-selected td.table-name-cell {
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg)) !important;
+  }
+
+  .table-name-th-inner,
+  .table-name-cell-inner {
+    max-width: calc(46vw - 14px);
+    width: 100%;
+    overflow: hidden;
+    gap: 4px;
+  }
+
+  .data-table .editable-title-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .data-table .editable-title-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Free up ~90px inside the mobile Name cell: hide drag grip, unchecked boxes, Open ↗ & ×;
+     tapping the Name directly opens the page and ⋯ opens the full bottom action sheet. */
+  .data-table .row-drag-grip,
+  .data-table .row-check-box:not(.visible),
+  .data-table .table-open-pill,
+  .data-table .inline-rename-btn {
+    display: none !important;
+  }
+
+  .mobile-only-row-menu {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    margin-left: auto;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .mobile-only-row-menu:active {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .table-quick-add-row td {
+    max-width: none !important;
+    padding-left: 8px;
+  }
+
+  .table-quick-add-row .inline-quick-add {
+    position: sticky;
+    left: 8px;
+    width: calc(100vw - 40px);
+    max-width: calc(100vw - 40px);
+  }
+
+  .table-summary-row td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--bg) !important;
+    box-shadow: 2px 0 6px rgba(0, 0, 0, 0.22), inset -1px 0 0 var(--border);
   }
 
   .col-resize-handle,

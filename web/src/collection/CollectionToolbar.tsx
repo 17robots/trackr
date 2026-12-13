@@ -494,7 +494,11 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         <Show when={props.onToggleItemWidth}>
           <button
             type="button"
-            class={props.itemWidth === "full" ? "ghost-tool active" : "ghost-tool"}
+            class={
+              props.itemWidth === "full"
+                ? "ghost-tool collection-desktop-only active"
+                : "ghost-tool collection-desktop-only"
+            }
             title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
             onClick={() => props.onToggleItemWidth?.()}
           >

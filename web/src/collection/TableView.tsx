@@ -10,6 +10,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isTypingTarget } from "../shortcuts";
+import { isNarrowViewport } from "../app/mobile";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
 import { clearNodeDrag } from "../dragTransfer";
 import { summarizeColumn } from "./collectionHelpers";
@@ -386,6 +387,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         props.onOpenNodeNewTab(n);
                         return;
                       }
+                      if (isNarrowViewport()) {
+                        props.onOpenNode(n);
+                        return;
+                      }
                       if (props.onQuickRename) {
                         setRenamingNode(n.id);
                       } else {
@@ -426,6 +431,18 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         onChange={() => toggleSelectRow(n.id)}
                       />
                       {renderEditableTitle(n, true)}
+                      <button
+                        type="button"
+                        class="mobile-only-row-menu"
+                        aria-label={`Row actions for ${n.title}`}
+                        title="Row actions"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openRowContextMenu(n, e);
+                        }}
+                      >
+                        ⋯
+                      </button>
                     </div>
                   </td>
                   <For each={visibleColumns()}>
@@ -584,7 +601,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         onInput={(e) => setQuickAddText(e.currentTarget.value)}
                         onKeyDown={(e) => handleQuickAddKeyDown(e)}
                         onPaste={(e) => void handleQuickAddPaste(e)}
-                        placeholder={`New ${props.addLabel || "page"}... (N · Tab to prefill columns · ⇧N full form)`}
+                        placeholder={
+                          isNarrowViewport()
+                            ? `New ${props.addLabel || "page"}...`
+                            : `New ${props.addLabel || "page"}... (N · Tab to prefill columns · ⇧N full form)`
+                        }
                       />
                     </form>
                   </td>
@@ -603,7 +624,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       onInput={(e) => setQuickAddText(e.currentTarget.value)}
                       onKeyDown={(e) => handleQuickAddKeyDown(e)}
                       onPaste={(e) => void handleQuickAddPaste(e)}
-                      placeholder={`New ${props.addLabel || "page"}… (Enter add · Tab fields · Esc)`}
+                      placeholder={
+                        isNarrowViewport()
+                          ? `New ${props.addLabel || "page"}…`
+                          : `New ${props.addLabel || "page"}… (Enter add · Tab fields · Esc)`
+                      }
                     />
                   </div>
                 </td>

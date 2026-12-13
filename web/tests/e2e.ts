@@ -8995,17 +8995,24 @@ async function run() {
           safeEval(`(() => {
             const table = document.querySelector('table.data-table');
             if (!table) return null;
-            const firstTh = table.querySelector('th:first-child');
+            const firstTh = table.querySelector('th.table-name-th');
+            const nameTd = table.querySelector('td.table-name-cell');
+            const secondTd = nameTd?.nextElementSibling;
+            const openPill = nameTd?.querySelector('.table-open-pill');
             const thCount = table.querySelectorAll('thead th').length;
+            const nameR = nameTd?.getBoundingClientRect();
+            const secR = secondTd?.getBoundingClientRect();
             return {
               docScrollW: document.documentElement.scrollWidth,
               thW: firstTh ? Math.round(firstTh.getBoundingClientRect().width) : 0,
               thCount,
+              noColOverlap: !!(nameR && secR && secR.left >= nameR.right - 1),
+              openPillHidden: !openPill || getComputedStyle(openPill).display === 'none',
             };
-          })()`, null as { docScrollW: number; thW: number; thCount: number } | null),
-          (v) => !!v && v.thCount >= 4 && v.docScrollW <= 391 && v.thW > 0 && v.thW <= 200,
+          })()`, null as { docScrollW: number; thW: number; thCount: number; noColOverlap: boolean; openPillHidden: boolean } | null),
+          (v) => !!v && v.thCount >= 4 && v.docScrollW <= 391 && v.thW > 0 && v.thW <= 200 && v.noColOverlap && v.openPillHidden,
         );
-        assert(colFit && colFit.docScrollW <= 391 && colFit.thW <= 200, `collection fits 390px phone cleanly: ${JSON.stringify(colFit)}`);
+        assert(colFit && colFit.noColOverlap && colFit.openPillHidden, `collection fits 390px phone cleanly without overlap: ${JSON.stringify(colFit)}`);
 
         // Verify mobile Tab Switcher sheet opens cleanly from the count badge and closes cleanly.
         await cdp.eval(`document.querySelector('.tabbar-mobile-count').click()`);
