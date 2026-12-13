@@ -12,6 +12,7 @@
 .studio-mobile-top-actions,
 .studio-mobile-close-btn,
 .studio-format-mobile,
+.peek-mobile-open-btn,
 .touch-format-toolbar,
 .calendar-mobile-dots,
 .calendar-mobile-agenda {
@@ -54,6 +55,27 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+.page-peek-preview-box.editable-tap {
+  cursor: text;
+}
+
+.page-peek-empty-edit {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 2px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: text;
+}
+
+.page-peek-empty-edit:hover {
+  color: var(--text-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1865,6 +1887,28 @@
 
   .theme-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  /* Peek Card on phones: hide desktop side/center toggle & show crisp full-page edit button */
+  .peek-mode-btn {
+    display: none !important;
+  }
+
+  .peek-expand-btn::after {
+    content: " Open";
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .peek-mobile-open-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    margin-top: 10px;
+    min-height: 40px;
+    font-size: 14px;
+    font-weight: 500;
   }
 
   /* Bigger tappable Undo toast above mobile nav bar */

@@ -536,26 +536,50 @@ export function PagePeek(props: PagePeekProps) {
       />
 
       <section class={cut() ? "page-peek-preview cut" : "page-peek-preview"} aria-label="Preview">
-        <div class="page-peek-preview-box" ref={(el) => (previewBox = el)}>
+        <div
+          class={props.view === "text" ? "page-peek-preview-box editable-tap" : "page-peek-preview-box"}
+          ref={(el) => (previewBox = el)}
+          onClick={(e) => {
+            const t = e.target as HTMLElement | null;
+            if (t?.closest("a, button, input, textarea, .md-wikilink, .md-tag")) return;
+            openFull(props.view === "text" ? "i" : undefined);
+          }}
+        >
           <div class="page-peek-preview-inner" ref={(el) => (previewInner = el)}>
             <Switch>
               <Match when={props.view === "text"}>
-                <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
-                  <MarkdownPreview
-                    value={textBody()}
-                    readOnly={true}
-                    allNodes={props.allNodes}
-                    blobBaseUrl={props.blobBaseUrl}
-                    renderEmbed={(id) => embedChips(id)}
-                    onModeChange={() => openFull()}
-                    onOpenWikilink={props.onOpenWikilink}
-                    onClickTag={props.onClickTag}
-                    onJumpToHeading={() => {}}
-                    onOpenLightbox={() => {}}
-                    onToggleTask={() => {}}
-                    onToggleCalloutFold={() => {}}
-                  />
-                </Loading>
+                <Show
+                  when={textBody().trim().length > 0}
+                  fallback={
+                    <button
+                      type="button"
+                      class="page-peek-empty-edit"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openFull("i");
+                      }}
+                    >
+                      Tap to write notes…
+                    </button>
+                  }
+                >
+                  <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
+                    <MarkdownPreview
+                      value={textBody()}
+                      readOnly={true}
+                      allNodes={props.allNodes}
+                      blobBaseUrl={props.blobBaseUrl}
+                      renderEmbed={(id) => embedChips(id)}
+                      onModeChange={() => openFull("i")}
+                      onOpenWikilink={props.onOpenWikilink}
+                      onClickTag={props.onClickTag}
+                      onJumpToHeading={() => {}}
+                      onOpenLightbox={() => {}}
+                      onToggleTask={() => {}}
+                      onToggleCalloutFold={() => {}}
+                    />
+                  </Loading>
+                </Show>
               </Match>
               <Match when={props.view === "collection"}>
                 <Show when={collectionRows().rows.length > 0} fallback={<div class="page-peek-empty">No rows yet</div>}>
@@ -610,6 +634,13 @@ export function PagePeek(props: PagePeekProps) {
             … Open full page
           </button>
         </Show>
+        <button
+          type="button"
+          class="btn compact peek-mobile-open-btn"
+          onClick={() => openFull(props.view === "text" ? "i" : undefined)}
+        >
+          {props.view === "text" ? "✎ Edit notes in full page" : "⤢ Open full page"}
+        </button>
       </section>
     </div>
   );
