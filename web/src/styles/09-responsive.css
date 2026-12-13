@@ -708,6 +708,11 @@
     padding: 4px 0;
   }
 
+  .cm-embed-slot:focus > .doc-embedded-inline-slot,
+  .cm-embed-slot:focus::after {
+    box-shadow: none !important;
+  }
+
   .cm-embed-slot:focus::after {
     display: none;
   }
@@ -1076,10 +1081,33 @@
     background: var(--surface) !important;
   }
 
-  table.data-table tbody tr:hover td.table-name-cell,
-  table.data-table tbody tr.row-focused td.table-name-cell,
-  table.data-table tbody tr.row-selected td.table-name-cell {
+  /* Disable stuck iOS :hover row highlights & whole-row focus tint on touch phones */
+  table.data-table tbody tr:hover td {
+    background: transparent;
+  }
+
+  table.data-table tbody tr.row-focused,
+  table.data-table tbody tr.row-focused td,
+  .list-row.row-focused,
+  .timeline-row.row-focused {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  table.data-table tbody tr.row-selected td.table-name-cell,
+  table.data-table tbody td.table-name-cell.cell-focused {
     background: color-mix(in srgb, var(--accent) 12%, var(--bg)) !important;
+  }
+
+  /* Prevent iOS long-press from blue-highlighting whole row text when opening action sheets */
+  .tree-item,
+  .list-row,
+  .base-card,
+  .board-card,
+  table.data-table td {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .table-name-th-inner,

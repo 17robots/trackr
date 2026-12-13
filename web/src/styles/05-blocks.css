@@ -423,7 +423,7 @@
   margin: 0;
 }
 
-.cm-embed-slot:focus > .doc-embedded-inline-slot {
+.cm-embed-slot:focus > .doc-embedded-inline-slot:not(:has(.kbd-focused)) {
   border-radius: 8px;
   box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 1px var(--accent);
 }

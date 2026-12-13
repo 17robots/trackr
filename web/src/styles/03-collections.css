@@ -2659,8 +2659,8 @@ tr.row-focused .row-drag-grip {
   color: var(--text);
 }
 
-tr.row-focused,
-.list-row.row-focused {
+tr.row-focused:not(:has(td.cell-focused)),
+.list-row.row-focused:not(:has(.cell-focused)) {
   background: var(--accent-soft);
   box-shadow: inset 2px 0 0 0 var(--accent);
 }
