@@ -12,6 +12,7 @@ export interface WorkspaceSettingsPatch {
   pinned?: number[];
   defaultPageTemplate?: string;
   sidebarOrder?: number[];
+  mirrorDir?: string;
   dropVimMode?: boolean;
 }
 
@@ -76,6 +77,11 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     if (patch.sidebarOrder !== undefined) {
       curMap.sidebar_order = patch.sidebarOrder.join(",");
     }
+    if (patch.mirrorDir !== undefined) {
+      const cleanDir = patch.mirrorDir.trim();
+      if (cleanDir) curMap.mirror_dir = cleanDir;
+      else delete curMap.mirror_dir;
+    }
     // Vim mode moved to the device (workspacePrefs); the vault forgets it.
     if (patch.dropVimMode) delete curMap.vim_mode;
     const nextDcf = encodeFlatDcf(curMap);
@@ -84,6 +90,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
       ...(patch.pinned !== undefined ? ["pinned"] : []),
       ...(patch.sidebarOrder !== undefined ? ["sidebar_order"] : []),
       ...(patch.defaultPageTemplate !== undefined ? ["default_page_template"] : []),
+      ...(patch.mirrorDir !== undefined ? ["mirror_dir"] : []),
       ...(patch.dropVimMode ? ["vim_mode"] : []),
     ];
     for (const k of keys) savingKeys.set(k, (savingKeys.get(k) ?? 0) + 1);
@@ -156,6 +163,16 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
   }
 
+  function setMirrorDir(rawPath: string) {
+    const clean = rawPath.trim();
+    persistWorkspaceSettings({ mirrorDir: clean });
+    if (clean) {
+      showToast(`Live folder mirror set to ${clean}`);
+    } else {
+      showToast("Disabled live folder mirror");
+    }
+  }
+
   function isPinned(id: number): boolean {
     return pinnedIds().includes(id);
   }
@@ -207,7 +224,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   return {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings, applyPulledSettings,
-    setDefaultPageTemplate, isPinned, togglePin, recordRecent, dismissRecent,
+    setDefaultPageTemplate, setMirrorDir, isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
   };
 }

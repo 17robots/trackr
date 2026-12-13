@@ -13,6 +13,7 @@ use "std/process"
 use "std/sync"
 use "std/time"
 use "std/thread"
+use dcf "../deps/dcf"
 use core "../core"
 
 // --- Encoding ---
@@ -381,15 +382,103 @@ fn match_tick_seconds(arena: *mem.Arena) i64 {
   return n
 }
 
+struct MirrorSlot {
+  active: bool,
+  ws_id: i64,
+  dir_hash: u64,
+  last_seq: i64,
+  last_fp: u64,
+}
+
+fn hash_mirror_path(s: str) u64 {
+  h: u64 = 14695981039346656037
+  for i in 0..s.len {
+    h ^= #cast(u64, s[i])
+    h = (h & 0x00FFFFFFFFFFFFFF) * 16777619 + (h >> 56)
+  }
+  if h == 0 { return 1 }
+  return h
+}
+
+fn resolve_mirror_dir(arena: *mem.Arena, settings_dcf: str) str {
+  if settings_dcf.len == 0 { return "" }
+  root := dcf.parse_value(arena, settings_dcf) catch { return "" }
+  raw := bytes.trim(dcf.text(dcf.get(root, "mirror_dir")))
+  if raw.len == 0 { return "" }
+  // Reject relative parent traversals and root-only paths.
+  if bytes.contains(raw, "..") { return "" }
+  home := bytes.trim(process.environment_or(arena, "HOME", ""))
+  resolved := raw
+  if bytes.equal(raw, "~") { return "" }
+  if bytes.starts_with(raw, "~/") {
+    if home.len == 0 { return "" }
+    resolved = strings.format(arena, "{}{}", home, raw[1..])
+  }
+  // Trim trailing slashes.
+  for resolved.len > 1 && resolved[resolved.len - 1] == '/' {
+    resolved = resolved[..resolved.len - 1]
+  }
+  if resolved.len <= 1 || bytes.equal(resolved, "/") { return "" }
+  if home.len > 0 && bytes.equal(resolved, home) { return "" }
+  return resolved
+}
+
+fn step_workspace_mirror(
+  arena: *mem.Arena,
+  app: *ServerApp,
+  ws: *const core.Workspace,
+  mirrors: []MirrorSlot,
+) {
+  dir := resolve_mirror_dir(arena, ws.settings_dcf)
+  slot_idx: i64 = -1
+  free_idx: i64 = -1
+  for i in 0..mirrors.len {
+    if mirrors[i].active && mirrors[i].ws_id == ws.id {
+      slot_idx = #cast(i64, i)
+      break
+    }
+    if !mirrors[i].active && free_idx < 0 {
+      free_idx = #cast(i64, i)
+    }
+  }
+  if dir.len == 0 {
+    if slot_idx >= 0 { mirrors[#cast(usize, slot_idx)] = MirrorSlot{} }
+    return
+  }
+  if slot_idx < 0 {
+    if free_idx < 0 { return }
+    slot_idx = free_idx
+    mirrors[#cast(usize, slot_idx)] = MirrorSlot{ active: true, ws_id: ws.id }
+  }
+  slot := &mirrors[#cast(usize, slot_idx)]
+  dh := hash_mirror_path(dir)
+  sync.lock(&app.lock)
+  if slot.dir_hash != dh {
+    core.sync_mirror_init(arena, app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+      sync.unlock(&app.lock)
+      return
+    }
+    slot.dir_hash = dh
+  } else {
+    _ = core.sync_watch_step(arena, app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+      sync.unlock(&app.lock)
+      return
+    }
+  }
+  sync.unlock(&app.lock)
+}
+
 // Every second: run item_created / prop_changed automations (and
-// items_match ones, after a change) for new events. Every 30 seconds: run
-// due schedules. Every match tick: items_match automations. Each pass gets
-// its own arena.
+// items_match ones, after a change) for new events. Every 2 seconds: keep
+// any workspace with `mirror_dir` configured synced bidirectionally with disk.
+// Every 30 seconds: run due schedules. Every match tick: items_match automations.
+// Each pass gets its own arena.
 fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
   setup := mem.arena_alloc(0)
   match_every := match_tick_seconds(setup)
   mem.arena_release(setup)
+  mirrors: [32]MirrorSlot
   for {
     sync.lock(&app.lock)
     if app.auto_stop {
@@ -401,8 +490,12 @@ fn automation_worker(app: *ServerApp) {
     workspaces := core.list_workspaces(arena, app.engine) catch []
     sync.unlock(&app.lock)
     now := time.realtime_now().seconds
-    for ws in workspaces {
+    for i in 0..workspaces.len {
+      ws := &workspaces[i]
       _ = core.dispatch_events(arena, app.engine, &app.lock, ws.id)
+      if ticks % 2 == 0 {
+        step_workspace_mirror(arena, app, ws, mirrors[..])
+      }
       if ticks % 30 == 0 {
         _ = core.dispatch_schedules(arena, app.engine, &app.lock, ws.id, now)
       }

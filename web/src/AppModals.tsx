@@ -277,6 +277,7 @@ export interface AppModalsCtx {
   activeUrl: Accessor<string>;
   serverWorkspaces: Accessor<Workspace[]>;
   setVimModeEnabled: (next: boolean) => void;
+  setMirrorDir: (dir: string) => void;
   connectTo: (url: string, preferredWsId?: number, preferredPageId?: number) => Promise<void>;
   addServer: (label: string, url: string) => void;
   removeServer: (origin: string) => void;
@@ -342,7 +343,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
-    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, connectTo,
+    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, connectTo,
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
@@ -990,6 +991,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectTheme={(id) => selectTheme(id)}
           onSelectScale={(s) => selectScale(s)}
           onSetVimMode={setVimModeEnabled}
+          onSetMirrorDir={setMirrorDir}
           onConnectTo={(url, wsId) => void connectTo(url, wsId)}
           onAddServer={(label, url) => addServer(label, url)}
           onRemoveServer={(origin) => removeServer(origin)}

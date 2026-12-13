@@ -1046,12 +1046,19 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
 pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  dir := "/tmp/trackr_clean_mirror_v090"
+  dir := "/tmp/trackr_clean_mirror_v010"
+  db_path := "/tmp/trackr_clean_mirror_v010.db"
   _ = fs.remove_tree_in(arena, dir) catch {}
-  defer { _ = fs.remove_tree_in(arena, dir) catch {} }
+  _ = fs.remove_tree_in(arena, "/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
+  _ = fs.remove(db_path) catch {}
+  defer {
+    _ = fs.remove_tree_in(arena, dir) catch {}
+    _ = fs.remove_tree_in(arena, "/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
+    _ = fs.remove(db_path) catch {}
+  }
 
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
+  eng := open_sqlite(arena, db_path) catch {
+    testing.expect(false, "open_sqlite failed")
     return
   }
   defer close_engine(eng)
@@ -1101,6 +1108,25 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
     actor: "test",
   }) catch { break Node{} }
 
+  // 3. A Canvas page ("Architecture") exports as standard JSON Canvas 1.0 (.canvas).
+  canvas_json := "{\n\t\"nodes\": [{\"id\":\"n1\",\"type\":\"text\",\"text\":\"Trackr\",\"x\":0,\"y\":0,\"width\":200,\"height\":80}],\n\t\"edges\": []\n}\n"
+  _ = create_page(arena, eng, NewPage{
+    workspace_id: ws.id,
+    title: "Architecture",
+    view: "canvas",
+    body_md: canvas_json,
+    actor: "test",
+  }) catch {
+    testing.expect(false, "create canvas page failed")
+    return
+  }
+
+  // 4. An uploaded attachment mirrors into assets/<filename>.
+  _ = save_blob(arena, eng, ws.id, orm.none<i64>(), "diagram.png", "image/png", "PNGDATA123") catch {
+    testing.expect(false, "save_blob failed")
+    return
+  }
+
   _ = export_workspace_dir(arena, eng, ws.id, dir) catch {
     testing.expect(false, "export failed")
     return
@@ -1112,14 +1138,22 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
   testing.expect(!fs.exists(strings.format(arena, "{}/models", dir)), "no visible models/ folder")
   testing.expect(fs.exists(strings.format(arena, "{}/.trackr/workspace.dcf", dir)), "workspace.dcf tucked inside .trackr/")
 
-  // Empty collection page gets a folder + Reading List.md!
+  // Collection page gets Reading List.collection.dcf + Reading List/ folder (no redundant .md).
   testing.expect(empty_col.node.id > 0, "empty collection created")
-  testing.expect(fs.exists(strings.format(arena, "{}/Reading List", dir)) && fs.exists(strings.format(arena, "{}/Reading List.md", dir)), "collection page always gets a folder")
+  testing.expect(fs.exists(strings.format(arena, "{}/Reading List", dir)), "collection page always gets a folder")
+  testing.expect(fs.exists(strings.format(arena, "{}/Reading List.collection.dcf", dir)), "collection page writes .collection.dcf")
+  testing.expect(!fs.exists(strings.format(arena, "{}/Reading List.md", dir)), "collection page has no redundant .md")
 
-  // Embedded collection gets its own subfolder Home/Tasks/ holding its items!
+  // Embedded collection gets Home/Tasks.collection.dcf + Home/Tasks/ subfolder!
   testing.expect(fs.exists(strings.format(arena, "{}/Home.md", dir)), "Home.md exists")
   testing.expect(fs.exists(strings.format(arena, "{}/Home/Journal.md", dir)), "regular child sits in Home/")
+  testing.expect(fs.exists(strings.format(arena, "{}/Home/Tasks.collection.dcf", dir)), "embedded collection writes .collection.dcf")
   testing.expect(fs.exists(strings.format(arena, "{}/Home/Tasks/Buy Coffee.md", dir)), "collection item sits in Home/Tasks/")
+
+  // Canvas page exports as Architecture.canvas (JSON Canvas 1.0) and blob mirrors to assets/diagram.png!
+  testing.expect(fs.exists(strings.format(arena, "{}/Architecture.canvas", dir)), "canvas page writes .canvas")
+  testing.expect(!fs.exists(strings.format(arena, "{}/Architecture.md", dir)), "prose-free canvas has no redundant .md")
+  testing.expect(fs.exists(strings.format(arena, "{}/assets/diagram.png", dir)), "attachment mirrors into assets/")
 
   // Dropping a brand-new plain .md file into Home/Tasks/ imports it into that collection automatically!
   fs.write_all(strings.format(arena, "{}/Home/Tasks/Pay Rent.md", dir), "Due on the 1st\n") catch {
@@ -1149,4 +1183,48 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
     }
   }
   testing.expect(found_rent, "new .md file dropped into Home/Tasks/ gets _collection = tasks_home automatically")
+
+  // 5. Simulate a Git clone on another PC: delete .trackr/ AND delete the empty Reading List/ folder,
+  //    AND add a plain hand-made folder Ideas/Spark.md (no .collection.dcf).
+  _ = fs.remove_tree_in(arena, strings.format(arena, "{}/.trackr", dir)) catch {}
+  _ = fs.remove_tree_in(arena, strings.format(arena, "{}/Reading List", dir)) catch {}
+  _ = fs.make_directory_all(strings.format(arena, "{}/Ideas", dir)) catch {}
+  fs.write_all(strings.format(arena, "{}/Ideas/Spark.md", dir), "Plain folder note\n") catch {}
+
+  eng2 := open_memory(arena) catch {
+    testing.expect(false, "open_memory 2 failed")
+    return
+  }
+  defer close_engine(eng2)
+  ws2 := ensure_workspace(arena, eng2, "clean", "Clean Mirror") catch { break Workspace{} }
+  _ = import_workspace_dir(arena, eng2, ws2.id, dir) catch {
+    testing.expect(false, "import into fresh DB without .trackr failed")
+    return
+  }
+  all2 := query_collection(arena, eng2, CollectionQuery{
+    workspace_id: ws2.id,
+    scope: .Global,
+    limit: NoLimit,
+  }) catch []
+  got_reading_col := false
+  got_canvas := false
+  got_ideas_folder := false
+  got_spark := false
+  for n in all2 {
+    if bytes.equal(n.title, "Reading List") && bytes.equal(n.view_mode, "collection") {
+      got_reading_col = true
+    }
+    if bytes.equal(n.title, "Architecture") && bytes.equal(n.view_mode, "canvas") && bytes.contains(n.body_md, "\"Trackr\"") {
+      got_canvas = true
+    }
+    if bytes.equal(n.title, "Ideas") && (n.view_mode.len == 0 || bytes.equal(n.view_mode, "text")) {
+      got_ideas_folder = true
+    }
+    if bytes.equal(n.title, "Spark") {
+      got_spark = true
+    }
+  }
+  testing.expect(got_reading_col, "standalone .collection.dcf restores collection view even without .trackr/ or empty folder")
+  testing.expect(got_canvas, ".canvas restores canvas view and JSON Canvas 1.0 diagram")
+  testing.expect(got_ideas_folder && got_spark, "plain hand-made folder without .collection.dcf imports cleanly")
 }

@@ -1,5 +1,5 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
-import { formatFileSize, type BackupInfo, type VaultConnection, type Workspace } from "../api";
+import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { formatFileSize, parseFlatDcf, type BackupInfo, type VaultConnection, type Workspace } from "../api";
 import { setVaultAccess } from "../app/access";
 import {
   blockedByMixedContent,
@@ -246,6 +246,7 @@ export interface AppSettingsModalProps {
   onSelectTheme: (id: ThemeId) => void;
   onSelectScale: (scale: ScaleId) => void;
   onSetVimMode: (enabled: boolean) => void;
+  onSetMirrorDir?: (dir: string) => void;
   onConnectTo: (url: string, workspaceId?: number) => void;
   /** The same server list the vault switcher uses (servers.ts). */
   onAddServer: (label: string, url: string) => void;
@@ -277,6 +278,14 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [checkingRelease, setCheckingRelease] = createSignal(false);
   const [releaseInfo, setReleaseInfo] = createSignal<GithubReleaseCheck | "error" | null>(null);
   const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mise">("");
+  const activeMirrorDir = () => (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_dir ?? "").trim();
+  const [mirrorDraft, setMirrorDraft] = createSignal(activeMirrorDir());
+  createEffect(
+    () => activeMirrorDir(),
+    (saved) => {
+      setMirrorDraft(saved);
+    },
+  );
   let vaultsSectionEl: HTMLDivElement | undefined;
   const [, setTokenTick] = createSignal(0);
   const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
@@ -777,6 +786,56 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               style="font-size: 11px; font-family: var(--mono); margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
             >
               {clipCliSnippet()}
+            </div>
+          </div>
+        </Show>
+
+        <Show when={props.connected && props.workspace && props.onSetMirrorDir}>
+          <div class="field" style="margin-top: 10px">
+            <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span>Live Folder Mirror</span>
+              <span class="muted" style="font-size: 11px; font-weight: 400">
+                {activeMirrorDir() ? "Active (syncs every 2s)" : "Off"}
+              </span>
+            </label>
+            <div class="row" style="gap: 6px; align-items: center">
+              <input
+                type="text"
+                placeholder="~/Notes/Personal"
+                value={mirrorDraft()}
+                onInput={(e) => setMirrorDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    props.onSetMirrorDir?.(mirrorDraft());
+                  }
+                }}
+                style="flex: 1; font-family: var(--mono); font-size: 12px"
+              />
+              <button
+                type="button"
+                class="btn compact primary"
+                disabled={mirrorDraft().trim() === activeMirrorDir()}
+                onClick={() => props.onSetMirrorDir?.(mirrorDraft())}
+              >
+                {activeMirrorDir() ? "Save" : "Enable"}
+              </button>
+              <Show when={activeMirrorDir()}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    setMirrorDraft("");
+                    props.onSetMirrorDir?.("");
+                  }}
+                >
+                  Disable
+                </button>
+              </Show>
+            </div>
+            <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
+              Mirrors this vault live on the server as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
+              <code>.canvas</code>, and <code>assets/</code> files. Ready for Git, Obsidian, or any editor.
             </div>
           </div>
         </Show>
