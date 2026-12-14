@@ -34,13 +34,16 @@ function walk(dir: string) {
     } else if (st.isFile()) {
       const rel = relative(distDir, full).replace(/\\/g, "/");
       const raw = readFileSync(full);
-      files.push({ webPath: `/${rel}`, data: raw });
       if (COMPRESSIBLE_EXT.test(rel) && raw.length >= 1024) {
         const gz = Buffer.from(Bun.gzipSync(raw, { level: 9 }));
         if (gz.length < raw.length - 64) {
+          // Store only the pre-compressed asset; the server serves it straight
+          // to gzip-capable clients and inflates on the fly for rare others.
           files.push({ webPath: `/${rel}.gz`, data: gz });
+          continue;
         }
       }
+      files.push({ webPath: `/${rel}`, data: raw });
     }
   }
 }

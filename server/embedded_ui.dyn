@@ -10,6 +10,7 @@
 
 use "core/bytes"
 use "core/io"
+use "heap/compress/gzip"
 use "heap/mem"
 use "heap/strings"
 use "std/net/http"
@@ -60,29 +61,32 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
   if immutable { cache = "public, max-age=31536000, immutable" }
 
   accept_enc := http.header(req.raw[..req.header_length], "Accept-Encoding") catch ""
-  if bytes.contains(accept_enc, "gzip") {
-    gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
-    if gz.len > 0 {
-      headers: [4]http.Header = [
-        http.Header{ name: "Cache-Control", value: cache },
-        http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-        http.Header{ name: "Content-Encoding", value: "gzip" },
-        http.Header{ name: "Vary", value: "Accept-Encoding" },
-      ]
-      try http.respond(res, gz, http.ResponseOptions{
-        status: 200,
-        content_type: mime,
-        headers: headers[..],
-      })
-      return true
-    }
+  gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
+  if gz.len > 0 && bytes.contains(accept_enc, "gzip") {
+    headers: [4]http.Header = [
+      http.Header{ name: "Cache-Control", value: cache },
+      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+      http.Header{ name: "Content-Encoding", value: "gzip" },
+      http.Header{ name: "Vary", value: "Accept-Encoding" },
+    ]
+    try http.respond(res, gz, http.ResponseOptions{
+      status: 200,
+      content_type: mime,
+      headers: headers[..],
+    })
+    return true
   }
 
   data := find_embedded_ui(path)
+  if data.len == 0 && gz.len > 0 {
+    inflated := gzip.decompress(arena, gz) catch { return false }
+    data = inflated.value
+  }
   if data.len == 0 { return false }
-  headers: [2]http.Header = [
+  headers: [3]http.Header = [
     http.Header{ name: "Cache-Control", value: cache },
     http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+    http.Header{ name: "Vary", value: "Accept-Encoding" },
   ]
   try http.respond(res, data, http.ResponseOptions{
     status: 200,

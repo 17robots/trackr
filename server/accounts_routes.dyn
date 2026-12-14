@@ -380,9 +380,6 @@ fn create_personal_vault_for_user(arena: *mem.Arena, username: str) *VaultSlot {
     return nil
   }
   sync.unlock(&vault_host.lock)
-  if core.runs_automations(slot.app.engine) {
-    start_automation_worker(slot.arena, &slot.app) catch {}
-  }
   return slot
 }
 
@@ -859,7 +856,7 @@ fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr 
   json.array_begin(&w)
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     sync.lock(&accounts_lock)
     role := core.vault_role(arena, accounts, slot.name, user.id)

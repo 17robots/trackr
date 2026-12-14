@@ -175,7 +175,9 @@ fn hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
   salt: [16]u8
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
-  work := mem.push_array<u64>(arena, password.argon2id_workspace_words(params))
+  work_arena := mem.arena_alloc(0)
+  defer mem.arena_release(work_arena)
+  work := mem.push_array<u64>(work_arena, password.argon2id_workspace_words(params))
   digest: [32]u8
   password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   out := mem.push_bytes(arena, 160)
@@ -183,8 +185,11 @@ fn hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
 }
 
 fn verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
+  _ = arena
   words := password.argon2id_verify_words(encoded) catch { return false }
-  work := mem.push_array<u64>(arena, words)
+  work_arena := mem.arena_alloc(0)
+  defer mem.arena_release(work_arena)
+  work := mem.push_array<u64>(work_arena, words)
   return password.argon2id_verify(encoded, pw, work) catch false
 }
 

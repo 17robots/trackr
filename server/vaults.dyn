@@ -51,6 +51,7 @@ struct VaultSlot {
   arena: *mem.Arena,
   removed: bool,
   last_used_at: i64,
+  mirrors: [8]MirrorSlot,
   app: ServerApp,
   table: http.Router<ServerApp>,
 }
@@ -59,7 +60,7 @@ struct VaultHost {
   dir: str,
   lock: sync.Mutex,
   count: usize,
-  slots: [MaxVaults]VaultSlot,
+  slots: [MaxVaults]*VaultSlot,
 }
 
 vault_host: VaultHost
@@ -103,7 +104,8 @@ fn open_vault_path_with_arena_locked(arena: *mem.Arena, name: str, file: str, pa
     ws := try core.ensure_workspace(arena, eng, "default", ws_title)
     shown = ws.name
   }
-  slot := &vault_host.slots[vault_host.count]
+  slot := mem.push<VaultSlot>(arena)
+  slot.* = VaultSlot{}
   slot.name = strings.format(arena, "{}", name)
   slot.file = strings.format(arena, "{}", file)
   slot.full_path = path
@@ -116,6 +118,7 @@ fn open_vault_path_with_arena_locked(arena: *mem.Arena, name: str, file: str, pa
   slot.table = http.router(routes[..], &slot.app)
   slot.table.fallback = handle_fallback
   if slot.table.failed { fail slot.table.failure }
+  vault_host.slots[vault_host.count] = slot
   vault_host.count += 1
   return slot
 }
@@ -125,7 +128,7 @@ fn find_vault(name: str) *VaultSlot {
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
   for i in 0..vault_host.count {
-    if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, name) { return &vault_host.slots[i] }
+    if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, name) { return vault_host.slots[i] }
   }
   return nil
 }
@@ -185,7 +188,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
   json.key(&w, "vaults")
   json.array_begin(&w)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     if active && (user.id == 0 || !can_see_vault(arena, user, slot.name)) { continue }
     // A page on another origin sees vaults only with a token, even on an
@@ -243,7 +246,8 @@ fn write_copy_fields(arena: *mem.Arena, w: *json.Writer, slot: *VaultSlot) {
 }
 
 fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr {
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   creator := core.User{}
   if accounts_active(arena) {
     creator = request_user(arena, req)
@@ -309,9 +313,6 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     core.set_member(arena, accounts, slot.name, creator.id, "owner") catch {}
     sync.unlock(&accounts_lock)
   }
-  if core.runs_automations(slot.app.engine) {
-    start_automation_worker(slot.arena, &slot.app) catch {}
-  }
   console.println("trackr: created vault {} at /v/{}", slot.title, slot.name)
   w := json.writer(mem.push_bytes(arena, 256 + 6 * (2 * name.len + slot.title.len)))
   json.object_begin(&w)
@@ -329,7 +330,7 @@ fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     if &slot.app == app {
       if bytes.equal(ws_slug, "default") || slot.title.len == 0 {
@@ -593,7 +594,7 @@ fn trimmed_url(url: str) str {
 // The open copy of the vault at url, or nil. Call with the host lock held.
 fn copy_of_locked(arena: *mem.Arena, url: str) *VaultSlot {
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed || !core.is_device(slot.app.engine) { continue }
     sync.lock(&slot.app.lock)
     remote := core.sync_self(arena, slot.app.engine).remote
@@ -866,7 +867,8 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     try send_json(res, 204, "")
     return
   }
-  arena := evented.arena(res)
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
   if bytes.equal(path, "/api/v1/meta") {
     try send_json(res, 200, encode_vaults(arena, req, true))
     return
@@ -954,7 +956,7 @@ fn handle_offbox_backup_all(res: *http.Response, arena: *mem.Arena, user: core.U
   uploaded: i64 = 0
   failed: i64 = 0
   for i in 0..count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     sub := mem.arena_alloc(0)
     sync.lock(&slot.app.lock)
@@ -989,23 +991,37 @@ fn handle_offbox_backup_all(res: *http.Response, arena: *mem.Arena, user: core.U
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn vault_memory_trimmer(_host: *VaultHost) {
+  // One shared background worker for all vaults: runs automations, folder
+// mirrors, schedules, relay sync, and every 5 minutes shrinks idle SQLite
+// page caches (replacing N per-vault worker threads).
+fn vaults_background_worker(_host: *VaultHost) {
+  ticks: i64 = 0
+  setup := mem.arena_alloc(0)
+  match_every := match_tick_seconds(setup)
+  mem.arena_release(setup)
   for {
-    time.sleep(300 * time.Second)
     now := time.realtime_now().seconds
     sync.lock(&vault_host.lock)
     count := vault_host.count
     sync.unlock(&vault_host.lock)
     for i in 0..count {
-      slot := &vault_host.slots[i]
-      if slot.removed { continue }
-      if now - slot.last_used_at < 300 { continue }
-      arena := mem.arena_alloc(0)
-      sync.lock(&slot.app.lock)
-      core.shrink_memory(arena, slot.app.engine)
-      sync.unlock(&slot.app.lock)
-      mem.arena_release(arena)
+      slot := vault_host.slots[i]
+      if slot == nil || slot.removed { continue }
+      if core.runs_automations(slot.app.engine) {
+        _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
+      }
+      if ticks > 0 && ticks % 300 == 0 && now - slot.last_used_at >= 300 {
+        arena := mem.arena_alloc(0)
+        sync.lock(&slot.app.lock)
+        if !slot.app.auto_stop {
+          core.shrink_memory(arena, slot.app.engine)
+        }
+        sync.unlock(&slot.app.lock)
+        mem.arena_release(arena)
+      }
     }
+    ticks += 1
+    time.sleep(time.Second)
   }
 }
 
@@ -1068,13 +1084,9 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   load_desktop_state(arena)
 
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     ensure_daily_backup_today(&slot.app)
     core.shrink_memory(arena, slot.app.engine)
-    // An offline copy syncs with home; only home runs automations.
-    if core.runs_automations(slot.app.engine) {
-      try start_automation_worker(slot.arena, &slot.app)
-    }
     if core.is_device(slot.app.engine) {
       try start_sync_worker(slot.arena, &slot.app)
       me := core.sync_self(arena, slot.app.engine)
@@ -1083,7 +1095,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     }
     console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
   }
-  _ = thread.spawn<VaultHost>(arena, vault_memory_trimmer, &vault_host, thread.SpawnOptions{ stack_size: 256 * mem.KiB }) catch nil
+  _ = try thread.spawn<VaultHost>(arena, vaults_background_worker, &vault_host, thread.SpawnOptions{ stack_size: 1 * mem.MiB })
   try start_parent_watch(arena, &vault_host.slots[0].app)
   users := core.user_count(arena, accounts)
   if users == 0 && exposed {

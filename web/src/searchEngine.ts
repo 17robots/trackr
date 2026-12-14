@@ -48,7 +48,20 @@ export interface IndexedNodeEntry {
   tagsLow: Set<string>;
   propEntries: Array<{ key: string; keyLow: string; val: string; valLow: string }>;
   propsFlatLow: string;
-  bodyLow: string;
+}
+
+const bodyLowCache = new WeakMap<TrackrNode, string>();
+
+/** Lazily lowercases a node's markdown body on demand so idle vaults don't duplicate all bodies in RAM. */
+function getBodyLow(node: TrackrNode): string {
+  const body = node.body_md;
+  if (!body) return "";
+  let low = bodyLowCache.get(node);
+  if (low === undefined) {
+    low = body.toLowerCase();
+    bodyLowCache.set(node, low);
+  }
+  return low;
 }
 
 /** Fast field-by-field substring check without keeping a duplicate concatenated haystack in RAM. */
@@ -60,7 +73,7 @@ export function entryContainsTerm(entry: IndexedNodeEntry, termLow: string): boo
   for (let i = 0; i < entry.modelsLow.length; i++) {
     if (entry.modelsLow[i].includes(termLow)) return true;
   }
-  return entry.bodyLow.includes(termLow);
+  return getBodyLow(entry.node).includes(termLow);
 }
 
 export interface WorkspaceSearchIndex {
@@ -145,7 +158,6 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
     }
 
     const body = n.body_md ?? "";
-    const bodyLow = body.toLowerCase();
     if (body.includes("#")) {
       INLINE_TAG_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
@@ -169,7 +181,6 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
       tagsLow,
       propEntries,
       propsFlatLow,
-      bodyLow,
     };
     nodeEntryCache.set(n, { breadcrumb, entry });
     entries.push(entry);
@@ -353,7 +364,7 @@ export function searchWorkspaceMatches(
       else if (termsLow.every((t) => entry.titleLow.includes(t))) score += 420;
       else if (termsLow.some((t) => entry.titleLow.includes(t))) score += 220;
       if (termsLow.some((t) => entry.propsFlatLow.includes(t))) score += 110;
-      if (termsLow.some((t) => entry.bodyLow.includes(t))) score += 70;
+      if (termsLow.some((t) => getBodyLow(entry.node).includes(t))) score += 70;
     } else {
       score += 200;
     }
@@ -447,7 +458,7 @@ export function searchWorkspaceMatches(
     }
 
     // 3. Body line-by-line matches (only split if body actually contains at least one term!)
-    const bodyCheck = caseSensitive ? (n.body_md ?? "") : entry.bodyLow;
+    const bodyCheck = caseSensitive ? (n.body_md ?? "") : getBodyLow(n);
     const bodyHasAny = parsed.terms.some((t) => bodyCheck.includes(t));
     if (n.body_md && bodyHasAny) {
       const lines = n.body_md.split(/\r?\n/);

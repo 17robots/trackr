@@ -10,9 +10,9 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     _ = try orm.exec_sql(arena, db, "PRAGMA journal_mode = WAL")
     _ = try orm.exec_sql(arena, db, "PRAGMA synchronous = NORMAL")
     _ = try orm.exec_sql(arena, db, "PRAGMA busy_timeout = 5000")
-    _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -8000")
+    _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -2000")
     _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
-    _ = orm.exec_sql(arena, db, "PRAGMA mmap_size = 67108864") catch 0
+    _ = orm.exec_sql(arena, db, "PRAGMA mmap_size = 0") catch 0
   }
   migrations: [12]orm.Migration = [
     orm.Migration{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },

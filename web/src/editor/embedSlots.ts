@@ -294,7 +294,18 @@ export function createEmbedSlots(
       return;
     }
     setEmbedMounts(ids.map((id) => ({ blockId: id, el: getOrCreateEmbedHost(id) })));
+    if (embedDomCache.size > ids.length) {
+      const activeIds = new Set(ids);
+      for (const cachedId of embedDomCache.keys()) {
+        if (!activeIds.has(cachedId)) embedDomCache.delete(cachedId);
+      }
+    }
     syncEmbedViewportLock(ids.length);
+  }
+
+  function clearEmbedDomCache() {
+    embedDomCache.clear();
+    activeEmbedFocusTarget = null;
   }
 
   function findEmbedLinePos(blockId: number): number | null {
@@ -499,6 +510,7 @@ export function createEmbedSlots(
     setEmbedMounts,
     getOrCreateEmbedHost,
     syncEmbedMounts,
+    clearEmbedDomCache,
     enterEmbedSlot,
     focusAroundEmbed,
     focusAtBottomOfEditor,

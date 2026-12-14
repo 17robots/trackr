@@ -231,6 +231,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     setEmbedMounts,
     getOrCreateEmbedHost,
     syncEmbedMounts,
+    clearEmbedDomCache,
     enterEmbedSlot,
     focusAroundEmbed,
     focusAtBottomOfEditor,
@@ -803,6 +804,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   function destroyCodeMirror() {
     flushSave();
     setEmbedMounts([]);
+    clearEmbedDomCache();
     undoSession += 1;
     lastStep = null;
     if (cmView) {

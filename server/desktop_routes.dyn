@@ -230,13 +230,13 @@ fn linked_registry_path(arena: *mem.Arena) str {
 fn save_linked_vaults_locked(arena: *mem.Arena) {
   size: usize = 128
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
+    s := vault_host.slots[i]
     if !s.removed && s.external { size += 16 + s.full_path.len * 6 }
   }
   w := json.writer(mem.push_bytes(arena, size))
   json.array_begin(&w)
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
+    s := vault_host.slots[i]
     if !s.removed && s.external && s.full_path.len > 0 {
       json.text(&w, s.full_path)
     }
@@ -277,7 +277,7 @@ fn unique_vault_slug_locked(arena: *mem.Arena, stem: str) str {
 // Finds a live slot already serving full_path, or nil. Call with vault_host.lock held.
 fn find_slot_by_path_locked(full_path: str) *VaultSlot {
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
+    s := vault_host.slots[i]
     if !s.removed && bytes.equal(s.full_path, full_path) { return s }
   }
   return nil
@@ -317,9 +317,6 @@ fn open_or_find_external_vault(arena: *mem.Arena, full_path: str, allow_create: 
   sync.unlock(&vault_host.lock)
 
   ensure_daily_backup_today(&slot.app)
-  if core.runs_automations(slot.app.engine) {
-    start_automation_worker(slot.arena, &slot.app) catch {}
-  }
   if core.is_device(slot.app.engine) {
     start_sync_worker(slot.arena, &slot.app) catch {}
   }
@@ -448,7 +445,7 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, arena: *me
   sync.lock(&vault_host.lock)
   found: *VaultSlot = nil
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
+    s := vault_host.slots[i]
     if !s.removed && bytes.equal(s.name, name) {
       found = s
       break
@@ -765,7 +762,7 @@ fn count_local_host_vaults() usize {
   defer sync.unlock(&vault_host.lock)
   n: usize = 0
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     if core.is_device(slot.app.engine) { continue }
     n += 1

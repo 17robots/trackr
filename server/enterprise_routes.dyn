@@ -117,7 +117,7 @@ fn user_storage_used_bytes(arena: *mem.Arena, user_id: i64) i64 {
   total: i64 = 0
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
+    slot := vault_host.slots[i]
     if slot.removed { continue }
     mine := false
     for j in 0..owned_n {
