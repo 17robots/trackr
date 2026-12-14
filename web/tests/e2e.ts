@@ -6306,10 +6306,10 @@ async function run() {
         await until("back on this computer", vaultShown, (s) => s.vault === "Personal" && s.href.startsWith(urlA));
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
         await until("the other server is still signed in", () => groupState(urlB), (g) => g?.user === "ann" && g.newVault);
-        // Admin sees Users… on the remote server card even while viewing a local vault,
+        // Admin sees a single Admin… button on the remote server card even while viewing a local vault,
         // and can open the admin modal + My Account (MCP API keys) directly for urlB.
-        await until("Users… shows on remote card from local vault", () => safeEval(`!!document.querySelector('.vault-server-group[data-server=${JSON.stringify(urlB)}] .vault-users')`, false), (v) => v);
-        await clickIn(urlB, ".vault-users");
+        await until("Admin… shows on remote card from local vault", () => safeEval(`!!document.querySelector('.vault-server-group[data-server=${JSON.stringify(urlB)}] .vault-admin')`, false), (v) => v);
+        await clickIn(urlB, ".vault-admin");
         await until("admin modal opens for urlB", () => safeEval(`({ ok: !!document.querySelector('.accounts-modal'), tab: !!document.querySelector('.accounts-tabs [data-tab=account]') })`, { ok: false, tab: false }), (v) => v.ok && v.tab);
         await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=account]').click()`);
         await until("My Account tab renders MCP key form", () => safeEval(`!!document.querySelector('.accounts-add-key')`, false), (v) => v);
@@ -6381,8 +6381,10 @@ async function run() {
         await cdp.navigate(`${url}/v/personal/`);
         await signInPage("ann", "ann-password");
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
-        await until("an admin gets Users… and Members…", () => safeEval(`[!!document.querySelector('.vault-users'), !!document.querySelector('.vault-members')]`, [false, false]), (v) => v[0] && v[1]);
-        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("an admin gets the single Admin… button", () => safeEval(`[!!document.querySelector('.vault-admin'), !!document.querySelector('.vault-users'), !!document.querySelector('.vault-members')]`, [false, true, true]), (v) => v[0] && !v[1] && !v[2]);
+        await cdp.eval(`document.querySelector('.vault-admin').click()`);
+        await until("Users tab shows in admin modal", () => safeEval(`!!document.querySelector('.accounts-tabs [data-tab=users]')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=users]').click()`);
         await until("the users table lists ann", () => rows(".accounts-table tr[data-user]"), (r) => r.join() === "ann");
 
         await fill([[".accounts-new-name", "cy"], [".accounts-new-password", "cy-password"]]);
@@ -6421,15 +6423,15 @@ async function run() {
         await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
         await signInPage("cy", "cy-password");
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
-        await until("cy sees Personal, and no admin links", () => safeEval(`[document.querySelector('.vault-row[data-vault=personal]')?.textContent ?? '', !!document.querySelector('.vault-users'), !!document.querySelector('.vault-server-user')]`, ["", true, false] as [string, boolean, boolean]), (v) => v[0].includes("Personal") && !v[1] && v[2]);
+        await until("cy sees Personal, and no admin links", () => safeEval(`[document.querySelector('.vault-row[data-vault=personal]')?.textContent ?? '', !!document.querySelector('.vault-admin'), !!document.querySelector('.vault-server-user')]`, ["", true, false] as [string, boolean, boolean]), (v) => v[0].includes("Personal") && !v[1] && v[2]);
         await cdp.eval(`document.querySelector('.vault-sign-out').click()`);
         await until("signed out again", vaultShown, (s) => s.login);
 
         // Invite code registration + open self-registration toggle.
         await signInPage("ann", "ann-password");
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
-        await until("Users link shows for ann", () => safeEval(`!!document.querySelector('.vault-users')`, false), (v) => v);
-        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("Admin link shows for ann", () => safeEval(`!!document.querySelector('.vault-admin')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-admin').click()`);
         await until("Signup & Invites tab shows", () => safeEval(`!!document.querySelector('.accounts-tabs [data-tab=invites]')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=invites]').click()`);
         await until("invite form shows", () => safeEval(`!!document.querySelector('.accounts-add-invite')`, false), (v) => v);
@@ -6456,8 +6458,8 @@ async function run() {
         // Open self-registration: admin toggles it on; eva creates an account and gets her own private vault.
         await signInPage("ann", "ann-password");
         await cdp.eval(`document.querySelector('.vault-trigger').click()`);
-        await until("Users link shows for toggle", () => safeEval(`!!document.querySelector('.vault-users')`, false), (v) => v);
-        await cdp.eval(`document.querySelector('.vault-users').click()`);
+        await until("Admin link shows for toggle", () => safeEval(`!!document.querySelector('.vault-admin')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.vault-admin').click()`);
         await until("invites tab ready", () => safeEval(`!!document.querySelector('.accounts-tabs [data-tab=invites]')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.accounts-tabs [data-tab=invites]').click()`);
         await until("open signup toggle renders", () => safeEval(`!!document.querySelector('.accounts-allow-signup')`, false), (v) => v);

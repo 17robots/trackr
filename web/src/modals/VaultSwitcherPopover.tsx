@@ -1080,21 +1080,42 @@ function ServerGroup(props: ServerGroupProps) {
                 + Open file…
               </button>
             </Show>
-            <Show when={currentVault() && meta()?.accounts && (user()?.is_admin || currentVault()?.role === "owner")}>
-              <button
-                type="button"
-                class="vault-chip vault-members"
-                onClick={() => {
-                  const v = currentVault();
-                  if (!v) return;
-                  props.popover.onClose();
-                  props.popover.onOpenAccounts("members", { name: v.name, title: v.title }, props.origin);
-                }}
-              >
-                Members…
-              </button>
-            </Show>
-            <Show when={user()?.is_admin}>
+            <Show
+              when={user()?.is_admin}
+              fallback={
+                <Show
+                  when={currentVault() && meta()?.accounts && currentVault()?.role === "owner"}
+                  fallback={
+                    <Show when={user()}>
+                      <button
+                        type="button"
+                        class="vault-chip vault-account"
+                        onClick={() => {
+                          const v = currentVault();
+                          props.popover.onClose();
+                          props.popover.onOpenAccounts("account", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
+                        }}
+                      >
+                        Account…
+                      </button>
+                    </Show>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="vault-chip vault-members"
+                    onClick={() => {
+                      const v = currentVault();
+                      if (!v) return;
+                      props.popover.onClose();
+                      props.popover.onOpenAccounts("members", { name: v.name, title: v.title }, props.origin);
+                    }}
+                  >
+                    Members…
+                  </button>
+                </Show>
+              }
+            >
               <button
                 type="button"
                 class="vault-chip vault-admin"
@@ -1105,30 +1126,6 @@ function ServerGroup(props: ServerGroupProps) {
                 }}
               >
                 Admin…
-              </button>
-              <button
-                type="button"
-                class="vault-chip vault-users"
-                onClick={() => {
-                  const v = currentVault();
-                  props.popover.onClose();
-                  props.popover.onOpenAccounts("users", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
-                }}
-              >
-                Users…
-              </button>
-            </Show>
-            <Show when={user()}>
-              <button
-                type="button"
-                class="vault-chip vault-account"
-                onClick={() => {
-                  const v = currentVault();
-                  props.popover.onClose();
-                  props.popover.onOpenAccounts("account", { name: v?.name ?? "", title: v?.title ?? "" }, props.origin);
-                }}
-              >
-                Account…
               </button>
             </Show>
           </div>
