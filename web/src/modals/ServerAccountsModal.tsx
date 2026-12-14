@@ -365,6 +365,10 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       await call("DELETE", `/api/v1/vaults/${encodeURIComponent(vaultName)}`);
       setConfirmArchiveVault(null);
       if (expandedVaultName() === vaultName) setExpandedVaultName(null);
+      if (vaultName === props.vault.name) {
+        window.location.href = `${props.origin}/`;
+        return;
+      }
       setNotice(`Archived vault "${vaultName}".`);
       await loadVaults();
     });

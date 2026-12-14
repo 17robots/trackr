@@ -588,6 +588,19 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         vimCompartment.of(
           props.vimMode && getLoadedVim() ? Prec.high(getLoadedVim()!.vim({ status: false })) : [],
         ),
+        // Defense-in-depth: while Vim mode is active and NOT in Insert/Replace mode
+        // (or while the Vim chunk is still loading), never let stray/unmapped text
+        // input leak into the document. Runs after Vim's own Prec.high inputHandler.
+        EditorView.inputHandler.of((view) => {
+          if (!props.vimMode) return false;
+          const runtime = getLoadedVim();
+          if (!runtime) return true;
+          const cm = runtime.getCM(view);
+          const vim = cm?.state?.vim as { insertMode?: boolean } | undefined;
+          const isVimOp = Boolean((cm as { curOp?: { isVimOp?: boolean } } | null)?.curOp?.isVimOp);
+          if (!vim || (!vim.insertMode && !isVimOp)) return true;
+          return false;
+        }),
         readOnlyCompartment.of(readOnlyExtension()),
         customKeys,
         keymap.of(defaultKeymap),

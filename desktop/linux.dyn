@@ -73,6 +73,10 @@ fn platform_self_exe(arena: *mem.Arena, argv0: str) str {
 fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
   home := trimmed_slashes(try process.environment(arena, "HOME"))
   earlier := strings.format(arena, "{}/Trackr", home)
+  if fs.exists(strings.format(arena, "{}/.trackr-linked.json", earlier)) ||
+    fs.exists(strings.format(arena, "{}/.trackr-server.db", earlier)) {
+    return earlier
+  }
   for e in fs.list(arena, earlier) catch [] {
     if bytes.ends_with(e.name, vaultname.Extension) { return earlier }
   }

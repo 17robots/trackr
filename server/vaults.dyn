@@ -1055,6 +1055,9 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
       continue
     }
   }
+  sync.unlock(&vault_host.lock)
+  load_linked_vaults(arena)
+  sync.lock(&vault_host.lock)
   if vault_host.count == 0 {
     _ = open_vault_locked("personal", "personal", "Personal") catch err {
       sync.unlock(&vault_host.lock)
@@ -1062,7 +1065,6 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     }
   }
   sync.unlock(&vault_host.lock)
-  load_linked_vaults(arena)
   load_desktop_state(arena)
 
   for i in 0..vault_host.count {
