@@ -1029,6 +1029,17 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             showToast("Disconnected from Encrypted Relay");
             return st;
           }}
+          onListRelayVaults={(input) => client().listRelayVaults(input).then((r) => r.vaults ?? [])}
+          onListRelayDevices={() => client().listRelayDevices().then((r) => r.devices ?? [])}
+          onRevokeRelayDevice={async (deviceId) => {
+            await client().revokeRelayDevice(deviceId);
+            showToast(`Revoked Relay device #${deviceId}`);
+          }}
+          onCompactRelay={async () => {
+            const res = await client().compactRelaySnapshot();
+            showToast(`Compacted encrypted snapshot (pruned ${res.pruned} old delta${res.pruned === 1 ? "" : "s"})`);
+            return res;
+          }}
           onCreateBackup={async () => {
             const res = await client().createBackup();
             showToast(`Saved DB snapshot: ${res.backup.filename}`);

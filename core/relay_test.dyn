@@ -1,5 +1,6 @@
 use "core/bytes"
 use "heap/mem"
+use "heap/strings"
 use "std/fs"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -70,10 +71,14 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     testing.expect(false, "derive keys1 failed")
     return
   }
-  rv := relay_create_vault(arena, relay, acc.id, "", salt, keys1.key_check_hex) catch {
+  name_enc := seal_meta_b64(arena, &keys1, "custom-uid-1234", "Personal Notes") catch ""
+  rv := relay_create_vault(arena, relay, acc.id, "custom-uid-1234", salt, keys1.key_check_hex, name_enc, "Arch Desktop") catch {
     testing.expect(false, "relay_create_vault failed")
     return
   }
+  testing.expect(!bytes.contains(rv.name_enc, "Personal Notes"), "relay hides vault name")
+  dec_name := open_meta_b64(arena, &keys1, rv.uid, rv.name_enc) catch ""
+  testing.expect(bytes.equal(dec_name, "Personal Notes"), "client decrypts vault name")
   configure_relay_sync(arena, dev1, RelaySyncConfig{
     enabled: 1,
     relay_url: "http://127.0.0.1:7332",
@@ -118,7 +123,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     return
   }
   defer close_engine(dev2)
-  join2 := relay_register_device(arena, relay, acc.id, rv.uid) catch {
+  join2 := relay_register_device(arena, relay, acc.id, rv.uid, "MacBook Air") catch {
     testing.expect(false, "relay_register_device failed")
     return
   }
@@ -205,7 +210,70 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
   }) catch []
   testing.expect(dev1_nodes.len == 2, "dev1 now has both Secret Roadmap and Mobile Thought")
 
-  // 5. Quota enforcement rejects oversized delta when storage limit is exceeded.
+  // 5. Encrypted Snapshot Compaction: upload checkpoint through seq 2, prune old deltas, verify head & snapshot!
+  snap_json := relay_export_full_batch(arena, dev1) catch ""
+  snap_env := seal_envelope_b64(arena, &keys1, rv.uid, 1, snap_json) catch ""
+  pruned := relay_put_snapshot(arena, relay, acc.id, rv.uid, 1, 2, snap_env) catch -1
+  testing.expect(pruned == 2, "compaction pruned both old deltas")
+  after_compact := relay_pull_deltas(arena, relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
+  testing.expect(after_compact.deltas.len == 0, "pruned deltas are gone from relay_deltas")
+  got_snap := relay_get_snapshot(arena, relay, acc.id, rv.uid) catch { break RelaySnapshot{} }
+  testing.expect(got_snap.through_seq == 2, "snapshot records through_seq = 2")
+  head_now := relay_vault_head(arena, relay, acc.id, rv.uid) catch { break RelayHead{} }
+  testing.expect(head_now.head == 2 && head_now.snapshot_seq == 2, "head reflects snapshot_seq")
+
+  // 6. Device list & revocation: revoking device 2 blocks future pushes from device 2.
+  devs := relay_list_devices(arena, relay, acc.id, rv.uid) catch []
+  testing.expect(devs.len == 2, "relay tracks both registered devices")
+  relay_revoke_device(arena, relay, acc.id, rv.uid, 2) catch {
+    testing.expect(false, "relay_revoke_device failed")
+    return
+  }
+  revoked_blocked := false
+  _ = relay_append_delta(arena, relay, acc.id, rv.uid, 2, env2) catch {
+    revoked_blocked = true
+    break 0
+  }
+  testing.expect(revoked_blocked, "revoked device cannot push deltas")
+
+  // 7. Password rotation revokes old session token & issues a working new token.
+  new_tok := relay_change_password(arena, relay, acc.id, "hunter2-strong", "new-stronger-pw") catch ""
+  testing.expect(new_tok.len == 64, "password rotation returns fresh token")
+  old_valid := true
+  _ = relay_session_account(arena, relay, sess.token) catch {
+    old_valid = false
+    break RelayAccount{}
+  }
+  testing.expect(!old_valid, "old session revoked on password change")
+  new_acc := relay_session_account(arena, relay, new_tok) catch { break RelayAccount{} }
+  testing.expect(new_acc.id == acc.id, "new session token works")
+
+  // 8. Stripe billing webhook verification + Pro/Free plan updates.
+  stripe_sec := "whsec_test_secret_123"
+  stripe_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"alice@example.com\"}}}"
+  sig_hex := compute_stripe_v1_sig(arena, stripe_sec, "1700000000", stripe_body)
+  hdr := strings.format(arena, "t=1700000000,v1={}", sig_hex)
+  testing.expect(verify_stripe_signature(arena, stripe_sec, hdr, stripe_body, 1700000050), "valid stripe signature verifies")
+  testing.expect(!verify_stripe_signature(arena, stripe_sec, hdr, stripe_body, 1700000500), "expired stripe signature fails replay check")
+  testing.expect(!verify_stripe_signature(arena, "wrong_secret", hdr, stripe_body, 1700000050), "wrong stripe secret fails")
+  sr := apply_stripe_webhook_event(arena, relay, stripe_body) catch { break StripeWebhookResult{} }
+  testing.expect(sr.updated && bytes.equal(sr.plan, "pro"), "checkout.session.completed upgrades account to pro")
+
+  // 9. AWS SigV4 (S3 / Cloudflare R2) request signing produces valid AWS4-HMAC-SHA256 headers.
+  s3_cfg := RelayS3Config{
+    endpoint: "https://acct.r2.cloudflarestorage.com",
+    bucket: "trackr-sync",
+    region: "auto",
+    access_key: "AKIAEXAMPLE",
+    secret_key: "SECRETEXAMPLE",
+    prefix: "blobs",
+  }
+  uri := s3_object_uri(arena, &s3_cfg, rv.uid, bid)
+  signed := s3_sign_request(arena, &s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch { break S3SignedRequest{} }
+  testing.expect(bytes.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
+  testing.expect(bytes.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
+
+  // 10. Quota enforcement rejects oversized delta when storage limit is exceeded.
   relay_set_account_plan(arena, relay, "alice@example.com", "tiny", 10) catch {}
   quota_rejected := false
   _ = relay_append_delta(arena, relay, acc.id, rv.uid, 1, env2) catch {

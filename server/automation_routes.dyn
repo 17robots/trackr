@@ -391,10 +391,10 @@ struct MirrorSlot {
 }
 
 fn hash_mirror_path(s: str) u64 {
-  h: u64 = 14695981039346656037
+  h: u64 = 2166136261
   for i in 0..s.len {
     h ^= #cast(u64, s[i])
-    h = (h & 0x00FFFFFFFFFFFFFF) * 16777619 + (h >> 56)
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   if h == 0 { return 1 }
   return h
@@ -504,9 +504,7 @@ fn automation_worker(app: *ServerApp) {
         _ = core.dispatch_matches(arena, app.engine, &app.lock, ws.id, &clock)
       }
     }
-    if ticks % 3 == 0 {
-      _ = run_relay_sync_round(arena, app)
-    }
+    _ = run_relay_sync_round(arena, app)
     mem.arena_release(arena)
     sync.lock(&app.lock)
     app.auto_busy = false

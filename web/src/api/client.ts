@@ -3,7 +3,9 @@ import type {
   AutomationRun,
   BackupInfo,
   RelayConnectInput,
+  RelayDeviceInfo,
   RelaySyncStatus,
+  RelayVaultOption,
   PageBlock,
   Model,
   ModelForm,
@@ -281,6 +283,29 @@ export class TrackrClient {
 
   disconnectRelay() {
     return this.request<RelaySyncStatus>("/api/v1/relay/disconnect", {
+      method: "POST",
+    });
+  }
+
+  listRelayVaults(input: { relay_url: string; email: string; password: string; passphrase?: string }) {
+    return this.request<{ vaults: RelayVaultOption[] }>("/api/v1/relay/vaults", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  listRelayDevices() {
+    return this.request<{ devices: RelayDeviceInfo[] }>("/api/v1/relay/devices");
+  }
+
+  revokeRelayDevice(deviceId: number) {
+    return this.request<{ revoked: boolean }>(`/api/v1/relay/devices/${deviceId}`, {
+      method: "DELETE",
+    });
+  }
+
+  compactRelaySnapshot() {
+    return this.request<{ through_seq: number; pruned: number }>("/api/v1/relay/compact", {
       method: "POST",
     });
   }

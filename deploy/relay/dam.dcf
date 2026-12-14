@@ -1,0 +1,66 @@
+// Trackr Zero-Knowledge E2EE Sync Relay — Infrastructure stack for `dam`.
+// Provisions local/host state directories and emits typed `desk` outputs.
+// Extend with your cloud provider (`do`, `aws`, `cloudflare`) when ready to deploy publicly.
+
+name = trackr-relay-infra
+
+inputs {
+  env {
+    type = string
+    default = local
+    description = "Deployment environment (local, staging, prod)"
+  }
+  data_dir {
+    type = string
+    default = "/var/lib/trackr-relay"
+    description = "Persistent directory for relay.db (and local blobs if S3/R2 is unset)"
+  }
+  domain {
+    type = string
+    default = "sync.localhost"
+    description = "Public HTTPS domain for Trackr Sync Relay"
+  }
+  relay_port {
+    type = int
+    default = 7332
+  }
+  default_quota_mb {
+    type = int
+    default = 500
+  }
+  s3_endpoint {
+    type = string
+    default = ""
+    description = "Optional Cloudflare R2 / S3 endpoint URL for encrypted blobs"
+  }
+  s3_bucket {
+    type = string
+    default = ""
+    description = "Optional Cloudflare R2 / S3 bucket name"
+  }
+}
+
+resources {
+  relay_data_dir {
+    kind = local.dir
+    props {
+      path = "${input.data_dir}/${input.env}"
+    }
+  }
+
+  desk_vars {
+    kind = local.template_dcf
+    props {
+      path = "${ref.relay_data_dir.path}/infra_outputs.dcf"
+      data {
+        env = "${input.env}"
+        domain = "${input.domain}"
+        relay_db = "${ref.relay_data_dir.path}/relay.db"
+        relay_port = "${input.relay_port}"
+        default_quota_mb = "${input.default_quota_mb}"
+        s3_endpoint = "${input.s3_endpoint}"
+        s3_bucket = "${input.s3_bucket}"
+      }
+    }
+  }
+}

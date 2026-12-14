@@ -34,7 +34,24 @@ export interface RelayConnectInput {
   passphrase: string;
   mode: "create" | "join";
   vault_uid?: string;
+  device_name?: string;
   register?: boolean;
+}
+
+export interface RelayVaultOption {
+  uid: string;
+  name: string;
+  unlocked: boolean;
+  bytes_used: number;
+  created_at: string;
+}
+
+export interface RelayDeviceInfo {
+  device_id: number;
+  name: string;
+  revoked: boolean;
+  created_at: string;
+  last_seen: string;
 }
 
 export interface Model {

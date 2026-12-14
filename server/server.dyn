@@ -69,7 +69,7 @@ thread_local req_accepts_gzip: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [71]http.Route<ServerApp> = [
+routes: [75]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/backups", handle_list_backups),
@@ -141,6 +141,10 @@ routes: [71]http.Route<ServerApp> = [
   http.post("/api/v1/relay/connect", handle_vault_relay_connect),
   http.post("/api/v1/relay/sync", handle_vault_relay_sync_now),
   http.post("/api/v1/relay/disconnect", handle_vault_relay_disconnect),
+  http.post("/api/v1/relay/vaults", handle_vault_relay_list_vaults),
+  http.get("/api/v1/relay/devices", handle_vault_relay_devices),
+  http.delete("/api/v1/relay/devices/:device_id", handle_vault_relay_revoke_device),
+  http.post("/api/v1/relay/compact", handle_vault_relay_compact),
 ]
 
 fn ascii_equal_ci(a: str, b: str) bool {

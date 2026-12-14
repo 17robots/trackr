@@ -1,4 +1,6 @@
 use "core/bytes"
+use "heap/encoding/base64"
+use "heap/encoding/hex"
 use "heap/mem"
 use "std/testing"
 
@@ -93,4 +95,17 @@ pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
     return
   }
   testing.expect(bytes.equal(dec_blob, "PNG_BINARY_BYTES"), "decrypted blob matches original")
+
+  // Cross-language interop vector: MUST match web/src/app/relayCrypto.ts (WebCrypto) byte-for-byte!
+  vk := derive_vault_keys_with_iters(arena, "trackr-vector-pass", "000102030405060708090a0b0c0d0e0f", 1000) catch {
+    testing.expect(false, "derive vector keys failed")
+    return
+  }
+  testing.expect(bytes.equal(vk.key_check_hex, "2e07e0c9b5840cd7b01b5ac8529e33b3"), "key_check matches WebCrypto")
+  vbid := blind_blob_id(arena, &vk, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+  testing.expect(bytes.equal(vbid, "d7abb5d66aaf897177b94bfc02926e40ec65cfba3afd879440a74fd842dcb158"), "blind_blob_id matches WebCrypto")
+  vnonce := hex.decode(arena, "101112131415161718191a1b") catch []
+  venv_raw := seal_bytes_with_nonce(arena, vk.delta_key[..], delta_aad(arena, "v1", 1), vnonce, "hello from dyn") catch []
+  venv_b64 := base64.encode(arena, venv_raw)
+  testing.expect(bytes.equal(venv_b64, "ARAREhMUFRYXGBkaG0kuf/UK02TDGC+edEljGkQEzp5W/eynuuZy60h5nw=="), "AES-256-GCM envelope matches WebCrypto byte-for-byte")
 }

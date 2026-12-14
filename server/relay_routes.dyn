@@ -1,7 +1,13 @@
 // Zero-knowledge E2EE Sync Relay HTTP server (trackr relay serve).
 //
 // Never sees passphrases, vault keys, or note plaintext. Routes live under
-// /relay/v1/* and authenticate with Bearer session tokens.
+// /relay/v1/* and authenticate with Bearer session tokens. Supports:
+// - Encrypted vault names + device registration/revocation
+// - Encrypted snapshot compaction & delta pruning
+// - Fast 40-byte /head check for sub-second sync
+// - Sliding-window auth rate limiting & password rotation
+// - Optional S3 / Cloudflare R2 SigV4 blob storage
+// - Optional Stripe billing webhook (HMAC-SHA256 verified)
 
 use "core/bytes"
 use "core/io"
@@ -13,23 +19,90 @@ use "std/console"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/net/socket"
+use "std/process"
 use "std/sync"
 use "std/thread"
+use "std/time"
 use core "../core"
+
+const AuthRateWindowSecs: i64 = 60
+const AuthRateMaxAttempts: i64 = 12
+
+struct RateBucket {
+  key_hash: u64,
+  window_start: i64,
+  count: i64,
+}
 
 struct RelayApp {
   store: *core.RelayStore,
   lock: sync.Mutex,
   allow_signup: bool,
   default_quota_bytes: i64,
+  s3: core.RelayS3Config,
+  stripe_secret: str,
+  rate_buckets: [64]RateBucket,
+}
+
+fn rate_key_hash(s: str) u64 {
+  h: u64 = 2166136261
+  for i in 0..s.len {
+    c := s[i]
+    if c >= 'A' && c <= 'Z' { c += 32 }
+    h ^= #cast(u64, c)
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  }
+  if h == 0 { return 1 }
+  return h
+}
+
+// Returns true if allowed, false if rate-limited (HTTP 429).
+fn relay_check_rate_limit(app: *RelayApp, key: str) bool {
+  kh := rate_key_hash(key)
+  now := time.realtime_now().seconds
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  slot: usize = 0
+  found := false
+  oldest_idx: usize = 0
+  oldest_ts := now + 1
+  for i in 0..app.rate_buckets.len {
+    b := &app.rate_buckets[i]
+    if b.key_hash == kh {
+      slot = i
+      found = true
+      break
+    }
+    if b.key_hash == 0 {
+      slot = i
+      found = false
+      oldest_ts = -1
+      break
+    }
+    if b.window_start < oldest_ts {
+      oldest_ts = b.window_start
+      oldest_idx = i
+    }
+  }
+  if !found && oldest_ts >= 0 { slot = oldest_idx }
+  b := &app.rate_buckets[slot]
+  if b.key_hash != kh || now - b.window_start >= AuthRateWindowSecs {
+    b.key_hash = kh
+    b.window_start = now
+    b.count = 1
+    return true
+  }
+  if b.count >= AuthRateMaxAttempts { return false }
+  b.count += 1
+  return true
 }
 
 fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
   headers: [4]http.Header = [
     http.Header{ name: "Cache-Control", value: "no-store" },
     http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type" },
-    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, OPTIONS" },
+    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, Stripe-Signature" },
+    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
   ]
   try http.respond(res, body, http.ResponseOptions{
     status: status,
@@ -92,6 +165,7 @@ fn write_relay_account(w: *json.Writer, acc: *const core.RelayAccount, bytes_use
 fn write_relay_vault(w: *json.Writer, v: *const core.RelayVault) {
   json.object_begin(w)
   json.field(w, "uid", v.uid)
+  json.field(w, "name_enc", v.name_enc)
   json.field(w, "salt_hex", v.salt_hex)
   json.field(w, "key_check_hex", v.key_check_hex)
   json.field(w, "next_device_id", v.next_device_id)
@@ -110,6 +184,8 @@ fn handle_relay_meta(res: *http.Response, req: *const http.Request, app: *RelayA
   json.field(&w, "protocol", "relay-e2ee-v1")
   json.field(&w, "allow_signup", app.allow_signup)
   json.field(&w, "default_quota_bytes", app.default_quota_bytes)
+  json.field(&w, "s3_blobs", core.relay_s3_enabled(&app.s3))
+  json.field(&w, "stripe_billing", app.stripe_secret.len > 0)
   json.object_end(&w)
   try relay_send_json(res, 200, json.finish(&w) catch "{}")
 }
@@ -123,6 +199,10 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
   doc := json.parse(arena, req.body) catch &json.Nil
   email := bytes.trim(json.get<str>(doc, "email") catch "")
   pw := json.get<str>(doc, "password") catch ""
+  if !relay_check_rate_limit(app, strings.format(arena, "reg:{}", email)) {
+    try relay_send_json(res, 429, "{\"error\":\"too many signup attempts; try again in a minute\"}")
+    return
+  }
   sess: core.RelaySessionResult
   used: i64 = 0
   {
@@ -156,6 +236,10 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
   doc := json.parse(arena, req.body) catch &json.Nil
   email := bytes.trim(json.get<str>(doc, "email") catch "")
   pw := json.get<str>(doc, "password") catch ""
+  if !relay_check_rate_limit(app, strings.format(arena, "login:{}", email)) {
+    try relay_send_json(res, 429, "{\"error\":\"too many login attempts; wait 60 seconds\"}")
+    return
+  }
   sess: core.RelaySessionResult
   used: i64 = 0
   {
@@ -190,6 +274,32 @@ fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *Rel
   try relay_send_json(res, 200, json.finish(&w) catch "{}")
 }
 
+fn handle_relay_change_password(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  doc := json.parse(arena, req.body) catch &json.Nil
+  cur_pw := json.get<str>(doc, "current_password") catch ""
+  new_pw := json.get<str>(doc, "new_password") catch ""
+  tok: str = ""
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    tok = core.relay_change_password(arena, app.store, acc.id, cur_pw, new_pw) catch err {
+      if err == .PermissionDenied {
+        try relay_send_json(res, 403, "{\"error\":\"current password is incorrect\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"new password must be at least 6 characters\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "token", tok)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
 fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
@@ -197,11 +307,13 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
   uid := bytes.trim(json.get<str>(doc, "uid") catch "")
   salt_hex := bytes.trim(json.get<str>(doc, "salt_hex") catch "")
   key_check_hex := bytes.trim(json.get<str>(doc, "key_check_hex") catch "")
+  name_enc := bytes.trim(json.get<str>(doc, "name_enc") catch "")
+  device_name := bytes.trim(json.get<str>(doc, "device_name") catch "")
   v: core.RelayVault
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    v = core.relay_create_vault(arena, app.store, acc.id, uid, salt_hex, key_check_hex) catch err {
+    v = core.relay_create_vault(arena, app.store, acc.id, uid, salt_hex, key_check_hex, name_enc, device_name) catch err {
       if err == .AlreadyExists {
         try relay_send_json(res, 409, "{\"error\":\"vault uid already exists\"}")
         return
@@ -210,7 +322,7 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
       return
     }
   }
-  w := json.writer(mem.push_bytes(arena, 1024))
+  w := json.writer(mem.push_bytes(arena, 1024 + v.name_enc.len * 2))
   json.object_begin(&w)
   json.field(&w, "device_id", 1)
   json.key(&w, "vault")
@@ -228,7 +340,9 @@ fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: 
     defer sync.unlock(&app.lock)
     vaults = core.relay_list_vaults(arena, app.store, acc.id) catch []
   }
-  w := json.writer(mem.push_bytes(arena, 256 + vaults.len * 384))
+  cap: usize = 256
+  for i in 0..vaults.len { cap += 384 + vaults[i].name_enc.len * 2 }
+  w := json.writer(mem.push_bytes(arena, cap))
   json.object_begin(&w)
   json.key(&w, "vaults")
   json.array_begin(&w)
@@ -244,21 +358,154 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
+  doc := json.parse(arena, req.body) catch &json.Nil
+  device_name := bytes.trim(json.get<str>(doc, "device_name") catch "")
   joined: core.RelayDeviceJoin
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    joined = core.relay_register_device(arena, app.store, acc.id, uid) catch {
+    joined = core.relay_register_device(arena, app.store, acc.id, uid, device_name) catch {
       try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
       return
     }
   }
-  w := json.writer(mem.push_bytes(arena, 1024))
+  w := json.writer(mem.push_bytes(arena, 1024 + joined.name_enc.len * 2))
   json.object_begin(&w)
   json.field(&w, "vault_uid", joined.vault_uid)
   json.field(&w, "device_id", joined.device_id)
+  json.field(&w, "name_enc", joined.name_enc)
   json.field(&w, "salt_hex", joined.salt_hex)
   json.field(&w, "key_check_hex", joined.key_check_hex)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  devs: []core.RelayDevice
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    devs = core.relay_list_devices(arena, app.store, acc.id, uid) catch {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 256 + devs.len * 256))
+  json.object_begin(&w)
+  json.key(&w, "devices")
+  json.array_begin(&w)
+  for d in devs {
+    json.object_begin(&w)
+    json.field(&w, "device_id", d.device_id)
+    json.field(&w, "name", d.name)
+    json.field(&w, "revoked", d.revoked != 0)
+    json.field(&w, "created_at", d.created_at)
+    json.field(&w, "last_seen", d.last_seen)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_revoke_device(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  dev_s := http.param(req, "device_id") catch ""
+  dev_id := parse.value<i64>(dev_s) catch 0
+  if dev_id <= 0 {
+    try relay_send_json(res, 400, "{\"error\":\"invalid device_id\"}")
+    return
+  }
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.relay_revoke_device(arena, app.store, acc.id, uid, dev_id) catch {
+      try relay_send_json(res, 404, "{\"error\":\"vault or device not found\"}")
+      return
+    }
+  }
+  try relay_send_json(res, 200, "{\"revoked\":true}")
+}
+
+fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  h: core.RelayHead
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    h = core.relay_vault_head(arena, app.store, acc.id, uid) catch {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 128))
+  json.object_begin(&w)
+  json.field(&w, "head", h.head)
+  json.field(&w, "snapshot_seq", h.snapshot_seq)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  doc := json.parse(arena, req.body) catch &json.Nil
+  device_id := json.get<i64>(doc, "device_id") catch 0
+  through_seq := json.get<i64>(doc, "through_seq") catch 0
+  env := bytes.trim(json.get<str>(doc, "envelope_b64") catch "")
+  pruned: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    pruned = core.relay_put_snapshot(arena, app.store, acc.id, uid, device_id, through_seq, env) catch err {
+      if err == .PermissionDenied {
+        try relay_send_json(res, 403, "{\"error\":\"device revoked or storage quota exceeded\"}")
+        return
+      }
+      if err == .NotFound {
+        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"invalid snapshot payload\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 128))
+  json.object_begin(&w)
+  json.field(&w, "through_seq", through_seq)
+  json.field(&w, "pruned", pruned)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  snap: core.RelaySnapshot
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    snap = core.relay_get_snapshot(arena, app.store, acc.id, uid) catch {
+      try relay_send_json(res, 404, "{\"error\":\"no snapshot available\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, snap.envelope_b64.len + 256))
+  json.object_begin(&w)
+  json.field(&w, "vault_uid", snap.vault_uid)
+  json.field(&w, "through_seq", snap.through_seq)
+  json.field(&w, "device_id", snap.device_id)
+  json.field(&w, "envelope_b64", snap.envelope_b64)
+  json.field(&w, "updated_at", snap.updated_at)
   json.object_end(&w)
   try relay_send_json(res, 200, json.finish(&w) catch "{}")
 }
@@ -276,7 +523,7 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
     defer sync.unlock(&app.lock)
     seq = core.relay_append_delta(arena, app.store, acc.id, uid, device_id, env) catch err {
       if err == .PermissionDenied {
-        try relay_send_json(res, 402, "{\"error\":\"storage quota exceeded\"}")
+        try relay_send_json(res, 402, "{\"error\":\"device revoked or storage quota exceeded\"}")
         return
       }
       if err == .NotFound {
@@ -336,6 +583,13 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
   blob_id := http.param(req, "blob_id") catch ""
+  if core.relay_s3_enabled(&app.s3) {
+    // Record quota & metadata in SQLite, store encrypted bytes in S3/R2!
+    core.s3_put_blob(arena, &app.s3, uid, blob_id, req.body) catch {
+      try relay_send_json(res, 502, "{\"error\":\"S3/R2 encrypted blob upload failed\"}")
+      return
+    }
+  }
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
@@ -360,6 +614,23 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
   blob_id := http.param(req, "blob_id") catch ""
+  if core.relay_s3_enabled(&app.s3) {
+    // Verify ownership first via vault head check.
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      _ = core.relay_vault_head(arena, app.store, acc.id, uid) catch {
+        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+        return
+      }
+    }
+    s3_data := core.s3_get_blob(arena, &app.s3, uid, blob_id) catch {
+      try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
+      return
+    }
+    try relay_send_bytes(res, 200, s3_data)
+    return
+  }
   data: []u8
   {
     sync.lock(&app.lock)
@@ -370,6 +641,37 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
     }
   }
   try relay_send_bytes(res, 200, data)
+}
+
+fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  if app.stripe_secret.len == 0 {
+    try relay_send_json(res, 503, "{\"error\":\"stripe webhook secret is not configured\"}")
+    return
+  }
+  head := req.raw[..req.header_length]
+  sig := http.header(head, "Stripe-Signature") catch ""
+  now := time.realtime_now().seconds
+  if !core.verify_stripe_signature(arena, app.stripe_secret, sig, req.body, now) {
+    try relay_send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
+    return
+  }
+  outcome: core.StripeWebhookResult
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    outcome = core.apply_stripe_webhook_event(arena, app.store, req.body) catch {
+      try relay_send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "received", true)
+  json.field(&w, "updated", outcome.updated)
+  json.field(&w, "plan", outcome.plan)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
 }
 
 fn handle_relay_fallback(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
@@ -386,18 +688,25 @@ fn relay_dispatch(res: *http.Response, req: *const http.Request, table: *http.Ro
   try http.dispatch(table, res, req)
 }
 
-relay_routes: [11]http.Route<RelayApp> = [
+relay_routes: [18]http.Route<RelayApp> = [
   http.get("/relay/v1/meta", handle_relay_meta),
   http.post("/relay/v1/accounts/register", handle_relay_register),
   http.post("/relay/v1/accounts/login", handle_relay_login),
   http.get("/relay/v1/account", handle_relay_account),
+  http.post("/relay/v1/account/password", handle_relay_change_password),
   http.post("/relay/v1/vaults", handle_relay_create_vault),
   http.get("/relay/v1/vaults", handle_relay_list_vaults),
   http.post("/relay/v1/vaults/:uid/devices", handle_relay_join_device),
+  http.get("/relay/v1/vaults/:uid/devices", handle_relay_list_devices),
+  http.delete("/relay/v1/vaults/:uid/devices/:device_id", handle_relay_revoke_device),
+  http.get("/relay/v1/vaults/:uid/head", handle_relay_head),
+  http.put("/relay/v1/vaults/:uid/snapshot", handle_relay_put_snapshot),
+  http.get("/relay/v1/vaults/:uid/snapshot", handle_relay_get_snapshot),
   http.post("/relay/v1/vaults/:uid/deltas", handle_relay_push_delta),
   http.get("/relay/v1/vaults/:uid/deltas", handle_relay_pull_deltas),
   http.put("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_put_blob),
   http.get("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_get_blob),
+  http.post("/relay/v1/webhooks/stripe", handle_relay_stripe_webhook),
 ]
 
 pub fn serve_relay_http(
@@ -409,23 +718,35 @@ pub fn serve_relay_http(
 ) !io.IoErr {
   quota := default_quota_bytes
   if quota <= 0 { quota = core.DefaultRelayQuotaBytes }
+  spawner := server_spawner()
+  config := server_config(&spawner)
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
+  defer mem.arena_release(arena)
+
+  s3 := core.load_relay_s3_config(arena)
+  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+
   app := RelayApp{
     store: store,
     allow_signup: allow_signup,
     default_quota_bytes: quota,
+    s3: s3,
+    stripe_secret: stripe_sec,
   }
-  spawner := server_spawner()
   router := http.router(relay_routes[..], &app)
   router.fallback = handle_relay_fallback
-  config := server_config(&spawner)
 
-  workers: [2]evented.Worker
-  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
-  defer mem.arena_release(arena)
   bind_host := host
   if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
   address := try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
   console.println("trackr-relay (E2EE zero-knowledge) listening on http://{}:{}", bind_host, port)
+  if core.relay_s3_enabled(&app.s3) {
+    console.println("trackr-relay: S3/R2 encrypted blob storage active (bucket={})", app.s3.bucket)
+  }
+  if app.stripe_secret.len > 0 {
+    console.println("trackr-relay: Stripe billing webhook enabled (/relay/v1/webhooks/stripe)")
+  }
   if allow_signup {
     console.println("trackr-relay: open signup enabled (--allow-signup)")
   } else {

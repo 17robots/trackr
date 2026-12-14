@@ -1,0 +1,38 @@
+// Trackr Zero-Knowledge E2EE Sync Relay — OCI image recipe for `draw`.
+// Build with: draw build deploy/relay/draw.dcf (after `just build`).
+
+name = trackr-relay
+target = oci
+tags = ["localhost/trackr-relay:latest"]
+context = "../.."
+output_dcf = "./.draw/trackr_relay_artifact.dcf"
+
+stages = [
+  {
+    name = runtime
+    from = "docker.io/library/debian:bookworm-slim"
+    workdir = /var/lib/trackr-relay
+    run = [
+      "apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates && rm -rf /var/lib/apt/lists/*"
+    ]
+    copy = [
+      { src = "build/trackr", dst = "/usr/local/bin/trackr" }
+    ]
+    env {
+      TRACKR_RELAY_HOST = "0.0.0.0"
+      TRACKR_RELAY_PORT = "7332"
+    }
+    expose = [7332]
+    cmd = [
+      "/usr/local/bin/trackr",
+      "relay",
+      "serve",
+      "/var/lib/trackr-relay/relay.db",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "7332",
+      "--allow-signup"
+    ]
+  }
+]

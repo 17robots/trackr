@@ -4,7 +4,9 @@ import {
   parseFlatDcf,
   type BackupInfo,
   type RelayConnectInput,
+  type RelayDeviceInfo,
   type RelaySyncStatus,
+  type RelayVaultOption,
   type VaultConnection,
   type Workspace,
 } from "../api";
@@ -269,6 +271,15 @@ export interface AppSettingsModalProps {
   onConnectRelay?: (input: RelayConnectInput) => Promise<RelaySyncStatus>;
   onSyncRelayNow?: () => Promise<RelaySyncStatus>;
   onDisconnectRelay?: () => Promise<RelaySyncStatus>;
+  onListRelayVaults?: (input: {
+    relay_url: string;
+    email: string;
+    password: string;
+    passphrase?: string;
+  }) => Promise<RelayVaultOption[]>;
+  onListRelayDevices?: () => Promise<RelayDeviceInfo[]>;
+  onRevokeRelayDevice?: (deviceId: number) => Promise<void>;
+  onCompactRelay?: () => Promise<{ through_seq: number; pruned: number }>;
   onCreateBackup?: () => Promise<BackupInfo | null>;
   onDownloadBackup?: (filename: string) => Promise<void>;
   onOpenImport?: (source?: "obsidian" | "notion") => void;
@@ -298,6 +309,10 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [relayPassword, setRelayPassword] = createSignal("");
   const [relayPassphrase, setRelayPassphrase] = createSignal("");
   const [relayVaultUid, setRelayVaultUid] = createSignal("");
+  const [relayDeviceName, setRelayDeviceName] = createSignal("");
+  const [relayVaultList, setRelayVaultList] = createSignal<RelayVaultOption[]>([]);
+  const [relayDevices, setRelayDevices] = createSignal<RelayDeviceInfo[]>([]);
+  const [relayDevicesOpen, setRelayDevicesOpen] = createSignal(false);
   const [relayRegister, setRelayRegister] = createSignal(false);
   const [relayBusy, setRelayBusy] = createSignal(false);
   const [relayError, setRelayError] = createSignal("");
@@ -904,14 +919,74 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                         onInput={(e) => setRelayPassphrase(e.currentTarget.value)}
                         style="font-size: 12px"
                       />
+                      <input
+                        type="text"
+                        placeholder="Device name (optional, e.g. Arch Desktop or MacBook)"
+                        value={relayDeviceName()}
+                        onInput={(e) => setRelayDeviceName(e.currentTarget.value)}
+                        style="font-size: 12px"
+                      />
                       <Show when={relayMode() === "join"}>
-                        <input
-                          type="text"
-                          placeholder="Vault UID to join (32-char ID from first device)"
-                          value={relayVaultUid()}
-                          onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
-                          style="font-family: var(--mono); font-size: 12px"
-                        />
+                        <div class="row" style="gap: 6px; align-items: center">
+                          <input
+                            type="text"
+                            placeholder="Vault UID to join (or click Load vaults)"
+                            value={relayVaultUid()}
+                            onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
+                            style="flex: 1; font-family: var(--mono); font-size: 12px"
+                          />
+                          <Show when={props.onListRelayVaults}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              disabled={relayBusy()}
+                              onClick={() => {
+                                void (async () => {
+                                  setRelayBusy(true);
+                                  setRelayError("");
+                                  try {
+                                    const list = await props.onListRelayVaults!({
+                                      relay_url: relayUrl().trim(),
+                                      email: relayEmail().trim(),
+                                      password: relayPassword(),
+                                      passphrase: relayPassphrase(),
+                                    });
+                                    setRelayVaultList(list);
+                                    if (list.length === 0) setRelayError("No encrypted vaults found on this account.");
+                                  } catch (e) {
+                                    setRelayError(e instanceof Error ? e.message : String(e));
+                                  } finally {
+                                    setRelayBusy(false);
+                                  }
+                                })();
+                              }}
+                            >
+                              Load vaults
+                            </button>
+                          </Show>
+                        </div>
+                        <Show when={relayVaultList().length > 0}>
+                          <div style="display: flex; flex-direction: column; gap: 4px">
+                            <For each={relayVaultList()}>
+                              {(rv) => (
+                                <button
+                                  type="button"
+                                  class={`btn compact ${relayVaultUid() === rv.uid ? "primary" : ""}`}
+                                  style="justify-content: space-between; text-align: left"
+                                  onClick={() => setRelayVaultUid(rv.uid)}
+                                >
+                                  <span>
+                                    {rv.unlocked ? "🔓 " : "🔒 "}
+                                    {rv.name || rv.uid.slice(0, 12)}
+                                  </span>
+                                  <span class="muted" style="font-size: 10.5px; font-family: var(--mono)">
+                                    {formatFileSize(rv.bytes_used)}
+                                  </span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
                       </Show>
                       <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
                         <label style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 400; margin: 0">
@@ -938,6 +1013,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                                   passphrase: relayPassphrase(),
                                   mode: relayMode(),
                                   vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+                                  device_name: relayDeviceName().trim() || undefined,
                                   register: relayRegister(),
                                 });
                                 setRelayStatus(st);
@@ -1005,6 +1081,42 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                     >
                       {relayBusy() ? "Syncing…" : "Sync now"}
                     </button>
+                    <Show when={props.onCompactRelay}>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        title="Upload an encrypted checkpoint snapshot and prune older deltas to save space"
+                        disabled={relayBusy()}
+                        onClick={() => {
+                          void (async () => {
+                            setRelayBusy(true);
+                            try {
+                              await props.onCompactRelay?.();
+                              await refreshRelayStatus();
+                            } finally {
+                              setRelayBusy(false);
+                            }
+                          })();
+                        }}
+                      >
+                        Compact
+                      </button>
+                    </Show>
+                    <Show when={props.onListRelayDevices}>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        onClick={() => {
+                          const next = !relayDevicesOpen();
+                          setRelayDevicesOpen(next);
+                          if (next) {
+                            void props.onListRelayDevices?.().then((d) => setRelayDevices(d)).catch(() => undefined);
+                          }
+                        }}
+                      >
+                        {relayDevicesOpen() ? "Hide devices" : "Devices"}
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="btn compact"
@@ -1015,6 +1127,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                           try {
                             const st = await props.onDisconnectRelay?.();
                             if (st) setRelayStatus(st);
+                            setRelayDevicesOpen(false);
                           } finally {
                             setRelayBusy(false);
                           }
@@ -1025,6 +1138,34 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                     </button>
                   </div>
                 </div>
+                <Show when={relayDevicesOpen()}>
+                  <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--border)">
+                    <For each={relayDevices()}>
+                      {(dev) => (
+                        <div class="row" style="justify-content: space-between; align-items: center; font-size: 11px">
+                          <span>
+                            #{dev.device_id} {dev.name}
+                            {dev.device_id === relayStatus()!.device_id ? " (this device)" : ""}
+                            {dev.revoked ? " · revoked" : ""}
+                          </span>
+                          <Show when={!dev.revoked && dev.device_id !== relayStatus()!.device_id && props.onRevokeRelayDevice}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => {
+                                void props.onRevokeRelayDevice!(dev.device_id).then(() =>
+                                  props.onListRelayDevices?.().then((d) => setRelayDevices(d)),
+                                );
+                              }}
+                            >
+                              Revoke
+                            </button>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
                 <div class="muted" style="font-size: 11px">
                   Seq #{relayStatus()!.pulled_seq} · {relayStatus()!.pending} pending change
                   {relayStatus()!.pending === 1 ? "" : "s"}

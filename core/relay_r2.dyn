@@ -1,0 +1,234 @@
+// Pure-Dyn AWS Signature V4 client for S3-compatible encrypted blob storage
+// (Cloudflare R2, Backblaze B2, AWS S3, MinIO).
+//
+// Configured via environment variables on `trackr relay serve`:
+//   TRACKR_RELAY_S3_ENDPOINT   (e.g. https://<account>.r2.cloudflarestorage.com)
+//   TRACKR_RELAY_S3_BUCKET     (e.g. trackr-sync-blobs)
+//   TRACKR_RELAY_S3_REGION     (default: auto)
+//   TRACKR_RELAY_S3_ACCESS_KEY
+//   TRACKR_RELAY_S3_SECRET_KEY
+//   TRACKR_RELAY_S3_PREFIX     (optional key prefix, e.g. blobs/)
+//
+// When unset, `trackr relay` stores encrypted blobs on local disk (<relay.db>.blobs/).
+
+use "core/bytes"
+use "core/crypto/hmac"
+use "core/crypto/sha256"
+use "core/io"
+use "heap/encoding/hex"
+use "heap/mem"
+use "heap/strings"
+use "std/net/http"
+use "std/process"
+use "std/time"
+
+pub struct RelayS3Config {
+  endpoint: str,
+  bucket: str,
+  region: str,
+  access_key: str,
+  secret_key: str,
+  prefix: str,
+}
+
+pub struct S3SignedRequest {
+  url: str,
+  host: str,
+  amz_date: str,
+  payload_sha256: str,
+  authorization: str,
+}
+
+pub fn load_relay_s3_config(arena: *mem.Arena) RelayS3Config {
+  ep := bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ENDPOINT", ""))
+  for ep.len > 0 && ep[ep.len - 1] == '/' { ep = ep[..ep.len - 1] }
+  reg := bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_REGION", "auto"))
+  if reg.len == 0 { reg = "auto" }
+  return RelayS3Config{
+    endpoint: ep,
+    bucket: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_BUCKET", "")),
+    region: reg,
+    access_key: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ACCESS_KEY", "")),
+    secret_key: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_SECRET_KEY", "")),
+    prefix: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_PREFIX", "")),
+  }
+}
+
+pub fn relay_s3_enabled(cfg: *const RelayS3Config) bool {
+  return cfg.endpoint.len > 0 && cfg.bucket.len > 0 && cfg.access_key.len > 0 && cfg.secret_key.len > 0
+}
+
+fn s3_host_from_endpoint(endpoint: str) str {
+  s := endpoint
+  if bytes.starts_with(s, "https://") { s = s[8..] }
+  else if bytes.starts_with(s, "http://") { s = s[7..] }
+  for i in 0..s.len {
+    if s[i] == '/' { return s[..i] }
+  }
+  return s
+}
+
+fn s3_sha256_hex(arena: *mem.Arena, data: []const u8) str {
+  d: [32]u8
+  _ = sha256.sum(d[..], data)
+  return hex.encode(arena, d[..])
+}
+
+fn s3_hmac(out: []u8, key: []const u8, msg: []const u8) {
+  _ = hmac.sha256(out, key, msg)
+}
+
+// Formats a UTC unix timestamp into AWS SigV4 basic ISO8601: YYYYMMDDTHHMMSSZ.
+pub fn format_amz_date(arena: *mem.Arena, unix_seconds: i64) str {
+  secs := unix_seconds
+  if secs < 0 { secs = 0 }
+  days := secs / 86400
+  rem := secs % 86400
+  hour := rem / 3600
+  min := (rem % 3600) / 60
+  sec := rem % 60
+  // Civil date from days since 1970-01-01 (Howard Hinnant algorithm).
+  z := days + 719468
+  era := z / 146097
+  doe := z - era * 146097
+  yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  y := yoe + era * 400
+  doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp := (5 * doy + 2) / 153
+  d := doy - (153 * mp + 2) / 5 + 1
+  m: i64 = mp + 3
+  if mp >= 10 { m = mp - 9 }
+  if m <= 2 { y += 1 }
+  return strings.format(
+    arena,
+    "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+    y,
+    m,
+    d,
+    hour,
+    min,
+    sec,
+  )
+}
+
+pub fn s3_object_uri(arena: *mem.Arena, cfg: *const RelayS3Config, vault_uid: str, blob_id: str) str {
+  pref := cfg.prefix
+  for pref.len > 0 && pref[0] == '/' { pref = pref[1..] }
+  for pref.len > 0 && pref[pref.len - 1] == '/' { pref = pref[..pref.len - 1] }
+  if pref.len > 0 {
+    return strings.format(arena, "/{}/{}/{}/{}", cfg.bucket, pref, vault_uid, blob_id)
+  }
+  return strings.format(arena, "/{}/{}/{}", cfg.bucket, vault_uid, blob_id)
+}
+
+// Signs an S3/R2 request with AWS Signature Version 4 (AWS4-HMAC-SHA256).
+pub fn s3_sign_request(
+  arena: *mem.Arena,
+  cfg: *const RelayS3Config,
+  method: str,
+  canonical_uri: str,
+  payload: []const u8,
+  amz_date: str,
+) S3SignedRequest!io.IoErr {
+  if !relay_s3_enabled(cfg) || amz_date.len < 16 { fail .InvalidInput }
+  date_stamp := amz_date[..8]
+  host := s3_host_from_endpoint(cfg.endpoint)
+  payload_hash := s3_sha256_hex(arena, payload)
+
+  canonical_headers := strings.format(
+    arena,
+    "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n",
+    host,
+    payload_hash,
+    amz_date,
+  )
+  signed_headers := "host;x-amz-content-sha256;x-amz-date"
+  canonical_req := strings.format(
+    arena,
+    "{}\n{}\n\n{}\n{}\n{}",
+    method,
+    canonical_uri,
+    canonical_headers,
+    signed_headers,
+    payload_hash,
+  )
+  scope := strings.format(arena, "{}/{}/s3/aws4_request", date_stamp, cfg.region)
+  string_to_sign := strings.format(
+    arena,
+    "AWS4-HMAC-SHA256\n{}\n{}\n{}",
+    amz_date,
+    scope,
+    s3_sha256_hex(arena, canonical_req),
+  )
+
+  k_secret := strings.format(arena, "AWS4{}", cfg.secret_key)
+  k_date: [32]u8
+  k_region: [32]u8
+  k_service: [32]u8
+  k_signing: [32]u8
+  sig: [32]u8
+  s3_hmac(k_date[..], k_secret, date_stamp)
+  s3_hmac(k_region[..], k_date[..], cfg.region)
+  s3_hmac(k_service[..], k_region[..], "s3")
+  s3_hmac(k_signing[..], k_service[..], "aws4_request")
+  s3_hmac(sig[..], k_signing[..], string_to_sign)
+  sig_hex := hex.encode(arena, sig[..])
+
+  auth := strings.format(
+    arena,
+    "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
+    cfg.access_key,
+    scope,
+    signed_headers,
+    sig_hex,
+  )
+  return S3SignedRequest{
+    url: strings.format(arena, "{}{}", cfg.endpoint, canonical_uri),
+    host: host,
+    amz_date: amz_date,
+    payload_sha256: payload_hash,
+    authorization: auth,
+  }
+}
+
+pub fn s3_put_blob(
+  arena: *mem.Arena,
+  cfg: *const RelayS3Config,
+  vault_uid: str,
+  blob_id: str,
+  ciphertext: []const u8,
+) !io.IoErr {
+  uri := s3_object_uri(arena, cfg, vault_uid, blob_id)
+  amz_date := format_amz_date(arena, time.realtime_now().seconds)
+  signed := try s3_sign_request(arena, cfg, "PUT", uri, ciphertext, amz_date)
+  headers: [4]http.Header = [
+    http.Header{ name: "Authorization", value: signed.authorization },
+    http.Header{ name: "x-amz-date", value: signed.amz_date },
+    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    http.Header{ name: "Content-Type", value: "application/octet-stream" },
+  ]
+  resp := try http.client_request(arena, signed.url, "PUT", headers[..], ciphertext)
+  if resp.status < 200 || resp.status >= 300 { fail .PermissionDenied }
+}
+
+pub fn s3_get_blob(
+  arena: *mem.Arena,
+  cfg: *const RelayS3Config,
+  vault_uid: str,
+  blob_id: str,
+) []u8!io.IoErr {
+  uri := s3_object_uri(arena, cfg, vault_uid, blob_id)
+  amz_date := format_amz_date(arena, time.realtime_now().seconds)
+  signed := try s3_sign_request(arena, cfg, "GET", uri, "", amz_date)
+  headers: [3]http.Header = [
+    http.Header{ name: "Authorization", value: signed.authorization },
+    http.Header{ name: "x-amz-date", value: signed.amz_date },
+    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+  ]
+  resp := try http.client_request(arena, signed.url, "GET", headers[..], "")
+  if resp.status == 404 { fail .NotFound }
+  if resp.status != 200 { fail .PermissionDenied }
+  out := mem.push_array<u8>(arena, resp.body.len)
+  for i in 0..resp.body.len { out[i] = resp.body[i] }
+  return out
+}
