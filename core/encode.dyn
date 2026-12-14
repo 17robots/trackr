@@ -53,15 +53,21 @@ pub fn write_prop_entry(w: *json.Writer, p: NodeProp) {
   }
 }
 
+pub fn node_json_size_opts(n: Node, include_body: bool) usize {
+  body_len: usize = JsonMemberSize
+  if include_body { body_len = json_text_size(n.body_md) }
+  return 13 * JsonMemberSize + json_text_size(n.kind) + json_text_size(n.title) + body_len + json_text_size(n.view_mode) + json_text_size(n.updated_at)
+}
+
 pub fn node_json_size(n: Node) usize {
-  return 12 * JsonMemberSize + json_text_size(n.kind) + json_text_size(n.title) + json_text_size(n.body_md) + json_text_size(n.view_mode) + json_text_size(n.updated_at)
+  return node_json_size_opts(n, true)
 }
 
 pub fn prop_json_size(p: NodeProp) usize {
   return JsonMemberSize + json_text_size(p.key) + json_text_size(p.val_text)
 }
 
-pub fn write_node_head(w: *json.Writer, n: Node) {
+pub fn write_node_head_opts(w: *json.Writer, n: Node, include_body: bool) {
   json.field(w, "id", n.id)
   json.field(w, "workspace_id", n.workspace_id)
   json.key(w, "parent_id")
@@ -72,21 +78,31 @@ pub fn write_node_head(w: *json.Writer, n: Node) {
   }
   json.field(w, "kind", n.kind)
   json.field(w, "title", n.title)
-  json.field(w, "body_md", n.body_md)
+  if include_body {
+    json.field(w, "body_md", n.body_md)
+  } else {
+    json.field(w, "body_md", "")
+    json.field(w, "body_omitted", true)
+  }
   json.field(w, "view_mode", n.view_mode)
   json.field(w, "updated_at", n.updated_at)
 }
 
+pub fn write_node_head(w: *json.Writer, n: Node) {
+  write_node_head_opts(w, n, true)
+}
+
 // One node with its models and props, found by binary search in the
 // workspace-wide rows (sorted by node_id).
-pub fn write_node_preloaded(
+pub fn write_node_preloaded_opts(
   w: *json.Writer,
   n: Node,
   all_models: []const NodeModelRow,
   all_props: []const NodeProp,
+  include_body: bool,
 ) {
   json.object_begin(w)
-  write_node_head(w, n)
+  write_node_head_opts(w, n, include_body)
 
   json.key(w, "models")
   json.array_begin(w)
@@ -107,6 +123,15 @@ pub fn write_node_preloaded(
   json.object_end(w)
 
   json.object_end(w)
+}
+
+pub fn write_node_preloaded(
+  w: *json.Writer,
+  n: Node,
+  all_models: []const NodeModelRow,
+  all_props: []const NodeProp,
+) {
+  write_node_preloaded_opts(w, n, all_models, all_props, true)
 }
 
 pub fn block_json_size(b: ContainerBlock) usize {

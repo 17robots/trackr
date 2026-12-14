@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.12.1"
+pub const Version: str = "0.13.0"
 
 struct ServerApp {
   engine: *core.Engine,
@@ -69,9 +69,11 @@ thread_local req_accepts_gzip: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [75]http.Route<ServerApp> = [
+routes: [77]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
+  http.get("/api/v1/bootstrap", handle_bootstrap),
+  http.get("/api/v1/workspaces/:ws/bootstrap", handle_workspace_bootstrap),
   http.get("/api/v1/backups", handle_list_backups),
   http.post("/api/v1/backups", handle_create_backup),
   http.get("/api/v1/backups/:name", handle_download_backup),
@@ -751,6 +753,114 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
   })
 }
 
+fn query_include_bodies_mode(arena: *mem.Arena, req: *const http.Request) str {
+  buf := mem.push_bytes(arena, 32)
+  return http.query_or(req, "include_bodies", buf, "1") catch "1"
+}
+
+// Returns max body byte length to include per node:
+// -1 = include all bodies, 0 = omit all bodies, >0 = omit only bodies larger than this cap.
+fn resolve_max_body_bytes(mode: str, nodes: []const core.Node) i64 {
+  if bytes.equal(mode, "0") || bytes.equal(mode, "false") { return 0 }
+  if bytes.equal(mode, "auto") {
+    if nodes.len > 500 { return 0 }
+    total_body: usize = 0
+    for n in nodes {
+      total_body += n.body_md.len
+      if total_body > 1500000 { return 4096 }
+    }
+  }
+  return -1
+}
+
+fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  body_mode := query_include_bodies_mode(arena, req)
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  workspaces := core.list_workspaces(arena, app.engine) catch {
+    try send_json(res, 500, encode_error(arena, "failed to list workspaces"))
+    return
+  }
+  ws_id: i64 = 0
+  if preferred_ws_id > 0 {
+    for ws in workspaces {
+      if ws.id == preferred_ws_id {
+        ws_id = ws.id
+        break
+      }
+    }
+  }
+  if ws_id == 0 && workspaces.len > 0 {
+    ws_id = workspaces[0].id
+  }
+  models: []const core.Model
+  nodes: []const core.Node
+  blocks: []const core.ContainerBlock
+  event_seq: i64 = 0
+  form_ids: []i64
+  forms: []core.ModelForm
+  form_count: usize = 0
+  if ws_id > 0 {
+    models = core.list_models(arena, app.engine, ws_id) catch []
+    if models.len > 0 {
+      form_ids = mem.push_array<i64>(arena, models.len)
+      forms = mem.push_array<core.ModelForm>(arena, models.len)
+      for m in models {
+        f := core.describe_model_form_scoped(arena, app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
+        form_ids[form_count] = m.id
+        forms[form_count] = f
+        form_count += 1
+      }
+    }
+    nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
+      workspace_id: ws_id,
+      scope: .Global,
+      limit: core.NoLimit,
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to query nodes"))
+      return
+    }
+    blocks = core.list_all_blocks(arena, app.engine, ws_id) catch []
+    event_seq = core.latest_event_seq(arena, app.engine, ws_id) catch 0
+  }
+  max_body_bytes := resolve_max_body_bytes(body_mode, nodes)
+  try send_json(res, 200, encode_bootstrap(
+    arena,
+    app.engine,
+    Version,
+    workspaces,
+    ws_id,
+    models,
+    form_ids[..form_count],
+    forms[..form_count],
+    nodes,
+    blocks,
+    event_seq,
+    max_body_bytes,
+  ))
+}
+
+fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  buf := mem.push_bytes(arena, 64)
+  raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
+  ws_id := parse.value<i64>(raw_ws) catch 0
+  try send_bootstrap_for_workspace(res, req, app, ws_id)
+}
+
+fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  try send_bootstrap_for_workspace(res, req, app, ws_id)
+}
+
 fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
@@ -758,6 +868,7 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
+  body_mode := query_include_bodies_mode(arena, req)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   nodes := core.query_collection(arena, app.engine, core.CollectionQuery{
@@ -768,7 +879,7 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     try send_json(res, 500, encode_error(arena, "failed to query nodes"))
     return
   }
-  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+  try send_json(res, 200, encode_nodes_opts(arena, app.engine, nodes, resolve_max_body_bytes(body_mode, nodes)))
 }
 
 fn handle_create_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

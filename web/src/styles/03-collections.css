@@ -3319,3 +3319,24 @@ tr.row-drag-over,
   object-fit: cover;
   display: block;
 }
+
+/* Skip offscreen layout & paint for large lists, galleries, kanban columns, and sidebar trees. */
+.list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
+}
+
+.base-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+
+.board-card:not(:hover):not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.tree-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
+}

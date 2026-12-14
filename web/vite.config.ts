@@ -28,10 +28,6 @@ export default defineConfig({
               test: /node_modules[\\/](@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
             },
             {
-              name: "collection",
-              test: /src[\\/](collection[\\/]|CollectionViews\.tsx)/,
-            },
-            {
               name: "page-view",
               test: /src[\\/](NodePageView\.tsx|PageBody\.tsx|PagePropertiesPanel\.tsx|docEmbeds\.ts|markdownHelpers\.ts|canvas[\\/])/,
             },

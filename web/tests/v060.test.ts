@@ -219,3 +219,41 @@ describe("v0.6.0 version watcher", () => {
     expect(isNewerServerVersion("0.6.1", "0.6.0")).toBe(false);
   });
 });
+
+describe("v0.13.0 incremental search index & low-RAM matching", () => {
+  test("getSearchIndex reuses untouched IndexedNodeEntry instances when one note changes", () => {
+    const a: TrackrNode = {
+      id: 101,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Alpha",
+      body_md: "Alpha body text #keep",
+      view_mode: "text",
+      updated_at: "2026-12-14T00:00:00Z",
+      models: ["Note"],
+      props: { status: "open" },
+    };
+    const b: TrackrNode = {
+      id: 102,
+      workspace_id: 1,
+      parent_id: 101,
+      kind: "page",
+      title: "Beta",
+      body_md: "Beta initial content",
+      view_mode: "text",
+      updated_at: "2026-12-14T00:00:00Z",
+      models: [],
+      props: {},
+    };
+    const idx1 = getSearchIndex([a, b]);
+    const bEdited: TrackrNode = { ...b, body_md: "Beta updated content #fresh" };
+    const idx2 = getSearchIndex([a, bEdited]);
+    expect(idx2.byId.get(101)).toBe(idx1.byId.get(101));
+    expect(idx2.byId.get(102)).not.toBe(idx1.byId.get(102));
+    expect(idx2.topTags).toContain("fresh");
+    expect(idx2.topTags).toContain("keep");
+    const hits = searchWorkspaceMatches([a, bEdited], "updated");
+    expect(hits.map((h) => h.node.id)).toEqual([102]);
+  });
+});

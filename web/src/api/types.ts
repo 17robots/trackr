@@ -142,10 +142,27 @@ export interface TrackrNode {
   kind: "page";
   title: string;
   body_md: string;
+  /** True when the server omitted body_md to keep cold-boot payload & RAM small; fetched on open. */
+  body_omitted?: boolean;
   view_mode: string;
   updated_at: string;
   models: string[];
   props: Record<string, PropValue>;
+}
+
+export interface WorkspaceBootstrapResponse {
+  name: string;
+  version: string;
+  protocol: string;
+  auth: string;
+  workspace_id: number;
+  event_seq: number;
+  bodies_included: boolean;
+  workspaces: Workspace[];
+  models: Model[];
+  forms_by_model_id: Record<string, ModelForm>;
+  nodes: TrackrNode[];
+  blocks: PageBlock[];
 }
 
 export interface PageBlock {

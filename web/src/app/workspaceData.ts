@@ -20,7 +20,7 @@ import {
 } from "../api";
 import { todayIso } from "../dates";
 import { isRow } from "../pageView";
-import { shallowArrayEqual } from "../reactive";
+import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
 import { isReportBlock } from "../reports";
 import {
   collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
@@ -80,9 +80,38 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     rawNodes().filter((n) => !isTrashedNode(n) && !isOrphanedNode(n)),
   );
 
+  // Structural view of nodes that ignores body_md / updated_at changes so typing & autosave
+  // never force O(N log N) sidebar sorts, ancestor walks, or due-today scans to re-run.
+  const structuralNodes = createMemo<TrackrNode[]>((prev) => {
+    const cur = nodes();
+    if (!prev || prev.length !== cur.length) return cur;
+    for (let i = 0; i < cur.length; i++) {
+      const a = prev[i];
+      const b = cur[i];
+      if (a === b) continue;
+      if (
+        a.id !== b.id ||
+        a.title !== b.title ||
+        a.kind !== b.kind ||
+        a.parent_id !== b.parent_id ||
+        a.view_mode !== b.view_mode ||
+        !shallowArrayEqual(a.models, b.models) ||
+        !shallowRecordEqual(a.props, b.props)
+      ) {
+        return cur;
+      }
+    }
+    return prev;
+  });
+
   const nodesById = createMemo(() => {
     const m = new Map<number, TrackrNode>();
     for (const n of nodes()) m.set(n.id, n);
+    return m;
+  });
+  const structuralNodesById = createMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    for (const n of structuralNodes()) m.set(n.id, n);
     return m;
   });
   function modelsForScope(scopeNodeId: number | null): Model[] {
@@ -102,7 +131,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   // Every page in the sidebar tree (no collection rows or templates), by title.
   const treePages = createMemo(
     () =>
-      nodes()
+      structuralNodes()
         .filter((n) => !isRow(n) && !isTemplateNode(n))
         .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" })),
     { equals: shallowArrayEqual },
@@ -139,7 +168,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const dueTodayNodes = createMemo(
     (): TrackrNode[] => {
       const today = todayIso();
-      return nodes().filter((n) => {
+      return structuralNodes().filter((n) => {
         if (n.props._page_template) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
@@ -181,9 +210,9 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   // under them) and templates stay out; a page whose parent is gone sits at the top.
   const pagesByParentId = createMemo(() => {
     const grouped = new Map<number | null, TrackrNode[]>();
-    const byId = nodesById();
+    const byId = structuralNodesById();
     const hidden = (n: TrackrNode) => isRow(n) || isTemplateNode(n);
-    for (const n of nodes()) {
+    for (const n of structuralNodes()) {
       if (hidden(n)) continue;
       let underHidden = false;
       let walk = n.parent_id;

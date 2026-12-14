@@ -13,6 +13,7 @@ import type {
   SecretInfo,
   TrackrNode,
   Workspace,
+  WorkspaceBootstrapResponse,
 } from "./types";
 import { isViewOnlyRefusal, VIEW_ONLY_MESSAGE } from "../app/access";
 import { foreignBearerFor, isForeignUrl, isLoopbackOrigin, serverOrigin } from "../servers";
@@ -254,6 +255,18 @@ export class TrackrClient {
     return this.request<ServerMeta>("/api/v1/meta");
   }
 
+  /**
+   * Single-round-trip cold-boot loader returning meta, models, model forms, nodes,
+   * blocks, and current event cursor in one gzipped response.
+   */
+  bootstrap(wsId?: number, opts?: { includeBodies?: "1" | "0" | "auto" }) {
+    const params = new URLSearchParams();
+    if (wsId !== undefined && wsId > 0) params.set("ws", String(wsId));
+    if (opts?.includeBodies) params.set("include_bodies", opts.includeBodies);
+    const qs = params.toString();
+    return this.request<WorkspaceBootstrapResponse>(`/api/v1/bootstrap${qs ? `?${qs}` : ""}`);
+  }
+
   listBackups() {
     return this.request<{ directory: string; backups: BackupInfo[] }>("/api/v1/backups");
   }
@@ -401,8 +414,9 @@ export class TrackrClient {
     return await res.text();
   }
 
-  listNodes(wsId: number) {
-    return this.request<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`);
+  listNodes(wsId: number, opts?: { includeBodies?: "1" | "0" | "auto" }) {
+    const qs = opts?.includeBodies ? `?include_bodies=${opts.includeBodies}` : "";
+    return this.request<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes${qs}`);
   }
 
   /** Makes a page (core create_page) and answers it; createPage also answers what was made with it. */

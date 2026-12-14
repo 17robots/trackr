@@ -57,6 +57,7 @@ import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import type { PaneContentCtx } from "./PaneContent";
 import { isCollectionPage } from "./pageView";
+import { isPageTile, pageTileTargetId } from "./pageTile";
 import { shallowArrayEqual } from "./reactive";
 import { Sidebar } from "./Sidebar";
 import { TabBar } from "./TabBar";
@@ -649,8 +650,66 @@ export function App() {
 
   const peekNode = () => {
     const ps = peekState();
-    return ps ? (nodes().find((n) => n.id === ps.nodeId) ?? null) : null;
+    return ps ? (nodesById().get(ps.nodeId) ?? null) : null;
   };
+
+  // Lazy-body hydration: when bootstrap omits bodies on very large vaults, fetch the
+  // full body_md on demand as soon as a page is opened in the primary pane, split pane, or peek.
+  const inflightBodyFetches = new Set<string>();
+  createEffect(
+    () => {
+      const ws = workspace();
+      if (!ws || !connected()) return [] as Array<{ wsId: number; nodeId: number }>;
+      const activeIds: number[] = [];
+      const addWithTiles = (node: TrackrNode | null | undefined) => {
+        if (!node) return;
+        if (node.body_omitted && !activeIds.includes(node.id)) activeIds.push(node.id);
+        for (const blk of docBlocksForNode(node.id)) {
+          if (!isPageTile(blk)) continue;
+          const tid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
+          if (tid > 0 && !activeIds.includes(tid) && nodesById().get(tid)?.body_omitted) {
+            activeIds.push(tid);
+          }
+        }
+      };
+      addWithTiles(currentPage());
+      addWithTiles(peekNode());
+      const stId = splitTabId();
+      if (stId) {
+        const st = tabs().find((t) => t.id === stId);
+        addWithTiles(st ? nodesById().get(st.openNodeId ?? st.containerId) : undefined);
+      }
+      return activeIds.map((nodeId) => ({ wsId: ws.id, nodeId }));
+    },
+    (targets) => {
+      for (const { wsId, nodeId } of targets) {
+        const key = `${wsId}:${nodeId}`;
+        if (inflightBodyFetches.has(key)) continue;
+        inflightBodyFetches.add(key);
+        void client()
+          .getNode(wsId, nodeId)
+          .then((full) => {
+            if (workspace()?.id !== wsId) return;
+            setRawNodes((prev) =>
+              prev.map((n) =>
+                n.id === full.id
+                  ? {
+                      ...n,
+                      body_md: isBodyDirty(full.id) ? n.body_md : full.body_md,
+                      body_omitted: false,
+                      updated_at: full.updated_at,
+                    }
+                  : n,
+              ),
+            );
+          })
+          .catch(() => {})
+          .finally(() => {
+            inflightBodyFetches.delete(key);
+          });
+      }
+    },
+  );
 
   const {
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,

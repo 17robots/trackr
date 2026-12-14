@@ -102,6 +102,13 @@ pub fn close_engine(eng: *Engine) {
   orm.close(&eng.db)
 }
 
+// Releases idle SQLite page-cache buffers back to the OS and updates query planner stats.
+pub fn shrink_memory(arena: *mem.Arena, eng: *const Engine) {
+  if eng.db.dialect != .Sqlite { return }
+  _ = orm.exec_sql(arena, &eng.db, "PRAGMA optimize") catch 0
+  _ = orm.exec_sql(arena, &eng.db, "PRAGMA shrink_memory") catch 0
+}
+
 // --- Workspaces ---
 
 pub fn ensure_workspace(arena: *mem.Arena, eng: *Engine, slug: str, name: str) Workspace!io.IoErr {

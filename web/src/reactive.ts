@@ -11,7 +11,7 @@ export function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean 
   return true;
 }
 
-function shallowRecordEqual(
+export function shallowRecordEqual(
   a: Record<string, unknown> | undefined,
   b: Record<string, unknown> | undefined,
 ): boolean {

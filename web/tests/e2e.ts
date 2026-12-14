@@ -366,6 +366,22 @@ async function run() {
       assert(state.title === "E2E Hub", `Expected E2E Hub, got ${JSON.stringify(state)}`);
       assert(state.tabs === 1, `Expected 1 tab, got ${state.tabs}`);
       assert(cdp.errors.length === 0, `Unexpected browser errors: ${cdp.errors.join("; ")}`);
+
+      // Single-request bootstrap endpoint returns full workspace state and honors ?include_bodies=0.
+      const boot = (await api("GET", `/api/v1/bootstrap?ws=${fixture.wsId}&include_bodies=auto`)) as {
+        workspace_id: number;
+        bodies_included: boolean;
+        nodes: { id: number; body_md: string; body_omitted?: boolean }[];
+        blocks: unknown[];
+        models: unknown[];
+        event_seq: number;
+      };
+      assert(boot.workspace_id === fixture.wsId && boot.bodies_included === true && boot.nodes.length > 0 && boot.blocks.length > 0 && typeof boot.event_seq === "number", `bootstrap auto failed: ${JSON.stringify({ ws: boot.workspace_id, nodes: boot.nodes.length, blocks: boot.blocks.length, seq: boot.event_seq })}`);
+      const slim = (await api("GET", `/api/v1/bootstrap?ws=${fixture.wsId}&include_bodies=0`)) as {
+        bodies_included: boolean;
+        nodes: { id: number; body_md: string; body_omitted?: boolean }[];
+      };
+      assert(slim.bodies_included === false && slim.nodes.every((n) => n.body_md === "" && n.body_omitted === true), `bootstrap include_bodies=0 should omit bodies cleanly`);
     });
 
     await test("2. Hub page shortcuts (⋯ menu click/Esc, Ctrl+, Settings Esc)", async () => {

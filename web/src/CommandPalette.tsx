@@ -12,6 +12,7 @@ import {
   recordRecentCommandId,
 } from "./paletteHelpers";
 import {
+  entryContainsTerm,
   entryMatchesStructuredFilters,
   getSearchIndex,
   parseSearchQuery,
@@ -486,7 +487,7 @@ export function CommandPaletteModal(props: {
       const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
       let allTermsInHay = true;
       for (let t = 0; t < terms.length; t++) {
-        if (!idxEntry.haystackLow.includes(terms[t])) {
+        if (!entryContainsTerm(idxEntry, terms[t])) {
           allTermsInHay = false;
           break;
         }

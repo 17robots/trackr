@@ -49,8 +49,18 @@ export interface IndexedNodeEntry {
   propEntries: Array<{ key: string; keyLow: string; val: string; valLow: string }>;
   propsFlatLow: string;
   bodyLow: string;
-  /** Pre-joined lowercase text across title, models, breadcrumb, props, and body for O(1) fast-reject. */
-  haystackLow: string;
+}
+
+/** Fast field-by-field substring check without keeping a duplicate concatenated haystack in RAM. */
+export function entryContainsTerm(entry: IndexedNodeEntry, termLow: string): boolean {
+  if (!termLow) return true;
+  if (entry.titleLow.includes(termLow)) return true;
+  if (entry.propsFlatLow.includes(termLow)) return true;
+  if (entry.breadcrumbLow.includes(termLow)) return true;
+  for (let i = 0; i < entry.modelsLow.length; i++) {
+    if (entry.modelsLow[i].includes(termLow)) return true;
+  }
+  return entry.bodyLow.includes(termLow);
 }
 
 export interface WorkspaceSearchIndex {
@@ -77,8 +87,9 @@ function buildBreadcrumb(parentId: number | null, byId: Map<number, TrackrNode>)
 }
 
 const indexCache = new WeakMap<TrackrNode[], WorkspaceSearchIndex>();
+const nodeEntryCache = new WeakMap<TrackrNode, { breadcrumb: string; entry: IndexedNodeEntry }>();
 
-/** Builds (or retrieves from WeakMap cache) a pre-lowercased, pre-tokenized index for <1ms keystroke search. */
+/** Builds (or incrementally updates via WeakMap per-node cache) a pre-lowercased index for <1ms search. */
 export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
   const cached = indexCache.get(nodes);
   if (cached) return cached;
@@ -95,6 +106,17 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
     if (isTemplateNode(n) || isTrashedNode(n)) continue;
 
     const breadcrumb = buildBreadcrumb(n.parent_id, rawById);
+    const prevCached = nodeEntryCache.get(n);
+    if (prevCached && prevCached.breadcrumb === breadcrumb) {
+      const reused = prevCached.entry;
+      for (const tag of reused.tagsLow) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+      }
+      entries.push(reused);
+      byId.set(n.id, reused);
+      continue;
+    }
+
     const breadcrumbLow = breadcrumb.toLowerCase();
     const titleLow = (n.title ?? "").toLowerCase();
     const modelsLow = (n.models ?? []).map((m) => m.toLowerCase());
@@ -137,7 +159,6 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
     }
 
     const propsFlatLow = propParts.join(" ");
-    const haystackLow = `${titleLow}\n${modelsLow.join(" ")}\n${breadcrumbLow}\n${propsFlatLow}\n${bodyLow}`;
     const entry: IndexedNodeEntry = {
       node: n,
       view: pageViewOf(n),
@@ -149,8 +170,8 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
       propEntries,
       propsFlatLow,
       bodyLow,
-      haystackLow,
     };
+    nodeEntryCache.set(n, { breadcrumb, entry });
     entries.push(entry);
     byId.set(n.id, entry);
   }
@@ -247,7 +268,7 @@ export function entryMatchesStructuredFilters(
         }
       }
     }
-    if (!matched && !entry.haystackLow.includes(`#${tag}`)) return false;
+    if (!matched && !entryContainsTerm(entry, `#${tag}`)) return false;
   }
   for (const pf of parsed.propFilters) {
     const hit = entry.propEntries.some(
@@ -314,10 +335,10 @@ export function searchWorkspaceMatches(
     if (optModelFilter && !entry.modelsLow.some((m) => m === optModelFilter)) continue;
     if (!entryMatchesStructuredFilters(entry, parsed)) continue;
 
-    // Fast-reject via pre-lowercased haystack
+    // Fast-reject via pre-lowercased fields (zero duplicate haystack allocation)
     let allFound = true;
     for (let t = 0; t < termsLow.length; t++) {
-      if (!entry.haystackLow.includes(termsLow[t])) {
+      if (!entryContainsTerm(entry, termsLow[t])) {
         allFound = false;
         break;
       }

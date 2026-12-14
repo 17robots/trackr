@@ -29,6 +29,7 @@ use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/thread"
+use "std/time"
 use core "../core"
 use vaultname "../core/vaultname"
 
@@ -48,6 +49,7 @@ struct VaultSlot {
   // Lives as long as the server: the engine, names and worker threads.
   arena: *mem.Arena,
   removed: bool,
+  last_used_at: i64,
   app: ServerApp,
   table: http.Router<ServerApp>,
 }
@@ -108,6 +110,7 @@ fn open_vault_path_with_arena_locked(arena: *mem.Arena, name: str, file: str, pa
   slot.title = strings.format(arena, "{}", shown)
   slot.arena = arena
   slot.removed = false
+  slot.last_used_at = time.realtime_now().seconds
   slot.app = ServerApp{ engine: eng }
   slot.table = http.router(routes[..], &slot.app)
   slot.table.fallback = handle_fallback
@@ -797,6 +800,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       cors_origin = ""
       if !ok { return }
     }
+    slot.last_used_at = time.realtime_now().seconds
     // The vault's own routes see the path without /v/NAME.
     inner := req.*
     inner.path = sub
@@ -884,6 +888,26 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   try handle_fallback(res, req, &vault_host.slots[0].app)
 }
 
+fn vault_memory_trimmer(_host: *VaultHost) {
+  for {
+    time.sleep(300 * time.Second)
+    now := time.realtime_now().seconds
+    sync.lock(&vault_host.lock)
+    count := vault_host.count
+    sync.unlock(&vault_host.lock)
+    for i in 0..count {
+      slot := &vault_host.slots[i]
+      if slot.removed { continue }
+      if now - slot.last_used_at < 300 { continue }
+      arena := mem.arena_alloc(0)
+      sync.lock(&slot.app.lock)
+      core.shrink_memory(arena, slot.app.engine)
+      sync.unlock(&slot.app.lock)
+      mem.arena_release(arena)
+    }
+  }
+}
+
 // Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
 // Loopback only for now: accounts for a shared server come next.
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
@@ -939,6 +963,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   for i in 0..vault_host.count {
     slot := &vault_host.slots[i]
     ensure_daily_backup_today(&slot.app)
+    core.shrink_memory(arena, slot.app.engine)
     // An offline copy syncs with home; only home runs automations.
     if core.runs_automations(slot.app.engine) {
       try start_automation_worker(slot.arena, &slot.app)
@@ -951,6 +976,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     }
     console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
   }
+  _ = thread.spawn<VaultHost>(arena, vault_memory_trimmer, &vault_host, thread.SpawnOptions{ stack_size: 256 * mem.KiB }) catch nil
   try start_parent_watch(arena, &vault_host.slots[0].app)
   users := core.user_count(arena, accounts)
   if users == 0 && exposed {

@@ -28,8 +28,10 @@ import {
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 import { readVaultSnapshot, writeVaultSnapshot } from "./vaultSnapshotCache";
-import { isRelayVaultUrl } from "./relayLocalStore";
-import { RelayLocalClient } from "./relayLocalClient";
+
+function isRelayVaultUrl(url: string): boolean {
+  return url.trim().toLowerCase().startsWith("relay://");
+}
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -209,7 +211,12 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       return;
     }
     setActiveUrl(normUrl);
-    setCachedClient(isRelayVaultUrl(normUrl) ? new RelayLocalClient(normUrl) : new TrackrClient(normUrl));
+    if (isRelayVaultUrl(normUrl)) {
+      const { RelayLocalClient } = await import("./relayLocalClient");
+      setCachedClient(new RelayLocalClient(normUrl));
+    } else {
+      setCachedClient(new TrackrClient(normUrl));
+    }
     setConnecting(true);
     setGlobalError("");
 
@@ -296,7 +303,20 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }, cacheDelayMs);
 
     try {
-      const meta = await c.meta();
+      // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
+      // into 1 gzipped round-trip. Falls back cleanly for RelayLocalClient or older servers.
+      let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
+      if (!isRelayVaultUrl(normUrl)) {
+        try {
+          boot = await c.bootstrap(preferredWsId, { includeBodies: "auto" });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes("404")) throw err;
+        }
+      }
+      const meta = boot
+        ? { version: boot.version, workspaces: boot.workspaces ?? [] }
+        : await c.meta();
       window.clearTimeout(cacheTimer);
       networkDone = true;
       setServerWorkspaces(meta.workspaces ?? []);
@@ -304,6 +324,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         (preferredWsId !== undefined
           ? meta.workspaces.find((w) => w.id === preferredWsId)
           : undefined) ??
+        (boot?.workspace_id ? meta.workspaces.find((w) => w.id === boot.workspace_id) : undefined) ??
         meta.workspaces[0] ??
         null;
       setWorkspace(ws);
@@ -315,7 +336,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         saveLastSession({ url: normUrl, workspaceId: ws.id });
         setStorageVault(normUrl, ws.id);
         loadRecent();
-        const [mRes, nRes] = await Promise.all([c.listModels(ws.id), c.listNodes(ws.id)]);
+        const useBoot = !!boot && boot.workspace_id === ws.id;
+        const [mRes, nRes] = useBoot
+          ? [{ models: boot!.models ?? [] }, { nodes: boot!.nodes ?? [] }]
+          : await Promise.all([c.listModels(ws.id), c.listNodes(ws.id)]);
         setModels(mRes.models);
         setRawNodes((prev) => (hydratedFromCache ? reconcileNodesById(prev, nRes.nodes) : nRes.nodes));
 
@@ -353,42 +377,60 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           }
           prefPatch.dropVimMode = true;
         }
-        if (Object.keys(prefPatch).length > 0) persistWorkspaceSettings(prefPatch);
         // Snapshot latest event cursor for live multi-tab / external sync
-        setEventCursorReady(false);
-        void drainEventCursor(c, ws.id, 0)
-          .then((latestSeq) => {
-            setLastSyncedEventSeq(latestSeq);
-            setEventCursorReady(true);
-          })
-          .catch(() => {
-            setEventCursorReady(true);
-          });
+        if (useBoot && typeof boot!.event_seq === "number") {
+          setLastSyncedEventSeq(boot!.event_seq);
+          setEventCursorReady(true);
+        } else {
+          setEventCursorReady(false);
+          void drainEventCursor(c, ws.id, 0)
+            .then((latestSeq) => {
+              setLastSyncedEventSeq(latestSeq);
+              setEventCursorReady(true);
+            })
+            .catch(() => {
+              setEventCursorReady(true);
+            });
+        }
 
         const loadedById: Record<number, ModelForm> = {};
-        const [bRes, formEntries] = await Promise.all([
-          c.listAllBlocks(ws.id),
-          Promise.all(
-            mRes.models.map(async (m) => {
-              try {
-                return [m.id, await c.getModelForm(ws.id, m.name, m.scope_node_id)] as const;
-              } catch {
-                return null;
-              }
-            }),
-          ),
-        ]);
-        setAllBlocks((prev) => (hydratedFromCache ? reconcileBlocksById(prev, bRes.blocks) : bRes.blocks));
+        let loadedBlocks: PageBlock[];
+        if (useBoot) {
+          loadedBlocks = boot!.blocks ?? [];
+          for (const [k, v] of Object.entries(boot!.forms_by_model_id ?? {})) {
+            const id = Number(k);
+            if (Number.isFinite(id) && v) loadedById[id] = v;
+          }
+        } else {
+          const [bRes, formEntries] = await Promise.all([
+            c.listAllBlocks(ws.id),
+            Promise.all(
+              mRes.models.map(async (m) => {
+                try {
+                  return [m.id, await c.getModelForm(ws.id, m.name, m.scope_node_id)] as const;
+                } catch {
+                  return null;
+                }
+              }),
+            ),
+          ]);
+          loadedBlocks = bRes.blocks;
+          for (const entry of formEntries) {
+            if (entry) loadedById[entry[0]] = entry[1];
+          }
+        }
+        setAllBlocks((prev) => (hydratedFromCache ? reconcileBlocksById(prev, loadedBlocks) : loadedBlocks));
         setBlocksLoaded(true);
+        setFormsByModelId(loadedById);
+        // With single-request bootstrap there is no await between setWorkspace/setRawNodes
+        // and reading workspace()/nodes(); flush so memos and persistWorkspaceSettings see them.
+        flush();
+        if (Object.keys(prefPatch).length > 0) persistWorkspaceSettings(prefPatch);
         const liveIds = new Set(nodes().map((n) => n.id));
         const staleIds = new Set(
           [...recentIds(), ...pinnedIds()].filter((id) => !liveIds.has(id)),
         );
         pruneNodeIdsFromHistory(staleIds);
-        for (const entry of formEntries) {
-          if (entry) loadedById[entry[0]] = entry[1];
-        }
-        setFormsByModelId(loadedById);
 
         void writeVaultSnapshot({
           url: normUrl,
@@ -398,7 +440,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           serverWorkspaces: meta.workspaces ?? [ws],
           models: mRes.models,
           nodes: nRes.nodes,
-          blocks: bRes.blocks,
+          blocks: loadedBlocks,
           formsByModelId: loadedById,
         });
 

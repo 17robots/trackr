@@ -43,6 +43,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [recentSearches, setRecentSearches] = createSignal<string[]>(loadRecentSearches());
   const [activeHitIdx, setActiveHitIdx] = createSignal(0);
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
+  const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
   let ftsTimer: number | undefined;
   const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
 
@@ -52,6 +53,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       if (ftsTimer !== undefined) window.clearTimeout(ftsTimer);
       if (!props.onServerSearch || q.length < 2) {
         setFtsRankMap(new Map());
+        setFtsExtraNodes([]);
         return;
       }
       ftsTimer = window.setTimeout(() => {
@@ -60,6 +62,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
           const m = new Map<number, number>();
           rows.forEach((n, idx) => m.set(n.id, idx));
           setFtsRankMap(m);
+          setFtsExtraNodes(rows);
         }).catch(() => {});
       }, 140);
       return () => {
@@ -69,7 +72,13 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   );
 
   const hits = createMemo(() => {
-    const local = searchWorkspaceMatches(props.nodes, query(), {
+    const extra = ftsExtraNodes();
+    let searchNodes = props.nodes;
+    if (extra.length > 0 && props.nodes.some((n) => n.body_omitted)) {
+      const byId = new Map(extra.map((n) => [n.id, n]));
+      searchNodes = props.nodes.map((n) => (n.body_omitted && byId.has(n.id) ? byId.get(n.id)! : n));
+    }
+    const local = searchWorkspaceMatches(searchNodes, query(), {
       caseSensitive: caseSensitive(),
       viewFilter: viewFilter(),
       modelFilter: modelFilter(),

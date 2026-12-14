@@ -149,7 +149,7 @@ pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []c
   return finish_or_fail(&w)
 }
 
-pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) []const u8 {
+pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) []const u8 {
   if nodes.len == 0 {
     return "{\"nodes\":[]}"
   }
@@ -159,7 +159,8 @@ pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const c
 
   size: usize = 2 * MemberSize
   for n in nodes {
-    size += core.node_json_size(n)
+    inc := max_body_bytes < 0 || (max_body_bytes > 0 && n.body_md.len <= #cast(usize, max_body_bytes))
+    size += core.node_json_size_opts(n, inc)
   }
   for m in all_models {
     size += jsize(m.name)
@@ -172,9 +173,113 @@ pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const c
   json.key(&w, "nodes")
   json.array_begin(&w)
   for n in nodes {
-    core.write_node_preloaded(&w, n, all_models, all_props)
+    inc := max_body_bytes < 0 || (max_body_bytes > 0 && n.body_md.len <= #cast(usize, max_body_bytes))
+    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
   }
   json.array_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) []const u8 {
+  return encode_nodes_opts(arena, eng, nodes, -1)
+}
+
+pub fn encode_bootstrap(
+  arena: *mem.Arena,
+  eng: *const core.Engine,
+  version: str,
+  workspaces: []const core.Workspace,
+  ws_id: i64,
+  models: []const core.Model,
+  form_model_ids: []const i64,
+  forms: []const core.ModelForm,
+  nodes: []const core.Node,
+  blocks: []const core.ContainerBlock,
+  event_seq: i64,
+  max_body_bytes: i64,
+) []const u8 {
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  if ws_id > 0 && nodes.len > 0 {
+    all_models = core.list_workspace_node_models(arena, eng, ws_id) catch []
+    all_props = core.list_workspace_props(arena, eng, ws_id) catch []
+  }
+
+  all_included := true
+  size: usize = 16 * MemberSize + jsize(version)
+  for ws in workspaces {
+    size += workspace_size(ws)
+  }
+  for m in models {
+    size += core.model_json_size(m)
+  }
+  for i in 0..forms.len {
+    size += MemberSize + core.model_form_json_size(forms[i])
+  }
+  for n in nodes {
+    inc := max_body_bytes < 0 || (max_body_bytes > 0 && n.body_md.len <= #cast(usize, max_body_bytes))
+    if !inc { all_included = false }
+    size += core.node_json_size_opts(n, inc)
+  }
+  for m in all_models {
+    size += jsize(m.name)
+  }
+  for p in all_props {
+    size += core.prop_json_size(p)
+  }
+  for b in blocks {
+    size += core.block_json_size(b)
+  }
+
+  w := json.writer(mem.push_bytes(arena, size))
+  json.object_begin(&w)
+  json.field(&w, "name", "trackr")
+  json.field(&w, "version", version)
+  json.field(&w, "protocol", "v1")
+  json.field(&w, "auth", "local")
+  json.field(&w, "workspace_id", ws_id)
+  json.field(&w, "event_seq", event_seq)
+  json.field(&w, "bodies_included", all_included)
+
+  json.key(&w, "workspaces")
+  json.array_begin(&w)
+  for ws in workspaces {
+    write_workspace(&w, ws)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "models")
+  json.array_begin(&w)
+  for m in models {
+    core.write_model(&w, m)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "forms_by_model_id")
+  json.object_begin(&w)
+  for i in 0..forms.len {
+    key := strings.format(arena, "{}", form_model_ids[i])
+    json.key(&w, key)
+    core.write_model_form(&w, forms[i])
+  }
+  json.object_end(&w)
+
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for n in nodes {
+    inc := max_body_bytes < 0 || (max_body_bytes > 0 && n.body_md.len <= #cast(usize, max_body_bytes))
+    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "blocks")
+  json.array_begin(&w)
+  for b in blocks {
+    core.write_block(&w, b)
+  }
+  json.array_end(&w)
+
   json.object_end(&w)
   return finish_or_fail(&w)
 }

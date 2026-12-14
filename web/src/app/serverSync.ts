@@ -102,22 +102,28 @@ export function createServerSync(deps: ServerSyncDeps) {
     };
   }
 
-  /** Polls the event log with sub-second delta sync while the tab is visible; returns the cleanup. */
+  /** Polls the event log with adaptive backoff so active edits sync fast while idle tabs save battery. */
   function startPolling(): () => void {
     let syncBusy = false;
     let supportsDeltaEndpoint = true;
     let supportsHeadEndpoint = true;
     let lastActivityAt = Date.now();
+    let consecutiveNoops = 0;
     let syncTimer: number | undefined;
 
     const noteActivity = () => {
       lastActivityAt = Date.now();
+      if (consecutiveNoops > 2) consecutiveNoops = 2;
     };
 
     const nextPollDelay = () => {
+      const mobile = isNarrowViewport();
       const idleMs = Date.now() - lastActivityAt;
-      if (idleMs > 30_000) return 2500;
-      return isNarrowViewport() ? 750 : 450;
+      if (idleMs > 60_000) return mobile ? 15_000 : 10_000;
+      if (consecutiveNoops < 4) return mobile ? 1_200 : 750;
+      if (consecutiveNoops < 10) return mobile ? 3_000 : 2_000;
+      if (consecutiveNoops < 20) return mobile ? 6_000 : 4_500;
+      return mobile ? 12_000 : 8_000;
     };
 
     const scheduleNext = () => {
@@ -197,11 +203,14 @@ export function createServerSync(deps: ServerSyncDeps) {
             const delta = await client().eventsDelta(ws.id, lastSyncedEventSeq);
             if (typeof delta?.seq === "number" && delta.seq > lastSyncedEventSeq) {
               lastSyncedEventSeq = delta.seq;
+              consecutiveNoops = 0;
               if (delta.mode === "delta") {
                 applyDeltaNodes(ws.id, delta.nodes ?? [], delta.deleted_ids ?? []);
               } else if (delta.mode === "full") {
                 await pullFullWorkspace(ws.id);
               }
+            } else {
+              consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
             }
             return;
           } catch (err) {
@@ -232,7 +241,10 @@ export function createServerSync(deps: ServerSyncDeps) {
         }
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
+          consecutiveNoops = 0;
           await pullFullWorkspace(ws.id);
+        } else {
+          consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
         }
       } catch {
         // Silent retry on next interval
@@ -243,15 +255,18 @@ export function createServerSync(deps: ServerSyncDeps) {
     scheduleNext();
     const onVisChange = () => {
       if (document.visibilityState === "visible") {
+        consecutiveNoops = 0;
         noteActivity();
         void pollExternalEvents();
       }
     };
     const onFocus = () => {
+      consecutiveNoops = 0;
       noteActivity();
       void pollExternalEvents();
     };
     const onOnline = () => {
+      consecutiveNoops = 0;
       noteActivity();
       void pollExternalEvents();
     };
@@ -259,6 +274,7 @@ export function createServerSync(deps: ServerSyncDeps) {
       const msg = ev.data as { url?: string; wsId?: number } | null;
       if (!msg) return;
       if (msg.url === activeUrl().replace(/\/+$/, "") && msg.wsId === (workspace()?.id ?? 0)) {
+        consecutiveNoops = 0;
         void pollExternalEvents();
       }
     };

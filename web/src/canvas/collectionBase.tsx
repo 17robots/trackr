@@ -1,4 +1,4 @@
-import { createMemo, Show, type Accessor } from "solid-js";
+import { createMemo, lazy, Loading, Show, type Accessor } from "solid-js";
 import {
   encodeFlatDcf,
   mergeCollectionForm,
@@ -15,7 +15,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { CollectionViews } from "../CollectionViews";
+const CollectionViews = lazy(() => import("../CollectionViews"), { export: "CollectionViews" });
 import type { BlockSurfaceProps } from "./blockSurface";
 import type { OpenDisplayMode } from "../NodePageView";
 import { shallowArrayEqual } from "../reactive";
@@ -186,6 +186,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
           </div>
         }
       >
+      <Loading fallback={<div class="collection-loading muted" style="padding: 16px; font-size: 13px">Loading view…</div>}>
       <CollectionViews
         sourceBlockId={liveBlock().id}
         exportName={colDisplayTitle()}
@@ -475,6 +476,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
           props.onOpenBlockNewTab ? () => props.onOpenBlockNewTab?.(liveBlock()) : undefined
         }
       />
+      </Loading>
       </Show>
     );
   }
