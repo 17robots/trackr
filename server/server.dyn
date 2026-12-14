@@ -22,12 +22,25 @@ use "std/net/socket"
 use "std/process"
 use "std/sync"
 use "std/thread"
+use "core/slice"
 use "std/time"
 use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.13.0"
+pub const Version: str = "0.14.0"
+
+const MaxPresence: usize = 64
+
+struct PresenceEntry {
+  ws_id: i64,
+  node_id: i64,
+  expires_at: i64,
+  client_buf: [48]u8,
+  client_len: usize,
+  name_buf: [64]u8,
+  name_len: usize,
+}
 
 struct ServerApp {
   engine: *core.Engine,
@@ -39,6 +52,8 @@ struct ServerApp {
   // Background automation worker stop coordination, under lock.
   auto_stop: bool,
   auto_busy: bool,
+  // Ephemeral in-memory live page presence slots (30s TTL, zero disk I/O), under lock.
+  presence: [MaxPresence]PresenceEntry,
 }
 
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
@@ -69,7 +84,7 @@ thread_local req_accepts_gzip: bool
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
-routes: [77]http.Route<ServerApp> = [
+routes: [78]http.Route<ServerApp> = [
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
   http.get("/api/v1/bootstrap", handle_bootstrap),
@@ -124,6 +139,7 @@ routes: [77]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/events", handle_list_events),
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
   http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
+  http.post("/api/v1/workspaces/:ws/presence", handle_presence),
   http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
   http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
@@ -1320,13 +1336,108 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
   lstr := http.query_or(req, "limit", lbuf, "100") catch "100"
   limit := parse.value<i64>(lstr) catch 100
   if limit <= 0 || limit > 500 { limit = 100 }
+  obuf := mem.push_bytes(arena, 16)
+  order := http.query_or(req, "order", obuf, "asc") catch "asc"
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  events := core.list_events(arena, app.engine, ws_id, since_seq, limit) catch {
-    try send_json(res, 500, encode_error(arena, "failed to list events"))
-    return
+  events: []const core.EventRecord
+  if bytes.equal(order, "desc") {
+    events = core.list_recent_events(arena, app.engine, ws_id, limit) catch {
+      try send_json(res, 500, encode_error(arena, "failed to list events"))
+      return
+    }
+  } else {
+    events = core.list_events(arena, app.engine, ws_id, since_seq, limit) catch {
+      try send_json(res, 500, encode_error(arena, "failed to list events"))
+      return
+    }
   }
   try send_json(res, 200, encode_events(arena, events))
+}
+
+fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  doc := json.parse(arena, req.body) catch {
+    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
+    return
+  }
+  node_id := json.get<i64>(doc, "node_id") catch 0
+  raw_cid := bytes.trim(json.get<str>(doc, "client_id") catch "")
+  raw_name := bytes.trim(json.get<str>(doc, "name") catch "")
+  if raw_cid.len == 0 {
+    try send_json(res, 200, "{\"viewers\":[]}")
+    return
+  }
+  if raw_name.len == 0 { raw_name = "Viewer" }
+  now := time.realtime_now().seconds
+  exp := now + 30
+
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+
+  // Prune expired slots and find caller's existing slot or a free slot.
+  matched: i64 = -1
+  free_slot: i64 = -1
+  for i in 0..MaxPresence {
+    slot := &app.presence[i]
+    if slot.expires_at > 0 && slot.expires_at <= now {
+      slot.expires_at = 0
+      slot.node_id = 0
+      slot.client_len = 0
+      slot.name_len = 0
+    }
+    if slot.expires_at > now && slot.ws_id == ws_id && bytes.equal(slot.client_buf[..slot.client_len], raw_cid) {
+      matched = #cast(i64, i)
+    } else if slot.expires_at == 0 && free_slot < 0 {
+      free_slot = #cast(i64, i)
+    }
+  }
+
+  if node_id <= 0 {
+    if matched >= 0 {
+      s := &app.presence[#cast(usize, matched)]
+      s.expires_at = 0
+      s.node_id = 0
+      s.client_len = 0
+      s.name_len = 0
+    }
+    try send_json(res, 200, "{\"viewers\":[]}")
+    return
+  }
+
+  target_idx := matched
+  if target_idx < 0 { target_idx = free_slot }
+  if target_idx >= 0 {
+    s := &app.presence[#cast(usize, target_idx)]
+    s.ws_id = ws_id
+    s.node_id = node_id
+    s.expires_at = exp
+    s.client_len = slice.copy(s.client_buf[..], raw_cid)
+    s.name_len = slice.copy(s.name_buf[..], raw_name)
+  }
+
+  w := json.writer(mem.push_bytes(arena, 8192))
+  json.object_begin(&w)
+  json.key(&w, "viewers")
+  json.array_begin(&w)
+  for i in 0..MaxPresence {
+    s := &app.presence[i]
+    if s.expires_at <= now || s.ws_id != ws_id || s.node_id != node_id { continue }
+    cid := s.client_buf[..s.client_len]
+    if bytes.equal(cid, raw_cid) { continue }
+    json.object_begin(&w)
+    json.field(&w, "client_id", cid)
+    json.field(&w, "name", s.name_buf[..s.name_len])
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, finish_or_fail(&w))
 }
 
 fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

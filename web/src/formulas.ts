@@ -45,8 +45,10 @@ export interface ExprSources {
 export interface ExprEnv {
   /** Value of a bare name or prop("Name"); null when unknown. */
   resolveVar: (name: string) => FormulaVal;
-  /** The item the expression runs against, for has_tag() and has_model(). */
+  /** The item the expression runs against, for has_tag(), has_model(), and rollup(). */
   node?: TrackrNode;
+  /** All active workspace nodes, for inline rollup() and children_rollup(). */
+  allNodes?: TrackrNode[];
   sources?: ExprSources;
   /** Symbol currency() prints; "$" by default. */
   currencySymbol?: string;
@@ -298,7 +300,7 @@ type ExprNode =
 const FUNCTIONS = new Set([
   "prop", "field", "today", "days_until", "days_since", "is_today", "is_overdue", "this_week",
   "contains", "includes", "starts_with", "startswith", "ends_with", "endswith", "matches", "regex",
-  "in", "has_tag", "has_model", "if", "round", "abs", "sqrt", "min", "max", "concat", "upper",
+  "in", "has_tag", "has_model", "rollup", "children_rollup", "if", "round", "abs", "sqrt", "min", "max", "concat", "upper",
   "lower", "trim", "len", "empty", "filled", "num", "number", "currency", "fixed", "percent",
   "sum", "avg", "count", "first", "last",
 ]);
@@ -545,6 +547,24 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
     if (!m || !env.node) return false;
     return env.node.models.some((x) => x.toLowerCase() === m);
   }
+  if (fn === "rollup") {
+    if (!env.node || !env.allNodes) return 0;
+    const relKey = String(a0 ?? "").trim();
+    if (!relKey) return 0;
+    const linked = findRelatedNodes(env.node, relKey, env.allNodes);
+    const hasThird = args.length >= 3 && !isBlank(args[2]);
+    const propKey = hasThird ? String(args[1] ?? "").trim() : "";
+    const agg = (hasThird ? String(args[2] ?? "") : String(args[1] ?? "count")).trim().toLowerCase();
+    return aggregateNodes(linked, propKey, agg);
+  }
+  if (fn === "children_rollup") {
+    if (!env.node || !env.allNodes) return 0;
+    const children = env.allNodes.filter((n) => n.parent_id === env.node!.id);
+    const hasSecond = args.length >= 2 && !isBlank(args[1]);
+    const propKey = hasSecond ? String(args[0] ?? "").trim() : "";
+    const agg = (hasSecond ? String(args[1] ?? "") : String(args[0] ?? "count")).trim().toLowerCase();
+    return aggregateNodes(children, propKey, agg);
+  }
   if (fn === "round") {
     const n = toNumber(a0);
     if (!Number.isFinite(n)) return null;
@@ -747,6 +767,7 @@ export function evaluateFormula(
   try {
     const result = evalNode(compileExprOrThrow(trimmed), {
       node,
+      allNodes,
       resolveVar: (name) => readNodeField(node, name, { allNodes }),
     });
     if (result === null || result === undefined) {
@@ -785,6 +806,100 @@ const DONE_VALUES = new Set([
   "true",
 ]);
 
+function parseIdListProp(raw: unknown): number[] {
+  if (raw === undefined || raw === null || raw === "" || typeof raw === "boolean") return [];
+  if (typeof raw === "number") return Number.isFinite(raw) ? [raw] : [];
+  return String(raw)
+    .split(/[,\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+/** Finds both reverse-linked pages (whose prop[relKey] points here) and forward-linked pages (referenced by node.props[relKey]). */
+function findRelatedNodes(node: TrackrNode, relKey: string, allNodes: TrackrNode[]): TrackrNode[] {
+  const seen = new Set<number>();
+  const out: TrackrNode[] = [];
+  const byId = new Map<number, TrackrNode>();
+  for (const n of allNodes) byId.set(n.id, n);
+
+  // Forward links stored on this node (single id or comma-separated ids)
+  for (const targetId of parseIdListProp(node.props[relKey])) {
+    if (targetId === node.id || seen.has(targetId)) continue;
+    const hit = byId.get(targetId);
+    if (hit) {
+      seen.add(hit.id);
+      out.push(hit);
+    }
+  }
+
+  // Reverse links: other nodes whose props[relKey] references this node
+  for (const n of allNodes) {
+    if (n.id === node.id || seen.has(n.id)) continue;
+    const ids = parseIdListProp(n.props[relKey]);
+    if (ids.includes(node.id)) {
+      seen.add(n.id);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function isDonePropValue(v: unknown): boolean {
+  if (v === true) return true;
+  if (v === undefined || v === null || v === false) return false;
+  return DONE_VALUES.has(String(v).trim().toLowerCase());
+}
+
+function aggregateNodes(items: TrackrNode[], propKey: string, aggRaw: string): FormulaVal {
+  const agg = aggRaw || "count";
+  if (agg === "count") return items.length;
+  if (agg === "count_values") {
+    const key = propKey || "title";
+    let c = 0;
+    for (const item of items) {
+      const v = key === "title" ? item.title : item.props[key];
+      if (v !== undefined && v !== null && String(v).trim() !== "") c++;
+    }
+    return c;
+  }
+  if (agg === "count_done" || agg === "count_checked") {
+    const key = propKey || "status";
+    let done = 0;
+    for (const item of items) {
+      if (isDonePropValue(item.props[key])) done++;
+    }
+    return done;
+  }
+  if (agg === "percent_done" || agg === "percent_checked") {
+    if (items.length === 0) return 0;
+    const key = propKey || "status";
+    let done = 0;
+    for (const item of items) {
+      if (isDonePropValue(item.props[key])) done++;
+    }
+    return Math.round((done / items.length) * 100);
+  }
+  if (agg === "join" || agg === "values") {
+    const key = propKey || "title";
+    return items
+      .map((item) => (key === "title" ? item.title : String(item.props[key] ?? "").trim()))
+      .filter(Boolean)
+      .join(", ");
+  }
+  const nums = items
+    .map((item) => {
+      const raw = item.props[propKey];
+      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : toNumber(raw);
+    })
+    .filter((x) => Number.isFinite(x));
+  if (nums.length === 0) return 0;
+  if (agg === "sum") return nums.reduce((a, b) => a + b, 0);
+  if (agg === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+  if (agg === "min") return Math.min(...nums);
+  if (agg === "max") return Math.max(...nums);
+  return items.length;
+}
+
 export function evaluateRollup(
   node: TrackrNode,
   spec: RollupSpec,
@@ -794,13 +909,7 @@ export function evaluateRollup(
   const relKey = spec.relation.trim();
   if (!relKey) return { display: "0", numeric: 0, kind: "rollup" };
 
-  // Find all items whose relation property points to this node's id
-  const linked = allNodes.filter((n) => {
-    if (n.id === node.id) return false;
-    const raw = n.props[relKey];
-    if (raw === undefined || raw === "" || typeof raw === "boolean") return false;
-    return Number(raw) === node.id;
-  });
+  const linked = findRelatedNodes(node, relKey, allNodes);
 
   if (spec.agg === "count") {
     return {
@@ -949,7 +1058,13 @@ export function compileFilterScript(rawScript: string): CompiledFilterScript {
     ok: true,
     test: (node, ctx) => {
       try {
-        return isTruthy(compiled.expr.run({ node, resolveVar: (name) => resolveFilterVar(node, name, ctx) }));
+        return isTruthy(
+          compiled.expr.run({
+            node,
+            allNodes: ctx?.allNodes,
+            resolveVar: (name) => resolveFilterVar(node, name, ctx),
+          }),
+        );
       } catch {
         return false;
       }

@@ -83,6 +83,9 @@ const RunReportModal = lazy(() => import("./ReportBuilderModal"), { export: "Run
 const ImportVaultModal = lazy(() => import("./modals/ImportVaultModal"), {
   export: "ImportVaultModal",
 });
+const ActivityFeedModal = lazy(() => import("./modals/ActivityFeedModal"), {
+  export: "ActivityFeedModal",
+});
 const MoveParentModal = lazy(() => import("./modals/MoveParentModal"), {
   export: "MoveParentModal",
 });
@@ -181,6 +184,8 @@ export interface AppModalsCtx {
   toggleVimMode: () => void;
   focusedTab: () => WorkspaceTab | null;
   openVaultHealthView: (opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
+  activityFeedOpen: Accessor<boolean>;
+  setActivityFeedOpen: Setter<boolean>;
   trashedNodes: Accessor<TrackrNode[]>;
   orphanedNodesList: Accessor<TrackrNode[]>;
   setTrashOpen: Setter<boolean>;
@@ -325,7 +330,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
-    openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
+    openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
@@ -666,6 +671,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             openGraphView(cur);
           }}
           onOpenVaultHealth={() => openVaultHealthView()}
+          onOpenActivityFeed={() => setActivityFeedOpen(true)}
           trashCount={trashedNodes().length + orphanedNodesList().length + trashedBlocks().length}
           onOpenTrash={() => setTrashOpen(true)}
           onEmptyTrash={() => void confirmAndEmptyTrash()}
@@ -1271,6 +1277,20 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           </div>
         )}
       </Show>
+      <Show when={activityFeedOpen() && workspace()}>
+        {(ws) => (
+          <Loading>
+            <ActivityFeedModal
+              workspaceName={ws().name}
+              nodesById={nodesById()}
+              loadEvents={async () => (await client().listRecentEvents(ws().id, 120)).events ?? []}
+              onOpenNode={(n) => openNode(n)}
+              onClose={() => setActivityFeedOpen(false)}
+            />
+          </Loading>
+        )}
+      </Show>
+
     </>
   );
 }

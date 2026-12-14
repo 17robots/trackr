@@ -204,3 +204,10 @@ Add to your MCP client config:
 ./build/trackr node update dev.trackr --id 1 --append "More details" --prop status=canon --json
 ./build/trackr node delete dev.trackr --id 1 --json
 ```
+
+## Highlights (`v0.12` – `v0.14`)
+
+- **Mobile PWA & Touch Editor:** Bottom navigation bar, swipe-down bottom sheets, mobile-portaled collection/page popovers, docked touch formatting toolbar with live Markdown preview, Quick Capture with full collection fields & tag/relation pickers, and Calendar agenda + Week/Day drag-to-reschedule.
+- **Admin Portal & Collaboration:** Responsive Admin Portal (`#admin` / Vault Switcher → **Admin…**) for managing vaults, per-vault members, users, and invite codes; per-vault **Activity Feed** (`GET /api/v1/workspaces/:ws/events?order=desc`); ephemeral **Live Presence** (`POST /api/v1/workspaces/:ws/presence`); and **Public Collection Sharing** (`/s/:token` renders shared collection tables alongside Markdown).
+- **Power-User PKM:** Inline relation & child rollups in formulas (`rollup("Tasks", "Done", "percent_done")`, `children_rollup("Hours", "sum")`), **Sync Conflict Resolution** banner + line-by-line diff modal (`Keep original` / `Use copy` / `Merge both`), and two-way Markdown folder mirroring (`mirror_dir` in Settings).
+- **Performance & Memory:** Single-request gzipped `/api/v1/bootstrap` (`?include_bodies=auto|0|1`) with on-demand lazy body loading + SQLite FTS5 search, lazy-loaded `CollectionViews` & E2EE relay chunks, O(1) structural node memos and incremental `WeakMap` search indexing, single-copy pointer IndexedDB snapshot caching, adaptive backoff sync polling, and automatic 5-minute idle SQLite `PRAGMA shrink_memory` trimming.

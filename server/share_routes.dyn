@@ -11,6 +11,7 @@ use "heap/strings"
 use "std/net/http"
 use "std/sync"
 use core "../core"
+use dcf "../deps/dcf"
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
@@ -433,8 +434,8 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) {
     } else if in_code {
       push_html_escaped(b, raw)
       strings.push_byte(b, '\n')
-    } else if bytes.starts_with(trimmed, "<!-- trackr:") || bytes.starts_with(trimmed, "%%") {
-      // Skip internal embed markers and author comments
+    } else if bytes.starts_with(trimmed, "<!-- trackr:") || bytes.starts_with(trimmed, "%%") || bytes.starts_with(trimmed, ":::trackr-row") || bytes.equal(trimmed, ":::") {
+      // Skip internal embed/row markers and author comments
     } else if trimmed.len == 0 {
       // Blank line separator
     } else if bytes.equal(trimmed, "---") || bytes.equal(trimmed, "***") {
@@ -528,7 +529,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
   push_html_escaped(&out, page_title)
   strings.push(&out, " · Trackr</title><style>")
   strings.push(&out, ":root{color-scheme:dark light}body{margin:0;background:#111318;color:#eceff4;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.65}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.sheet{background:#fff;border-color:#e2e8f0}.prop{background:#f1f5f9;border-color:#e2e8f0}pre{background:#f1f5f9;border-color:#e2e8f0}.muted,.badge{color:#64748b}}")
-  strings.push(&out, ".wrap{max-width:760px;margin:0 auto;padding:28px 18px 64px}.sheet{background:#181b22;border:1px solid #272c37;border-radius:16px;padding:28px 26px;box-shadow:0 16px 40px rgba(0,0,0,.22)}.cover{height:150px;border-radius:12px;margin-bottom:20px}.badge{font-size:12px;color:#94a3b8;margin-bottom:10px}h1.title{margin:0 0 8px;font-size:28px;line-height:1.25}.desc{margin:0 0 16px;color:#94a3b8;font-size:15px}.props{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px;padding-bottom:16px;border-bottom:1px solid #272c37}.prop{font-size:12.5px;padding:4px 10px;border-radius:8px;background:#222631;border:1px solid #2e3443}.prop strong{font-weight:600;margin-right:6px}.body h1{font-size:22px;margin:20px 0 8px}.body h2{font-size:19px;margin:18px 0 6px}.body h3{font-size:16px;margin:14px 0 6px}.body p{margin:0 0 12px}.bullet,.task{margin:4px 0 4px 4px}.task.done{text-decoration:line-through;opacity:.65}blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid #60a5fa;background:rgba(96,165,250,.08);border-radius:0 8px 8px 0}pre{padding:12px 14px;border-radius:10px;background:#0e1116;border:1px solid #272c37;overflow-x:auto;font-size:13px}hr{border:none;border-top:1px solid #272c37;margin:18px 0}")
+  strings.push(&out, ".wrap{max-width:860px;margin:0 auto;padding:28px 18px 64px}.sheet{background:#181b22;border:1px solid #272c37;border-radius:16px;padding:28px 26px;box-shadow:0 16px 40px rgba(0,0,0,.22)}.cover{height:150px;border-radius:12px;margin-bottom:20px}.badge{font-size:12px;color:#94a3b8;margin-bottom:10px}h1.title{margin:0 0 8px;font-size:28px;line-height:1.25}.desc{margin:0 0 16px;color:#94a3b8;font-size:15px}.props{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px;padding-bottom:16px;border-bottom:1px solid #272c37}.prop{font-size:12.5px;padding:4px 10px;border-radius:8px;background:#222631;border:1px solid #2e3443}.prop strong{font-weight:600;margin-right:6px}.body h1{font-size:22px;margin:20px 0 8px}.body h2{font-size:19px;margin:18px 0 6px}.body h3{font-size:16px;margin:14px 0 6px}.body p{margin:0 0 12px}.bullet,.task{margin:4px 0 4px 4px}.task.done{text-decoration:line-through;opacity:.65}blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid #60a5fa;background:rgba(96,165,250,.08);border-radius:0 8px 8px 0}pre{padding:12px 14px;border-radius:10px;background:#0e1116;border:1px solid #272c37;overflow-x:auto;font-size:13px}hr{border:none;border-top:1px solid #272c37;margin:18px 0}.pub-col{margin-top:22px;border:1px solid #272c37;border-radius:12px;overflow:hidden}.pub-col-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:rgba(148,163,184,.08);border-bottom:1px solid #272c37;font-weight:600;font-size:14px}.pub-col-count{font-size:12px;font-weight:500;color:#94a3b8}.pub-table-wrap{overflow-x:auto}table.pub-table{width:100%;border-collapse:collapse;font-size:13.5px}table.pub-table th,table.pub-table td{padding:9px 12px;text-align:left;border-bottom:1px solid #272c37;vertical-align:top}table.pub-table th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:#94a3b8;font-weight:600}table.pub-table tr:last-child td{border-bottom:none}.pub-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:rgba(96,165,250,.14);color:inherit}@media(prefers-color-scheme:light){.pub-col,.pub-col-head,table.pub-table th,table.pub-table td{border-color:#e2e8f0}}")
   strings.push(&out, "</style></head><body><main class=\"wrap\"><article class=\"sheet\">")
   strings.push(&out, "<div class=\"badge\">Shared read-only page · Trackr</div>")
   if cover_css.len > 0 {
@@ -569,7 +570,85 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
 
   strings.push(&out, "<div class=\"body\">")
   render_markdown_to_safe_html(&out, node.body_md)
-  strings.push(&out, "</div></article></main></body></html>")
+  strings.push(&out, "</div>")
+
+  // Render any collection blocks on this page as clean read-only public tables.
+  page_blocks := core.list_blocks(arena, app.engine, node.workspace_id, node.id) catch []
+  for blk in page_blocks {
+    if !bytes.equal(blk.kind, "collection") { continue }
+    rows := core.collection_rows(arena, app.engine, node.workspace_id, blk.id) catch []
+    col_title: str = "Collection"
+    if blk.config_dcf.len > 0 {
+      cfg_root := dcf.parse_value(arena, blk.config_dcf) catch nil
+      if cfg_root != nil {
+        parsed_title := bytes.trim(dcf.text(dcf.get(cfg_root, "title")))
+        if parsed_title.len > 0 { col_title = parsed_title }
+      }
+    }
+
+    // Discover up to 5 visible non-internal property columns across rows.
+    col_keys: [5]str
+    col_count: usize = 0
+    for r in rows {
+      if col_count >= 5 { break }
+      rprops := core.list_props(arena, app.engine, r.id) catch []
+      for rp in rprops {
+        if col_count >= 5 { break }
+        if is_hidden_share_prop(rp.key) || bytes.trim(rp.val_text).len == 0 { continue }
+        seen := false
+        for ci in 0..col_count {
+          if bytes.equal(col_keys[ci], rp.key) {
+            seen = true
+            break
+          }
+        }
+        if !seen {
+          col_keys[col_count] = rp.key
+          col_count += 1
+        }
+      }
+    }
+
+    strings.push(&out, "<section class=\"pub-col\"><div class=\"pub-col-head\"><span>")
+    push_html_escaped(&out, col_title)
+    strings.push_format(&out, "</span><span class=\"pub-col-count\">{} items</span></div>", rows.len)
+    if rows.len > 0 {
+      strings.push(&out, "<div class=\"pub-table-wrap\"><table class=\"pub-table\"><thead><tr><th>Name</th>")
+      for ci in 0..col_count {
+        strings.push(&out, "<th>")
+        push_html_escaped(&out, col_keys[ci])
+        strings.push(&out, "</th>")
+      }
+      strings.push(&out, "</tr></thead><tbody>")
+      for r in rows {
+        rprops := core.list_props(arena, app.engine, r.id) catch []
+        strings.push(&out, "<tr><td><strong>")
+        push_html_escaped(&out, r.title)
+        strings.push(&out, "</strong></td>")
+        for ci in 0..col_count {
+          cell_val: str = ""
+          for rp in rprops {
+            if bytes.equal(rp.key, col_keys[ci]) {
+              cell_val = bytes.trim(rp.val_text)
+              break
+            }
+          }
+          strings.push(&out, "<td>")
+          if cell_val.len > 0 {
+            push_html_escaped(&out, cell_val)
+          } else {
+            strings.push(&out, "<span class=\"muted\">—</span>")
+          }
+          strings.push(&out, "</td>")
+        }
+        strings.push(&out, "</tr>")
+      }
+      strings.push(&out, "</tbody></table></div>")
+    }
+    strings.push(&out, "</section>")
+  }
+
+  strings.push(&out, "</article></main></body></html>")
 
   headers: [4]http.Header = [
     http.Header{ name: "Cache-Control", value: "no-store" },

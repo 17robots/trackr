@@ -40,6 +40,7 @@ import {
   readLocalRelayState,
   recordPendingChange,
   removeRelayProfile,
+  saveRelayProfile,
   sha256Hex,
   syncLocalRelayState,
   vaultUidFromRelayUrl,
@@ -807,7 +808,6 @@ export async function connectDirectRelayFromBrowser(input: {
       keyCheckHex: created.keys.keyCheckHex,
       masterKeyHex: bytesToHex(created.keys.masterKeyBytes),
     };
-    const { saveRelayProfile } = await import("./relayLocalStore");
     saveRelayProfile(profile);
     const state = createEmptyLocalRelayState(profile);
     await writeLocalRelayState(state);
@@ -829,7 +829,6 @@ export async function connectDirectRelayFromBrowser(input: {
     keyCheckHex: joined.keys.keyCheckHex,
     masterKeyHex: bytesToHex(joined.keys.masterKeyBytes),
   };
-  const { saveRelayProfile } = await import("./relayLocalStore");
   saveRelayProfile(profile);
   const state = createEmptyLocalRelayState(profile);
   await writeLocalRelayState(state);

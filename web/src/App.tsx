@@ -4,6 +4,7 @@ import {
   parseFlatDcf,
   resolveBlobUrl,
   TrackrClient,
+  type PresenceViewer,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
@@ -648,6 +649,62 @@ export function App() {
     moveUndo, pushHistory, bodyOf, saveBody, bodiesSettled,
   });
 
+  const [activityFeedOpen, setActivityFeedOpen] = createSignal(false);
+  const [presenceByNode, setPresenceByNode] = createSignal<Record<number, PresenceViewer[]>>({});
+  const presenceClientId = `tab-${Math.random().toString(36).slice(2, 10)}`;
+  const presenceDisplayName = () => {
+    const u = activeServerUser();
+    return u?.username || "This device";
+  };
+  const [activeServerUser, setActiveServerUser] = createSignal<{ username: string } | null>(null);
+
+  const presenceViewersForNode = (nodeId: number): PresenceViewer[] => presenceByNode()[nodeId] ?? [];
+
+  // Lightweight ephemeral live presence heartbeat (15s while visible; zero disk I/O on server).
+  createEffect(
+    () => ({
+      wsId: workspace()?.id ?? 0,
+      nodeId: currentPage()?.id ?? 0,
+      ok: connected(),
+      url: activeUrl(),
+    }),
+    ({ wsId, nodeId, ok, url }) => {
+      if (!ok || !wsId || !nodeId || url.trim().toLowerCase().startsWith("relay://")) return;
+      let stopped = false;
+      const beat = () => {
+        if (stopped || document.visibilityState !== "visible") return;
+        void client()
+          .sendPresence(wsId, nodeId, presenceClientId, presenceDisplayName())
+          .then((res) => {
+            if (stopped) return;
+            const list = res.viewers ?? [];
+            setPresenceByNode((prev) => {
+              const cur = prev[nodeId] ?? [];
+              if (
+                cur.length === list.length &&
+                cur.every((v, i) => v.client_id === list[i].client_id && v.name === list[i].name)
+              ) {
+                return prev;
+              }
+              return { ...prev, [nodeId]: list };
+            });
+          })
+          .catch(() => {});
+      };
+      beat();
+      const timer = window.setInterval(beat, 15_000);
+      const onVis = () => {
+        if (document.visibilityState === "visible") beat();
+      };
+      document.addEventListener("visibilitychange", onVis);
+      return () => {
+        stopped = true;
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", onVis);
+      };
+    },
+  );
+
   const peekNode = () => {
     const ps = peekState();
     return ps ? (nodesById().get(ps.nodeId) ?? null) : null;
@@ -829,7 +886,7 @@ export function App() {
     nodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
     pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
     vimMode: effectiveVimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
-    collectionBadgeLabelForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
+    collectionBadgeLabelForNode, presenceViewersForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
     handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
@@ -974,6 +1031,12 @@ export function App() {
       } else {
         await runConnect(startUrl);
       }
+      // Fetch current signed-in username once (best-effort) for live presence pills.
+      void serverCall<ServerMeta>(serverOrigin(startUrl), "GET", "/api/v1/meta")
+        .then((m) => {
+          if (m?.user?.username) setActiveServerUser({ username: m.user.username });
+        })
+        .catch(() => {});
     };
     void bootConnect();
     const stopPolling = startPolling();
@@ -1068,7 +1131,7 @@ export function App() {
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
-    openVaultHealthView, trashedNodes, orphanedNodesList, setTrashOpen,
+    openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,

@@ -213,6 +213,24 @@ export function CalendarView(props: CalendarViewProps) {
     }
   }
 
+  const [dragOverSlot, setDragOverSlot] = createSignal<string | null>(null);
+
+  function rescheduleNodeToSlot(node: TrackrNode, targetIso: string, targetHour: number | null) {
+    if (!canReschedule()) return;
+    rescheduleNodeToDate(node, targetIso);
+    if (targetHour === null) {
+      // Moving to all-day clears explicit Time if present
+      if (node.props.Time !== undefined && String(node.props.Time).trim() !== "") {
+        props.onQuickPropChange?.(node, "Time", "");
+      } else if (node.props.time !== undefined && String(node.props.time).trim() !== "") {
+        props.onQuickPropChange?.(node, "time", "");
+      }
+      return;
+    }
+    const timeKey = node.props.time !== undefined && node.props.Time === undefined ? "time" : "Time";
+    props.onQuickPropChange?.(node, timeKey, formatMinutesLabel(targetHour * 60));
+  }
+
   // O(1) keyed selectors so arrowing across days or dragging updates 2 cells instead of all 42
   const isDayFocusedKey = createKeySelector(focusedDate);
   const isDayDragOverKey = createKeySelector(dragOverDate);
@@ -1056,15 +1074,61 @@ export function CalendarView(props: CalendarViewProps) {
                   {(d) => {
                     const allDayItems = () =>
                       (nodesByDate().map.get(d.iso) ?? []).filter((n) => extractNodeTime(n).startMin === null);
+                    const allDayKey = () => `${d.iso}:allday`;
                     return (
-                      <div class="calendar-tg-allday-cell">
+                      <div
+                        class={
+                          dragOverSlot() === allDayKey()
+                            ? "calendar-tg-allday-cell drag-over"
+                            : "calendar-tg-allday-cell"
+                        }
+                        onDragOver={(e) => {
+                          if (!canReschedule() || draggingId() === null) return;
+                          e.preventDefault();
+                          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                          if (dragOverSlot() !== allDayKey()) setDragOverSlot(allDayKey());
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverSlot() === allDayKey()) setDragOverSlot(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const rawId = draggingId() ?? Number(e.dataTransfer?.getData("text/plain") || 0);
+                          setDraggingId(null);
+                          setDragOverSlot(null);
+                          if (!rawId) return;
+                          const moved = props.nodes.find((x) => x.id === rawId);
+                          if (moved) {
+                            rescheduleNodeToSlot(moved, d.iso, null);
+                            setFocusedDate(d.iso);
+                            setFocusedEventId(moved.id);
+                          }
+                        }}
+                      >
                         <For each={allDayItems()}>
                           {(n) => {
                             const col = () => colorForNode(n);
                             return (
                               <button
                                 type="button"
-                                class={`calendar-event npill-${col()}`}
+                                class={
+                                  isEventDraggingKey(n.id)
+                                    ? `calendar-event npill-${col()} dragging`
+                                    : `calendar-event npill-${col()}`
+                                }
+                                draggable={canReschedule() ? "true" : "false"}
+                                onDragStart={(e) => {
+                                  if (!canReschedule()) return;
+                                  setDraggingId(n.id);
+                                  if (e.dataTransfer) {
+                                    e.dataTransfer.effectAllowed = "move";
+                                    e.dataTransfer.setData("text/plain", String(n.id));
+                                  }
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingId(null);
+                                  setDragOverSlot(null);
+                                }}
                                 onClick={() => openCalendarNode(n)}
                               >
                                 <div class="calendar-event-head">
@@ -1100,9 +1164,36 @@ export function CalendarView(props: CalendarViewProps) {
                           const isNowHour = () =>
                             d.iso === todayIso && Math.floor(nowMin() / 60) === hour;
                           const nowPct = () => `${Math.round(((nowMin() % 60) / 60) * 100)}%`;
+                          const slotKey = () => `${d.iso}:${hour}`;
                           return (
                             <div
-                              class="calendar-tg-slot"
+                              class={
+                                dragOverSlot() === slotKey()
+                                  ? "calendar-tg-slot drag-over"
+                                  : "calendar-tg-slot"
+                              }
+                              onDragOver={(e) => {
+                                if (!canReschedule() || draggingId() === null) return;
+                                e.preventDefault();
+                                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                                if (dragOverSlot() !== slotKey()) setDragOverSlot(slotKey());
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverSlot() === slotKey()) setDragOverSlot(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const rawId = draggingId() ?? Number(e.dataTransfer?.getData("text/plain") || 0);
+                                setDraggingId(null);
+                                setDragOverSlot(null);
+                                if (!rawId) return;
+                                const moved = props.nodes.find((x) => x.id === rawId);
+                                if (moved) {
+                                  rescheduleNodeToSlot(moved, d.iso, hour);
+                                  setFocusedDate(d.iso);
+                                  setFocusedEventId(moved.id);
+                                }
+                              }}
                               onClick={() => {
                                 setFocusedDate(d.iso);
                                 const timeStr = formatMinutesLabel(hour * 60);
@@ -1123,7 +1214,24 @@ export function CalendarView(props: CalendarViewProps) {
                                   return (
                                     <button
                                       type="button"
-                                      class={`calendar-event calendar-tg-event npill-${col()}`}
+                                      class={
+                                        isEventDraggingKey(n.id)
+                                          ? `calendar-event calendar-tg-event npill-${col()} dragging`
+                                          : `calendar-event calendar-tg-event npill-${col()}`
+                                      }
+                                      draggable={canReschedule() ? "true" : "false"}
+                                      onDragStart={(e) => {
+                                        if (!canReschedule()) return;
+                                        setDraggingId(n.id);
+                                        if (e.dataTransfer) {
+                                          e.dataTransfer.effectAllowed = "move";
+                                          e.dataTransfer.setData("text/plain", String(n.id));
+                                        }
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggingId(null);
+                                        setDragOverSlot(null);
+                                      }}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         openCalendarNode(n, e.metaKey || e.ctrlKey);

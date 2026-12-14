@@ -9322,6 +9322,27 @@ async function run() {
         (v) => !!v && v.cover && v.hasOutlineBtn && v.mermaidSvg,
       );
       assert(uiState && uiState.cover && uiState.hasOutlineBtn && uiState.mermaidSvg, `v0.5.0 UI state: ${JSON.stringify(uiState)}`);
+
+      // 5. v0.14.0: Reverse-chronological Activity Feed (/events?order=desc), ephemeral Live Presence, and Public Collection Sharing
+      const evDesc = (await api("GET", `${wsPath}/events?order=desc&limit=5`)) as { events: { seq: number }[] };
+      assert(evDesc.events.length >= 2 && evDesc.events[0].seq > evDesc.events[1].seq, `events?order=desc should be newest-first: ${JSON.stringify(evDesc.events.slice(0, 3))}`);
+
+      const p1 = (await post(`${wsPath}/presence`, { node_id: page.id, client_id: "tab-alpha", name: "Alice" })) as { viewers: { client_id: string; name: string }[] };
+      assert(Array.isArray(p1.viewers), `presence response shape: ${JSON.stringify(p1)}`);
+      const p2 = (await post(`${wsPath}/presence`, { node_id: page.id, client_id: "tab-beta", name: "Bob" })) as { viewers: { client_id: string; name: string }[] };
+      assert(p2.viewers.some((v) => v.client_id === "tab-alpha" && v.name === "Alice") && !p2.viewers.some((v) => v.client_id === "tab-beta"), `presence should return other viewer only: ${JSON.stringify(p2)}`);
+
+      // Share a collection page and confirm /s/:token renders a read-only HTML table of its items.
+      const pubCol = (await post(`${wsPath}/nodes`, { title: "Public Roadmap", view_mode: "collection" })) as { id: number };
+      await post(`${wsPath}/nodes`, { title: "Ship v0.14", parent_id: pubCol.id, props: { Status: "Live" } });
+      const pubColShare = (await post(`${wsPath}/nodes/${pubCol.id}/share`, {})) as { shared: boolean; token: string };
+      const pubColHtml = await (await fetch(`${baseUrl}/s/${pubColShare.token}`)).text();
+      assert(
+        pubColHtml.includes("pub-table") && pubColHtml.includes("Ship v0.14") && pubColHtml.includes("Live"),
+        `shared collection HTML should render items table`,
+      );
+      await fetch(`${baseUrl}${wsPath}/nodes/${pubCol.id}/share`, { method: "DELETE" });
+
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

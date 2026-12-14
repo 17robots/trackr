@@ -12,6 +12,7 @@ import {
   type Model,
   type ModelForm,
   type PageTemplate,
+  type PresenceViewer,
   type PropValue,
   type TrackrNode,
 } from "./api";
@@ -38,6 +39,10 @@ import {
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
 import type { BodyChangeHow } from "./app/modalState";
+import { findConflictsForNode } from "./conflicts";
+const ConflictDiffModal = lazy(() => import("./modals/ConflictDiffModal"), {
+  export: "ConflictDiffModal",
+});
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
@@ -56,6 +61,8 @@ export interface NodePageViewProps {
   onChangeDisplayMode?: (mode: OpenDisplayMode) => void;
   siblingNodes?: TrackrNode[];
   onSelectSibling?: (node: TrackrNode) => void;
+  /** Other live viewers currently on this page. */
+  presenceViewers?: PresenceViewer[];
   onBack: () => void;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
@@ -735,6 +742,8 @@ export function NodePageView(props: NodePageViewProps) {
   // The view this screen shows the page in.
   const currentView = (): PageView =>
     isCanvasPageNode(props.node) ? "canvas" : isCollectionPage(props.node) ? "collection" : "text";
+  const conflictInfo = createMemo(() => findConflictsForNode(props.node, props.allNodes));
+  const [conflictModalOpen, setConflictModalOpen] = createSignal(false);
 
   // --- A collection page's rows: its collection block, drawn full page ---
 
@@ -1033,6 +1042,7 @@ export function NodePageView(props: NodePageViewProps) {
         }}
         titleFocused={focusedSlot() === 0}
         titleSlot={0}
+        viewers={props.presenceViewers}
         onTitleRowClick={() => setFocusedSlot(0)}
         titleExtra={isCanvasPageNode(props.node) ? renderCanvasStats() : undefined}
         onUpdateProp={props.onUpdateProp}
@@ -1161,6 +1171,55 @@ export function NodePageView(props: NodePageViewProps) {
             </button>
           </div>
         </div>
+      </Show>
+
+      {/* Sync conflict resolution banner */}
+      <Show when={conflictInfo()}>
+        {(info) => (
+          <div class="conflict-banner" role="status">
+            <span class="conflict-banner-text">
+              <strong>Sync conflict:</strong>{" "}
+              {info().role === "copy"
+                ? `This is a conflicted copy from ${info().source}.`
+                : `Conflicted copy from ${info().source} detected.`}
+            </span>
+            <button
+              type="button"
+              class="btn compact primary"
+              onClick={() => setConflictModalOpen(true)}
+            >
+              Compare &amp; resolve…
+            </button>
+          </div>
+        )}
+      </Show>
+
+      <Show when={conflictModalOpen() && conflictInfo()}>
+        {(info) => (
+          <Loading>
+            <ConflictDiffModal
+              conflict={info()}
+              onKeepOriginal={(_orig, copy) => {
+                void props.onDelete(copy);
+                if (info().role === "copy" && info().original) {
+                  props.onOpenNode(info().original!);
+                }
+              }}
+              onUseCopy={(orig, copy) => {
+                props.onUpdateBody(orig, copy.body_md);
+                void props.onDelete(copy);
+                if (info().role === "copy") props.onOpenNode(orig);
+              }}
+              onMergeBoth={(orig, copy, mergedBody) => {
+                props.onUpdateBody(orig, mergedBody);
+                void props.onDelete(copy);
+                if (info().role === "copy") props.onOpenNode(orig);
+              }}
+              onOpenOther={(target) => props.onOpenNode(target)}
+              onClose={() => setConflictModalOpen(false)}
+            />
+          </Loading>
+        )}
       </Show>
 
       {/* A canvas page draws its text above the diagram, and the page scrolls past both. */}

@@ -10,6 +10,7 @@ import {
   type PageBlock,
   type Model,
   type ModelForm,
+  type PresenceViewer,
   type PropValue,
   type TrackrClient,
   type TrackrNode,
@@ -51,6 +52,7 @@ export interface PagePropsDeps {
   isPinned: (id: number) => boolean;
   workflowCountForNode: (nodeId: number) => number;
   collectionBadgeLabelForNode: (node: TrackrNode) => string;
+  presenceViewersForNode: (nodeId: number) => PresenceViewer[];
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   handleAddCollectionPropertyFromPage: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   activeUrl: Accessor<string>;
@@ -217,6 +219,7 @@ export function createPageProps(deps: PagePropsDeps) {
           ? handleAddCollectionPropertyFromPage
           : undefined;
       },
+      get presenceViewers() { return deps.presenceViewersForNode(node().id); },
       get blobBaseUrl() { return activeUrl(); },
       get docBlocks() { return docBlocksForNode(node().id); },
       get allBlocks() { return allBlocks(); },

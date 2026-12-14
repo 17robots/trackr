@@ -150,6 +150,11 @@ export interface TrackrNode {
   props: Record<string, PropValue>;
 }
 
+export interface PresenceViewer {
+  client_id: string;
+  name: string;
+}
+
 export interface WorkspaceBootstrapResponse {
   name: string;
   version: string;

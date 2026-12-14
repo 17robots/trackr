@@ -9,6 +9,7 @@ import type {
   PageBlock,
   Model,
   ModelForm,
+  PresenceViewer,
   PropValue,
   SecretInfo,
   TrackrNode,
@@ -118,7 +119,7 @@ export interface TrashRestored {
   nodes: TrackrNode[];
 }
 
-interface EventRecord {
+export interface EventRecord {
   seq: number;
   workspace_id: number;
   event_type: string;
@@ -579,6 +580,22 @@ export class TrackrClient {
   listEvents(wsId: number, sinceSeq = 0, limit = 100) {
     return this.request<{ events: EventRecord[] }>(
       `/api/v1/workspaces/${wsId}/events?since=${sinceSeq}&limit=${limit}`,
+    );
+  }
+
+  listRecentEvents(wsId: number, limit = 100) {
+    return this.request<{ events: EventRecord[] }>(
+      `/api/v1/workspaces/${wsId}/events?order=desc&limit=${limit}`,
+    );
+  }
+
+  sendPresence(wsId: number, nodeId: number, clientId: string, name: string) {
+    return this.request<{ viewers: PresenceViewer[] }>(
+      `/api/v1/workspaces/${wsId}/presence`,
+      {
+        method: "POST",
+        body: JSON.stringify({ node_id: nodeId, client_id: clientId, name }),
+      },
     );
   }
 

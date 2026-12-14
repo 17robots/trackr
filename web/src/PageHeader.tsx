@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
-import type { Attachment, Model, PropValue, TrackrNode } from "./api";
+import type { Attachment, Model, PresenceViewer, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
 import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
@@ -59,6 +59,8 @@ export interface PageHeaderProps {
   barLeft?: JSX.Element;
   /** Right of the bar before the view picker: tools only one view has. */
   barRight?: JSX.Element;
+  /** Other live viewers currently on this page. */
+  viewers?: PresenceViewer[];
   /** The page's ⋯ menu. */
   menu: JSX.Element;
 
@@ -283,6 +285,28 @@ export function PageHeader(props: PageHeaderProps) {
         </div>
 
         <div class="page-header-bar-right">
+          <Show when={(props.viewers?.length ?? 0) > 0}>
+            <div
+              class="presence-stack"
+              title={`Also viewing: ${(props.viewers ?? []).map((v) => v.name).join(", ")}`}
+              aria-label={`Also viewing: ${(props.viewers ?? []).map((v) => v.name).join(", ")}`}
+            >
+              <For each={(props.viewers ?? []).slice(0, 4)}>
+                {(v) => {
+                  const initials = (v.name || "V")
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((s) => s[0]?.toUpperCase() ?? "")
+                    .join("");
+                  return <span class="presence-avatar">{initials || "V"}</span>;
+                }}
+              </For>
+              <Show when={(props.viewers?.length ?? 0) > 4}>
+                <span class="presence-avatar is-more">+{(props.viewers?.length ?? 0) - 4}</span>
+              </Show>
+            </div>
+          </Show>
           {props.barRight}
           <Show when={props.onChangeView}>
             {(() => {

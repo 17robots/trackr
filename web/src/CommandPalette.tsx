@@ -167,6 +167,7 @@ export function CommandPaletteModal(props: {
   onOpenGlobalSearch?: () => void;
   onOpenGraph?: () => void;
   onOpenVaultHealth?: () => void;
+  onOpenActivityFeed?: () => void;
   trashCount?: number;
   onOpenTrash?: () => void;
   onEmptyTrash?: () => void;
@@ -891,6 +892,18 @@ export function CommandPaletteModal(props: {
               label: "Vault Health & Missing Articles",
               keywords: "unresolved missing links orphans stubs progress health audit",
               run: props.onOpenVaultHealth,
+            },
+          ]
+        : []),
+      ...(props.onOpenActivityFeed
+        ? [
+            {
+              id: "cmd:activity-feed",
+              group: "Workspace",
+              icon: "◷",
+              label: "Activity Feed & Recent Edits",
+              keywords: "activity history log events audit edits recent changes",
+              run: props.onOpenActivityFeed,
             },
           ]
         : []),

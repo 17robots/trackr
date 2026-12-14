@@ -379,6 +379,18 @@ pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, sin
   )
 }
 
+pub fn list_recent_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, limit: i64) []EventRecord!io.IoErr {
+  cap := limit
+  if cap <= 0 { cap = 100 }
+  return try orm.query_sql<EventRecord>(
+    arena,
+    &eng.db,
+    "SELECT seq, workspace_id, event_type, node_id, actor, payload_json, created_at FROM events_log WHERE workspace_id = {} ORDER BY seq DESC LIMIT {}",
+    workspace_id,
+    cap,
+  )
+}
+
 pub fn latest_event_seq(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) i64!io.IoErr {
   rows := try orm.query_sql<IdRow>(
     arena,
