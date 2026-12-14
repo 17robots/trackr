@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { MobileSheetPortal } from "./MobileSheetPortal";
+import { isNarrowViewport } from "./app/mobile";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -490,13 +491,30 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 style="left: 0; top: calc(100% + 4px); min-width: 220px"
                 onClick={(e) => e.stopPropagation()}
               >
+              <Show when={isNarrowViewport()}>
+                <div class="opt-picker-hint" style="padding: 4px 6px 6px">
+                  <span>{f.name}</span>
+                  <button
+                    type="button"
+                    class="popover-ghost accent"
+                    onClick={() => {
+                      setOpenPropPicker(null);
+                      setRelPickerFilter("");
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              </Show>
               <Show when={candidates().length > 6}>
                 <input
                   class="input compact"
                   style="margin: 4px 6px 6px; width: calc(100% - 12px)"
                   placeholder={`Filter ${relTarget}…`}
                   value={relPickerFilter()}
-                  ref={(el) => queueMicrotask(() => el.focus())}
+                  ref={(el) => {
+                    if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+                  }}
                   onInput={(e) => setRelPickerFilter(e.currentTarget.value)}
                 />
               </Show>
@@ -614,6 +632,18 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 style="left: 0; top: calc(100% + 4px); min-width: 176px"
                 onClick={(e) => e.stopPropagation()}
               >
+              <Show when={isNarrowViewport()}>
+                <div class="opt-picker-hint" style="padding: 4px 6px 6px">
+                  <span>{f.name}</span>
+                  <button
+                    type="button"
+                    class="popover-ghost accent"
+                    onClick={() => setOpenPropPicker(null)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </Show>
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
                 <For each={f.choices}>
                   {(c) => {

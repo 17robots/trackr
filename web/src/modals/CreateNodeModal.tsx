@@ -488,7 +488,7 @@ export function CreateNodeModal(props: {
           placeholder="Optional Markdown notes..."
         />
 
-        <div class="row" style="justify-content: flex-end; gap: 8px">
+        <div class="row modal-footer mobile-sticky-footer" style="justify-content: flex-end; gap: 8px">
           <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
           <button
             type="button"

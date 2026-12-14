@@ -464,10 +464,128 @@
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
+    background: var(--surface) !important;
     border-radius: 16px !important;
-    padding: 8px !important;
+    padding: 10px !important;
     z-index: 130 !important;
     box-shadow: 0 -4px 28px rgba(0, 0, 0, 0.55) !important;
+  }
+
+  /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard */
+  html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover),
+  html.mobile-kb-open .opt-cell-popover,
+  html.mobile-kb-open .add-prop-popover,
+  html.mobile-kb-open .filter-popover,
+  html.mobile-kb-open .sort-popover,
+  html.mobile-kb-open .prop-picker-popover,
+  html.mobile-kb-open .tpl-menu-popover,
+  html.mobile-kb-open .col-menu-popover,
+  html.mobile-kb-open .vault-popover {
+    bottom: calc(var(--kb-height, 0px) + 8px) !important;
+    max-height: calc(var(--vv-height, 100dvh) - 24px) !important;
+  }
+
+  html.mobile-kb-open .modal-backdrop,
+  html.mobile-kb-open .quick-capture-backdrop,
+  html.mobile-kb-open .peek-backdrop,
+  html.mobile-kb-open .cmd-backdrop {
+    padding-bottom: var(--kb-height, 0px) !important;
+  }
+
+  html.mobile-kb-open .modal,
+  html.mobile-kb-open .quick-capture-card,
+  html.mobile-kb-open .peek-panel,
+  html.mobile-kb-open .cmd-palette {
+    max-height: calc(var(--vv-height, 100dvh) - 16px) !important;
+  }
+
+  /* Prevent iOS Safari auto-zoom (<16px inputs) across all popovers, modals & inline add/cell editors */
+  .base-popover input:not([type="checkbox"]):not([type="radio"]),
+  .base-popover select,
+  .base-popover textarea,
+  .vault-popover input:not([type="checkbox"]):not([type="radio"]),
+  .vault-popover select,
+  .modal input:not([type="checkbox"]):not([type="radio"]),
+  .modal select,
+  .modal textarea,
+  .quick-capture-card input:not([type="checkbox"]):not([type="radio"]),
+  .quick-capture-card select,
+  .quick-capture-card textarea,
+  .inline-cell-input,
+  .inline-quick-add input,
+  .page-prop-input {
+    font-size: 16px !important;
+  }
+
+  .desktop-only-hint {
+    display: none !important;
+  }
+
+  /* Comfortable touch targets in select/option/property pickers and New ▾ split button */
+  .opt-picker-row {
+    min-height: 44px;
+    padding: 2px 4px;
+    gap: 6px;
+  }
+
+  .opt-picker-select-btn {
+    min-height: 40px;
+    padding: 6px 8px;
+  }
+
+  .opt-picker-row .icon-btn {
+    opacity: 0.78 !important;
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 16px;
+  }
+
+  .popover-prop-row,
+  .popover-check-row {
+    min-height: 42px;
+  }
+
+  .prop-picker-popover .popover-item,
+  .tpl-menu-popover .popover-item {
+    min-height: 42px;
+    font-size: 15px;
+    padding: 8px 10px;
+  }
+
+  .base-add-btn {
+    min-height: 34px;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+
+  .base-add-caret {
+    min-height: 34px;
+    min-width: 32px;
+    padding: 0 9px;
+    font-size: 13px;
+  }
+
+  .add-prop-popover .prop-type-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .add-prop-popover .prop-type-btn {
+    min-height: 38px;
+    font-size: 13.5px;
+  }
+
+  /* Pin Create / Cancel footer at the bottom of tall mobile modals */
+  .modal .mobile-sticky-footer,
+  .modal .modal-footer {
+    position: sticky;
+    bottom: calc(-14px - env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    padding-top: 10px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    margin-top: 10px;
+    border-top: 1px solid var(--border);
+    z-index: 4;
   }
 
   .block-context-menu .popover-item,

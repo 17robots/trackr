@@ -9,6 +9,7 @@ import {
   type NotionColor,
   type TrackrNode,
 } from "../api";
+import { isNarrowViewport } from "../app/mobile";
 
 interface SelectOptionState {
   type: "select" | "multiselect";
@@ -174,7 +175,10 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
 
         <input
           class="input compact"
+          enterkeyhint="done"
           ref={(el) => {
+            // Avoid forcing the iOS virtual keyboard open on phones when the user just wants to tap an option.
+            if (isNarrowViewport()) return;
             queueMicrotask(() => el.focus());
             requestAnimationFrame(() => el.focus());
           }}
@@ -223,7 +227,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
 
       <div class="opt-picker-hint">
         <span>Select an option{props.canMutateOpts ? " or create one" : ""}</span>
-        <Show when={isMulti()}>
+        <Show when={isMulti() || isNarrowViewport()}>
           <button
             type="button"
             class="popover-ghost accent"

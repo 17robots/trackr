@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import type { CollectionFieldSpec, CollectionFieldType, TrackrNode } from "../api";
+import { isNarrowViewport } from "../app/mobile";
 import { CORE_PROPERTY_TYPES } from "../collectionEngine";
 import {
   DefaultValueEditor,
@@ -77,7 +78,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
       }}
     >
       <div class="popover-label">
-        New Property <span class="muted" style="font-weight: 400">· ↑↓ type · ↵ add</span>
+        New Property <span class="muted desktop-only-hint" style="font-weight: 400">· ↑↓ type · ↵ add</span>
       </div>
       <div class="add-prop-form">
         <input
@@ -90,7 +91,9 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
           data-lpignore="true"
           data-protonpass-ignore="true"
           data-form-type="other"
-          ref={(el) => queueMicrotask(() => el.focus())}
+          ref={(el) => {
+            if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+          }}
           value={name()}
           onInput={(e) => setName(e.currentTarget.value)}
           onKeyDown={(e) => {
