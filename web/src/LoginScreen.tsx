@@ -22,20 +22,31 @@ export function LoginScreen(props: { kind: LoginKind }) {
   const [token, setToken] = createSignal("");
   const [code, setCode] = createSignal("");
   const [inviteCode, setInviteCode] = createSignal("");
-  const [mode, setMode] = createSignal<"login" | "register">("login");
+  const [resetToken, setResetToken] = createSignal("");
+  const [mode, setMode] = createSignal<"login" | "register" | "forgot" | "reset">("login");
   const [registration, setRegistration] = createSignal<"open" | "invite" | "closed">("closed");
+  const [ssoOnly, setSsoOnly] = createSignal(false);
+  const [showAdminPw, setShowAdminPw] = createSignal(false);
+  const [emailEnabled, setEmailEnabled] = createSignal(false);
   const [authProviders, setAuthProviders] = createSignal<PublicAuthProvider[]>([]);
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [error, setError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
   const [busy, setBusy] = createSignal(false);
 
   onSettled(() => {
     if (props.kind !== "account") return;
     const feedback = takeAuthFeedbackFromHash();
     if (feedback.error) setError(feedback.error);
-    const hashInvite = takeInviteFromHash();
-    if (hashInvite) {
+    const params = new URLSearchParams(window.location.search);
+    const qsInvite = (params.get("invite") ?? "").trim();
+    const qsReset = (params.get("reset") ?? "").trim();
+    const hashInvite = takeInviteFromHash() || qsInvite;
+    if (qsReset) {
+      setResetToken(qsReset);
+      setMode("reset");
+    } else if (hashInvite) {
       setInviteCode(hashInvite);
       setMode("register");
     }
@@ -45,6 +56,8 @@ export function LoginScreen(props: { kind: LoginKind }) {
         if (m?.registration === "open" || m?.registration === "invite") {
           setRegistration(m.registration);
         }
+        if (m?.sso_only) setSsoOnly(true);
+        if (m?.email_enabled) setEmailEnabled(true);
         if (Array.isArray(m?.auth_providers)) {
           setAuthProviders(m.auth_providers);
         }
@@ -53,13 +66,26 @@ export function LoginScreen(props: { kind: LoginKind }) {
   });
 
   const canRegister = () =>
-    props.kind === "account" && (registration() === "open" || registration() === "invite" || inviteCode().length > 0);
+    props.kind === "account" &&
+    mode() !== "reset" &&
+    mode() !== "forgot" &&
+    (registration() === "open" || registration() === "invite" || inviteCode().length > 0);
   const isRegister = () => props.kind === "account" && mode() === "register";
+  const isForgot = () => props.kind === "account" && mode() === "forgot";
+  const isReset = () => props.kind === "account" && mode() === "reset";
   const needsInvite = () => isRegister() && registration() !== "open";
+  const passwordHiddenBySso = () =>
+    props.kind === "account" &&
+    mode() === "login" &&
+    ssoOnly() &&
+    authProviders().length > 0 &&
+    !showAdminPw();
 
   const ready = () => {
     if (props.kind === "token") return token().trim().length > 0;
     if (props.kind === "setup" && !code().trim()) return false;
+    if (isForgot()) return username().trim().length > 0;
+    if (isReset()) return resetToken().trim().length > 0 && password().length >= 8;
     if (needsInvite() && !inviteCode().trim()) return false;
     return username().trim().length > 0 && password().length > 0;
   };
@@ -67,6 +93,15 @@ export function LoginScreen(props: { kind: LoginKind }) {
   function request(): { url: string; body: unknown } {
     // Accounts belong to the whole server, so they sign in at its root.
     if (props.kind === "account") {
+      if (isForgot()) {
+        return { url: "/api/v1/auth/forgot-password", body: { username: username().trim() } };
+      }
+      if (isReset()) {
+        return {
+          url: "/api/v1/auth/reset-password",
+          body: { token: resetToken().trim(), password: password() },
+        };
+      }
       if (isRegister()) {
         const body: Record<string, string> = { username: username().trim(), password: password() };
         if (inviteCode().trim()) body.invite = inviteCode().trim();
@@ -88,6 +123,7 @@ export function LoginScreen(props: { kind: LoginKind }) {
     if (!ready() || busy()) return;
     setBusy(true);
     setError("");
+    setNotice("");
     const { url, body } = request();
     try {
       const res = await fetch(url, {
@@ -96,6 +132,24 @@ export function LoginScreen(props: { kind: LoginKind }) {
         body: JSON.stringify(body),
       });
       if (res.ok) {
+        if (isForgot()) {
+          setNotice("If an account with an email matches, a password reset link has been sent.");
+          setBusy(false);
+          return;
+        }
+        if (isReset()) {
+          setNotice("Password updated! You can now sign in with your new password.");
+          setResetToken("");
+          setPassword("");
+          setMode("login");
+          try {
+            window.history.replaceState(null, "", window.location.pathname);
+          } catch {
+            // ignore
+          }
+          setBusy(false);
+          return;
+        }
         if (isRegister()) {
           const reply = (await res.json().catch(() => ({}))) as { vault_path?: string };
           window.location.assign(reply.vault_path || "/");
@@ -168,12 +222,12 @@ export function LoginScreen(props: { kind: LoginKind }) {
             autofocus
           />
         </Show>
-        <Show when={props.kind === "account" && authProviders().length > 0}>
+        <Show when={props.kind === "account" && !isForgot() && !isReset() && authProviders().length > 0}>
           <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px">
             <For each={authProviders()}>
               {(prov) => (
                 <a
-                  class="btn login-oauth-btn"
+                  class={ssoOnly() ? "btn primary login-oauth-btn" : "btn login-oauth-btn"}
                   style="justify-content: center; text-decoration: none"
                   href={oauthStartUrl("", prov.id, {
                     mode: isRegister() ? "register" : "login",
@@ -185,14 +239,34 @@ export function LoginScreen(props: { kind: LoginKind }) {
                 </a>
               )}
             </For>
-            <div class="muted" style="text-align: center; font-size: 11px; margin: 2px 0">
-              or continue with password
-            </div>
+            <Show
+              when={!passwordHiddenBySso()}
+              fallback={
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 11.5px; margin-top: 4px; align-self: center"
+                  onClick={() => setShowAdminPw(true)}
+                >
+                  Admin password sign-in
+                </button>
+              }
+            >
+              <div class="muted" style="text-align: center; font-size: 11px; margin: 2px 0">
+                or continue with password
+              </div>
+            </Show>
           </div>
         </Show>
-        <Show when={props.kind !== "token"}>
-          <Show when={props.kind === "account" && !isRegister()}>
+        <Show when={props.kind !== "token" && !passwordHiddenBySso()}>
+          <Show when={props.kind === "account" && mode() === "login"}>
             <p class="muted">Sign in to this server.</p>
+          </Show>
+          <Show when={isForgot()}>
+            <p class="muted">Enter your username or email to receive a password reset link.</p>
+          </Show>
+          <Show when={isReset()}>
+            <p class="muted">Choose a new password for your account.</p>
           </Show>
           <Show when={isRegister()}>
             <p class="muted">
@@ -210,36 +284,79 @@ export function LoginScreen(props: { kind: LoginKind }) {
               />
             </Show>
           </Show>
-          <input
-            class="login-username"
-            placeholder="Username"
-            autocomplete="username"
-            value={username()}
-            onInput={(e) => setUsername(e.currentTarget.value)}
-            autofocus={props.kind === "account" && (!needsInvite() || !!inviteCode())}
-          />
-          <input
-            class="login-password"
-            type="password"
-            placeholder={props.kind === "setup" || isRegister() ? "Password (8+ characters)" : "Password"}
-            autocomplete={props.kind === "setup" || isRegister() ? "new-password" : "current-password"}
-            value={password()}
-            onInput={(e) => setPassword(e.currentTarget.value)}
-          />
+          <Show when={!isReset()}>
+            <input
+              class="login-username"
+              placeholder={isForgot() ? "Username or email" : "Username"}
+              autocomplete="username"
+              value={username()}
+              onInput={(e) => setUsername(e.currentTarget.value)}
+              autofocus={props.kind === "account" && (!needsInvite() || !!inviteCode())}
+            />
+          </Show>
+          <Show when={!isForgot()}>
+            <input
+              class="login-password"
+              type="password"
+              placeholder={props.kind === "setup" || isRegister() || isReset() ? "New password (8+ characters)" : "Password"}
+              autocomplete={props.kind === "setup" || isRegister() || isReset() ? "new-password" : "current-password"}
+              value={password()}
+              onInput={(e) => setPassword(e.currentTarget.value)}
+            />
+          </Show>
         </Show>
-        <button class="btn primary" type="submit" disabled={busy() || !ready()}>
-          {busy()
-            ? isRegister()
-              ? "Creating account…"
-              : "Signing in…"
-            : props.kind === "setup"
-              ? "Create admin"
-              : isRegister()
-                ? "Create account"
-                : props.kind === "account"
-                  ? "Sign in"
-                  : "Log in"}
-        </button>
+        <Show when={!passwordHiddenBySso()}>
+          <button class="btn primary" type="submit" disabled={busy() || !ready()}>
+            {busy()
+              ? isRegister()
+                ? "Creating account…"
+                : isForgot()
+                  ? "Sending…"
+                  : isReset()
+                    ? "Updating…"
+                    : "Signing in…"
+              : props.kind === "setup"
+                ? "Create admin"
+                : isRegister()
+                  ? "Create account"
+                  : isForgot()
+                    ? "Send reset link"
+                    : isReset()
+                      ? "Set new password"
+                      : props.kind === "account"
+                        ? "Sign in"
+                        : "Log in"}
+          </button>
+        </Show>
+        <Show when={props.kind === "account" && mode() === "login" && emailEnabled() && !passwordHiddenBySso()}>
+          <button
+            type="button"
+            class="ghost-tool"
+            style="font-size: 11.5px; align-self: center"
+            onClick={() => {
+              setError("");
+              setNotice("");
+              setMode("forgot");
+            }}
+          >
+            Forgot password?
+          </button>
+        </Show>
+        <Show when={isForgot() || isReset()}>
+          <button
+            type="button"
+            class="ghost-tool"
+            style="font-size: 11.5px; align-self: center"
+            onClick={() => {
+              setError("");
+              setNotice("");
+              setMode("login");
+            }}
+          >
+            ← Back to sign in
+          </button>
+        </Show>
+        {notice() && <div class="muted" style="font-size: 12px; text-align: center">{notice()}</div>}
         {error() && <div class="login-error">{error()}</div>}
       </form>
     </div>

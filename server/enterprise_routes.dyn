@@ -1,0 +1,758 @@
+// Trackr Cloud, Teams & Enterprise HTTP routes:
+//   - Stripe Checkout & Customer Portal (/api/v1/billing/checkout, /api/v1/billing/portal)
+//   - Optional Resend transactional email delivery (invites & password resets)
+//   - Self-serve & admin password reset (/api/v1/auth/forgot-password, /api/v1/auth/reset-password, /api/v1/users/:id/reset-link)
+//   - Teams / Organizations (/api/v1/orgs, /api/v1/orgs/:slug, members, vaults)
+//   - Immutable Audit Log JSON & CSV export (/api/v1/audit, /api/v1/audit/export.csv)
+//   - Storage usage accounting across a user's owned vaults
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/fs"
+use "std/net/http"
+use "std/process"
+use "std/sync"
+use core "../core"
+
+fn url_encode_form(arena: *mem.Arena, s: str) str {
+  const hex_digits := "0123456789ABCDEF"
+  out := mem.push_bytes(arena, s.len * 3 + 1)
+  n: usize = 0
+  for i in 0..s.len {
+    c := s[i]
+    safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+      c == '-' || c == '_' || c == '.' || c == '~'
+    if safe {
+      out[n] = c
+      n += 1
+    } else {
+      out[n] = '%'
+      out[n + 1] = hex_digits[c >> 4]
+      out[n + 2] = hex_digits[c & 0x0f]
+      n += 3
+    }
+  }
+  return out[..n]
+}
+
+fn body_str(body: *const json.Value, key: str) str {
+  return bytes.trim(json.get<str>(body, key) catch "")
+}
+
+fn request_client_ip(req: *const http.Request) str {
+  hdr := req.raw[..req.header_length]
+  cf := bytes.trim(http.header(hdr, "CF-Connecting-IP") catch "")
+  if cf.len > 0 { return cf }
+  xff := bytes.trim(http.header(hdr, "X-Forwarded-For") catch "")
+  if xff.len > 0 {
+    comma := bytes.find_byte(xff, ',') catch xff.len
+    return bytes.trim(xff[..comma])
+  }
+  return ""
+}
+
+fn email_delivery_enabled(arena: *mem.Arena) bool {
+  return bytes.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", "")).len > 0
+}
+
+fn send_resend_email(arena: *mem.Arena, to_email: str, subject: str, html_body: str) bool {
+  api_key := bytes.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", ""))
+  to := bytes.trim(to_email)
+  if api_key.len == 0 || to.len == 0 || !bytes.contains(to, "@") { return false }
+  from_addr := bytes.trim(process.environment_or(arena, "TRACKR_EMAIL_FROM", ""))
+  if from_addr.len == 0 { from_addr = "Trackr <noreply@trackr.app>" }
+
+  w := json.writer(mem.push_bytes(arena, to.len + subject.len + html_body.len * 2 + 512))
+  json.object_begin(&w)
+  json.field(&w, "from", from_addr)
+  json.key(&w, "to")
+  json.array_begin(&w)
+  json.text(&w, to)
+  json.array_end(&w)
+  json.field(&w, "subject", subject)
+  json.field(&w, "html", html_body)
+  json.object_end(&w)
+  payload := json.finish(&w) catch { return false }
+
+  hdrs: [2]http.Header = [
+    http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", api_key) },
+    http.Header{ name: "Content-Type", value: "application/json" },
+  ]
+  reply := http.client_request(arena, "https://api.resend.com/emails", "POST", hdrs[..], payload) catch {
+    return false
+  }
+  return reply.status >= 200 && reply.status < 300
+}
+
+fn dir_bytes_shallow(arena: *mem.Arena, dir_path: str) i64 {
+  entries := fs.list(arena, dir_path) catch { return 0 }
+  total: i64 = 0
+  for e in entries {
+    if e.name.len == 0 || e.name[0] == '.' { continue }
+    full := strings.format(arena, "{}/{}", dir_path, e.name)
+    meta := fs.metadata(full) catch { continue }
+    total += #cast(i64, meta.size)
+  }
+  return total
+}
+
+// Total disk bytes (.trackr SQLite DB + .blobs/ dir) across all vaults owned by user_id.
+fn user_storage_used_bytes(arena: *mem.Arena, user_id: i64) i64 {
+  sync.lock(&accounts_lock)
+  owned := core.member_vaults(arena, accounts, user_id)
+  owned_only := mem.push_array<str>(arena, owned.len)
+  owned_n: usize = 0
+  for v in owned {
+    if bytes.equal(core.vault_role(arena, accounts, v, user_id), "owner") {
+      owned_only[owned_n] = v
+      owned_n += 1
+    }
+  }
+  sync.unlock(&accounts_lock)
+
+  total: i64 = 0
+  sync.lock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    if slot.removed { continue }
+    mine := false
+    for j in 0..owned_n {
+      if bytes.equal(owned_only[j], slot.name) {
+        mine = true
+        break
+      }
+    }
+    if !mine { continue }
+    meta := fs.metadata(slot.full_path) catch { continue }
+    total += #cast(i64, meta.size)
+    blobs := strings.format(arena, "{}.blobs", slot.full_path)
+    if fs.exists(blobs) {
+      total += dir_bytes_shallow(arena, blobs)
+    }
+  }
+  sync.unlock(&vault_host.lock)
+  return total
+}
+
+// --- Stripe Checkout & Billing Portal ---
+
+fn handle_billing_checkout(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  user: core.User,
+) !io.IoErr {
+  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
+  if stripe_key.len == 0 {
+    try send_json(res, 503, "{\"error\":\"Stripe checkout is not configured on this server (set TRACKR_STRIPE_SECRET_KEY)\"}")
+    return
+  }
+  body := body_json(arena, req)
+  plan_id := strings.ascii_lower(arena, body_str(body, "plan"))
+  if !bytes.equal(plan_id, "pro") && !bytes.equal(plan_id, "team") {
+    try send_json(res, 400, "{\"error\":\"choose plan 'pro' or 'team'\"}")
+    return
+  }
+  price_id: str = ""
+  if bytes.equal(plan_id, "pro") {
+    price_id = bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_PRO", ""))
+  } else {
+    price_id = bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_TEAM", ""))
+  }
+  if price_id.len == 0 {
+    try send_json(res, 503, "{\"error\":\"Stripe price ID is not configured for this plan\"}")
+    return
+  }
+  seats := json.get<i64>(body, "seats") catch 1
+  if bytes.equal(plan_id, "pro") || seats < 1 { seats = 1 }
+  if seats > 500 { seats = 500 }
+
+  origin := request_public_origin(arena, req)
+  success_url := body_str(body, "success_url")
+  if success_url.len == 0 { success_url = strings.format(arena, "{}/?billing=success", origin) }
+  cancel_url := body_str(body, "cancel_url")
+  if cancel_url.len == 0 { cancel_url = strings.format(arena, "{}/?billing=cancel", origin) }
+
+  sync.lock(&accounts_lock)
+  cur_plan := core.get_account_plan(arena, accounts, user.id)
+  sync.unlock(&accounts_lock)
+
+  form := strings.format(
+    arena,
+    "mode=subscription&line_items[0][price]={}&line_items[0][quantity]={}&success_url={}&cancel_url={}&client_reference_id={}&metadata[username]={}&metadata[plan]={}&metadata[seats]={}",
+    url_encode_form(arena, price_id),
+    seats,
+    url_encode_form(arena, success_url),
+    url_encode_form(arena, cancel_url),
+    url_encode_form(arena, user.username),
+    url_encode_form(arena, user.username),
+    url_encode_form(arena, plan_id),
+    seats,
+  )
+  if cur_plan.stripe_customer_id.len > 0 {
+    form = strings.format(arena, "{}&customer={}", form, url_encode_form(arena, cur_plan.stripe_customer_id))
+  } else if cur_plan.billing_email.len > 0 {
+    form = strings.format(arena, "{}&customer_email={}", form, url_encode_form(arena, cur_plan.billing_email))
+  }
+
+  hdrs: [2]http.Header = [
+    http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", stripe_key) },
+    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+  ]
+  reply := http.client_request(
+    arena,
+    "https://api.stripe.com/v1/checkout/sessions",
+    "POST",
+    hdrs[..],
+    form,
+  ) catch {
+    try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
+    return
+  }
+  doc := json.parse(arena, reply.body) catch &json.Nil
+  checkout_url := json.get<str>(doc, "url") catch ""
+  if reply.status < 200 || reply.status >= 300 || checkout_url.len == 0 {
+    try send_json(res, 502, "{\"error\":\"Stripe rejected the checkout session\"}")
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, checkout_url.len + 128))
+  json.object_begin(&w)
+  json.field(&w, "url", checkout_url)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_billing_portal(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  user: core.User,
+) !io.IoErr {
+  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
+  if stripe_key.len == 0 {
+    try send_json(res, 503, "{\"error\":\"Stripe billing portal is not configured on this server\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  cur_plan := core.get_account_plan(arena, accounts, user.id)
+  sync.unlock(&accounts_lock)
+  if cur_plan.stripe_customer_id.len == 0 {
+    try send_json(res, 400, "{\"error\":\"no active Stripe customer on this account\"}")
+    return
+  }
+  body := body_json(arena, req)
+  ret_url := body_str(body, "return_url")
+  if ret_url.len == 0 { ret_url = request_public_origin(arena, req) }
+
+  form := strings.format(
+    arena,
+    "customer={}&return_url={}",
+    url_encode_form(arena, cur_plan.stripe_customer_id),
+    url_encode_form(arena, ret_url),
+  )
+  hdrs: [2]http.Header = [
+    http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", stripe_key) },
+    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+  ]
+  reply := http.client_request(
+    arena,
+    "https://api.stripe.com/v1/billing_portal/sessions",
+    "POST",
+    hdrs[..],
+    form,
+  ) catch {
+    try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
+    return
+  }
+  doc := json.parse(arena, reply.body) catch &json.Nil
+  portal_url := json.get<str>(doc, "url") catch ""
+  if reply.status < 200 || reply.status >= 300 || portal_url.len == 0 {
+    try send_json(res, 502, "{\"error\":\"Stripe rejected the billing portal request\"}")
+    return
+  }
+  w := json.writer(mem.push_bytes(arena, portal_url.len + 128))
+  json.object_begin(&w)
+  json.field(&w, "url", portal_url)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+// --- Password Reset ---
+
+fn handle_forgot_password(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  body := body_json(arena, req)
+  ident := strings.ascii_lower(arena, body_str(body, "username"))
+  if ident.len == 0 { ident = strings.ascii_lower(arena, body_str(body, "email")) }
+  if ident.len == 0 {
+    try send_json(res, 400, "{\"error\":\"enter a username or email\"}")
+    return
+  }
+  emailed := false
+  if email_delivery_enabled(arena) {
+    sync.lock(&accounts_lock)
+    found := core.user_by_name(arena, accounts, ident) catch { break core.User{} }
+    to_email: str = ""
+    token: str = ""
+    if found.id > 0 && found.disabled == 0 {
+      pl := core.get_account_plan(arena, accounts, found.id)
+      if pl.billing_email.len > 0 { to_email = pl.billing_email }
+      if to_email.len == 0 && bytes.contains(found.username, "@") { to_email = found.username }
+      if to_email.len > 0 {
+        token = core.create_password_reset(arena, accounts, found.id, 3600) catch ""
+      }
+    }
+    sync.unlock(&accounts_lock)
+    if token.len > 0 && to_email.len > 0 {
+      link := strings.format(arena, "{}/?reset={}", request_public_origin(arena, req), token)
+      html := strings.format(
+        arena,
+        "<p>Hi {},</p><p>Click the link below to reset your Trackr password (valid for 1 hour):</p><p><a href=\"{}\">{}</a></p>",
+        found.username,
+        link,
+        link,
+      )
+      emailed = send_resend_email(arena, to_email, "Reset your Trackr password", html)
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 128))
+  json.object_begin(&w)
+  json.field(&w, "ok", true)
+  json.field(&w, "emailed", emailed)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_reset_password(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  body := body_json(arena, req)
+  token := body_str(body, "token")
+  pw := json.get<str>(body, "password") catch ""
+  if !core.valid_password(pw) {
+    try send_json(res, 400, "{\"error\":\"password must be at least 8 characters\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  u := core.consume_password_reset(arena, accounts, token, pw) catch {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 400, "{\"error\":\"that reset link is invalid or has expired\"}")
+    return
+  }
+  core.record_audit(arena, accounts, u.id, u.username, "auth.password_reset", u.username, "password reset via token", request_client_ip(req))
+  sync.unlock(&accounts_lock)
+  try send_json(res, 200, "{\"ok\":true}")
+}
+
+fn handle_admin_user_reset_link(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  actor: core.User,
+  target_uid: i64,
+) !io.IoErr {
+  if actor.is_admin == 0 {
+    try send_json(res, 403, "{\"error\":\"only admins create password reset links\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  target := core.user_by_id(arena, accounts, target_uid) catch {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 404, "{\"error\":\"user not found\"}")
+    return
+  }
+  token := core.create_password_reset(arena, accounts, target.id, 3600) catch {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 500, "{\"error\":\"could not create reset token\"}")
+    return
+  }
+  core.record_audit(arena, accounts, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", request_client_ip(req))
+  sync.unlock(&accounts_lock)
+  link := strings.format(arena, "{}/?reset={}", request_public_origin(arena, req), token)
+  w := json.writer(mem.push_bytes(arena, link.len + 160))
+  json.object_begin(&w)
+  json.field(&w, "reset_url", link)
+  json.field(&w, "expires_in", 3600)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+// --- Organizations (Trackr Teams) ---
+
+fn write_org(
+  w: *json.Writer,
+  o: core.Org,
+  role: str,
+  member_count: i64,
+  vaults: []str,
+) {
+  json.object_begin(w)
+  json.field(w, "id", o.id)
+  json.field(w, "slug", o.slug)
+  json.field(w, "name", o.name)
+  json.field(w, "plan", o.plan)
+  json.field(w, "seats", o.seats)
+  json.field(w, "sso_only", o.sso_only != 0)
+  json.field(w, "role", role)
+  json.field(w, "member_count", member_count)
+  json.field(w, "created_at", o.created_at)
+  json.key(w, "vaults")
+  json.array_begin(w)
+  for v in vaults { json.text(w, v) }
+  json.array_end(w)
+  json.object_end(w)
+}
+
+fn can_manage_org(user: core.User, role: str) bool {
+  return user.is_admin != 0 || bytes.equal(role, "owner") || bytes.equal(role, "admin")
+}
+
+fn handle_orgs(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  user: core.User,
+  rest: str,
+) !io.IoErr {
+  // Collection: /api/v1/orgs
+  if rest.len == 0 {
+    if bytes.equal(req.method, "GET") {
+      sync.lock(&accounts_lock)
+      orgs := core.list_orgs_for_user(arena, accounts, user.id, user.is_admin != 0) catch []
+      w := json.writer(mem.push_bytes(arena, 2048 + orgs.len * 512))
+      json.object_begin(&w)
+      json.key(&w, "orgs")
+      json.array_begin(&w)
+      for o in orgs {
+        role := core.org_member_role(arena, accounts, o.id, user.id)
+        if role.len == 0 && user.is_admin != 0 { role = "admin" }
+        mc := core.org_member_count(arena, accounts, o.id)
+        vs := core.list_org_vaults(arena, accounts, o.id)
+        write_org(&w, o, role, mc, vs)
+      }
+      json.array_end(&w)
+      json.object_end(&w)
+      sync.unlock(&accounts_lock)
+      try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+      return
+    }
+    if bytes.equal(req.method, "POST") {
+      if user.is_admin == 0 && user.can_create_vaults == 0 {
+        try send_json(res, 403, "{\"error\":\"your account cannot create teams\"}")
+        return
+      }
+      body := body_json(arena, req)
+      name := body_str(body, "name")
+      slug := body_str(body, "slug")
+      seats := json.get<i64>(body, "seats") catch 5
+      sync.lock(&accounts_lock)
+      if user.is_admin == 0 && enforce_plans_effective(arena) {
+        pl := core.get_account_plan(arena, accounts, user.id)
+        if pl.seats > seats { seats = pl.seats }
+      }
+      org := core.create_org(arena, accounts, user.id, name, slug, seats) catch {
+        sync.unlock(&accounts_lock)
+        try send_json(res, 400, "{\"error\":\"could not create team (name invalid or slug already taken)\"}")
+        return
+      }
+      core.record_audit(arena, accounts, user.id, user.username, "org.created", org.slug, org.name, request_client_ip(req))
+      sync.unlock(&accounts_lock)
+      w := json.writer(mem.push_bytes(arena, 1024))
+      json.object_begin(&w)
+      json.key(&w, "org")
+      empty_v: [0]str
+      write_org(&w, org, "owner", 1, empty_v[..])
+      json.object_end(&w)
+      try send_json(res, 201, json.finish(&w) catch EncodeFailed)
+      return
+    }
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+
+  // Sub-paths: /<slug>[/members[/:uid] | /vaults[/:vault]]
+  tail := rest
+  if bytes.starts_with(tail, "/") { tail = tail[1..] }
+  slash := bytes.find_byte(tail, '/') catch tail.len
+  slug := tail[..slash]
+  sub: str = ""
+  if slash < tail.len { sub = tail[slash..] }
+
+  sync.lock(&accounts_lock)
+  org := core.get_org_by_slug(arena, accounts, slug) catch {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 404, "{\"error\":\"team not found\"}")
+    return
+  }
+  my_role := core.org_member_role(arena, accounts, org.id, user.id)
+  if my_role.len == 0 && user.is_admin == 0 {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 403, "{\"error\":\"not a member of this team\"}")
+    return
+  }
+
+  // GET / PATCH / DELETE /api/v1/orgs/:slug
+  if sub.len == 0 {
+    if bytes.equal(req.method, "GET") {
+      members := core.list_org_members(arena, accounts, org.id) catch []
+      vaults := core.list_org_vaults(arena, accounts, org.id)
+      w := json.writer(mem.push_bytes(arena, 2048 + members.len * 192 + vaults.len * 64))
+      json.object_begin(&w)
+      json.key(&w, "org")
+      write_org(&w, org, my_role, #cast(i64, members.len), vaults)
+      json.key(&w, "members")
+      json.array_begin(&w)
+      for m in members {
+        json.object_begin(&w)
+        json.field(&w, "user_id", m.user_id)
+        json.field(&w, "username", m.username)
+        json.field(&w, "role", m.role)
+        json.field(&w, "created_at", m.created_at)
+        json.object_end(&w)
+      }
+      json.array_end(&w)
+      json.object_end(&w)
+      sync.unlock(&accounts_lock)
+      try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+      return
+    }
+    if !can_manage_org(user, my_role) {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 403, "{\"error\":\"only team admins can update this team\"}")
+      return
+    }
+    if bytes.equal(req.method, "PATCH") {
+      body := body_json(arena, req)
+      next_name := body_str(body, "name")
+      if next_name.len == 0 { next_name = org.name }
+      next_seats := json.get<i64>(body, "seats") catch org.seats
+      if user.is_admin == 0 { next_seats = org.seats }
+      next_sso := org.sso_only != 0
+      if json.is_bool(json.object_get(body, "sso_only")) {
+        next_sso = body_bool(body, "sso_only")
+      }
+      core.update_org(arena, accounts, org.id, next_name, next_seats, next_sso) catch {
+        sync.unlock(&accounts_lock)
+        try send_json(res, 400, "{\"error\":\"could not update team\"}")
+        return
+      }
+      core.record_audit(arena, accounts, user.id, user.username, "org.updated", org.slug, next_name, request_client_ip(req))
+      sync.unlock(&accounts_lock)
+      try send_json(res, 200, "{\"ok\":true}")
+      return
+    }
+    if bytes.equal(req.method, "DELETE") {
+      core.delete_org(arena, accounts, org.id) catch {
+        sync.unlock(&accounts_lock)
+        try send_json(res, 500, "{\"error\":\"could not delete team\"}")
+        return
+      }
+      core.record_audit(arena, accounts, user.id, user.username, "org.deleted", org.slug, org.name, request_client_ip(req))
+      sync.unlock(&accounts_lock)
+      try send_json(res, 200, "{\"ok\":true}")
+      return
+    }
+    sync.unlock(&accounts_lock)
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+
+  if !can_manage_org(user, my_role) {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 403, "{\"error\":\"only team admins can manage team members or vaults\"}")
+    return
+  }
+
+  // /members and /members/:uid
+  if bytes.equal(sub, "/members") && bytes.equal(req.method, "POST") {
+    body := body_json(arena, req)
+    uname := strings.ascii_lower(arena, body_str(body, "username"))
+    role := body_str(body, "role")
+    if role.len == 0 { role = "member" }
+    target := core.user_by_name(arena, accounts, uname) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 404, "{\"error\":\"user not found\"}")
+      return
+    }
+    existing := core.org_member_role(arena, accounts, org.id, target.id)
+    if existing.len == 0 && enforce_plans_effective(arena) && org.seats > 0 {
+      cur_cnt := core.org_member_count(arena, accounts, org.id)
+      if cur_cnt >= org.seats {
+        sync.unlock(&accounts_lock)
+        try send_json(res, 402, "{\"error\":\"team seat limit reached — upgrade seats to add more members\"}")
+        return
+      }
+    }
+    core.set_org_member(arena, accounts, org.id, target.id, role) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
+      return
+    }
+    core.record_audit(arena, accounts, user.id, user.username, "org.member_set", org.slug, strings.format(arena, "{} -> {}", target.username, role), request_client_ip(req))
+    sync.unlock(&accounts_lock)
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  if bytes.starts_with(sub, "/members/") && bytes.equal(req.method, "DELETE") {
+    uid := parse.value<i64>(sub[9..]) catch 0
+    if uid <= 0 {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 400, "{\"error\":\"invalid user id\"}")
+      return
+    }
+    _ = core.remove_org_member(arena, accounts, org.id, uid) catch {}
+    core.record_audit(arena, accounts, user.id, user.username, "org.member_removed", org.slug, strings.format(arena, "user_id={}", uid), request_client_ip(req))
+    sync.unlock(&accounts_lock)
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+
+  // /vaults and /vaults/:vault
+  if bytes.equal(sub, "/vaults") && bytes.equal(req.method, "POST") {
+    body := body_json(arena, req)
+    vname := body_str(body, "vault")
+    if vname.len == 0 {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 400, "{\"error\":\"vault name is required\"}")
+      return
+    }
+    if user.is_admin == 0 && !bytes.equal(core.vault_role(arena, accounts, vname, user.id), "owner") {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 403, "{\"error\":\"only a vault owner can attach a vault to a team\"}")
+      return
+    }
+    core.attach_vault_to_org(arena, accounts, org.id, vname) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 400, "{\"error\":\"could not attach vault to team\"}")
+      return
+    }
+    core.record_audit(arena, accounts, user.id, user.username, "org.vault_attached", org.slug, vname, request_client_ip(req))
+    sync.unlock(&accounts_lock)
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+  if bytes.starts_with(sub, "/vaults/") && bytes.equal(req.method, "DELETE") {
+    vname := sub[8..]
+    _ = core.detach_vault_from_org(arena, accounts, org.id, vname) catch {}
+    core.record_audit(arena, accounts, user.id, user.username, "org.vault_detached", org.slug, vname, request_client_ip(req))
+    sync.unlock(&accounts_lock)
+    try send_json(res, 200, "{\"ok\":true}")
+    return
+  }
+
+  sync.unlock(&accounts_lock)
+  try send_json(res, 404, "{\"error\":\"not found\"}")
+}
+
+// --- Audit Log (Trackr Enterprise) ---
+
+fn query_param_simple(query: str, name: str) str {
+  rest := query
+  for rest.len > 0 {
+    amp := bytes.find_byte(rest, '&') catch rest.len
+    part := rest[..amp]
+    eq := bytes.find_byte(part, '=') catch part.len
+    if eq < part.len && bytes.equal(part[..eq], name) {
+      return part[eq + 1..]
+    }
+    if amp >= rest.len { break }
+    rest = rest[amp + 1..]
+  }
+  return ""
+}
+
+fn csv_escape_field(arena: *mem.Arena, s: str) str {
+  needs := bytes.contains(s, ",") || bytes.contains(s, "\"") || bytes.contains(s, "\n") || bytes.contains(s, "\r")
+  if !needs { return s }
+  out := mem.push_bytes(arena, s.len * 2 + 2)
+  out[0] = '"'
+  n: usize = 1
+  for i in 0..s.len {
+    if s[i] == '"' {
+      out[n] = '"'
+      out[n + 1] = '"'
+      n += 2
+    } else {
+      out[n] = s[i]
+      n += 1
+    }
+  }
+  out[n] = '"'
+  return out[..n + 1]
+}
+
+fn handle_audit(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  user: core.User,
+  rest: str,
+) !io.IoErr {
+  if user.is_admin == 0 {
+    try send_json(res, 403, "{\"error\":\"only admins can view audit logs\"}")
+    return
+  }
+  if !bytes.equal(req.method, "GET") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  action_filter := query_param_simple(req.query, "action")
+  limit := parse.value<i64>(query_param_simple(req.query, "limit")) catch 100
+
+  sync.lock(&accounts_lock)
+  entries := core.list_audit_log(arena, accounts, action_filter, limit) catch []
+  sync.unlock(&accounts_lock)
+
+  if bytes.equal(rest, "/export.csv") {
+    sb := strings.make_builder(arena, 256 + entries.len * 160)
+    strings.push(&sb, "id,created_at,actor_id,actor_name,action,target,detail,ip\n")
+    for e in entries {
+      strings.push(
+        &sb,
+        strings.format(
+          arena,
+          "{},{},{},{},{},{},{},{}\n",
+          e.id,
+          csv_escape_field(arena, e.created_at),
+          e.actor_id,
+          csv_escape_field(arena, e.actor_name),
+          csv_escape_field(arena, e.action),
+          csv_escape_field(arena, e.target),
+          csv_escape_field(arena, e.detail),
+          csv_escape_field(arena, e.ip),
+        ),
+      )
+    }
+    headers: [5]http.Header
+    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+    headers[1] = http.Header{ name: "Content-Disposition", value: "attachment; filename=\"trackr-audit-log.csv\"" }
+    n := add_cors_headers(headers[..], 2)
+    try http.respond(res, strings.bytes(&sb), http.ResponseOptions{
+      status: 200,
+      content_type: "text/csv; charset=utf-8",
+      headers: headers[..n],
+    })
+    return
+  }
+
+  w := json.writer(mem.push_bytes(arena, 512 + entries.len * 256))
+  json.object_begin(&w)
+  json.key(&w, "entries")
+  json.array_begin(&w)
+  for e in entries {
+    json.object_begin(&w)
+    json.field(&w, "id", e.id)
+    json.field(&w, "actor_id", e.actor_id)
+    json.field(&w, "actor_name", e.actor_name)
+    json.field(&w, "action", e.action)
+    json.field(&w, "target", e.target)
+    json.field(&w, "detail", e.detail)
+    json.field(&w, "ip", e.ip)
+    json.field(&w, "created_at", e.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}

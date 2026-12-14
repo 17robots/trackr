@@ -115,7 +115,7 @@ struct VaultRow {
 
 pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
   db := try sqlitedb.open(arena, path)
-  stmts: [12]str = [
+  stmts: [19]str = [
     "PRAGMA foreign_keys = ON",
     "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, can_create_vaults INTEGER NOT NULL DEFAULT 0, mcp_allowed INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
@@ -126,8 +126,15 @@ pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
     "CREATE TABLE IF NOT EXISTS account_plans (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, plan TEXT NOT NULL DEFAULT 'free', seats INTEGER NOT NULL DEFAULT 1, quota_bytes INTEGER NOT NULL DEFAULT 524288000, max_vaults INTEGER NOT NULL DEFAULT 2, max_members INTEGER NOT NULL DEFAULT 3, billing_email TEXT NOT NULL DEFAULT '', stripe_customer_id TEXT NOT NULL DEFAULT '', stripe_sub_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')",
     "CREATE TABLE IF NOT EXISTS auth_providers (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'oidc', issuer TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '', client_secret TEXT NOT NULL DEFAULT '', authorize_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT 'openid email profile', enabled INTEGER NOT NULL DEFAULT 1, allow_linking INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS user_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, UNIQUE(provider, subject))",
+    "CREATE TABLE IF NOT EXISTS orgs (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, plan TEXT NOT NULL DEFAULT 'team', seats INTEGER NOT NULL DEFAULT 5, sso_only INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS org_members (org_id INTEGER NOT NULL REFERENCES orgs(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', created_at TEXT NOT NULL, PRIMARY KEY (org_id, user_id))",
+    "CREATE TABLE IF NOT EXISTS org_vaults (org_id INTEGER NOT NULL REFERENCES orgs(id) ON DELETE CASCADE, vault TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, PRIMARY KEY (org_id, vault))",
+    "CREATE TABLE IF NOT EXISTS invite_orgs (code TEXT PRIMARY KEY REFERENCES invites(code) ON DELETE CASCADE, org_slug TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER NOT NULL DEFAULT 0, actor_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS password_resets (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_identities_user ON user_identities(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC)",
   ]
   for sql in stmts {
     _ = orm.exec_sql(arena, &db, sql) catch err {
@@ -390,10 +397,11 @@ pub fn role_allows(role: str, method: str, path: str) bool {
 }
 
 // user's role in vault: "owner", "editor", "viewer", or "" for none.
+// Direct vault membership takes precedence; otherwise inherits from an org that owns the vault.
 pub fn vault_role(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64) str {
   rows := orm.query_sql<RoleRow>(arena, &acc.db, "SELECT role FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id) catch []
-  if rows.len == 0 { return "" }
-  return rows[0].role
+  if rows.len > 0 { return rows[0].role }
+  return org_vault_role(arena, acc, vault, user_id)
 }
 
 pub fn set_member(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr {
@@ -428,9 +436,15 @@ pub fn owner_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
   return rows[0].n
 }
 
-// The vaults user is a member of.
+// The vaults user is a member of (directly or via an organization).
 pub fn member_vaults(arena: *mem.Arena, acc: *Accounts, user_id: i64) []str {
-  rows := orm.query_sql<VaultRow>(arena, &acc.db, "SELECT vault FROM vault_members WHERE user_id = {} ORDER BY vault", user_id) catch []
+  rows := orm.query_sql<VaultRow>(
+    arena,
+    &acc.db,
+    "SELECT vault FROM vault_members WHERE user_id = {} UNION SELECT ov.vault FROM org_vaults ov JOIN org_members om ON om.org_id = ov.org_id WHERE om.user_id = {} ORDER BY vault",
+    user_id,
+    user_id,
+  ) catch []
   out := mem.push_array<str>(arena, rows.len)
   for i in 0..rows.len {
     out[i] = rows[i].vault

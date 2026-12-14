@@ -57,6 +57,14 @@ exposed: bool
 pub allow_signup_flag: bool
 // Set by TRACKR_ENFORCE_PLANS=1; OR'd with persisted DB setting (off by default for self-hosters).
 pub enforce_plans_flag: bool
+pub sso_only_flag: bool
+
+fn sso_only_effective(arena: *mem.Arena) bool {
+  env_sso := bytes.trim(process.environment_or(arena, "TRACKR_SSO_ONLY", ""))
+  if sso_only_flag || bytes.equal(env_sso, "1") || bytes.equal(env_sso, "true") { return true }
+  if accounts == nil { return false }
+  return core.sso_only_enabled(arena, accounts)
+}
 setup_code_buf: [16]u8
 setup_code_len: usize
 
@@ -321,11 +329,29 @@ fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *m
   pw := json.get<str>(body, "password") catch ""
   user: core.User
   token: str = ""
+  sso_blocked := false
   {
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
     user = core.check_password(arena, accounts, username, pw) catch core.User{}
-    if user.id != 0 { token = core.start_session(arena, accounts, user.id) catch "" }
+    if user.id != 0 {
+      if user.is_admin == 0 && sso_only_effective(arena) {
+        provs := core.list_enabled_auth_providers(arena, accounts) catch []
+        if provs.len > 0 {
+          sso_blocked = true
+        }
+      }
+      if !sso_blocked {
+        token = core.start_session(arena, accounts, user.id) catch ""
+        if token.len > 0 {
+          core.record_audit(arena, accounts, user.id, user.username, "auth.login", user.username, "password login", request_client_ip(req))
+        }
+      }
+    }
+  }
+  if sso_blocked {
+    try send_json(res, 403, "{\"error\":\"password sign-in is disabled on this server — please sign in with SSO\"}")
+    return
   }
   if user.id == 0 || token.len == 0 {
     // Slow every wrong guess down.
@@ -446,6 +472,27 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
       landing_vault = inv.vault
     }
   }
+  if used_invite {
+    sync.lock(&accounts_lock)
+    org_slug := core.invite_org_slug(arena, accounts, inv.code)
+    if org_slug.len > 0 {
+      org := core.get_org_by_slug(arena, accounts, org_slug) catch { break core.Org{} }
+      if org.id > 0 {
+        core.set_org_member(arena, accounts, org.id, user.id, "member") catch {}
+        org_vs := core.list_org_vaults(arena, accounts, org.id)
+        if !assigned_vault && org_vs.len > 0 {
+          assigned_vault = true
+          landing_vault = org_vs[0]
+        }
+      }
+    }
+    core.record_audit(arena, accounts, user.id, user.username, "auth.register", user.username, inv.code, request_client_ip(req))
+    sync.unlock(&accounts_lock)
+  } else {
+    sync.lock(&accounts_lock)
+    core.record_audit(arena, accounts, user.id, user.username, "auth.register", user.username, "open signup", request_client_ip(req))
+    sync.unlock(&accounts_lock)
+  }
   if !assigned_vault {
     slot := create_personal_vault_for_user(arena, user.username)
     if slot != nil {
@@ -497,6 +544,8 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
       body := body_json(arena, req)
       vault := bytes.trim(json.get<str>(body, "vault") catch "")
       role := bytes.trim(json.get<str>(body, "role") catch "editor")
+      org_slug := strings.ascii_lower(arena, bytes.trim(json.get<str>(body, "org_slug") catch ""))
+      invite_email := bytes.trim(json.get<str>(body, "email") catch "")
       can_create := body_bool(body, "can_create_vaults")
       max_uses := json.get<i64>(body, "max_uses") catch 1
       if vault.len > 0 && find_vault(vault) == nil {
@@ -509,9 +558,36 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
         try send_json(res, 400, "{\"error\":\"role must be owner, editor, or viewer\"}")
         return
       }
+      if org_slug.len > 0 {
+        core.set_invite_org(arena, accounts, inv.code, org_slug) catch {}
+      }
+      core.record_audit(arena, accounts, user.id, user.username, "invite.created", inv.code, vault, request_client_ip(req))
       sync.unlock(&accounts_lock)
-      w := json.writer(mem.push_bytes(arena, 512 + 6 * (inv.code.len + inv.vault.len + inv.role.len + inv.created_at.len)))
-      write_invite(&w, inv)
+      invite_url := strings.format(arena, "{}/?invite={}", request_public_origin(arena, req), inv.code)
+      emailed := false
+      if invite_email.len > 0 && email_delivery_enabled(arena) {
+        html := strings.format(
+          arena,
+          "<p>You've been invited to join Trackr by <strong>{}</strong>.</p><p><a href=\"{}\">Accept invite &amp; create account</a></p><p>Or use invite code: <code>{}</code></p>",
+          user.username,
+          invite_url,
+          inv.code,
+        )
+        emailed = send_resend_email(arena, invite_email, "You're invited to Trackr", html)
+      }
+      w := json.writer(mem.push_bytes(arena, 1024 + 6 * (inv.code.len + inv.vault.len + inv.role.len + invite_url.len)))
+      json.object_begin(&w)
+      json.field(&w, "code", inv.code)
+      json.field(&w, "vault", inv.vault)
+      json.field(&w, "role", inv.role)
+      json.field(&w, "org_slug", org_slug)
+      json.field(&w, "can_create_vaults", inv.can_create_vaults != 0)
+      json.field(&w, "max_uses", inv.max_uses)
+      json.field(&w, "uses", inv.uses)
+      json.field(&w, "created_at", inv.created_at)
+      json.field(&w, "invite_url", invite_url)
+      json.field(&w, "emailed", emailed)
+      json.object_end(&w)
       try send_json(res, 201, json.finish(&w) catch EncodeFailed)
       return
     }
@@ -560,6 +636,7 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: 
   body := body_json(arena, req)
   has_allow := json.is_bool(json.object_get(body, "allow_signup"))
   has_enforce := json.is_bool(json.object_get(body, "enforce_plans"))
+  has_sso := json.is_bool(json.object_get(body, "sso_only"))
   sync.lock(&accounts_lock)
   if has_allow {
     core.set_open_signup(arena, accounts, body_bool(body, "allow_signup")) catch {
@@ -575,15 +652,25 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: 
       return
     }
   }
+  if has_sso {
+    core.set_sso_only(arena, accounts, body_bool(body, "sso_only")) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
+      return
+    }
+  }
+  core.record_audit(arena, accounts, user.id, user.username, "settings.changed", "server", "updated server settings", request_client_ip(req))
   allow_now := allow_signup_flag || core.open_signup_enabled(arena, accounts)
   enforce_now := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
+  sso_now := sso_only_effective(arena)
   sync.unlock(&accounts_lock)
-  w := json.writer(mem.push_bytes(arena, 256))
+  w := json.writer(mem.push_bytes(arena, 384))
   json.object_begin(&w)
   json.field(&w, "allow_signup", allow_now)
   json.field(&w, "allow_signup_forced", allow_signup_flag)
   json.field(&w, "enforce_plans", enforce_now)
   json.field(&w, "enforce_plans_forced", enforce_plans_flag)
+  json.field(&w, "sso_only", sso_now)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
@@ -618,13 +705,18 @@ fn write_account_plan(w: *json.Writer, p: core.AccountPlan) {
 
 fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
   stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
   s3_cfg := core.load_backup_s3_config(arena)
   s3_on := core.relay_s3_enabled(&s3_cfg)
+  email_on := email_delivery_enabled(arena)
+  lic := core.load_enterprise_license(arena)
+  storage_used := user_storage_used_bytes(arena, user.id)
 
   sync.lock(&accounts_lock)
   my_plan := core.get_account_plan(arena, accounts, user.id)
   my_vaults := core.user_owned_vault_count(arena, accounts, user.id)
   enforced := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
+  sso_now := sso_only_effective(arena)
   all_plans: []core.AccountPlan
   if user.is_admin != 0 {
     all_plans = core.list_account_plans(arena, accounts) catch []
@@ -635,9 +727,22 @@ fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoE
   json.object_begin(&w)
   json.field(&w, "enforce_plans", enforced)
   json.field(&w, "enforce_plans_forced", enforce_plans_flag)
+  json.field(&w, "sso_only", sso_now)
   json.field(&w, "stripe_billing", stripe_sec.len > 0)
+  json.field(&w, "stripe_checkout", stripe_key.len > 0)
+  json.field(&w, "has_customer_portal", stripe_key.len > 0 && my_plan.stripe_customer_id.len > 0)
+  json.field(&w, "email_enabled", email_on)
   json.field(&w, "s3_backups", s3_on)
   json.field(&w, "vaults_used", my_vaults)
+  json.field(&w, "storage_used_bytes", storage_used)
+  json.key(&w, "enterprise_license")
+  json.object_begin(&w)
+  json.field(&w, "active", lic.active)
+  json.field(&w, "customer", lic.customer)
+  json.field(&w, "seats", lic.seats)
+  json.field(&w, "expires_at", lic.expires_at)
+  json.field(&w, "reason", lic.reason)
+  json.object_end(&w)
   json.key(&w, "account_plan")
   write_account_plan(&w, my_plan)
 
@@ -951,6 +1056,12 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
+  if bytes.equal(tail, "/reset-link") && bytes.equal(req.method, "POST") {
+    sync.unlock(&accounts_lock)
+    try handle_admin_user_reset_link(res, req, arena, user, target.id)
+    sync.lock(&accounts_lock)
+    return
+  }
   if bytes.equal(tail, "/password") && bytes.equal(req.method, "POST") {
     core.set_password(arena, accounts, target.id, json.get<str>(body_json(arena, req), "password") catch "") catch {
       try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
@@ -1088,6 +1199,14 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
     try handle_public_auth_providers(res, arena)
     return true
   }
+  if bytes.equal(path, "/api/v1/auth/forgot-password") && bytes.equal(req.method, "POST") {
+    try handle_forgot_password(res, req, arena)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/reset-password") && bytes.equal(req.method, "POST") {
+    try handle_reset_password(res, req, arena)
+    return true
+  }
   if bytes.starts_with(path, "/api/v1/auth/oauth/") && bytes.equal(req.method, "GET") {
     oauth_rest := path[19..]
     slash := bytes.find_byte(oauth_rest, '/') catch oauth_rest.len
@@ -1113,6 +1232,9 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
     bytes.equal(path, "/api/v1/server/settings") || bytes.equal(path, "/api/v1/server/backup-offbox") ||
     bytes.equal(path, "/api/v1/server/auth-providers") || bytes.starts_with(path, "/api/v1/server/auth-providers/") ||
     bytes.equal(path, "/api/v1/plans") ||
+    bytes.equal(path, "/api/v1/billing/checkout") || bytes.equal(path, "/api/v1/billing/portal") ||
+    bytes.equal(path, "/api/v1/orgs") || bytes.starts_with(path, "/api/v1/orgs/") ||
+    bytes.equal(path, "/api/v1/audit") || bytes.starts_with(path, "/api/v1/audit/") ||
     (bytes.starts_with(path, "/api/v1/vaults/") && bytes.contains(path, "/members"))
   if !signed_in { return false }
   user := request_user(arena, req)
@@ -1158,6 +1280,22 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/plans") && bytes.equal(req.method, "GET") {
     try handle_plans(res, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/billing/checkout") && bytes.equal(req.method, "POST") {
+    try handle_billing_checkout(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/billing/portal") && bytes.equal(req.method, "POST") {
+    try handle_billing_portal(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/orgs") || bytes.starts_with(path, "/api/v1/orgs/") {
+    try handle_orgs(res, req, arena, user, path[12..])
+    return true
+  }
+  if bytes.equal(path, "/api/v1/audit") || bytes.starts_with(path, "/api/v1/audit/") {
+    try handle_audit(res, req, arena, user, path[13..])
     return true
   }
   if bytes.equal(path, "/api/v1/server/backup-offbox") && bytes.equal(req.method, "POST") {

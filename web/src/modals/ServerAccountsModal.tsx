@@ -14,7 +14,10 @@ import {
   type ServerVault,
 } from "../servers";
 
-export type AccountsTab = "vaults" | "users" | "members" | "invites" | "plans" | "account";
+import { TeamsOrgsPanel } from "./TeamsOrgsPanel";
+import { EnterpriseAuditPanel, type EnterpriseLicenseInfo } from "./EnterpriseAuditPanel";
+
+export type AccountsTab = "vaults" | "users" | "members" | "invites" | "teams" | "plans" | "enterprise" | "account";
 
 interface AdminAuthProvider {
   id: string;
@@ -66,9 +69,15 @@ interface AccountPlanInfo {
 interface PlansPayload {
   enforce_plans: boolean;
   enforce_plans_forced: boolean;
+  sso_only?: boolean;
   stripe_billing: boolean;
+  stripe_checkout?: boolean;
+  has_customer_portal?: boolean;
+  email_enabled?: boolean;
   s3_backups: boolean;
   vaults_used: number;
+  storage_used_bytes?: number;
+  enterprise_license?: EnterpriseLicenseInfo;
   account_plan: AccountPlanInfo;
   plans: PlanSpec[];
   user_plans?: AccountPlanInfo[];
@@ -402,6 +411,36 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       await loadPlans();
     });
 
+  const toggleSsoOnly = (next: boolean) =>
+    attempt(async () => {
+      await call("PATCH", "/api/v1/server/settings", { sso_only: next });
+      setNotice(next ? "Enforced SSO-only sign-in for non-admin users." : "Password sign-in re-enabled.");
+      await loadPlans();
+    });
+
+  const [billingBusy, setBillingBusy] = createSignal("");
+  const startCheckout = (plan: "pro" | "team", seats = 1) =>
+    attempt(async () => {
+      setBillingBusy(plan);
+      try {
+        const res = await call<{ url: string }>("POST", "/api/v1/billing/checkout", { plan, seats });
+        if (res.url) window.open(res.url, "_blank", "noopener,noreferrer");
+      } finally {
+        setBillingBusy("");
+      }
+    });
+
+  const openBillingPortal = () =>
+    attempt(async () => {
+      setBillingBusy("portal");
+      try {
+        const res = await call<{ url: string }>("POST", "/api/v1/billing/portal", {});
+        if (res.url) window.open(res.url, "_blank", "noopener,noreferrer");
+      } finally {
+        setBillingBusy("");
+      }
+    });
+
   const assignUserPlan = (userId: number, plan: string, seatsRaw?: string) =>
     attempt(async () => {
       const seats = Math.max(1, Number.parseInt(seatsRaw || "1", 10) || 1);
@@ -673,9 +712,17 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               Members of {props.vault.title}
             </button>
           </Show>
+          <button type="button" class={tab() === "teams" ? "btn compact primary" : "btn compact"} data-tab="teams" onClick={() => setTab("teams")}>
+            Teams
+          </button>
           <button type="button" class={tab() === "plans" ? "btn compact primary" : "btn compact"} data-tab="plans" onClick={() => setTab("plans")}>
             Plans &amp; Billing
           </button>
+          <Show when={props.isAdmin}>
+            <button type="button" class={tab() === "enterprise" ? "btn compact primary" : "btn compact"} data-tab="enterprise" onClick={() => setTab("enterprise")}>
+              Enterprise &amp; Audit
+            </button>
+          </Show>
           <button type="button" class={tab() === "account" ? "btn compact primary" : "btn compact"} data-tab="account" onClick={() => setTab("account")}>
             My Account
           </button>
@@ -936,6 +983,19 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                     <td class="accounts-actions" data-label="Actions">
                       <button type="button" class="vault-link accounts-reset" onClick={() => setResetId(resetId() === u.id ? null : u.id)}>
                         Reset password
+                      </button>
+                      <button
+                        type="button"
+                        class="vault-link"
+                        title="Generate a 1-hour single-use password reset link"
+                        onClick={() => {
+                          void attempt(async () => {
+                            const res = await call<{ reset_url: string }>("POST", `/api/v1/users/${u.id}/reset-link`);
+                            if (res.reset_url) copyText(res.reset_url, `1-hour reset link for ${u.username}`);
+                          });
+                        }}
+                      >
+                        Reset link
                       </button>
                       <button type="button" class="vault-link accounts-remove" onClick={() => void removeUser(u)}>
                         Remove
@@ -1603,6 +1663,29 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           </Show>
         </Show>
 
+        <Show when={tab() === "teams"}>
+          <TeamsOrgsPanel
+            origin={props.origin}
+            isAdmin={props.isAdmin}
+            vaults={serverVaults()}
+            emailEnabled={Boolean(plansData()?.email_enabled)}
+            onNotice={(m) => setNotice(m)}
+            onError={(m) => setError(m)}
+          />
+        </Show>
+
+        <Show when={tab() === "enterprise" && props.isAdmin}>
+          <EnterpriseAuditPanel
+            origin={props.origin}
+            ssoOnly={Boolean(plansData()?.sso_only)}
+            emailEnabled={Boolean(plansData()?.email_enabled)}
+            stripeCheckout={Boolean(plansData()?.stripe_checkout)}
+            license={plansData()?.enterprise_license}
+            onToggleSsoOnly={toggleSsoOnly}
+            onError={(m) => setError(m)}
+          />
+        </Show>
+
         <Show when={tab() === "plans"}>
           <Show
             when={plansData()}
@@ -1629,10 +1712,28 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                         Vaults owned: <strong>{pd().vaults_used}</strong> /{" "}
                         {myPlan().max_vaults > 0 ? myPlan().max_vaults : "Unlimited"} · Members/vault:{" "}
                         {myPlan().max_members > 0 ? myPlan().max_members : "Unlimited"} · Storage:{" "}
+                        <strong>{formatBytesGiB(pd().storage_used_bytes ?? 0)}</strong> /{" "}
                         {formatBytesGiB(myPlan().quota_bytes)}
                       </div>
+                      <Show when={myPlan().quota_bytes > 0}>
+                        <div style="margin-top: 5px; height: 5px; border-radius: 99px; background: var(--border); overflow: hidden; max-width: 280px">
+                          <div
+                            style={`height: 100%; background: var(--accent); width: ${Math.min(100, Math.round(((pd().storage_used_bytes ?? 0) / myPlan().quota_bytes) * 100))}%`}
+                          />
+                        </div>
+                      </Show>
                     </div>
                     <div class="plans-status-pills">
+                      <Show when={pd().has_customer_portal}>
+                        <button
+                          type="button"
+                          class="btn compact primary"
+                          disabled={billingBusy() === "portal"}
+                          onClick={() => void openBillingPortal()}
+                        >
+                          {billingBusy() === "portal" ? "Opening…" : "Manage Billing ↗"}
+                        </button>
+                      </Show>
                       <span class={pd().enforce_plans ? "plans-pill is-on" : "plans-pill"}>
                         {pd().enforce_plans ? "Quotas Enforced" : "Self-Host (Unrestricted)"}
                       </span>
@@ -1663,6 +1764,28 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                               <li>Dedicated tenant container &amp; custom domain</li>
                             </Show>
                           </ul>
+                          <Show when={sp.id !== myPlan().plan && (sp.id === "pro" || sp.id === "team")}>
+                            <div style="margin-top: 8px">
+                              <button
+                                type="button"
+                                class="btn compact primary"
+                                style="width: 100%; justify-content: center"
+                                disabled={!pd().stripe_checkout || billingBusy() === sp.id}
+                                title={
+                                  pd().stripe_checkout
+                                    ? `Upgrade to ${sp.name} via Stripe Checkout`
+                                    : "Configure TRACKR_STRIPE_SECRET_KEY & price IDs on the server to enable self-serve checkout"
+                                }
+                                onClick={() => void startCheckout(sp.id as "pro" | "team", sp.id === "team" ? 5 : 1)}
+                              >
+                                {billingBusy() === sp.id
+                                  ? "Redirecting…"
+                                  : pd().stripe_checkout
+                                    ? `Upgrade to ${sp.name} →`
+                                    : `${sp.name} (Checkout off)`}
+                              </button>
+                            </div>
+                          </Show>
                         </div>
                       )}
                     </For>

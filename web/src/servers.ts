@@ -61,6 +61,8 @@ export interface ServerMeta {
   accounts?: boolean;
   setup_needed?: boolean;
   registration?: "open" | "invite" | "closed";
+  sso_only?: boolean;
+  email_enabled?: boolean;
   auth_providers?: PublicAuthProvider[];
   user?: ServerUser | null;
   vaults?: ServerVault[];

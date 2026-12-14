@@ -1,0 +1,110 @@
+// Unit tests for Trackr Teams (orgs & vault inheritance) and Enterprise
+// (audit log, enforced SSO, password resets, signed Enterprise licenses).
+
+use "core/bytes"
+use "core/crypto/hmac"
+use "heap/mem"
+use "heap/strings"
+use "std/testing"
+
+fn test_orgs_vault_inheritance_and_audit() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  acc := open_accounts(arena, ":memory:") catch {
+    testing.expect(false, "open_accounts")
+    return
+  }
+  defer close_accounts(acc)
+
+  alice := create_user(arena, acc, "alice", "secret-pass-1", true, true) catch {
+    testing.expect(false, "alice")
+    return
+  }
+  bob := create_user(arena, acc, "bob", "secret-pass-2", false, false) catch {
+    testing.expect(false, "bob")
+    return
+  }
+
+  org := create_org(arena, acc, alice.id, "Acme Engineering", "", 10) catch {
+    testing.expect(false, "create_org")
+    return
+  }
+  testing.expect(bytes.equal(org.slug, "acme-engineering"), "slugified org slug")
+  testing.expect(bytes.equal(org_member_role(arena, acc, org.id, alice.id), "owner"), "creator is org owner")
+
+  set_org_member(arena, acc, org.id, bob.id, "member") catch { testing.expect(false, "add bob") }
+  attach_vault_to_org(arena, acc, org.id, "handbook") catch { testing.expect(false, "attach vault") }
+
+  // Bob automatically inherits editor access & sees 'handbook' in member_vaults.
+  testing.expect(bytes.equal(vault_role(arena, acc, "handbook", bob.id), "editor"), "member inherits editor role")
+  testing.expect(bytes.equal(vault_role(arena, acc, "handbook", alice.id), "owner"), "org owner inherits owner role")
+  bob_vaults := member_vaults(arena, acc, bob.id)
+  testing.expect(bob_vaults.len == 1 && bytes.equal(bob_vaults[0], "handbook"), "member_vaults includes org vault")
+
+  // Audit log records and filters by prefix.
+  record_audit(arena, acc, alice.id, alice.username, "org.created", org.slug, org.name, "10.0.0.1")
+  record_audit(arena, acc, bob.id, bob.username, "auth.login", bob.username, "password", "10.0.0.2")
+  all_ev := list_audit_log(arena, acc, "", 50) catch []
+  testing.expect(all_ev.len == 2, "two audit entries recorded")
+  org_ev := list_audit_log(arena, acc, "org.", 50) catch []
+  testing.expect(org_ev.len == 1 && bytes.equal(org_ev[0].action, "org.created"), "audit prefix filter works")
+}
+
+fn test_sso_only_password_reset_and_enterprise_license() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  acc := open_accounts(arena, ":memory:") catch {
+    testing.expect(false, "open_accounts")
+    return
+  }
+  defer close_accounts(acc)
+
+  testing.expect(!sso_only_enabled(arena, acc), "sso_only defaults false")
+  set_sso_only(arena, acc, true) catch { testing.expect(false, "set_sso_only") }
+  testing.expect(sso_only_enabled(arena, acc), "sso_only toggles on")
+
+  bob := create_user(arena, acc, "bob", "old-password-1", false, true) catch {
+    testing.expect(false, "create bob")
+    return
+  }
+  tok := create_password_reset(arena, acc, bob.id, 3600) catch {
+    testing.expect(false, "create_password_reset")
+    return
+  }
+  testing.expect(bytes.starts_with(tok, ResetPrefix), "reset token has trr_ prefix")
+
+  u := consume_password_reset(arena, acc, tok, "new-password-99") catch {
+    testing.expect(false, "consume_password_reset")
+    return
+  }
+  testing.expect(u.id == bob.id, "reset returns target user")
+
+  // Password actually changed and token cannot be reused.
+  checked := check_password(arena, acc, "bob", "new-password-99") catch { break User{} }
+  testing.expect(checked.id == bob.id, "new password works")
+  reused := consume_password_reset(arena, acc, tok, "another-pass-99") catch { break User{} }
+  testing.expect(reused.id == 0, "reset token is single-use")
+
+  // Signed Enterprise license validation.
+  key := "super-secret-signing-key"
+  payload := "Acme Corp|250|2099-12-31"
+  mac: [32]u8
+  _ = hmac.sha256(mac[..], key, payload)
+  sig := license_hex_encode(arena, mac[..])
+  valid_lic := strings.format(arena, "trlic_{}|{}", payload, sig)
+
+  parsed := parse_enterprise_license(arena, valid_lic, key)
+  testing.expect(parsed.active && bytes.equal(parsed.customer, "Acme Corp") && parsed.seats == 250, "valid HMAC enterprise license accepted")
+
+  tampered := parse_enterprise_license(arena, valid_lic, "wrong-key")
+  testing.expect(!tampered.active, "wrong signing key rejected")
+
+  expired_payload := "Old Co|10|2020-01-01"
+  mac2: [32]u8
+  _ = hmac.sha256(mac2[..], key, expired_payload)
+  expired_lic := strings.format(arena, "trlic_{}|{}", expired_payload, license_hex_encode(arena, mac2[..]))
+  exp_parsed := parse_enterprise_license(arena, expired_lic, key)
+  testing.expect(!exp_parsed.active, "expired enterprise license rejected")
+}

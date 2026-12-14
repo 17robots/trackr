@@ -1,0 +1,527 @@
+// Trackr Teams & Enterprise primitives in the shared accounts database:
+//   - Organizations (`orgs`, `org_members`, `org_vaults`) with seat limits and vault access inheritance
+//   - Immutable Audit Log (`audit_log`) for compliance & security review
+//   - Password Reset Tokens (`password_resets`) for self-serve Cloud / Teams recovery
+//   - Enforced SSO (`sso_only`) server policy
+//   - Self-hosted Enterprise License parsing (`TRACKR_ENTERPRISE_LICENSE`)
+
+use "core/bytes"
+use "core/crypto/hmac"
+use "core/io"
+use "core/parse"
+use "heap/mem"
+use "heap/strings"
+use "std/process"
+use "std/time"
+use orm "../deps/dyn_orm/orm"
+
+pub const ResetPrefix: str = "trr_"
+
+pub struct Org {
+  id: i64,
+  slug: str,
+  name: str,
+  owner_user_id: i64,
+  plan: str,
+  seats: i64,
+  sso_only: i64,
+  created_at: str,
+}
+
+pub struct OrgMember {
+  user_id: i64,
+  username: str,
+  role: str,
+  created_at: str,
+}
+
+pub struct AuditEntry {
+  id: i64,
+  actor_id: i64,
+  actor_name: str,
+  action: str,
+  target: str,
+  detail: str,
+  ip: str,
+  created_at: str,
+}
+
+pub struct EnterpriseLicense {
+  active: bool,
+  customer: str,
+  seats: i64,
+  expires_at: str,
+  tier: str,
+  reason: str,
+}
+
+struct ResetRow {
+  user_id: i64,
+  expires_at: i64,
+}
+
+struct InviteOrgRow {
+  org_slug: str,
+}
+
+// --- Organizations (Trackr Teams) ---
+
+pub fn valid_org_role(role: str) bool {
+  return bytes.equal(role, "owner") || bytes.equal(role, "admin") || bytes.equal(role, "member")
+}
+
+pub fn valid_org_slug(slug: str) bool {
+  if slug.len < 2 || slug.len > 40 { return false }
+  for c in slug {
+    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+    if !ok { return false }
+  }
+  return slug[0] != '-' && slug[slug.len - 1] != '-'
+}
+
+pub fn slugify_org_name(arena: *mem.Arena, raw: str) str {
+  s := bytes.trim(raw)
+  buf := mem.push_bytes(arena, s.len + 4)
+  n: usize = 0
+  prev_dash := true
+  for i in 0..s.len {
+    c := s[i]
+    if c >= 'A' && c <= 'Z' { c = c + ('a' - 'A') }
+    if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+      buf[n] = c
+      n += 1
+      prev_dash = false
+    } else if !prev_dash && n > 0 {
+      buf[n] = '-'
+      n += 1
+      prev_dash = true
+    }
+    if n >= 36 { break }
+  }
+  for n > 0 && buf[n - 1] == '-' { n -= 1 }
+  if n < 2 { return "team" }
+  return buf[..n]
+}
+
+pub fn create_org(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  owner_user_id: i64,
+  name_in: str,
+  slug_in: str,
+  seats_in: i64,
+) Org!io.IoErr {
+  name := bytes.trim(name_in)
+  if name.len == 0 || name.len > 80 { fail .InvalidInput }
+  slug: str = strings.ascii_lower(arena, bytes.trim(slug_in))
+  if slug.len == 0 { slug = slugify_org_name(arena, name) }
+  if !valid_org_slug(slug) { fail .InvalidInput }
+  seats := seats_in
+  if seats <= 0 { seats = 5 }
+  now := now_iso(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO orgs (slug, name, owner_user_id, plan, seats, sso_only, created_at) VALUES ({}, {}, {}, 'team', {}, 0, {})",
+    slug,
+    name,
+    owner_user_id,
+    seats,
+    now,
+  )
+  org := try get_org_by_slug(arena, acc, slug)
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT OR REPLACE INTO org_members (org_id, user_id, role, created_at) VALUES ({}, {}, 'owner', {})",
+    org.id,
+    owner_user_id,
+    now,
+  )
+  return org
+}
+
+pub fn get_org_by_slug(arena: *mem.Arena, acc: *Accounts, slug_in: str) Org!io.IoErr {
+  slug: str = strings.ascii_lower(arena, bytes.trim(slug_in))
+  rows := try orm.query_sql<Org>(
+    arena,
+    &acc.db,
+    "SELECT id, slug, name, owner_user_id, plan, seats, sso_only, created_at FROM orgs WHERE slug = {}",
+    slug,
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn list_orgs_for_user(arena: *mem.Arena, acc: *Accounts, user_id: i64, is_admin: bool) []Org!io.IoErr {
+  if is_admin {
+    return try orm.query_sql<Org>(
+      arena,
+      &acc.db,
+      "SELECT id, slug, name, owner_user_id, plan, seats, sso_only, created_at FROM orgs ORDER BY name ASC",
+    )
+  }
+  return try orm.query_sql<Org>(
+    arena,
+    &acc.db,
+    "SELECT o.id, o.slug, o.name, o.owner_user_id, o.plan, o.seats, o.sso_only, o.created_at FROM orgs o JOIN org_members m ON m.org_id = o.id WHERE m.user_id = {} ORDER BY o.name ASC",
+    user_id,
+  )
+}
+
+pub fn update_org(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  org_id: i64,
+  name_in: str,
+  seats_in: i64,
+  sso_only: bool,
+) !io.IoErr {
+  name := bytes.trim(name_in)
+  if name.len == 0 || name.len > 80 { fail .InvalidInput }
+  seats := seats_in
+  if seats <= 0 { seats = 5 }
+  sso_flag: i64 = 0
+  if sso_only { sso_flag = 1 }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "UPDATE orgs SET name = {}, seats = {}, sso_only = {} WHERE id = {}",
+    name,
+    seats,
+    sso_flag,
+    org_id,
+  )
+}
+
+pub fn delete_org(arena: *mem.Arena, acc: *Accounts, org_id: i64) !io.IoErr {
+  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM orgs WHERE id = {}", org_id)
+}
+
+pub fn org_member_role(arena: *mem.Arena, acc: *Accounts, org_id: i64, user_id: i64) str {
+  rows := orm.query_sql<RoleRow>(
+    arena,
+    &acc.db,
+    "SELECT role FROM org_members WHERE org_id = {} AND user_id = {}",
+    org_id,
+    user_id,
+  ) catch []
+  if rows.len == 0 { return "" }
+  return rows[0].role
+}
+
+pub fn org_member_count(arena: *mem.Arena, acc: *Accounts, org_id: i64) i64 {
+  rows := orm.query_sql<AccountCountRow>(
+    arena,
+    &acc.db,
+    "SELECT COUNT(*) AS n FROM org_members WHERE org_id = {}",
+    org_id,
+  ) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].n
+}
+
+pub fn list_org_members(arena: *mem.Arena, acc: *Accounts, org_id: i64) []OrgMember!io.IoErr {
+  return try orm.query_sql<OrgMember>(
+    arena,
+    &acc.db,
+    "SELECT m.user_id, u.username, m.role, m.created_at FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org_id = {} ORDER BY u.username",
+    org_id,
+  )
+}
+
+pub fn set_org_member(arena: *mem.Arena, acc: *Accounts, org_id: i64, user_id: i64, role: str) !io.IoErr {
+  if !valid_org_role(role) { fail .InvalidInput }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES ({}, {}, {}, {}) ON CONFLICT(org_id, user_id) DO UPDATE SET role = excluded.role",
+    org_id,
+    user_id,
+    role,
+    now_iso(arena),
+  )
+}
+
+pub fn remove_org_member(arena: *mem.Arena, acc: *Accounts, org_id: i64, user_id: i64) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "DELETE FROM org_members WHERE org_id = {} AND user_id = {}",
+    org_id,
+    user_id,
+  )
+}
+
+pub fn list_org_vaults(arena: *mem.Arena, acc: *Accounts, org_id: i64) []str {
+  rows := orm.query_sql<VaultRow>(
+    arena,
+    &acc.db,
+    "SELECT vault FROM org_vaults WHERE org_id = {} ORDER BY vault",
+    org_id,
+  ) catch []
+  out := mem.push_array<str>(arena, rows.len)
+  for i in 0..rows.len { out[i] = rows[i].vault }
+  return out
+}
+
+pub fn attach_vault_to_org(arena: *mem.Arena, acc: *Accounts, org_id: i64, vault: str) !io.IoErr {
+  v := bytes.trim(vault)
+  if v.len == 0 { fail .InvalidInput }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO org_vaults (org_id, vault, created_at) VALUES ({}, {}, {}) ON CONFLICT(vault) DO UPDATE SET org_id = excluded.org_id",
+    org_id,
+    v,
+    now_iso(arena),
+  )
+}
+
+pub fn detach_vault_from_org(arena: *mem.Arena, acc: *Accounts, org_id: i64, vault: str) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "DELETE FROM org_vaults WHERE org_id = {} AND vault = {}",
+    org_id,
+    bytes.trim(vault),
+  )
+}
+
+// Effective vault role inherited from an organization that owns `vault`.
+pub fn org_vault_role(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64) str {
+  rows := orm.query_sql<RoleRow>(
+    arena,
+    &acc.db,
+    "SELECT om.role FROM org_vaults ov JOIN org_members om ON om.org_id = ov.org_id WHERE ov.vault = {} AND om.user_id = {} LIMIT 1",
+    vault,
+    user_id,
+  ) catch []
+  if rows.len == 0 { return "" }
+  if bytes.equal(rows[0].role, "owner") || bytes.equal(rows[0].role, "admin") { return "owner" }
+  return "editor"
+}
+
+pub fn set_invite_org(arena: *mem.Arena, acc: *Accounts, code: str, org_slug: str) !io.IoErr {
+  s := strings.ascii_lower(arena, bytes.trim(org_slug))
+  if s.len == 0 { return }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT OR REPLACE INTO invite_orgs (code, org_slug) VALUES ({}, {})",
+    bytes.trim(code),
+    s,
+  )
+}
+
+pub fn invite_org_slug(arena: *mem.Arena, acc: *Accounts, code: str) str {
+  rows := orm.query_sql<InviteOrgRow>(
+    arena,
+    &acc.db,
+    "SELECT org_slug FROM invite_orgs WHERE code = {}",
+    bytes.trim(code),
+  ) catch []
+  if rows.len == 0 { return "" }
+  return rows[0].org_slug
+}
+
+// --- Immutable Audit Log (Trackr Enterprise) ---
+
+pub fn record_audit(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  actor_id: i64,
+  actor_name: str,
+  action: str,
+  target: str,
+  detail: str,
+  ip: str,
+) {
+  _ = orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO audit_log (actor_id, actor_name, action, target, detail, ip, created_at) VALUES ({}, {}, {}, {}, {}, {}, {})",
+    actor_id,
+    actor_name,
+    action,
+    target,
+    detail,
+    ip,
+    now_iso(arena),
+  ) catch 0
+}
+
+pub fn list_audit_log(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  action_filter_in: str,
+  limit_in: i64,
+) []AuditEntry!io.IoErr {
+  limit := limit_in
+  if limit <= 0 { limit = 100 }
+  if limit > 1000 { limit = 1000 }
+  af := bytes.trim(action_filter_in)
+  if af.len > 0 {
+    pat := strings.format(arena, "{}%", af)
+    return try orm.query_sql<AuditEntry>(
+      arena,
+      &acc.db,
+      "SELECT id, actor_id, actor_name, action, target, detail, ip, created_at FROM audit_log WHERE action LIKE {} ORDER BY id DESC LIMIT {}",
+      pat,
+      limit,
+    )
+  }
+  return try orm.query_sql<AuditEntry>(
+    arena,
+    &acc.db,
+    "SELECT id, actor_id, actor_name, action, target, detail, ip, created_at FROM audit_log ORDER BY id DESC LIMIT {}",
+    limit,
+  )
+}
+
+// --- Enforced SSO Server Policy ---
+
+pub fn sso_only_enabled(arena: *mem.Arena, acc: *Accounts) bool {
+  rows := orm.query_sql<SettingRow>(
+    arena,
+    &acc.db,
+    "SELECT value FROM server_settings WHERE key = 'sso_only'",
+  ) catch []
+  if rows.len == 0 { return false }
+  return bytes.equal(rows[0].value, "1")
+}
+
+pub fn set_sso_only(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
+  val: str = "0"
+  if enabled { val = "1" }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO server_settings (key, value) VALUES ('sso_only', {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    val,
+  )
+}
+
+// --- Password Reset Tokens (Trackr Cloud / Teams) ---
+
+pub fn create_password_reset(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  user_id: i64,
+  ttl_seconds_in: i64,
+) str!io.IoErr {
+  ttl := ttl_seconds_in
+  if ttl <= 0 { ttl = 3600 }
+  token := try new_token(arena, ResetPrefix)
+  exp := time.realtime_now().seconds + ttl
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO password_resets (hash, user_id, expires_at, created_at) VALUES ({}, {}, {}, {})",
+    token_hash(arena, token),
+    user_id,
+    exp,
+    now_iso(arena),
+  )
+  return token
+}
+
+pub fn consume_password_reset(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  raw_token: str,
+  new_password: str,
+) User!io.IoErr {
+  t := bytes.trim(raw_token)
+  if !bytes.starts_with(t, ResetPrefix) || !valid_password(new_password) {
+    fail .InvalidInput
+  }
+  h := token_hash(arena, t)
+  rows := try orm.query_sql<ResetRow>(
+    arena,
+    &acc.db,
+    "SELECT user_id, expires_at FROM password_resets WHERE hash = {}",
+    h,
+  )
+  if rows.len == 0 { fail .NotFound }
+  now_s := time.realtime_now().seconds
+  _ = orm.exec_sql(arena, &acc.db, "DELETE FROM password_resets WHERE hash = {}", h) catch 0
+  if rows[0].expires_at < now_s { fail .PermissionDenied }
+  try set_password(arena, acc, rows[0].user_id, new_password)
+  return try user_by_id(arena, acc, rows[0].user_id)
+}
+
+// --- Self-Hosted Enterprise License Verification ---
+// Format: trlic_<customer>|<seats>|<YYYY-MM-DD>|<hmac_sha256_hex>
+// Signed with TRACKR_LICENSE_SIGNING_KEY when configured (or structural check in self-hosted mode).
+
+fn license_hex_encode(arena: *mem.Arena, raw: []const u8) str {
+  const digits := "0123456789abcdef"
+  out := mem.push_bytes(arena, raw.len * 2)
+  for i in 0..raw.len {
+    b := raw[i]
+    out[i * 2] = digits[b >> 4]
+    out[i * 2 + 1] = digits[b & 0x0f]
+  }
+  return out
+}
+
+pub fn parse_enterprise_license(arena: *mem.Arena, raw_in: str, signing_key: str) EnterpriseLicense {
+  raw := bytes.trim(raw_in)
+  if raw.len == 0 {
+    return EnterpriseLicense{ active: false, reason: "no license configured" }
+  }
+  if !bytes.starts_with(raw, "trlic_") {
+    return EnterpriseLicense{ active: false, reason: "invalid license prefix" }
+  }
+  body := raw[6..]
+  p1 := bytes.find_byte(body, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+  rest1 := body[p1 + 1..]
+  p2 := bytes.find_byte(rest1, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+  rest2 := rest1[p2 + 1..]
+  p3 := bytes.find_byte(rest2, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+
+  customer := bytes.trim(body[..p1])
+  seats_str := bytes.trim(rest1[..p2])
+  expires := bytes.trim(rest2[..p3])
+  sig := bytes.trim(rest2[p3 + 1..])
+
+  if customer.len == 0 || expires.len != 10 || sig.len < 16 {
+    return EnterpriseLicense{ active: false, reason: "incomplete license fields" }
+  }
+  seats := parse.value<i64>(seats_str) catch 0
+  if seats <= 0 {
+    return EnterpriseLicense{ active: false, reason: "invalid seat count" }
+  }
+
+  payload := body[..p1 + 1 + p2 + 1 + p3]
+  if signing_key.len > 0 {
+    mac: [32]u8
+    _ = hmac.sha256(mac[..], signing_key, payload)
+    expected := license_hex_encode(arena, mac[..])
+    if !bytes.equal(strings.ascii_lower(arena, sig), expected) {
+      return EnterpriseLicense{ active: false, customer: customer, seats: seats, expires_at: expires, reason: "invalid signature" }
+    }
+  }
+
+  // Compare YYYY-MM-DD lexicographically against today's UTC date prefix of now_iso.
+  today := now_iso(arena)
+  if today.len >= 10 && bytes.compare(expires, today[..10]) < 0 {
+    return EnterpriseLicense{ active: false, customer: customer, seats: seats, expires_at: expires, tier: "enterprise", reason: "license expired" }
+  }
+
+  return EnterpriseLicense{
+    active: true,
+    customer: customer,
+    seats: seats,
+    expires_at: expires,
+    tier: "enterprise",
+    reason: "",
+  }
+}
+
+pub fn load_enterprise_license(arena: *mem.Arena) EnterpriseLicense {
+  raw := process.environment_or(arena, "TRACKR_ENTERPRISE_LICENSE", "")
+  key := process.environment_or(arena, "TRACKR_LICENSE_SIGNING_KEY", "")
+  return parse_enterprise_license(arena, raw, key)
+}
