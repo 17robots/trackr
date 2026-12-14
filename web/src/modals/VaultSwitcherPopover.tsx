@@ -1007,10 +1007,31 @@ function ServerGroup(props: ServerGroupProps) {
         </div>
 
         <Show when={creating()}>
-          <form class="vault-inline-form vault-new-form" onSubmit={createVault}>
+          <form
+            class="vault-inline-form vault-new-form"
+            onSubmit={createVault}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setCreating(false);
+                setNewName("");
+              }
+            }}
+          >
             <input class="input compact vault-new-name" placeholder="Vault name" value={newName()} onInput={setInput(setNewName)} autofocus />
             <button type="submit" class="btn compact primary" disabled={busy() || !newName().trim()}>
               Create
+            </button>
+            <button
+              type="button"
+              class="btn compact vault-new-cancel"
+              disabled={busy()}
+              onClick={() => {
+                setCreating(false);
+                setNewName("");
+              }}
+            >
+              Cancel
             </button>
           </form>
         </Show>
@@ -1263,7 +1284,17 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
               </div>
             </Show>
             <Show when={creatingLocal()}>
-              <form class="vault-inline-form vault-new-local-form" onSubmit={submitNewLocalVault}>
+              <form
+                class="vault-inline-form vault-new-local-form"
+                onSubmit={submitNewLocalVault}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setCreatingLocal(false);
+                    setNewLocalTitle("");
+                  }
+                }}
+              >
                 <input
                   class="input compact vault-new-local-name"
                   placeholder="Local vault name (no login needed)"
@@ -1273,6 +1304,16 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
                 />
                 <button type="submit" class="btn compact primary" disabled={!newLocalTitle().trim()}>
                   Create
+                </button>
+                <button
+                  type="button"
+                  class="btn compact vault-new-local-cancel"
+                  onClick={() => {
+                    setCreatingLocal(false);
+                    setNewLocalTitle("");
+                  }}
+                >
+                  Cancel
                 </button>
               </form>
             </Show>

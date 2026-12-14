@@ -62,7 +62,8 @@ install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
     mkdir -p "{{prefix}}/bin" "{{prefix}}/share/applications" "{{prefix}}/share/mime/packages" \
       "{{prefix}}/share/icons/hicolor/scalable/apps" "{{prefix}}/share/icons/hicolor/256x256/apps"
     install -m 755 build/trackr build/trackr-desktop packaging/trackr-quick-capture "{{prefix}}/bin/"
-    install -m 644 desktop/trackr.desktop "{{prefix}}/share/applications/trackr.desktop"
+    sed "s|^Exec=trackr-desktop|Exec={{prefix}}/bin/trackr-desktop|" desktop/trackr.desktop > "{{prefix}}/share/applications/trackr.desktop"
+    chmod 644 "{{prefix}}/share/applications/trackr.desktop"
     install -m 644 desktop/trackr-mime.xml "{{prefix}}/share/mime/packages/trackr.xml"
     install -m 644 desktop/assets/trackr.svg "{{prefix}}/share/icons/hicolor/scalable/apps/trackr.svg"
     install -m 644 desktop/assets/trackr-256.png "{{prefix}}/share/icons/hicolor/256x256/apps/trackr.png"

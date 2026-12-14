@@ -760,8 +760,21 @@ fn sharing_config_path(arena: *mem.Arena) str {
   return strings.format(arena, "{}/{}", vault_host.dir, SharingConfigFile)
 }
 
+fn count_local_host_vaults() usize {
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  n: usize = 0
+  for i in 0..vault_host.count {
+    slot := &vault_host.slots[i]
+    if slot.removed { continue }
+    if core.is_device(slot.app.engine) { continue }
+    n += 1
+  }
+  return n
+}
+
 fn load_sharing_config(arena: *mem.Arena) DesktopSharingConfig {
-  cfg := DesktopSharingConfig{ enabled: false, host: "0.0.0.0", port: 8080, public_url: "" }
+  cfg := DesktopSharingConfig{ enabled: exposed, host: "0.0.0.0", port: 8080, public_url: "" }
   raw := fs.read_all(arena, sharing_config_path(arena), 65536) catch { return cfg }
   doc := json.parse(arena, raw) catch &json.Nil
   if !json.is_object(doc) { return cfg }
@@ -855,6 +868,7 @@ fn encode_sharing_status(arena: *mem.Arena, cfg: DesktopSharingConfig, new_token
   }
   active := accounts_active(arena)
   needs_restart := cfg.enabled != exposed
+  local_vaults := count_local_host_vaults()
 
   w := json.writer(mem.push_bytes(arena, 4096))
   json.object_begin(&w)
@@ -868,6 +882,7 @@ fn encode_sharing_status(arena: *mem.Arena, cfg: DesktopSharingConfig, new_token
   json.field(&w, "tailscale_url", ts_url)
   json.field(&w, "pairing_url", pairing)
   json.field(&w, "accounts_active", active)
+  json.field(&w, "local_vault_count", #cast(i64, local_vaults))
   json.field(&w, "needs_restart", needs_restart)
   json.field(&w, "vaults_dir", vault_host.dir)
   if new_token.len > 0 {
@@ -914,6 +929,11 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: 
       return
     }
     cfg.public_url = pub_s
+  }
+
+  if cfg.enabled && count_local_host_vaults() == 0 {
+    try send_json(res, 400, "{\"error\":\"create a local vault first before enabling Sync & Sharing\"}")
+    return
   }
 
   new_token: str = ""

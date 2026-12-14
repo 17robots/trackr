@@ -5,6 +5,6 @@ Comment=Notes, collections and trackers in a vault you own
 Exec=trackr-desktop %f
 Icon=trackr
 Terminal=false
-Categories=Office;Utility;
+Categories=Office;
 MimeType=application/x-trackr-vault;
 StartupWMClass=trackr

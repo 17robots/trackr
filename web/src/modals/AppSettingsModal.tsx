@@ -48,6 +48,7 @@ interface DesktopSharingStatus {
   tailscale_url: string;
   pairing_url: string;
   accounts_active: boolean;
+  local_vault_count: number;
   needs_restart: boolean;
   vaults_dir: string;
   token?: string;
@@ -139,57 +140,66 @@ function DesktopSharingPanel() {
           </div>
 
           <Show when={!st().enabled}>
-            <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
-              <Show when={!st().accounts_active}>
-                <div class="muted" style="font-size: 11.5px">
-                  Create your owner login to protect vaults once exposed on your network:
+            <Show
+              when={st().local_vault_count > 0}
+              fallback={
+                <div class="muted" style="font-size: 12px; margin-top: 8px; line-height: 1.4">
+                  Create a local vault on this computer first before enabling Sync &amp; Sharing.
                 </div>
-                <div class="row" style="gap: 6px">
+              }
+            >
+              <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
+                <Show when={!st().accounts_active}>
+                  <div class="muted" style="font-size: 11.5px">
+                    Create your owner login to protect vaults once exposed on your network:
+                  </div>
+                  <div class="row" style="gap: 6px">
+                    <input
+                      class="input compact desktop-sharing-admin-user"
+                      placeholder="Owner username (e.g. matt)"
+                      value={adminUser()}
+                      onInput={(e) => setAdminUser(e.currentTarget.value)}
+                      style="flex: 1"
+                    />
+                    <input
+                      class="input compact desktop-sharing-admin-password"
+                      type="password"
+                      placeholder="Password (8+ chars)"
+                      value={adminPassword()}
+                      onInput={(e) => setAdminPassword(e.currentTarget.value)}
+                      style="flex: 1"
+                    />
+                  </div>
+                </Show>
+                <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
                   <input
-                    class="input compact desktop-sharing-admin-user"
-                    placeholder="Owner username (e.g. matt)"
-                    value={adminUser()}
-                    onInput={(e) => setAdminUser(e.currentTarget.value)}
-                    style="flex: 1"
+                    class="input compact"
+                    type="number"
+                    min="1024"
+                    max="65535"
+                    value={port()}
+                    onInput={(e) => setPort(e.currentTarget.value)}
+                    style="width: 86px"
+                    title="Network port"
                   />
                   <input
-                    class="input compact desktop-sharing-admin-password"
-                    type="password"
-                    placeholder="Password (8+ chars)"
-                    value={adminPassword()}
-                    onInput={(e) => setAdminPassword(e.currentTarget.value)}
-                    style="flex: 1"
+                    class="input compact"
+                    placeholder={st().tailscale_url || "Optional public / Tailscale URL"}
+                    value={publicUrl()}
+                    onInput={(e) => setPublicUrl(e.currentTarget.value)}
+                    style="flex: 1; font-family: var(--mono); font-size: 11.5px"
                   />
+                  <button
+                    type="button"
+                    class="btn compact primary desktop-sharing-enable-btn"
+                    disabled={busy() || (!st().accounts_active && (!adminUser().trim() || adminPassword().length < 8))}
+                    onClick={() => void saveSharing(true)}
+                  >
+                    {busy() ? "Enabling…" : "Enable Sync & Sharing"}
+                  </button>
                 </div>
-              </Show>
-              <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
-                <input
-                  class="input compact"
-                  type="number"
-                  min="1024"
-                  max="65535"
-                  value={port()}
-                  onInput={(e) => setPort(e.currentTarget.value)}
-                  style="width: 86px"
-                  title="Network port"
-                />
-                <input
-                  class="input compact"
-                  placeholder={st().tailscale_url || "Optional public / Tailscale URL"}
-                  value={publicUrl()}
-                  onInput={(e) => setPublicUrl(e.currentTarget.value)}
-                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
-                />
-                <button
-                  type="button"
-                  class="btn compact primary desktop-sharing-enable-btn"
-                  disabled={busy() || (!st().accounts_active && (!adminUser().trim() || adminPassword().length < 8))}
-                  onClick={() => void saveSharing(true)}
-                >
-                  {busy() ? "Enabling…" : "Enable Sync & Sharing"}
-                </button>
               </div>
-            </div>
+            </Show>
           </Show>
 
           <Show when={st().enabled}>
@@ -1173,7 +1183,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           })()}
         </Show>
 
-        <DesktopSharingPanel />
+        <Show when={!isLocalVaultUrl(props.activeUrl)}>
+          <DesktopSharingPanel />
+        </Show>
 
         <Show when={(props.connected && props.onConnectRelay) || props.onOpenDirectRelay}>
           <details class="field" style="margin-top: 10px" open={Boolean(relayStatus()?.enabled)}>
