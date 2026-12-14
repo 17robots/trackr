@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
+import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import type { Attachment, Model, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
@@ -123,7 +124,9 @@ export function PageHeader(props: PageHeaderProps) {
       const t = e.target instanceof HTMLElement ? e.target : null;
       if (iconPickerOpen() && !t?.closest(".page-icon-anchor")) setIconPickerOpen(false);
       if (modelPickerOpen() && !t?.closest(".model-picker-anchor")) setModelPickerOpen(false);
-      if (viewPickerOpen() && !t?.closest(".page-view-anchor")) setViewPickerOpen(false);
+      if (viewPickerOpen() && !t?.closest(".page-view-anchor, .page-view-popover")) {
+        setViewPickerOpen(false);
+      }
       if (coverPickerOpen() && !t?.closest(".page-cover-anchor")) setCoverPickerOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -279,38 +282,52 @@ export function PageHeader(props: PageHeaderProps) {
         <div class="page-header-bar-right">
           {props.barRight}
           <Show when={props.onChangeView}>
-            <div class="popover-anchor page-view-anchor edit-only">
-              <button
-                type="button"
-                class={viewPickerOpen() ? "ghost-tool active page-view-btn" : "ghost-tool page-view-btn"}
-                title="Show this page as text, canvas or collection"
-                aria-haspopup="menu"
-                aria-expanded={viewPickerOpen() ? "true" : "false"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setViewPickerOpen(!viewPickerOpen());
-                }}
-              >
-                {viewIcon(props.view)} {VIEW_NAMES[props.view]} ▾
-              </button>
-              <Show when={viewPickerOpen()}>
-                <div
-                  class="base-popover page-view-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 180px"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="popover-label">View</div>
-                  <PageViewPicker
-                    view={props.view}
-                    blockedReason={props.viewBlockedReason}
-                    onPick={(v) => {
-                      setViewPickerOpen(false);
-                      props.onChangeView?.(v);
+            {(() => {
+              let viewBtnEl: HTMLButtonElement | undefined;
+              return (
+                <div class="popover-anchor page-view-anchor edit-only">
+                  <button
+                    ref={(el) => {
+                      viewBtnEl = el;
                     }}
-                  />
+                    type="button"
+                    class={viewPickerOpen() ? "ghost-tool active page-view-btn" : "ghost-tool page-view-btn"}
+                    title="Show this page as text, canvas or collection"
+                    aria-haspopup="menu"
+                    aria-expanded={viewPickerOpen() ? "true" : "false"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setViewPickerOpen(!viewPickerOpen());
+                    }}
+                  >
+                    {viewIcon(props.view)} {VIEW_NAMES[props.view]} ▾
+                  </button>
+                  <Show when={viewPickerOpen()}>
+                    <Portal>
+                      <div
+                        class="base-popover page-view-popover"
+                        style={computeAnchoredPopoverStyle(viewBtnEl, {
+                          minWidth: 190,
+                          maxHeight: 280,
+                          align: "right",
+                        })}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div class="popover-label">View</div>
+                        <PageViewPicker
+                          view={props.view}
+                          blockedReason={props.viewBlockedReason}
+                          onPick={(v) => {
+                            setViewPickerOpen(false);
+                            props.onChangeView?.(v);
+                          }}
+                        />
+                      </div>
+                    </Portal>
+                  </Show>
                 </div>
-              </Show>
-            </div>
+              );
+            })()}
           </Show>
           <Show when={props.onTogglePin && canEdit()}>
             <button

@@ -8994,19 +8994,79 @@ async function run() {
         await cdp.send("Input.insertText", { text: "Mobile Title" });
         const withHeading = await until("typing into Heading 1 saves # Mobile Title", () => nodeBody(mobileNode!.id), (b) => b.includes("# Mobile Title"));
         assert(withHeading.includes("# Mobile Title"), `expected # Mobile Title in body: ${JSON.stringify(withHeading)}`);
-        // Dismiss editor, open page ⋯ action sheet, and verify Delete page is inside the viewport & works!
+        // Dismiss editor, verify + Embed and View dropdown stay anchored inside 390x844 above the bottom nav,
+        // then open page ⋯ action sheet and verify Delete page is inside the viewport & works!
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Done editing"]').click()`);
+        await until("mobile bottom nav returns after Done editing", () =>
+          safeEval(`(() => {
+            const nav = document.querySelector('.mobile-nav-wrap');
+            return !!nav && getComputedStyle(nav).display !== 'none';
+          })()`, false),
+          (v) => v,
+        );
+        // Verify + Embed opens portaled, fits horizontally (0..390), and clears the bottom nav bar.
+        await cdp.eval(`document.querySelector('.embed-menu-anchor button')?.click()`);
+        const embedBox = await until("embed menu stays anchored below button inside 390x844 above bottom nav", () =>
+          safeEval(`(() => {
+            const btn = document.querySelector('.embed-menu-anchor button');
+            const m = document.querySelector('.embed-menu-popover');
+            const nav = document.querySelector('.mobile-nav-wrap');
+            if (!btn || !m || !nav) return null;
+            const br = btn.getBoundingClientRect();
+            const mr = m.getBoundingClientRect();
+            const nr = nav.getBoundingClientRect();
+            return {
+              portaled: m.parentElement === document.body,
+              left: Math.round(mr.left),
+              right: Math.round(mr.right),
+              top: Math.round(mr.top),
+              bottom: Math.round(mr.bottom),
+              btnBottom: Math.round(br.bottom),
+              navTop: Math.round(nr.top),
+            };
+          })()`, null as { portaled: boolean; left: number; right: number; top: number; bottom: number; btnBottom: number; navTop: number } | null),
+          (v) => !!v && v.portaled && v.left >= 0 && v.right <= 391 && v.top >= v.btnBottom && v.bottom <= v.navTop + 1,
+        );
+        assert(embedBox && embedBox.portaled, `embed menu fits cleanly on phone: ${JSON.stringify(embedBox)}`);
+        await cdp.eval(`document.querySelector('.embed-menu-anchor button')?.click()`);
+        // Verify View dropdown opens anchored right under its button (not jumped to bottom / cut off behind nav).
+        await cdp.eval(`document.querySelector('.page-view-btn')?.click()`);
+        const viewBox = await until("view dropdown stays anchored below button inside 390x844 above bottom nav", () =>
+          safeEval(`(() => {
+            const btn = document.querySelector('.page-view-btn');
+            const m = document.querySelector('.page-view-popover');
+            const nav = document.querySelector('.mobile-nav-wrap');
+            if (!btn || !m || !nav) return null;
+            const br = btn.getBoundingClientRect();
+            const mr = m.getBoundingClientRect();
+            const nr = nav.getBoundingClientRect();
+            return {
+              portaled: m.parentElement === document.body,
+              left: Math.round(mr.left),
+              right: Math.round(mr.right),
+              top: Math.round(mr.top),
+              bottom: Math.round(mr.bottom),
+              btnBottom: Math.round(br.bottom),
+              navTop: Math.round(nr.top),
+            };
+          })()`, null as { portaled: boolean; left: number; right: number; top: number; bottom: number; btnBottom: number; navTop: number } | null),
+          (v) => !!v && v.portaled && v.left >= 0 && v.right <= 391 && v.top >= v.btnBottom && v.top <= v.btnBottom + 24 && v.bottom <= v.navTop + 1,
+        );
+        assert(viewBox && viewBox.portaled, `view dropdown fits cleanly under button on phone: ${JSON.stringify(viewBox)}`);
+        await cdp.eval(`document.querySelector('.page-view-btn')?.click()`);
         await until("page menu button visible", () => safeEval(`!!document.querySelector('.page-menu-btn')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.page-menu-btn').click()`);
-        const menuBox = await until("page menu opens cleanly inside 390x844 viewport with Delete visible", () =>
+        const menuBox = await until("page menu opens cleanly inside 390x844 viewport above bottom nav with Delete visible", () =>
           safeEval(`(() => {
             const m = document.querySelector('.page-menu-popover');
             const del = document.querySelector('.page-menu-delete');
-            if (!m || !del) return null;
+            const nav = document.querySelector('.mobile-nav-wrap');
+            if (!m || !del || !nav) return null;
             const r = m.getBoundingClientRect();
-            return { left: r.left, right: r.right, bottom: r.bottom, hasDel: !!del };
-          })()`, null as { left: number; right: number; bottom: number; hasDel: boolean } | null),
-          (v) => !!v && v.hasDel && v.left >= 0 && v.right <= 391 && v.bottom <= 845,
+            const nr = nav.getBoundingClientRect();
+            return { left: r.left, right: r.right, bottom: r.bottom, navTop: nr.top, hasDel: !!del };
+          })()`, null as { left: number; right: number; bottom: number; navTop: number; hasDel: boolean } | null),
+          (v) => !!v && v.hasDel && v.left >= 0 && v.right <= 391 && v.bottom <= v.navTop + 1,
         );
         assert(menuBox && menuBox.hasDel, `page menu fits cleanly on phone: ${JSON.stringify(menuBox)}`);
         await cdp.eval(`document.querySelector('.page-menu-delete').click()`);

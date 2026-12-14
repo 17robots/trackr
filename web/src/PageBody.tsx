@@ -6,7 +6,8 @@
 // diagram) in place when it saves.
 
 import { createEffect, createMemo, createSignal, flush as flushSignals, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
+import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import {
   computeBacklinks,
   formatFileSize,
@@ -867,6 +868,7 @@ export function createPageBody(props: PageBodyProps) {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || !bodyEl) return;
     if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
+    if (t.closest(".embed-menu-popover, .note-mode-popover")) return;
     const page = bodyEl.closest(".node-page-shell");
     if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
     addAt = null;
@@ -876,8 +878,12 @@ export function createPageBody(props: PageBodyProps) {
   onSettled(() => {
     const onOutsidePointer = (e: PointerEvent) => {
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor"))) setEmbedMenuOpen(false);
-      if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor"))) setNoteModeMenuOpen(false);
+      if (embedMenuOpen() && (!t || !t.closest(".embed-menu-anchor, .embed-menu-popover"))) {
+        setEmbedMenuOpen(false);
+      }
+      if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor, .note-mode-popover"))) {
+        setNoteModeMenuOpen(false);
+      }
       if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots"))) setTextMenu(null);
     };
     window.addEventListener("pointerdown", onOutsidePointer);
@@ -1446,6 +1452,7 @@ export function createPageBody(props: PageBodyProps) {
 
   /** The header's "+ Embed" menu (text pages). */
   function EmbedMenu(): JSX.Element {
+    let embedBtnEl: HTMLButtonElement | undefined;
     return (
       <Show
         when={
@@ -1454,6 +1461,9 @@ export function createPageBody(props: PageBodyProps) {
       >
         <div class="popover-anchor embed-menu-anchor edit-only">
           <button
+            ref={(el) => {
+              embedBtnEl = el;
+            }}
             type="button"
             class={embedMenuOpen() ? "ghost-tool active" : "ghost-tool"}
             title="Embed an inline collection, page or diagram in this page"
@@ -1462,11 +1472,17 @@ export function createPageBody(props: PageBodyProps) {
             + Embed
           </button>
           <Show when={embedMenuOpen()}>
-            <div
-              class="base-popover"
-              style="right: 0; top: calc(100% + 4px); min-width: 240px; max-height: 70vh; overflow-y: auto"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <Portal>
+              <div
+                class="base-popover embed-menu-popover"
+                style={computeAnchoredPopoverStyle(embedBtnEl, {
+                  minWidth: 248,
+                  maxHeight: 520,
+                  align: "right",
+                  mobileFullWidth: true,
+                })}
+                onClick={(e) => e.stopPropagation()}
+              >
               <Show when={props.onAddDocCollection}>
                 <div class="popover-label">Inline Collection</div>
                 <div class="popover-list">
@@ -1604,7 +1620,8 @@ export function createPageBody(props: PageBodyProps) {
                   </For>
                 </div>
               </Show>
-            </div>
+              </div>
+            </Portal>
           </Show>
         </div>
       </Show>
@@ -1613,10 +1630,14 @@ export function createPageBody(props: PageBodyProps) {
 
   /** The header's editor mode switch: Live preview, Source, Reading view. */
   function ModeMenu(): JSX.Element {
+    let modeBtnEl: HTMLButtonElement | undefined;
     return (
       <>
         <div class="popover-anchor note-mode-anchor">
           <button
+            ref={(el) => {
+              modeBtnEl = el;
+            }}
             type="button"
             class={noteModeMenuOpen() || noteMode() !== "live" ? "ghost-tool active" : "ghost-tool"}
             title="Editor mode (Live preview, Source, Reading view · ⌘E)"
@@ -1630,11 +1651,16 @@ export function createPageBody(props: PageBodyProps) {
             {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"} ▾
           </button>
           <Show when={noteModeMenuOpen()}>
-            <div
-              class="base-popover"
-              style="right: 0; top: calc(100% + 4px); min-width: 172px"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <Portal>
+              <div
+                class="base-popover note-mode-popover"
+                style={computeAnchoredPopoverStyle(modeBtnEl, {
+                  minWidth: 184,
+                  maxHeight: 280,
+                  align: "right",
+                })}
+                onClick={(e) => e.stopPropagation()}
+              >
               <div class="popover-list">
                 <button
                   type="button"
@@ -1677,7 +1703,8 @@ export function createPageBody(props: PageBodyProps) {
                   <span class="popover-item-meta">⌘E</span>
                 </button>
               </div>
-            </div>
+              </div>
+            </Portal>
           </Show>
         </div>
       </>
