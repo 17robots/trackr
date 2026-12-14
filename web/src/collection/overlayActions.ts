@@ -148,7 +148,11 @@ export function createOverlayActions(deps: CollectionState) {
       setTplMenuOpen(false);
     }
     if (openMenu() === null) return;
-    if (refs.root && !refs.root.contains(e.target as Node)) {
+    if (
+      refs.root &&
+      !refs.root.contains(e.target as Node) &&
+      (!target || !target.closest(".collection-toolbar-portal"))
+    ) {
       setOpenMenu(null);
     }
   }

@@ -411,6 +411,10 @@
     animation: mobileBackdropFadeIn 160ms ease-out;
   }
 
+  .collection-toolbar-portal > .mobile-sheet-backdrop {
+    z-index: 125;
+  }
+
   /* Portaled top-bar dropdowns (+ Embed, Live mode, View picker): stay anchored right
      under their button, clamped cleanly inside the mobile viewport with touch-sized rows. */
   .embed-menu-popover,
@@ -462,7 +466,7 @@
     overscroll-behavior: contain;
     border-radius: 16px !important;
     padding: 8px !important;
-    z-index: 120 !important;
+    z-index: 130 !important;
     box-shadow: 0 -4px 28px rgba(0, 0, 0, 0.55) !important;
   }
 

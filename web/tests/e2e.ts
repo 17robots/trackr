@@ -9106,6 +9106,30 @@ async function run() {
           (v) => !!v && v.thCount >= 4 && v.docScrollW <= 391 && v.thW > 0 && v.thW <= 200 && v.noColOverlap && v.openPillHidden,
         );
         assert(colFit && colFit.noColOverlap && colFit.openPillHidden, `collection fits 390px phone cleanly without overlap: ${JSON.stringify(colFit)}`);
+        // Verify New ▾ Templates popover portals above the sticky table on mobile (never painted behind rows!).
+        await cdp.eval(`document.querySelector('.tpl-menu-trigger')?.click()`);
+        const tplDiag = await until("templates popover portals cleanly above mobile table", () =>
+          safeEval(`(() => {
+            const trig = document.querySelector('.tpl-menu-trigger');
+            const m = document.querySelector('.tpl-menu-popover');
+            const portal = m?.closest('.collection-toolbar-portal');
+            const r = m ? m.getBoundingClientRect() : null;
+            const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(40, r.height / 2)) : null;
+            return {
+              hasTrig: !!trig,
+              hasMenu: !!m,
+              hasPortal: !!portal,
+              inBaseWrap: !!(portal && portal.closest('.base-wrap')),
+              hitInside: !!(m && hit && m.contains(hit)),
+              hitClass: hit?.className ?? null,
+              rect: r ? { t: Math.round(r.top), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) } : null,
+            };
+          })()`, null as Record<string, unknown> | null),
+          (v) => !!v && v.hasMenu === true && v.hasPortal === true && v.inBaseWrap === false && v.hitInside === true,
+        );
+        assert(tplDiag && tplDiag.hitInside, `expected templates popover on top of mobile table: ${JSON.stringify(tplDiag)}`);
+        await cdp.eval(`document.querySelector('.collection-toolbar-portal > .mobile-sheet-backdrop')?.click()`);
+        await until("templates popover closes on backdrop tap", () => safeEval(`!document.querySelector('.tpl-menu-popover')`, false), (v) => v);
 
         // Verify Calendar view on a 390x844 phone keeps a compact month grid and shows selected-day events immediately below it.
         const todayIso = new Date().toISOString().slice(0, 10);

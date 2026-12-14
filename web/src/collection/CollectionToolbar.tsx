@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
+import { Portal, type JSX } from "@solidjs/web";
 import { isComputedField } from "../api";
+import { isNarrowViewport } from "../app/mobile";
 import { exportCollection, type CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
 import { parseCsvForCollection, parseMarkdownWithFrontmatter } from "../vaultTransfer";
@@ -11,6 +13,30 @@ import { TemplatesPopover } from "./TemplatesPopover";
 import { ViewsPopover } from "./ViewsPopover";
 import { sortFieldLabel } from "./collectionHelpers";
 import type { CollectionCtx } from "./context";
+
+// On phones, .base-header-left/.base-header-right use horizontal touch scrolling, which creates
+// a z-index: 0 stacking context on iOS Safari and paints popovers behind the sticky table.
+// Portaling mobile popovers to document.body with a backdrop keeps every menu cleanly on top.
+function MobileToolbarPopover(p: { onClose: () => void; children: JSX.Element }) {
+  if (isNarrowViewport()) {
+    return (
+      <Portal>
+        <div class="collection-toolbar-portal" onPointerDown={(e) => e.stopPropagation()}>
+          <div
+            class="mobile-sheet-backdrop"
+            aria-hidden="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onClose();
+            }}
+          />
+          {p.children}
+        </div>
+      </Portal>
+    );
+  }
+  return <>{p.children}</>;
+}
 
 // The collection header: view switcher, search, filter, sort, properties,
 // grouping, page width, item count and load limit, and New / templates.
@@ -152,30 +178,32 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </button>
 
           <Show when={openMenu() === "views" || openMenu() === "newView"}>
-            <ViewsPopover
-              startCreating={openMenu() === "newView"}
-              viewsList={viewsList()}
-              activeView={activeView()}
-              allColumns={allColumns()}
-              numericColumns={numericColumns()}
-              defaultBoardGroupKey={board().groupKey}
-              defaultDateField={defaultDateField()}
-              defaultEndDateField={defaultEndDateField()}
-              defaultChartGroupBy={defaultChartGroupBy()}
-              canImport={Boolean(props.onQuickCreate)}
-              onChangeViews={props.onChangeViews}
-              onPatchViewById={patchViewById}
-              onMoveViewOrder={moveViewOrder}
-              onClose={() => {
-                // Opened with Alt+V: hand the keys back to the collection.
-                const fromKeyboard = openMenu() === "newView";
-                setOpenMenu(null);
-                if (fromKeyboard) refocusCollection();
-              }}
-              onExport={handleExport}
-              onImportCsv={handleImportCsvClick}
-              onImportMarkdown={handleImportMarkdownClick}
-            />
+            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+              <ViewsPopover
+                startCreating={openMenu() === "newView"}
+                viewsList={viewsList()}
+                activeView={activeView()}
+                allColumns={allColumns()}
+                numericColumns={numericColumns()}
+                defaultBoardGroupKey={board().groupKey}
+                defaultDateField={defaultDateField()}
+                defaultEndDateField={defaultEndDateField()}
+                defaultChartGroupBy={defaultChartGroupBy()}
+                canImport={Boolean(props.onQuickCreate)}
+                onChangeViews={props.onChangeViews}
+                onPatchViewById={patchViewById}
+                onMoveViewOrder={moveViewOrder}
+                onClose={() => {
+                  // Opened with Alt+V: hand the keys back to the collection.
+                  const fromKeyboard = openMenu() === "newView";
+                  setOpenMenu(null);
+                  if (fromKeyboard) refocusCollection();
+                }}
+                onExport={handleExport}
+                onImportCsv={handleImportCsvClick}
+                onImportMarkdown={handleImportMarkdownClick}
+              />
+            </MobileToolbarPopover>
           </Show>
         </div>
       </div>
@@ -312,21 +340,23 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </button>
 
           <Show when={openMenu() === "filter"}>
-            <FilterPopover
-              activeView={activeView()}
-              filterTab={filterTab()}
-              filterableFields={filterableFields()}
-              allColumns={allColumns()}
-              nodes={props.nodes}
-              poolNodes={poolNodes()}
-              resolveScriptField={resolveScriptField}
-              onSetFilterTab={setFilterTab}
-              onPatchActiveView={patchActiveView}
-              onClose={() => {
-                setOpenMenu(null);
-                refocusCollection();
-              }}
-            />
+            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+              <FilterPopover
+                activeView={activeView()}
+                filterTab={filterTab()}
+                filterableFields={filterableFields()}
+                allColumns={allColumns()}
+                nodes={props.nodes}
+                poolNodes={poolNodes()}
+                resolveScriptField={resolveScriptField}
+                onSetFilterTab={setFilterTab}
+                onPatchActiveView={patchActiveView}
+                onClose={() => {
+                  setOpenMenu(null);
+                  refocusCollection();
+                }}
+              />
+            </MobileToolbarPopover>
           </Show>
         </div>
 
@@ -355,25 +385,27 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </button>
 
           <Show when={openMenu() === "sort"}>
-            <SortPopover
-              allColumns={allColumns()}
-              activeSorts={activeSorts()}
-              hasCustomSort={hasCustomSort()}
-              sortFocusKey={sortFocusKey()}
-              sortFieldLabel={sortFieldLabel}
-              onSetSortFocusKey={setSortFocusKey}
-              onFocusSortKey={focusSortKey}
-              onClose={() => {
-                setOpenMenu(null);
-                refocusCollection();
-              }}
-              onResetSorts={resetSorts}
-              onToggleSortRuleDir={toggleSortRuleDir}
-              onMoveSortRule={moveSortRule}
-              onRemoveSortRule={removeSortRule}
-              onSetPrimarySort={setPrimarySort}
-              onAddNestedSort={addNestedSort}
-            />
+            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+              <SortPopover
+                allColumns={allColumns()}
+                activeSorts={activeSorts()}
+                hasCustomSort={hasCustomSort()}
+                sortFocusKey={sortFocusKey()}
+                sortFieldLabel={sortFieldLabel}
+                onSetSortFocusKey={setSortFocusKey}
+                onFocusSortKey={focusSortKey}
+                onClose={() => {
+                  setOpenMenu(null);
+                  refocusCollection();
+                }}
+                onResetSorts={resetSorts}
+                onToggleSortRuleDir={toggleSortRuleDir}
+                onMoveSortRule={moveSortRule}
+                onRemoveSortRule={removeSortRule}
+                onSetPrimarySort={setPrimarySort}
+                onAddNestedSort={addNestedSort}
+              />
+            </MobileToolbarPopover>
           </Show>
         </div>
 
@@ -393,30 +425,32 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             </button>
 
             <Show when={openMenu() === "properties"}>
-              <PropertiesPopover
-                allColumns={allColumns()}
-                hiddenCols={activeView().hiddenCols ?? []}
-                sharedModelName={props.sharedModelName}
-                canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
-                canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
-                canDeleteProperty={Boolean(props.onDeleteProperty)}
-                fieldByCol={fieldByCol}
-                isSharedModelField={isSharedModelField}
-                onShowAll={() => patchActiveView({ hiddenCols: [] })}
-                onToggleColumn={toggleColumn}
-                onMoveColumnOrder={moveColumnOrder}
-                onEditCol={(col, anchor) => openColEditPopover(col, anchor, true)}
-                onDeleteProperty={props.onDeleteProperty}
-                onOpenAddProp={(anchor) => openAddPropPopover(anchor)}
-                onEditSharedModel={
-                  props.sharedModelName && props.onAddProperty
-                    ? () => {
-                        setOpenMenu(null);
-                        props.onAddProperty?.();
-                      }
-                    : undefined
-                }
-              />
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <PropertiesPopover
+                  allColumns={allColumns()}
+                  hiddenCols={activeView().hiddenCols ?? []}
+                  sharedModelName={props.sharedModelName}
+                  canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
+                  canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
+                  canDeleteProperty={Boolean(props.onDeleteProperty)}
+                  fieldByCol={fieldByCol}
+                  isSharedModelField={isSharedModelField}
+                  onShowAll={() => patchActiveView({ hiddenCols: [] })}
+                  onToggleColumn={toggleColumn}
+                  onMoveColumnOrder={moveColumnOrder}
+                  onEditCol={(col, anchor) => openColEditPopover(col, anchor, true)}
+                  onDeleteProperty={props.onDeleteProperty}
+                  onOpenAddProp={(anchor) => openAddPropPopover(anchor)}
+                  onEditSharedModel={
+                    props.sharedModelName && props.onAddProperty
+                      ? () => {
+                          setOpenMenu(null);
+                          props.onAddProperty?.();
+                        }
+                      : undefined
+                  }
+                />
+              </MobileToolbarPopover>
             </Show>
           </div>
         </Show>
@@ -445,48 +479,50 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               </Show>
             </button>
             <Show when={openMenu() === "group"}>
-              <div
-                class="base-popover"
-                style="right: 0; top: calc(100% + 4px); min-width: 210px"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div class="popover-label">Group rows by</div>
-                <div class="popover-list">
-                  <button
-                    type="button"
-                    class={!activeView().groupBy ? "popover-item active" : "popover-item"}
-                    onClick={() => {
-                      patchActiveView({ groupBy: undefined });
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span class="popover-item-label">None</span>
-                    <Show when={!activeView().groupBy}>
-                      <span class="popover-check">✓</span>
-                    </Show>
-                  </button>
-                  <For each={allColumns()}>
-                    {(col) => (
-                      <button
-                        type="button"
-                        class={
-                          activeView().groupBy === col ? "popover-item active" : "popover-item"
-                        }
-                        onClick={() => {
-                          patchActiveView({ groupBy: col });
-                          setCollapsedGroups({});
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span class="popover-item-label">{col}</span>
-                        <Show when={activeView().groupBy === col}>
-                          <span class="popover-check">✓</span>
-                        </Show>
-                      </button>
-                    )}
-                  </For>
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <div
+                  class="base-popover"
+                  style="right: 0; top: calc(100% + 4px); min-width: 210px"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div class="popover-label">Group rows by</div>
+                  <div class="popover-list">
+                    <button
+                      type="button"
+                      class={!activeView().groupBy ? "popover-item active" : "popover-item"}
+                      onClick={() => {
+                        patchActiveView({ groupBy: undefined });
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span class="popover-item-label">None</span>
+                      <Show when={!activeView().groupBy}>
+                        <span class="popover-check">✓</span>
+                      </Show>
+                    </button>
+                    <For each={allColumns()}>
+                      {(col) => (
+                        <button
+                          type="button"
+                          class={
+                            activeView().groupBy === col ? "popover-item active" : "popover-item"
+                          }
+                          onClick={() => {
+                            patchActiveView({ groupBy: col });
+                            setCollapsedGroups({});
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span class="popover-item-label">{col}</span>
+                          <Show when={activeView().groupBy === col}>
+                            <span class="popover-check">✓</span>
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </div>
                 </div>
-              </div>
+              </MobileToolbarPopover>
             </Show>
           </div>
         </Show>
@@ -544,67 +580,69 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   }`}
             </button>
             <Show when={openMenu() === "limit"}>
-              <div
-                class="base-popover"
-                style="right: 0; top: calc(100% + 4px); min-width: 215px"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div class="popover-label">Rows to display</div>
-                <div class="popover-list">
-                  <For each={[5, 10, 25, 50, 100, 0] as const}>
-                    {(lim) => (
-                      <button
-                        type="button"
-                        class={
-                          activePageLimit() === lim ? "popover-item active" : "popover-item"
-                        }
-                        onClick={() => {
-                          patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
-                          setExtraShown(0);
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span class="popover-item-label">
-                          {lim === 0 ? "All rows" : `${lim} rows`}
-                        </span>
-                        <Show when={activePageLimit() === lim}>
-                          <span class="popover-check">✓</span>
-                        </Show>
-                      </button>
-                    )}
-                  </For>
-                </div>
-                <div class="popover-divider" />
-                <form
-                  class="row"
-                  style="gap: 6px; padding: 4px 2px 2px"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const n = Math.floor(Number(customLimitDraft().trim()));
-                    if (Number.isFinite(n) && n > 0) {
-                      patchActiveView({ pageLimit: n });
-                      setExtraShown(0);
-                    } else {
-                      patchActiveView({ pageLimit: undefined });
-                      setExtraShown(0);
-                    }
-                    setOpenMenu(null);
-                  }}
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <div
+                  class="base-popover"
+                  style="right: 0; top: calc(100% + 4px); min-width: 215px"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <input
-                    type="number"
-                    min="1"
-                    class="input compact"
-                    style="flex: 1; min-width: 0"
-                    placeholder="Custom #…"
-                    value={customLimitDraft()}
-                    onInput={(e) => setCustomLimitDraft(e.currentTarget.value)}
-                  />
-                  <button type="submit" class="btn compact">
-                    Set
-                  </button>
-                </form>
-              </div>
+                  <div class="popover-label">Rows to display</div>
+                  <div class="popover-list">
+                    <For each={[5, 10, 25, 50, 100, 0] as const}>
+                      {(lim) => (
+                        <button
+                          type="button"
+                          class={
+                            activePageLimit() === lim ? "popover-item active" : "popover-item"
+                          }
+                          onClick={() => {
+                            patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
+                            setExtraShown(0);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span class="popover-item-label">
+                            {lim === 0 ? "All rows" : `${lim} rows`}
+                          </span>
+                          <Show when={activePageLimit() === lim}>
+                            <span class="popover-check">✓</span>
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <div class="popover-divider" />
+                  <form
+                    class="row"
+                    style="gap: 6px; padding: 4px 2px 2px"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = Math.floor(Number(customLimitDraft().trim()));
+                      if (Number.isFinite(n) && n > 0) {
+                        patchActiveView({ pageLimit: n });
+                        setExtraShown(0);
+                      } else {
+                        patchActiveView({ pageLimit: undefined });
+                        setExtraShown(0);
+                      }
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <input
+                      type="number"
+                      min="1"
+                      class="input compact"
+                      style="flex: 1; min-width: 0"
+                      placeholder="Custom #…"
+                      value={customLimitDraft()}
+                      onInput={(e) => setCustomLimitDraft(e.currentTarget.value)}
+                    />
+                    <button type="submit" class="btn compact">
+                      Set
+                    </button>
+                  </form>
+                </div>
+              </MobileToolbarPopover>
             </Show>
           </div>
         </Show>
@@ -642,19 +680,21 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 ▾
               </button>
               <Show when={tplMenuOpen()}>
-                <TemplatesPopover
-                  templates={props.itemTemplates ?? []}
-                  defaultTemplateId={props.defaultTemplateId}
-                  addLabel={props.addLabel}
-                  onClose={() => setTplMenuOpen(false)}
-                  onCreateFromTemplate={props.onCreateFromTemplate}
-                  onSetDefaultTemplate={props.onSetDefaultTemplate}
-                  onEditTemplate={props.onEditTemplate}
-                  onDeleteTemplate={props.onDeleteTemplate}
-                  onAddBlankNew={props.onAddBlankNew}
-                  onAddWithView={props.onAddWithView}
-                  onNewTemplate={props.onNewTemplate}
-                />
+                <MobileToolbarPopover onClose={() => setTplMenuOpen(false)}>
+                  <TemplatesPopover
+                    templates={props.itemTemplates ?? []}
+                    defaultTemplateId={props.defaultTemplateId}
+                    addLabel={props.addLabel}
+                    onClose={() => setTplMenuOpen(false)}
+                    onCreateFromTemplate={props.onCreateFromTemplate}
+                    onSetDefaultTemplate={props.onSetDefaultTemplate}
+                    onEditTemplate={props.onEditTemplate}
+                    onDeleteTemplate={props.onDeleteTemplate}
+                    onAddBlankNew={props.onAddBlankNew}
+                    onAddWithView={props.onAddWithView}
+                    onNewTemplate={props.onNewTemplate}
+                  />
+                </MobileToolbarPopover>
               </Show>
             </Show>
           </div>
