@@ -36,6 +36,7 @@ import {
 } from "./editor/autocomplete";
 import { BacklinksPanel, DocOutline, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
+import { isTouchOnlyDevice } from "./app/mobile";
 import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
 import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
@@ -89,6 +90,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const liveCompartment = new Compartment();
   const embedCompartment = new Compartment();
   const vimCompartment = new Compartment();
+  const selectionCompartment = new Compartment();
+  // On touch-only mobile browsers (iOS Safari / Android), CodeMirror's synthetic
+  // drawSelection() cursor layer flickers during autocorrect/IME & viewport pan.
+  // Letting the OS draw the native hardware-composited caret eliminates flicker
+  // unless Vim mode needs its block cursor.
+  const selectionExtension = () => (!isTouchOnlyDevice() || props.vimMode ? drawSelection() : []);
   // Read only while the open vault is view only (app/access.ts).
   // Whether an event target sits in one of this editor's own embed slots (or panels).
   // An editor nested in a slot (a row's text cell) is inside the outer editor's slot,
@@ -101,6 +108,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
   const [editorFocused, setEditorFocused] = createSignal(false);
+  let focusBlurTimer: number | undefined;
+  const setFocusedDebounced = (focused: boolean) => {
+    if (focusBlurTimer !== undefined) {
+      window.clearTimeout(focusBlurTimer);
+      focusBlurTimer = undefined;
+    }
+    if (focused) {
+      setEditorFocused(true);
+    } else {
+      focusBlurTimer = window.setTimeout(() => {
+        focusBlurTimer = undefined;
+        if (!cmView?.hasFocus) setEditorFocused(false);
+      }, 120);
+    }
+  };
+  onCleanup(() => {
+    if (focusBlurTimer !== undefined) window.clearTimeout(focusBlurTimer);
+  });
 
   // In-page Find & Replace bar state (Ctrl+F / Ctrl+H)
   const find = createFindReplace(props, () => cmView);
@@ -535,7 +560,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         historyCompartment.of(historyExtension()),
         markdown(),
         props.foldHeadings ? headingFolding() : [],
-        drawSelection(),
+        selectionCompartment.of(selectionExtension()),
         EditorView.lineWrapping,
         cmPlaceholder(
           props.placeholder !== undefined
@@ -568,7 +593,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
           if (update.focusChanged) {
-            setEditorFocused(update.view.hasFocus);
+            setFocusedDebounced(update.view.hasFocus);
           }
           if (update.docChanged || update.selectionSet) {
             detectAutocompleteInView(update.view);
@@ -577,7 +602,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }),
         EditorView.domEventHandlers({
           focus: () => {
-            setEditorFocused(true);
+            setFocusedDebounced(true);
             setActiveVimWriteHandler(() => {
               if (!cmView) return;
               dirty = false;
@@ -589,7 +614,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             });
           },
           blur: () => {
-            setEditorFocused(false);
+            setFocusedDebounced(false);
             setTimeout(() => {
               setWikiSuggest(null);
               setSlashSuggest(null);

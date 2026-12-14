@@ -114,6 +114,11 @@
     opacity: 0.72;
   }
 
+  /* Native hardware-composited OS caret on touch screens (no synthetic drawSelection flicker) */
+  .obsidian-cm-host .cm-content {
+    caret-color: var(--accent) !important;
+  }
+
   /* Dock touch editor formatting bar cleanly at the top of the visual viewport
      so it never fights iOS Safari's keyboard animation, URL pill, or accessory bar. */
   .touch-format-toolbar {
@@ -136,6 +141,16 @@
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-strong);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+    animation: mobileToolbarFadeIn 120ms ease-out;
+  }
+}
+
+@keyframes mobileToolbarFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
@@ -224,11 +239,11 @@
     transition: none !important;
   }
 
-  html.mobile-kb-open .node-page-scroll,
-  html.mobile-editing-open .node-page-scroll,
-  html.mobile-kb-open .page-peek,
-  html.mobile-editing-open .page-peek {
-    padding-bottom: calc(96px + var(--kb-height, 0px));
+  /* Constant generous bottom scroll buffer on mobile editors so opening/closing
+     the software keyboard causes ZERO padding jumps or frame-by-frame reflows. */
+  .node-page-scroll,
+  .page-peek {
+    padding-bottom: max(42dvh, 320px);
   }
 
   /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop (pure GPU transform + live finger drag) */
@@ -665,14 +680,15 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Reserve space for the fixed bottom navigation bar */
+  /* Keep .workspace geometry completely static when keyboard opens/closes (zero layout shift);
+     scroll containers reserve bottom clearance themselves. */
   .workspace {
-    padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: 0;
   }
 
-  html.mobile-kb-open .workspace,
-  html.mobile-editing-open .workspace {
-    padding-bottom: 0;
+  .collection-host,
+  .base-body {
+    padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   }
 
   .canvas-split-host {
@@ -888,6 +904,7 @@
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-strong);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+    animation: mobileToolbarFadeIn 120ms ease-out;
   }
 
   /* Dock slash-insert & wikilink menus cleanly below the top formatting toolbar on phones */

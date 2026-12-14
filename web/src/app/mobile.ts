@@ -132,17 +132,41 @@ export function createMobileEnv() {
     let blurTimer: number | undefined;
     const vv = window.visualViewport;
     let vvRaf = 0;
+    let lastTop = -1;
+    let lastBottom = -1;
+    let lastHeight = -1;
+    let lastKb = -1;
+    let lastKbOpen: boolean | null = null;
     const writeViewportVars = () => {
       vvRaf = 0;
-      const h = vv ? vv.height : window.innerHeight;
-      const top = vv ? vv.offsetTop : 0;
-      const bottom = Math.round(top + h);
+      const h = Math.round(vv ? vv.height : window.innerHeight);
+      const top = Math.round(vv ? vv.offsetTop : 0);
+      const bottom = top + h;
       const kb = Math.max(0, Math.round(window.innerHeight - h));
-      document.documentElement.style.setProperty("--vv-top", `${Math.round(top)}px`);
-      document.documentElement.style.setProperty("--vv-bottom", `${bottom}px`);
-      document.documentElement.style.setProperty("--vv-height", `${Math.round(h)}px`);
-      document.documentElement.style.setProperty("--kb-height", `${kb}px`);
-      document.documentElement.classList.toggle("mobile-kb-open", kb > 120);
+      const kbOpen = kb > 120;
+      const rootStyle = document.documentElement.style;
+      // Only touch root CSS variables when values actually change so scroll/typing
+      // never triggers redundant style recalculations or CodeMirror cursor re-measures.
+      if (top !== lastTop) {
+        lastTop = top;
+        rootStyle.setProperty("--vv-top", `${top}px`);
+      }
+      if (bottom !== lastBottom) {
+        lastBottom = bottom;
+        rootStyle.setProperty("--vv-bottom", `${bottom}px`);
+      }
+      if (h !== lastHeight) {
+        lastHeight = h;
+        rootStyle.setProperty("--vv-height", `${h}px`);
+      }
+      if (kb !== lastKb) {
+        lastKb = kb;
+        rootStyle.setProperty("--kb-height", `${kb}px`);
+      }
+      if (kbOpen !== lastKbOpen) {
+        lastKbOpen = kbOpen;
+        document.documentElement.classList.toggle("mobile-kb-open", kbOpen);
+      }
     };
     const scheduleViewportSync = () => {
       if (vvRaf) return;
@@ -150,8 +174,7 @@ export function createMobileEnv() {
     };
     writeViewportVars();
 
-    let focusSyncT1: number | undefined;
-    let focusSyncT2: number | undefined;
+    let focusSyncTimer: number | undefined;
     const onFocusIn = (e: FocusEvent) => {
       if (blurTimer !== undefined) {
         window.clearTimeout(blurTimer);
@@ -160,10 +183,8 @@ export function createMobileEnv() {
       if (isEditableTarget(e.target)) {
         document.documentElement.classList.add("mobile-editing-open");
         scheduleViewportSync();
-        if (focusSyncT1 !== undefined) window.clearTimeout(focusSyncT1);
-        if (focusSyncT2 !== undefined) window.clearTimeout(focusSyncT2);
-        focusSyncT1 = window.setTimeout(writeViewportVars, 150);
-        focusSyncT2 = window.setTimeout(writeViewportVars, 350);
+        if (focusSyncTimer !== undefined) window.clearTimeout(focusSyncTimer);
+        focusSyncTimer = window.setTimeout(writeViewportVars, 280);
       }
     };
     const onFocusOut = () => {
@@ -174,13 +195,12 @@ export function createMobileEnv() {
           document.documentElement.classList.remove("mobile-editing-open");
           writeViewportVars();
         }
-      }, 80);
+      }, 120);
     };
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
     vv?.addEventListener("resize", scheduleViewportSync);
     vv?.addEventListener("scroll", scheduleViewportSync);
-    window.addEventListener("scroll", scheduleViewportSync, { passive: true });
     window.addEventListener("resize", scheduleViewportSync, { passive: true });
     const detachSheetSwipe = attachBottomSheetSwipeDismiss(isMobile);
     const detachRowGestures = attachMobileRowGestures(isMobile);
@@ -196,12 +216,10 @@ export function createMobileEnv() {
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
       if (blurTimer !== undefined) window.clearTimeout(blurTimer);
-      if (focusSyncT1 !== undefined) window.clearTimeout(focusSyncT1);
-      if (focusSyncT2 !== undefined) window.clearTimeout(focusSyncT2);
+      if (focusSyncTimer !== undefined) window.clearTimeout(focusSyncTimer);
       if (vvRaf) window.cancelAnimationFrame(vvRaf);
       vv?.removeEventListener("resize", scheduleViewportSync);
       vv?.removeEventListener("scroll", scheduleViewportSync);
-      window.removeEventListener("scroll", scheduleViewportSync);
       window.removeEventListener("resize", scheduleViewportSync);
       document.documentElement.style.removeProperty("--vv-top");
       document.documentElement.style.removeProperty("--vv-bottom");
