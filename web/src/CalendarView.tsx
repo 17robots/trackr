@@ -1366,20 +1366,41 @@ export function CalendarView(props: CalendarViewProps) {
                 </span>
               </div>
               <Show when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}>
-                <button
-                  type="button"
-                  class="btn compact primary"
-                  onClick={() => {
-                    const iso = selectedIso();
-                    if (props.onAddNew && (!props.onQuickCreate || props.dateField === "updated_at")) {
-                      props.onAddNew(datePropsFor(iso));
-                    } else {
-                      openInlineAddOnDay(iso);
-                    }
-                  }}
-                >
-                  + Add
-                </button>
+                <div class="calendar-mobile-agenda-actions">
+                  <Show when={props.onAddNew && props.onQuickCreate && props.dateField !== "updated_at"}>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      title="Add with full fields for this date"
+                      onClick={() => {
+                        setAddingDate(null);
+                        setAddDraft("");
+                        props.onAddNew?.(datePropsFor(selectedIso()));
+                      }}
+                    >
+                      + Fields
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class={addingDate() === selectedIso() ? "btn compact" : "btn compact primary"}
+                    onClick={() => {
+                      const iso = selectedIso();
+                      if (addingDate() === iso) {
+                        setAddingDate(null);
+                        setAddDraft("");
+                        return;
+                      }
+                      if (props.onAddNew && (!props.onQuickCreate || props.dateField === "updated_at")) {
+                        props.onAddNew(datePropsFor(iso));
+                      } else {
+                        openInlineAddOnDay(iso);
+                      }
+                    }}
+                  >
+                    {addingDate() === selectedIso() ? "Cancel" : "+ Add"}
+                  </button>
+                </div>
               </Show>
             </div>
             <Show when={addingDate() === selectedIso()}>
@@ -1389,14 +1410,34 @@ export function CalendarView(props: CalendarViewProps) {
               >
                 <input
                   class="input compact"
-                  style="flex: 1"
+                  style="flex: 1; min-width: 0"
                   value={addDraft()}
                   onInput={(e) => setAddDraft(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setAddingDate(null);
+                      setAddDraft("");
+                    }
+                  }}
                   placeholder={`New ${props.addLabel || "event"}...`}
                   autofocus
                 />
                 <button type="submit" class="btn compact primary" disabled={!addDraft().trim()}>
                   Add
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  aria-label="Close quick add"
+                  title="Close"
+                  onClick={() => {
+                    setAddingDate(null);
+                    setAddDraft("");
+                  }}
+                >
+                  ×
                 </button>
               </form>
             </Show>

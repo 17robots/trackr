@@ -1439,6 +1439,13 @@
     gap: 8px;
   }
 
+  .calendar-mobile-agenda-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .calendar-mobile-agenda-title-group {
     display: flex;
     align-items: baseline;
