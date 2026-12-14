@@ -78,6 +78,13 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
   };
 
   const dismissSheet = (sheet: HTMLElement, backdrop: HTMLElement | null) => {
+    // Blur any focused input inside the sheet before unmounting it so iOS Safari
+    // dismisses the software keyboard and fires focusout cleanly (keeps bottom nav visible).
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && sheet.contains(active)) {
+      active.blur();
+    }
+    document.documentElement.classList.remove("mobile-editing-open");
     // Prefer clicking the backdrop (closest parent or preceding sibling) so the
     // component's exact onClose handler runs cleanly; fall back to Escape key.
     if (backdrop && backdrop.isConnected) {
@@ -194,6 +201,10 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     const h = Math.max(240, sheet.getBoundingClientRect().height);
 
     if (!cancelled && shouldDismissSheet(dy, vy, h)) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && sheet.contains(active)) {
+        active.blur();
+      }
       sheet.style.transition = "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)";
       sheet.style.transform = `translate3d(0, ${Math.round(h + 24)}px, 0)`;
       if (backdrop) {

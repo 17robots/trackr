@@ -8881,6 +8881,7 @@ async function run() {
       });
       try {
         await cdp.navigate(`${baseUrl}/`);
+        await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
         await until("mobile bottom bar renders and sidebar starts collapsed", () =>
           safeEval(`({
             barVisible: getComputedStyle(document.querySelector('.mobile-nav-wrap')).display !== 'none',
@@ -8898,15 +8899,50 @@ async function run() {
         await cdp.eval(`document.querySelector('.mobile-drawer-backdrop').click()`);
         await until("backdrop dismisses drawer", () => safeEval(`!!document.querySelector('.shell.collapsed')`, false), (v) => v);
 
-        // Quick Capture button opens as bottom sheet and creates a note.
+        // Quick Capture button opens as bottom sheet; dismissing it while title input is focused
+        // must clear mobile-editing-open and bring the mobile bottom bar back immediately.
         await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Quick Capture"]').click()`);
-        await until("Quick Capture bottom sheet opens", () => safeEval(`!!document.querySelector('.qc-title-input')`, false), (v) => v);
+        await until("Quick Capture bottom sheet opens with focused title input", () =>
+          safeEval(`(() => {
+            const inp = document.querySelector('.qc-title-input');
+            if (!inp) return false;
+            if (document.activeElement !== inp) inp.focus();
+            return document.documentElement.classList.contains('mobile-editing-open');
+          })()`, false),
+          (v) => v,
+        );
+        // Simulate swipe-down / backdrop dismiss unmounting the focused input without prior manual blur.
+        await cdp.eval(`document.querySelector('.quick-capture-backdrop').click()`);
+        await until("bottom nav bar returns after dismissing Quick Capture", () =>
+          safeEval(`(() => {
+            const modal = document.querySelector('.quick-capture-card');
+            const nav = document.querySelector('.mobile-nav-wrap');
+            return !modal &&
+              !document.documentElement.classList.contains('mobile-editing-open') &&
+              !!nav &&
+              getComputedStyle(nav).display !== 'none';
+          })()`, false),
+          (v) => v,
+        );
+
+        // Re-open Quick Capture and create a note, verifying bottom nav returns after submit too.
+        await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Quick Capture"]').click()`);
+        await until("Quick Capture bottom sheet re-opens", () => safeEval(`!!document.querySelector('.qc-title-input')`, false), (v) => v);
         await fill([[".qc-title-input", "iPhone Mobile Note"]]);
         await cdp.eval(`document.querySelector('.quick-capture-card .btn.primary').click()`);
         const mobileNode = await until("captured mobile note exists", async () => {
           const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { id: number; title: string }[] };
           return res.nodes.find((n) => n.title === "iPhone Mobile Note") ?? null;
         }, (n) => !!n);
+        await until("bottom nav bar returns after Quick Capture submit", () =>
+          safeEval(`(() => {
+            const nav = document.querySelector('.mobile-nav-wrap');
+            return !document.documentElement.classList.contains('mobile-editing-open') &&
+              !!nav &&
+              getComputedStyle(nav).display !== 'none';
+          })()`, false),
+          (v) => v,
+        );
 
         // Verify no page-header-bar buttons overlap each other on a 390px phone screen, and Split/⌘O are hidden.
         const headerAudit = await safeEval(`(() => {

@@ -119,7 +119,7 @@ export function createMobileEnv() {
     // Track software keyboard & text-editing focus on mobile so the bottom nav
     // hides cleanly (avoiding iOS Safari's fixed-bottom mid-screen float bug).
     const isEditableTarget = (el: EventTarget | null): boolean => {
-      if (!(el instanceof HTMLElement)) return false;
+      if (!(el instanceof HTMLElement) || !el.isConnected) return false;
       if (el.isContentEditable || el.closest(".cm-editor, [contenteditable='true']")) return true;
       const tag = el.tagName;
       if (tag === "TEXTAREA") return true;
@@ -128,6 +128,14 @@ export function createMobileEnv() {
         return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "range";
       }
       return false;
+    };
+    const syncEditingClass = () => {
+      if (
+        document.documentElement.classList.contains("mobile-editing-open") &&
+        !isEditableTarget(document.activeElement)
+      ) {
+        document.documentElement.classList.remove("mobile-editing-open");
+      }
     };
     let blurTimer: number | undefined;
     const vv = window.visualViewport;
@@ -167,6 +175,9 @@ export function createMobileEnv() {
         lastKbOpen = kbOpen;
         document.documentElement.classList.toggle("mobile-kb-open", kbOpen);
       }
+      // Removing a focused input from the DOM (e.g. swiping down Quick Capture or closing a modal)
+      // does not fire focusout in WebKit/iOS Safari; always reconcile against activeElement.
+      syncEditingClass();
     };
     const scheduleViewportSync = () => {
       if (vvRaf) return;
@@ -223,8 +234,23 @@ export function createMobileEnv() {
         writeViewportVars();
       }, 360);
     };
+    // Reconcile after any click/touch/Escape that may unmount a modal containing a focused input
+    // without firing focusout (prevents mobile-editing-open from staying stuck and hiding the bottom bar).
+    const onPossibleUnmount = () => {
+      if (!document.documentElement.classList.contains("mobile-editing-open")) return;
+      window.requestAnimationFrame(() => {
+        syncEditingClass();
+        writeViewportVars();
+      });
+    };
+    const onEscapeUnmount = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onPossibleUnmount();
+    };
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
+    document.addEventListener("click", onPossibleUnmount, true);
+    document.addEventListener("touchend", onPossibleUnmount, { capture: true, passive: true });
+    document.addEventListener("keydown", onEscapeUnmount, true);
     vv?.addEventListener("resize", scheduleViewportSync);
     vv?.addEventListener("scroll", scheduleViewportSync);
     window.addEventListener("resize", scheduleViewportSync, { passive: true });
@@ -241,6 +267,9 @@ export function createMobileEnv() {
       window.removeEventListener("offline", onOffline);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
+      document.removeEventListener("click", onPossibleUnmount, true);
+      document.removeEventListener("touchend", onPossibleUnmount, true);
+      document.removeEventListener("keydown", onEscapeUnmount, true);
       clearBlurTimers();
       clearFocusTimers();
       if (vvRaf) window.cancelAnimationFrame(vvRaf);
