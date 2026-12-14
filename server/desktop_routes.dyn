@@ -26,6 +26,7 @@ use vaultname "../core/vaultname"
 const MaxRemoteOrigins: usize = 32
 const LinkedRegistryFile: str = ".trackr-linked.json"
 const DesktopStateFile: str = ".trackr-desktop.json"
+const SharingConfigFile: str = ".trackr-sharing.json"
 
 struct SavedDesktopServer {
   label: str,
@@ -746,9 +747,236 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *m
   try send_json(res, 200, out)
 }
 
+// --- Desktop "Enable Sync & Sharing on this computer" ---
+
+struct DesktopSharingConfig {
+  enabled: bool,
+  host: str,
+  port: i64,
+  public_url: str,
+}
+
+fn sharing_config_path(arena: *mem.Arena) str {
+  return strings.format(arena, "{}/{}", vault_host.dir, SharingConfigFile)
+}
+
+fn load_sharing_config(arena: *mem.Arena) DesktopSharingConfig {
+  cfg := DesktopSharingConfig{ enabled: false, host: "0.0.0.0", port: 8080, public_url: "" }
+  raw := fs.read_all(arena, sharing_config_path(arena), 65536) catch { return cfg }
+  doc := json.parse(arena, raw) catch &json.Nil
+  if !json.is_object(doc) { return cfg }
+  cfg.enabled = json.get<bool>(doc, "enabled") catch false
+  h := bytes.trim(json.get<str>(doc, "host") catch "")
+  if h.len > 0 { cfg.host = h }
+  p := json.get<i64>(doc, "port") catch 8080
+  if p >= 1024 && p <= 65535 { cfg.port = p }
+  pub_url := strip_trailing_slashes(bytes.trim(json.get<str>(doc, "public_url") catch ""))
+  if valid_http_origin(pub_url) { cfg.public_url = pub_url }
+  return cfg
+}
+
+fn save_sharing_config(arena: *mem.Arena, cfg: DesktopSharingConfig) !io.IoErr {
+  w := json.writer(mem.push_bytes(arena, 1024))
+  json.object_begin(&w)
+  json.field(&w, "enabled", cfg.enabled)
+  json.field(&w, "host", cfg.host)
+  json.field(&w, "port", cfg.port)
+  json.field(&w, "public_url", cfg.public_url)
+  json.object_end(&w)
+  data := json.finish(&w) catch { fail .InvalidInput }
+  try fs.write_all(sharing_config_path(arena), data)
+}
+
+fn quick_capture_stdout(arena: *mem.Arena, bin: str, argv: [][]const u8) str {
+  exe: str = process.find_executable(arena, bin) catch ""
+  if exe.len == 0 { return "" }
+  captured := process.capture(arena, exe, argv, process.Options{}, process.CaptureOptions{
+    timeout: 2 * time.Second,
+    output_limit: 64 * mem.KiB,
+    error_limit: 4 * mem.KiB,
+  }) catch { return "" }
+  if captured.exit.code != 0 { return "" }
+  return bytes.trim(captured.output)
+}
+
+fn detect_lan_ip(arena: *mem.Arena) str {
+  argv: [2][]const u8 = ["hostname", "-I"]
+  out := quick_capture_stdout(arena, "hostname", argv[..])
+  if out.len == 0 { return "" }
+  // Pick first non-loopback IPv4 token.
+  start: usize = 0
+  for start < out.len {
+    for start < out.len && (out[start] == ' ' || out[start] == '\t' || out[start] == '\n') { start += 1 }
+    end := start
+    for end < out.len && out[end] != ' ' && out[end] != '\t' && out[end] != '\n' { end += 1 }
+    if end > start {
+      tok := out[start..end]
+      if !bytes.starts_with(tok, "127.") && !bytes.contains(tok, ":") && bytes.contains(tok, ".") {
+        return tok
+      }
+    }
+    start = end + 1
+  }
+  return ""
+}
+
+fn detect_tailscale_url(arena: *mem.Arena) str {
+  argv: [3][]const u8 = ["tailscale", "status", "--json"]
+  raw := quick_capture_stdout(arena, "tailscale", argv[..])
+  if raw.len == 0 { return "" }
+  doc := json.parse(arena, raw) catch &json.Nil
+  self_v := json.object_get(doc, "Self")
+  if !json.is_object(self_v) { return "" }
+  dns := bytes.trim(json.get<str>(self_v, "DNSName") catch "")
+  for dns.len > 0 && dns[dns.len - 1] == '.' {
+    dns = dns[..dns.len - 1]
+  }
+  if dns.len == 0 { return "" }
+  return strings.format(arena, "https://{}", dns)
+}
+
+fn can_manage_desktop_sharing(arena: *mem.Arena, req: *const http.Request) bool {
+  if foreign_origin { return false }
+  if !exposed { return true }
+  u := request_user(arena, req)
+  return u.id > 0 && u.is_admin != 0
+}
+
+fn encode_sharing_status(arena: *mem.Arena, cfg: DesktopSharingConfig, new_token: str) []const u8 {
+  lan_ip := detect_lan_ip(arena)
+  ts_url := detect_tailscale_url(arena)
+  pairing := cfg.public_url
+  if pairing.len == 0 && ts_url.len > 0 { pairing = ts_url }
+  if pairing.len == 0 && lan_ip.len > 0 {
+    pairing = strings.format(arena, "http://{}:{}", lan_ip, cfg.port)
+  }
+  if pairing.len == 0 {
+    pairing = strings.format(arena, "http://127.0.0.1:{}", cfg.port)
+  }
+  active := accounts_active(arena)
+  needs_restart := cfg.enabled != exposed
+
+  w := json.writer(mem.push_bytes(arena, 4096))
+  json.object_begin(&w)
+  json.field(&w, "enabled", cfg.enabled)
+  json.field(&w, "exposed", exposed)
+  json.field(&w, "desktop", desktop_mode)
+  json.field(&w, "host", cfg.host)
+  json.field(&w, "port", cfg.port)
+  json.field(&w, "public_url", cfg.public_url)
+  json.field(&w, "lan_ip", lan_ip)
+  json.field(&w, "tailscale_url", ts_url)
+  json.field(&w, "pairing_url", pairing)
+  json.field(&w, "accounts_active", active)
+  json.field(&w, "needs_restart", needs_restart)
+  json.field(&w, "vaults_dir", vault_host.dir)
+  if new_token.len > 0 {
+    json.field(&w, "token", new_token)
+  }
+  json.object_end(&w)
+  return json.finish(&w) catch EncodeFailed
+}
+
+fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  if !can_manage_desktop_sharing(arena, req) {
+    try send_json(res, 403, "{\"error\":\"only a local desktop user or server admin can change sharing settings\"}")
+    return
+  }
+  if bytes.equal(req.method, "GET") {
+    cfg := load_sharing_config(arena)
+    try send_json(res, 200, encode_sharing_status(arena, cfg, ""))
+    return
+  }
+  if !bytes.equal(req.method, "POST") && !bytes.equal(req.method, "PUT") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  doc := json.parse(arena, req.body) catch &json.Nil
+  if !json.is_object(doc) {
+    try send_json(res, 400, "{\"error\":\"invalid JSON body\"}")
+    return
+  }
+  cfg := load_sharing_config(arena)
+  cfg.enabled = json.get<bool>(doc, "enabled") catch cfg.enabled
+  port_in := json.get<i64>(doc, "port") catch cfg.port
+  if port_in < 1024 || port_in > 65535 {
+    try send_json(res, 400, "{\"error\":\"port must be between 1024 and 65535\"}")
+    return
+  }
+  cfg.port = port_in
+  host_in := bytes.trim(json.get<str>(doc, "host") catch "")
+  if host_in.len > 0 { cfg.host = host_in }
+  pub_v := json.object_get(doc, "public_url")
+  if json.is_string(pub_v) {
+    pub_s := strip_trailing_slashes(bytes.trim(pub_v.text))
+    if pub_s.len > 0 && !valid_http_origin(pub_s) {
+      try send_json(res, 400, "{\"error\":\"public_url must start with http:// or https://\"}")
+      return
+    }
+    cfg.public_url = pub_s
+  }
+
+  new_token: str = ""
+  if cfg.enabled && accounts != nil && !accounts_active(arena) {
+    admin_user := bytes.trim(json.get<str>(doc, "admin_username") catch "")
+    admin_pw := json.get<str>(doc, "admin_password") catch ""
+    if !core.valid_username(admin_user) {
+      try send_json(res, 400, "{\"error\":\"choose an admin username (2-32 lowercase letters, digits, . _ -)\"}")
+      return
+    }
+    if !core.valid_password(admin_pw) {
+      try send_json(res, 400, "{\"error\":\"choose an admin password of at least 8 characters\"}")
+      return
+    }
+    names: [MaxVaults]str
+    count: usize = 0
+    sync.lock(&vault_host.lock)
+    for i in 0..vault_host.count {
+      if vault_host.slots[i].removed { continue }
+      names[count] = vault_host.slots[i].name
+      count += 1
+    }
+    sync.unlock(&vault_host.lock)
+    sync.lock(&accounts_lock)
+    created := core.create_user(arena, accounts, admin_user, admin_pw, true, true) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 500, "{\"error\":\"could not create the admin account\"}")
+      return
+    }
+    for i in 0..count {
+      core.set_member(arena, accounts, names[i], created.id, "owner") catch {}
+    }
+    new_token = core.start_session(arena, accounts, created.id) catch ""
+    sync.unlock(&accounts_lock)
+  }
+
+  save_sharing_config(arena, cfg) catch {
+    try send_json(res, 500, "{\"error\":\"could not save sharing settings\"}")
+    return
+  }
+
+  payload := encode_sharing_status(arena, cfg, new_token)
+  if new_token.len > 0 {
+    try send_with_cookie(res, payload, http.Cookie{
+      name: SessionCookie,
+      value: new_token,
+      path: "/",
+      max_age: 365 * 86400,
+      http_only: true,
+      same_site: .Strict,
+    })
+    return
+  }
+  try send_json(res, 200, payload)
+}
+
 // Dispatches local desktop routes; returns true if handled.
 fn desktop_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
   p := req.path
+  if bytes.equal(p, "/api/v1/desktop/sharing") {
+    try handle_desktop_sharing(res, req, arena)
+    return true
+  }
   if bytes.equal(p, "/api/v1/desktop/state") {
     try handle_desktop_state(res, req, arena)
     return true

@@ -9,9 +9,19 @@
 // This computer with ⇅, where they came from and their sync state; a vault
 // that has a copy here opens the copy.
 
-import { For, Show, createSignal, onSettled, type Accessor } from "solid-js";
+import { For, Show, createSignal, onCleanup, onSettled, type Accessor } from "solid-js";
 import type { VaultConnection, Workspace } from "../api";
 import { setVaultAccess } from "../app/access";
+import {
+  createLocalDeviceVault,
+  listMobileOfflineVaults,
+  loadLocalDeviceVaults,
+  removeLocalDeviceVault,
+  setMobileOfflineMeta,
+  subscribeLocalDeviceVaults,
+  subscribeMobileOffline,
+} from "../app/localVaults";
+import { countOfflineEditsFor, downloadVaultForOffline, subscribeOfflineEdits } from "../app/offlineEdits";
 import {
   blockedByMixedContent,
   canCreateVaults,
@@ -677,6 +687,75 @@ function ServerGroup(props: ServerGroupProps) {
             </button>
           </div>
         </Show>
+        <Show when={!thisComputer() && !props.here.canKeep() && !v.copy_of}>
+          {(() => {
+            const addr = () => `${props.origin}${v.path}`;
+            const [offlineMap, setOfflineMap] = createSignal(listMobileOfflineVaults());
+            const [pendingCnt, setPendingCnt] = createSignal(countOfflineEditsFor(addr()));
+            const [dlBusy, setDlBusy] = createSignal(false);
+            const unsubOff = subscribeMobileOffline(() => setOfflineMap(listMobileOfflineVaults()));
+            const unsubEd = subscribeOfflineEdits(() => setPendingCnt(countOfflineEditsFor(addr())));
+            onCleanup(() => {
+              unsubOff();
+              unsubEd();
+            });
+            const offMeta = () => offlineMap()[addr().replace(/\/+$/, "")] ?? null;
+            return (
+              <div class="vault-row-actions">
+                <Show
+                  when={offMeta()}
+                  fallback={
+                    <button
+                      type="button"
+                      class="vault-chip vault-mobile-offline"
+                      disabled={dlBusy()}
+                      title="Download all pages to this device for instant offline read & edit"
+                      onClick={() => {
+                        setDlBusy(true);
+                        setError("");
+                        void downloadVaultForOffline(addr(), v.title)
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                          .finally(() => setDlBusy(false));
+                      }}
+                    >
+                      {dlBusy() ? "Downloading…" : "↓ Available offline"}
+                    </button>
+                  }
+                >
+                  {(m) => (
+                    <>
+                      <span class="vault-chip" style="opacity: 0.85; cursor: default" title={`${m().nodeCount} pages cached locally`}>
+                        ✓ Offline ready{pendingCnt() > 0 ? ` · ${pendingCnt()} pending` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        class="vault-chip"
+                        disabled={dlBusy()}
+                        title="Refresh offline cache now"
+                        onClick={() => {
+                          setDlBusy(true);
+                          void downloadVaultForOffline(addr(), v.title)
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                            .finally(() => setDlBusy(false));
+                        }}
+                      >
+                        {dlBusy() ? "…" : "↻"}
+                      </button>
+                      <button
+                        type="button"
+                        class="vault-chip danger-hover"
+                        title="Turn off offline copy for this vault on this device"
+                        onClick={() => setMobileOfflineMeta(addr(), null)}
+                      >
+                        ×
+                      </button>
+                    </>
+                  )}
+                </Show>
+              </div>
+            );
+          })()}
+        </Show>
         <Show when={props.current && v.external && !v.copy_of}>
           <div class="vault-row-actions">
             <button
@@ -855,6 +934,7 @@ function ServerGroup(props: ServerGroupProps) {
         prefix="vault"
         mode={activeAuthMode()}
         registrationMode={registrationMode()}
+        authProviders={meta()?.auth_providers}
         onAuthenticated={onAuthenticated}
         onError={setError}
       />
@@ -1079,6 +1159,11 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const [copies, setCopies] = createSignal<Record<string, ServerVault>>({});
   const [canKeep, setCanKeep] = createSignal(false);
   const [isDesktop, setIsDesktop] = createSignal(false);
+  const [localDeviceVaults, setLocalDeviceVaults] = createSignal(loadLocalDeviceVaults());
+  const [creatingLocal, setCreatingLocal] = createSignal(false);
+  const [newLocalTitle, setNewLocalTitle] = createSignal("");
+  const unsubLocal = subscribeLocalDeviceVaults(() => setLocalDeviceVaults(loadLocalDeviceVaults()));
+  onCleanup(() => unsubLocal());
   let reloadHere = () => {};
 
   // Anchor on the host server serving this page so "This computer" stays at
@@ -1086,6 +1171,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
   const hostOrigin = () =>
     (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "") || serverOrigin(props.activeUrl);
   const others = () => otherServers(props.vaults, hostOrigin());
+  const showDeviceLocalGroup = () => !isLoopbackOrigin(hostOrigin()) || localDeviceVaults().length > 0;
   const here: CopiesHere = {
     get origin() {
       return hostOrigin();
@@ -1104,10 +1190,21 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
     },
   };
 
+  function submitNewLocalVault(e: Event) {
+    e.preventDefault();
+    const title = newLocalTitle().trim();
+    if (!title) return;
+    const created = createLocalDeviceVault(title);
+    setNewLocalTitle("");
+    setCreatingLocal(false);
+    props.onClose();
+    props.onConnectTo(created.url);
+  }
+
   return (
     <div class="vault-popover">
       <div class="vault-popover-header">
-        <span class="vault-popover-title">Vaults &amp; Servers</span>
+        <span class="vault-popover-title">Accounts &amp; Vaults</span>
       </div>
       <div class="vault-switcher-scroll">
         <Show when={hostOrigin()}>
@@ -1116,6 +1213,84 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
         <For each={others()}>
           {(s) => <ServerGroup origin={s.origin} label={s.label} current={false} autoPrompt={justAdded() === s.origin} popover={props} here={here} />}
         </For>
+        <Show when={showDeviceLocalGroup()}>
+          <div class="vault-server-group" data-server="local-device">
+            <div class="vault-server-heading">
+              <span class="status-dot online" />
+              <div class="vault-server-heading-main">
+                <div class="vault-server-heading-title-row">
+                  <span class="vault-server-heading-label">On this device</span>
+                  <span class="vault-server-tag local">Local</span>
+                </div>
+              </div>
+            </div>
+            <Show when={localDeviceVaults().length > 0}>
+              <div class="vault-server-vaults">
+                <For each={localDeviceVaults()}>
+                  {(lv) => {
+                    const active = () => normalizeVaultUrl(props.activeUrl) === normalizeVaultUrl(lv.url);
+                    return (
+                      <div class="vault-row-wrap">
+                        <button
+                          type="button"
+                          class={active() ? "tree-item vault-row active" : "tree-item vault-row"}
+                          onClick={() => {
+                            props.onClose();
+                            props.onConnectTo(lv.url);
+                          }}
+                        >
+                          <span class="tree-label">{lv.title}</span>
+                          <span class="vault-marks">
+                            <span class="vault-mark" title="Stored locally on this device (no account required)">
+                              Local
+                            </span>
+                          </span>
+                        </button>
+                        <div class="vault-row-actions">
+                          <button
+                            type="button"
+                            class="vault-chip danger-hover"
+                            title="Delete local vault from this device"
+                            onClick={() => removeLocalDeviceVault(lv.id)}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+            <Show when={creatingLocal()}>
+              <form class="vault-inline-form vault-new-local-form" onSubmit={submitNewLocalVault}>
+                <input
+                  class="input compact vault-new-local-name"
+                  placeholder="Local vault name (no login needed)"
+                  value={newLocalTitle()}
+                  onInput={(e) => setNewLocalTitle(e.currentTarget.value)}
+                  autofocus
+                />
+                <button type="submit" class="btn compact primary" disabled={!newLocalTitle().trim()}>
+                  Create
+                </button>
+              </form>
+            </Show>
+            <div class="vault-group-actions">
+              <div class="vault-group-actions-left">
+                <Show when={!creatingLocal()}>
+                  <button
+                    type="button"
+                    class="vault-chip vault-new-local"
+                    onClick={() => setCreatingLocal(true)}
+                  >
+                    + New local vault
+                  </button>
+                </Show>
+              </div>
+            </div>
+          </div>
+        </Show>
       </div>
 
       <Show when={adding()}>
@@ -1132,7 +1307,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
       <div class="vault-popover-footer">
         <button type="button" class="tree-item vault-add-server" onClick={() => setAdding(!adding())}>
           <span class="muted">+</span>
-          <span class="tree-label">Add server</span>
+          <span class="tree-label">Add account</span>
         </button>
         <button
           type="button"

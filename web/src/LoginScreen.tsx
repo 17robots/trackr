@@ -6,8 +6,14 @@
 // - "setup": such a server with no accounts yet takes the setup code it printed
 //   and the admin's username and password.
 
-import { createSignal, onSettled, Show } from "solid-js";
-import { takeInviteFromHash, type ServerMeta } from "./servers";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import {
+  oauthStartUrl,
+  takeAuthFeedbackFromHash,
+  takeInviteFromHash,
+  type PublicAuthProvider,
+  type ServerMeta,
+} from "./servers";
 import { pageVaultPrefix } from "./workspacePrefs";
 
 export type LoginKind = "token" | "account" | "setup";
@@ -18,6 +24,7 @@ export function LoginScreen(props: { kind: LoginKind }) {
   const [inviteCode, setInviteCode] = createSignal("");
   const [mode, setMode] = createSignal<"login" | "register">("login");
   const [registration, setRegistration] = createSignal<"open" | "invite" | "closed">("closed");
+  const [authProviders, setAuthProviders] = createSignal<PublicAuthProvider[]>([]);
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [error, setError] = createSignal("");
@@ -25,6 +32,8 @@ export function LoginScreen(props: { kind: LoginKind }) {
 
   onSettled(() => {
     if (props.kind !== "account") return;
+    const feedback = takeAuthFeedbackFromHash();
+    if (feedback.error) setError(feedback.error);
     const hashInvite = takeInviteFromHash();
     if (hashInvite) {
       setInviteCode(hashInvite);
@@ -35,6 +44,9 @@ export function LoginScreen(props: { kind: LoginKind }) {
       .then((m: ServerMeta | null) => {
         if (m?.registration === "open" || m?.registration === "invite") {
           setRegistration(m.registration);
+        }
+        if (Array.isArray(m?.auth_providers)) {
+          setAuthProviders(m.auth_providers);
         }
       })
       .catch(() => undefined);
@@ -155,6 +167,28 @@ export function LoginScreen(props: { kind: LoginKind }) {
             onInput={(e) => setCode(e.currentTarget.value)}
             autofocus
           />
+        </Show>
+        <Show when={props.kind === "account" && authProviders().length > 0}>
+          <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px">
+            <For each={authProviders()}>
+              {(prov) => (
+                <a
+                  class="btn login-oauth-btn"
+                  style="justify-content: center; text-decoration: none"
+                  href={oauthStartUrl("", prov.id, {
+                    mode: isRegister() ? "register" : "login",
+                    invite: inviteCode().trim() || undefined,
+                    returnTo: "/",
+                  })}
+                >
+                  Continue with {prov.label}
+                </a>
+              )}
+            </For>
+            <div class="muted" style="text-align: center; font-size: 11px; margin: 2px 0">
+              or continue with password
+            </div>
+          </div>
         </Show>
         <Show when={props.kind !== "token"}>
           <Show when={props.kind === "account" && !isRegister()}>

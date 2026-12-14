@@ -9346,6 +9346,122 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("171. [v0.16.0] Desktop Sync & Sharing toggle, OIDC linked sign-in providers & PKCE start redirect", async () => {
+      const shareDir = `/tmp/trackr-e2e-v016-sharing-${process.pid}`;
+      rmSync(shareDir, { recursive: true, force: true });
+      const sharePort = extraPort(6);
+      const shareProc = spawn(BINARY_PATH, ["serve", "--vaults", shareDir, "--port", String(sharePort), "--desktop"], {
+        cwd: TRACKR_ROOT,
+        stdio: "ignore",
+      });
+      const shareOrigin = `http://127.0.0.1:${sharePort}`;
+      try {
+        await waitForHttp(`${shareOrigin}/api/v1/meta`);
+
+        // 1. Desktop sharing status before enabling
+        const s0 = (await (await fetch(`${shareOrigin}/api/v1/desktop/sharing`)).json()) as {
+          enabled: boolean;
+          accounts_active: boolean;
+          pairing_url: string;
+        };
+        assert(s0.enabled === false && s0.accounts_active === false && s0.pairing_url.length > 0, `initial sharing: ${JSON.stringify(s0)}`);
+
+        // 2. Enable Sync & Sharing + create owner admin in one call
+        const enRes = await fetch(`${shareOrigin}/api/v1/desktop/sharing`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            enabled: true,
+            port: 8443,
+            public_url: "https://home.example.ts.net",
+            admin_username: "owner",
+            admin_password: "correct horse battery",
+          }),
+        });
+        const s1Raw = await enRes.text();
+        assert(enRes.ok, `enable sharing failed: ${enRes.status} ${s1Raw}`);
+        const s1 = JSON.parse(s1Raw) as {
+          enabled: boolean;
+          accounts_active: boolean;
+          pairing_url: string;
+          needs_restart: boolean;
+          token?: string;
+        };
+        assert(
+          s1.enabled === true &&
+            s1.accounts_active === true &&
+            s1.pairing_url === "https://home.example.ts.net" &&
+            s1.needs_restart === true &&
+            Boolean(s1.token),
+          `enabled sharing state: ${JSON.stringify(s1)}`,
+        );
+        const bearer = { Authorization: `Bearer ${s1.token}` };
+
+        // 3. Configure Google + Trackr Account OIDC providers as admin
+        const pRes = await fetch(`${shareOrigin}/api/v1/server/auth-providers`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...bearer },
+          body: JSON.stringify({
+            id: "google",
+            client_id: "test-google-cid",
+            client_secret: "super-secret-value",
+            enabled: true,
+            allow_linking: true,
+          }),
+        });
+        assert(pRes.ok, `upsert provider failed: ${pRes.status}`);
+
+        // 4. Public /api/v1/meta and /api/v1/auth/providers expose safe metadata only (never client_secret)
+        const metaJson = (await (await fetch(`${shareOrigin}/api/v1/meta`)).json()) as {
+          auth_providers?: Array<{ id: string; label: string; kind: string; allow_linking: boolean; client_secret?: string }>;
+        };
+        assert(
+          Array.isArray(metaJson.auth_providers) &&
+            metaJson.auth_providers.length === 1 &&
+            metaJson.auth_providers[0].id === "google" &&
+            metaJson.auth_providers[0].label === "Google" &&
+            metaJson.auth_providers[0].client_secret === undefined,
+          `meta auth_providers: ${JSON.stringify(metaJson.auth_providers)}`,
+        );
+
+        // 5. OAuth start returns 302 redirect with PKCE S256 + state + callback URI
+        const startRes = await fetch(`${shareOrigin}/api/v1/auth/oauth/google/start?mode=register&invite=abc123`, {
+          redirect: "manual",
+        });
+        assert(startRes.status === 302, `expected 302 oauth start, got ${startRes.status}`);
+        const loc = startRes.headers.get("location") || "";
+        assert(
+          loc.startsWith("https://accounts.google.com/o/oauth2/v2/auth?") &&
+            loc.includes("code_challenge_method=S256") &&
+            loc.includes("client_id=test-google-cid") &&
+            loc.includes("state="),
+          `unexpected oauth redirect: ${loc}`,
+        );
+
+        // 6. Signed-in user identities endpoint returns empty list cleanly
+        const idRes = await fetch(`${shareOrigin}/api/v1/auth/identities`, { headers: bearer });
+        assert(idRes.ok, `identities status ${idRes.status}`);
+        const idJson = (await idRes.json()) as { identities: unknown[] };
+        assert(Array.isArray(idJson.identities) && idJson.identities.length === 0, `identities: ${JSON.stringify(idJson)}`);
+
+        // 7. Cleanly remove provider and disable sharing
+        const delProv = await fetch(`${shareOrigin}/api/v1/server/auth-providers/google`, { method: "DELETE", headers: bearer });
+        assert(delProv.ok, `delete provider status ${delProv.status}`);
+        const disRes = await fetch(`${shareOrigin}/api/v1/desktop/sharing`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...bearer },
+          body: JSON.stringify({ enabled: false }),
+        });
+        assert(disRes.ok, `disable sharing status ${disRes.status}`);
+        const s2 = (await disRes.json()) as { enabled: boolean };
+        assert(s2.enabled === false, `expected sharing disabled: ${JSON.stringify(s2)}`);
+      } finally {
+        shareProc.kill("SIGTERM");
+        rmSync(shareDir, { recursive: true, force: true });
+      }
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

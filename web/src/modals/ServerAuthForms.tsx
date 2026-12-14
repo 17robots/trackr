@@ -2,8 +2,8 @@
 // setup, account sign-in, invite/open registration, and single-vault access
 // token entry. Used by both VaultSwitcherPopover and AppSettingsModal.
 
-import { Show, createSignal } from "solid-js";
-import { serverCall, type ServerMeta } from "../servers";
+import { For, Show, createSignal } from "solid-js";
+import { oauthStartUrl, serverCall, type PublicAuthProvider, type ServerMeta } from "../servers";
 
 export type InlineAuthMode = "none" | "setup" | "sign-in" | "register" | "token";
 
@@ -13,6 +13,7 @@ export interface ServerAuthFormsProps {
   prefix: "vault" | "settings";
   mode: InlineAuthMode;
   registrationMode: "open" | "invite" | "closed";
+  authProviders?: PublicAuthProvider[];
   onAuthenticated: (token: string) => Promise<void> | void;
   onError: (msg: string) => void;
 }
@@ -102,6 +103,26 @@ export function ServerAuthForms(props: ServerAuthFormsProps) {
             {busy() ? "Setting up…" : "Create admin"}
           </button>
         </form>
+      </Show>
+
+      <Show when={(props.mode === "sign-in" || props.mode === "register") && (props.authProviders?.length ?? 0) > 0}>
+        <div class="vault-inline-form" style="gap: 4px">
+          <For each={props.authProviders ?? []}>
+            {(prov) => (
+              <a
+                class="btn compact"
+                style="justify-content: center; text-decoration: none"
+                href={oauthStartUrl(props.origin, prov.id, {
+                  mode: props.mode === "register" ? "register" : "login",
+                  invite: inviteCode().trim() || undefined,
+                  returnTo: typeof window !== "undefined" ? window.location.origin : "/",
+                })}
+              >
+                Continue with {prov.label}
+              </a>
+            )}
+          </For>
+        </div>
       </Show>
 
       <Show when={props.mode === "sign-in"}>

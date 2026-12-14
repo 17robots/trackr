@@ -24,6 +24,7 @@ import { uniqueTitle, type NodesUpdate } from "./workspaceHelpers";
 import { isPageTile, PAGE_TILE } from "../pageTile";
 import { bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
+import { isNetworkLikeError, queueOfflineCreate } from "./offlineEdits";
 
 export interface CreationDeps {
   workspace: Accessor<Workspace | null>;
@@ -81,6 +82,17 @@ export function createCreationActions(deps: CreationDeps) {
       showToast(`Created "${title}"`);
       return page;
     } catch (e) {
+      if (isNetworkLikeError(e)) {
+        const tempId = takeOptimisticId();
+        const localPage = queueOfflineCreate(client().baseUrl, ws.id, tempId, {
+          title,
+          parent_id: parent?.id ?? null,
+          body_md: "",
+        });
+        setNodes((prev) => [...prev, localPage]);
+        showToast(`Created "${title}" offline — will sync when reconnected`);
+        return localPage;
+      }
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
     }

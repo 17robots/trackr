@@ -67,6 +67,32 @@ pub struct Invite {
   created_at: str,
 }
 
+pub struct AuthProvider {
+  id: str,
+  label: str,
+  kind: str,
+  issuer: str,
+  client_id: str,
+  client_secret: str,
+  authorize_url: str,
+  token_url: str,
+  userinfo_url: str,
+  scopes: str,
+  enabled: i64,
+  allow_linking: i64,
+  created_at: str,
+}
+
+pub struct UserIdentity {
+  id: i64,
+  user_id: i64,
+  provider: str,
+  subject: str,
+  email: str,
+  display_name: str,
+  created_at: str,
+}
+
 struct SettingRow {
   value: str,
 }
@@ -89,7 +115,7 @@ struct VaultRow {
 
 pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
   db := try sqlitedb.open(arena, path)
-  stmts: [9]str = [
+  stmts: [12]str = [
     "PRAGMA foreign_keys = ON",
     "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, can_create_vaults INTEGER NOT NULL DEFAULT 0, mcp_allowed INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
@@ -98,7 +124,10 @@ pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
     "CREATE TABLE IF NOT EXISTS server_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, vault TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', can_create_vaults INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS account_plans (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, plan TEXT NOT NULL DEFAULT 'free', seats INTEGER NOT NULL DEFAULT 1, quota_bytes INTEGER NOT NULL DEFAULT 524288000, max_vaults INTEGER NOT NULL DEFAULT 2, max_members INTEGER NOT NULL DEFAULT 3, billing_email TEXT NOT NULL DEFAULT '', stripe_customer_id TEXT NOT NULL DEFAULT '', stripe_sub_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS auth_providers (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'oidc', issuer TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '', client_secret TEXT NOT NULL DEFAULT '', authorize_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT 'openid email profile', enabled INTEGER NOT NULL DEFAULT 1, allow_linking INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS user_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, UNIQUE(provider, subject))",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_identities_user ON user_identities(user_id)",
   ]
   for sql in stmts {
     _ = orm.exec_sql(arena, &db, sql) catch err {
@@ -519,4 +548,314 @@ pub fn consume_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invite!io
 
 pub fn revoke_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) !io.IoErr {
   _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM invites WHERE code = {}", bytes.trim(code_in))
+}
+
+// --- External OIDC / Linked Sign-In Providers (Trackr Account, Google, Custom OIDC) ---
+
+pub fn valid_provider_id(id: str) bool {
+  if id.len < 2 || id.len > 32 { return false }
+  for c in id {
+    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+    if !ok { return false }
+  }
+  return true
+}
+
+pub fn upsert_auth_provider(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  id_in: str,
+  label_in: str,
+  kind_in: str,
+  issuer_in: str,
+  client_id_in: str,
+  client_secret_in: str,
+  authorize_url_in: str,
+  token_url_in: str,
+  userinfo_url_in: str,
+  scopes_in: str,
+  enabled: bool,
+  allow_linking: bool,
+) AuthProvider!io.IoErr {
+  id := bytes.trim(id_in)
+  if !valid_provider_id(id) { fail .InvalidInput }
+  label := bytes.trim(label_in)
+  kind := bytes.trim(kind_in)
+  issuer := bytes.trim(issuer_in)
+  client_id := bytes.trim(client_id_in)
+  client_secret := bytes.trim(client_secret_in)
+  authorize_url := bytes.trim(authorize_url_in)
+  token_url := bytes.trim(token_url_in)
+  userinfo_url := bytes.trim(userinfo_url_in)
+  scopes := bytes.trim(scopes_in)
+
+  if kind.len == 0 {
+    if bytes.equal(id, "google") {
+      kind = "google"
+    } else if bytes.equal(id, "trackr") {
+      kind = "trackr"
+    } else {
+      kind = "oidc"
+    }
+  }
+  if label.len == 0 {
+    if bytes.equal(kind, "google") {
+      label = "Google"
+    } else if bytes.equal(kind, "trackr") {
+      label = "Trackr Account"
+    } else {
+      label = id
+    }
+  }
+  if scopes.len == 0 { scopes = "openid email profile" }
+
+  // Built-in well-known defaults for Google & Trackr Account.
+  if bytes.equal(kind, "google") {
+    if issuer.len == 0 { issuer = "https://accounts.google.com" }
+    if authorize_url.len == 0 { authorize_url = "https://accounts.google.com/o/oauth2/v2/auth" }
+    if token_url.len == 0 { token_url = "https://oauth2.googleapis.com/token" }
+    if userinfo_url.len == 0 { userinfo_url = "https://openidconnect.googleapis.com/v1/userinfo" }
+  } else if bytes.equal(kind, "trackr") {
+    if issuer.len == 0 { issuer = "https://cloud.trackr.app" }
+    if authorize_url.len == 0 { authorize_url = strings.format(arena, "{}/oauth/authorize", issuer) }
+    if token_url.len == 0 { token_url = strings.format(arena, "{}/oauth/token", issuer) }
+    if userinfo_url.len == 0 { userinfo_url = strings.format(arena, "{}/oauth/userinfo", issuer) }
+  }
+
+  // Keep existing client_secret when updating without re-sending the secret.
+  if client_secret.len == 0 {
+    prev := get_auth_provider(arena, acc, id) catch { break AuthProvider{} }
+    if prev.id.len > 0 { client_secret = prev.client_secret }
+  }
+
+  now := now_iso(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO auth_providers (id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET label = excluded.label, kind = excluded.kind, issuer = excluded.issuer, client_id = excluded.client_id, client_secret = excluded.client_secret, authorize_url = excluded.authorize_url, token_url = excluded.token_url, userinfo_url = excluded.userinfo_url, scopes = excluded.scopes, enabled = excluded.enabled, allow_linking = excluded.allow_linking",
+    id,
+    label,
+    kind,
+    issuer,
+    client_id,
+    client_secret,
+    authorize_url,
+    token_url,
+    userinfo_url,
+    scopes,
+    flag(enabled),
+    flag(allow_linking),
+    now,
+  )
+  return try get_auth_provider(arena, acc, id)
+}
+
+pub fn get_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) AuthProvider!io.IoErr {
+  rows := try orm.query_sql<AuthProvider>(
+    arena,
+    &acc.db,
+    "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers WHERE id = {}",
+    bytes.trim(id),
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn list_auth_providers(arena: *mem.Arena, acc: *Accounts) []AuthProvider!io.IoErr {
+  return try orm.query_sql<AuthProvider>(
+    arena,
+    &acc.db,
+    "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers ORDER BY id",
+  )
+}
+
+pub fn list_enabled_auth_providers(arena: *mem.Arena, acc: *Accounts) []AuthProvider!io.IoErr {
+  return try orm.query_sql<AuthProvider>(
+    arena,
+    &acc.db,
+    "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers WHERE enabled = 1 AND client_id != '' ORDER BY id",
+  )
+}
+
+pub fn delete_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) !io.IoErr {
+  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM auth_providers WHERE id = {}", bytes.trim(id))
+}
+
+pub fn link_user_identity(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  user_id: i64,
+  provider_in: str,
+  subject_in: str,
+  email_in: str,
+  display_name_in: str,
+) UserIdentity!io.IoErr {
+  provider := bytes.trim(provider_in)
+  subject := bytes.trim(subject_in)
+  email := bytes.trim(email_in)
+  display_name := bytes.trim(display_name_in)
+  if !valid_provider_id(provider) || subject.len == 0 || user_id <= 0 { fail .InvalidInput }
+  existing := orm.query_sql<UserIdentity>(
+    arena,
+    &acc.db,
+    "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
+    provider,
+    subject,
+  ) catch []
+  if existing.len > 0 {
+    if existing[0].user_id != user_id { fail .AlreadyExists }
+    _ = try orm.exec_sql(
+      arena,
+      &acc.db,
+      "UPDATE user_identities SET email = {}, display_name = {} WHERE id = {}",
+      email,
+      display_name,
+      existing[0].id,
+    )
+    return UserIdentity{
+      id: existing[0].id,
+      user_id: existing[0].user_id,
+      provider: existing[0].provider,
+      subject: existing[0].subject,
+      email: email,
+      display_name: display_name,
+      created_at: existing[0].created_at,
+    }
+  }
+  now := now_iso(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO user_identities (user_id, provider, subject, email, display_name, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+    user_id,
+    provider,
+    subject,
+    email,
+    display_name,
+    now,
+  )
+  rows := try orm.query_sql<UserIdentity>(
+    arena,
+    &acc.db,
+    "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
+    provider,
+    subject,
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn unlink_user_identity(arena: *mem.Arena, acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr {
+  provider := bytes.trim(provider_in)
+  if provider.len == 0 || user_id <= 0 { fail .InvalidInput }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "DELETE FROM user_identities WHERE user_id = {} AND provider = {}",
+    user_id,
+    provider,
+  )
+}
+
+pub fn list_user_identities(arena: *mem.Arena, acc: *Accounts, user_id: i64) []UserIdentity!io.IoErr {
+  return try orm.query_sql<UserIdentity>(
+    arena,
+    &acc.db,
+    "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE user_id = {} ORDER BY provider, id",
+    user_id,
+  )
+}
+
+pub fn find_user_by_identity(arena: *mem.Arena, acc: *Accounts, provider_in: str, subject_in: str) User!io.IoErr {
+  provider := bytes.trim(provider_in)
+  subject := bytes.trim(subject_in)
+  if provider.len == 0 || subject.len == 0 { fail .NotFound }
+  rows := try orm.query_sql<UserIdentity>(
+    arena,
+    &acc.db,
+    "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
+    provider,
+    subject,
+  )
+  if rows.len == 0 { fail .NotFound }
+  u := try user_by_id(arena, acc, rows[0].user_id)
+  if u.disabled != 0 { fail .PermissionDenied }
+  return u
+}
+
+fn sanitize_external_username(arena: *mem.Arena, raw: str) str {
+  src := bytes.trim(raw)
+  at_idx := bytes.find_byte(src, '@') catch src.len
+  if at_idx > 0 && at_idx < src.len { src = src[..at_idx] }
+  b := strings.make_builder(arena, 32)
+  for c in src {
+    if strings.len(&b) >= 24 { break }
+    ch := c
+    if ch >= 'A' && ch <= 'Z' { ch = ch + 32 }
+    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+      strings.push_byte(&b, ch)
+    } else if ch == ' ' {
+      strings.push_byte(&b, '-')
+    }
+  }
+  out := strings.bytes(&b)
+  if out.len < 2 { return "user" }
+  return out
+}
+
+pub fn suggest_unique_username(arena: *mem.Arena, acc: *Accounts, preferred: str, email: str) str {
+  base := sanitize_external_username(arena, preferred)
+  if bytes.equal(base, "user") && email.len > 0 {
+    base = sanitize_external_username(arena, email)
+  }
+  if valid_username(base) {
+    found := user_by_name(arena, acc, base) catch { break User{} }
+    if found.id == 0 { return base }
+  }
+  for i in 2..1000 {
+    cand := strings.format(arena, "{}-{}", base, i)
+    if cand.len > 32 { cand = cand[..32] }
+    if valid_username(cand) {
+      found := user_by_name(arena, acc, cand) catch { break User{} }
+      if found.id == 0 { return cand }
+    }
+  }
+  return strings.format(arena, "user-{}", now_iso(arena))
+}
+
+pub fn create_external_user(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  preferred_username: str,
+  provider: str,
+  subject: str,
+  email: str,
+  display_name: str,
+  is_admin: bool,
+  can_create: bool,
+) User!io.IoErr {
+  if !valid_provider_id(bytes.trim(provider)) || bytes.trim(subject).len == 0 { fail .InvalidInput }
+  // Ensure this external identity isn't already bound to someone.
+  existing_u := find_user_by_identity(arena, acc, provider, subject) catch { break User{} }
+  if existing_u.id > 0 { fail .AlreadyExists }
+  username := suggest_unique_username(arena, acc, preferred_username, email)
+  first := user_count(arena, acc) == 0
+  admin := is_admin || first
+  create := can_create || admin
+  // Non-argon2id marker ensures password sign-in is refused until a password is set.
+  pw_marker := "!external"
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO users (username, pw_hash, is_admin, can_create_vaults, mcp_allowed, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+    username,
+    pw_marker,
+    flag(admin),
+    flag(create),
+    flag(admin),
+    now_iso(arena),
+  )
+  user := try user_by_name(arena, acc, username)
+  _ = try link_user_identity(arena, acc, user.id, provider, subject, email, display_name)
+  return user
 }

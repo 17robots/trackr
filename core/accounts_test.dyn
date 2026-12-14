@@ -184,3 +184,64 @@ fn test_invites_and_open_signup_setting() {
   fs.remove(strings.format(arena, "{}/server.db-shm", dir)) catch {}
   fs.remove_directory(dir) catch {}
 }
+
+fn test_auth_providers_and_linked_identities() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := strings.format(arena, "/tmp/trackr-oidc-test-{}", random_token(arena) catch "x")
+  fs.make_directory_all(dir) catch {}
+  acc := open_accounts(arena, strings.format(arena, "{}/server.db", dir)) catch {
+    testing.expect(false, "open_accounts failed")
+    return
+  }
+  defer close_accounts(acc)
+
+  // Upsert built-in presets (google & trackr) and verify defaults + secret retention.
+  g := upsert_auth_provider(arena, acc, "google", "", "", "", "gid-123", "gsec-xyz", "", "", "", "", true, true) catch { break AuthProvider{} }
+  testing.expect(bytes.equal(g.id, "google") && bytes.equal(g.label, "Google") && bytes.equal(g.kind, "google"), "google preset defaults")
+  testing.expect(bytes.contains(g.authorize_url, "accounts.google.com"), "google authorize URL filled")
+  g2 := upsert_auth_provider(arena, acc, "google", "Google Workspace", "google", "", "gid-123", "", "", "", "", "", true, true) catch { break AuthProvider{} }
+  testing.expect(bytes.equal(g2.client_secret, "gsec-xyz"), "omitting client_secret preserves existing secret")
+
+  t := upsert_auth_provider(arena, acc, "trackr", "", "", "", "tid-456", "tsec-999", "", "", "", "", true, true) catch { break AuthProvider{} }
+  testing.expect(bytes.equal(t.label, "Trackr Account") && bytes.contains(t.issuer, "cloud.trackr.app"), "trackr preset defaults")
+
+  enabled := list_enabled_auth_providers(arena, acc) catch []
+  testing.expect(enabled.len == 2, "both enabled providers with client_id are returned")
+
+  // Local user + link identity + lookup + prevent stealing across users.
+  ana := create_user(arena, acc, "ana", "correct horse", true, true) catch { break User{} }
+  bo := create_user(arena, acc, "bo", "battery staple", false, false) catch { break User{} }
+  id1 := link_user_identity(arena, acc, ana.id, "google", "sub-ana-1", "ana@example.com", "Ana") catch { break UserIdentity{} }
+  testing.expect(id1.id > 0 && bytes.equal(id1.email, "ana@example.com"), "identity linked to ana")
+
+  found := find_user_by_identity(arena, acc, "google", "sub-ana-1") catch { break User{} }
+  testing.expect(found.id == ana.id, "find_user_by_identity returns ana")
+
+  steal_ok := true
+  _ = link_user_identity(arena, acc, bo.id, "google", "sub-ana-1", "bo@example.com", "Bo") catch {
+    steal_ok = false
+    break UserIdentity{}
+  }
+  testing.expect(!steal_ok, "cannot bind same provider+subject to another user")
+
+  // External user creation (passwordless until password set) + unique username suggestion.
+  ext := create_external_user(arena, acc, "ana", "trackr", "sub-tr-99", "ana.smith@example.com", "Ana Smith", false, true) catch { break User{} }
+  testing.expect(ext.id > 0 && bytes.equal(ext.username, "ana-2"), "colliding username gets -2 suffix")
+  ext_pw := check_password(arena, acc, ext.username, "!external") catch { break User{} }
+  testing.expect(ext_pw.id == 0, "external user cannot sign in with marker string")
+  ext_found := find_user_by_identity(arena, acc, "trackr", "sub-tr-99") catch { break User{} }
+  testing.expect(ext_found.id == ext.id, "external user signs in via linked identity")
+
+  unlink_user_identity(arena, acc, ana.id, "google") catch { testing.expect(false, "unlink failed") }
+  gone := find_user_by_identity(arena, acc, "google", "sub-ana-1") catch { break User{} }
+  testing.expect(gone.id == 0, "unlinked identity no longer resolves")
+
+  delete_auth_provider(arena, acc, "google") catch {}
+  testing.expect((list_enabled_auth_providers(arena, acc) catch []).len == 1, "deleted provider removed")
+
+  fs.remove(strings.format(arena, "{}/server.db", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-wal", dir)) catch {}
+  fs.remove(strings.format(arena, "{}/server.db-shm", dir)) catch {}
+  fs.remove_directory(dir) catch {}
+}

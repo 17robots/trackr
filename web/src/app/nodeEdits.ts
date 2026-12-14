@@ -26,7 +26,7 @@ import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
 import { computeRecurringCompletionPatch } from "../calendarRecurrence";
-import { isNetworkLikeError, queueOfflinePropEdit } from "./offlineEdits";
+import { isNetworkLikeError, queueOfflinePropEdit, queueOfflineTitleEdit } from "./offlineEdits";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface NodeEditDeps {
@@ -435,6 +435,11 @@ export function createNodeEditActions(deps: NodeEditDeps) {
           ),
         );
       } catch (e) {
+        if (isNetworkLikeError(e)) {
+          queueOfflineTitleEdit(client().baseUrl, ws.id, node.id, { title: to });
+          showToast(`Renamed "${to}" offline — will sync when reconnected`);
+          return { ids: [] as number[], links: 0, skipped: 0 };
+        }
         setTitle(from);
         throw e;
       }

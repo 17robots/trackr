@@ -1,8 +1,11 @@
-// "+ Add server": the one form that adds a server to the saved list, used by
-// the vault switcher and by Settings. Signing in happens in the switcher.
+// "+ Add account" / "+ Add server": connects a Trackr Cloud or custom/self-hosted
+// account in one step (optionally signing in inline), used by the vault switcher
+// and Settings. Keeps `.vault-add-server-form` and `.vault-add-server-url` intact.
 
 import { Show, createSignal } from "solid-js";
-import { newServerOrigin } from "../servers";
+import { newServerOrigin, saveServerToken, serverCall } from "../servers";
+
+const TRACKR_CLOUD_ORIGIN = "https://cloud.trackr.app";
 
 export interface AddServerFormProps {
   /** Origins already listed (this page's own server included). */
@@ -13,34 +16,105 @@ export interface AddServerFormProps {
 
 export function AddServerForm(props: AddServerFormProps) {
   const [url, setUrl] = createSignal("");
+  const [username, setUsername] = createSignal("");
+  const [password, setPassword] = createSignal("");
+  const [showSignIn, setShowSignIn] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
 
-  function submit(e: Event) {
+  async function submit(e: Event) {
     e.preventDefault();
-    const checked = newServerOrigin(url(), props.known);
+    if (busy()) return;
+    const rawUrl = url().trim() || (showSignIn() ? TRACKR_CLOUD_ORIGIN : "");
+    const checked = newServerOrigin(rawUrl, props.known);
     if ("error" in checked) {
       setError(checked.error);
       return;
     }
-    props.onAdd(checked.origin.replace(/^https?:\/\//, ""), checked.origin);
+    const user = username().trim();
+    const pw = password();
+    if (user || pw) {
+      if (!user || !pw) {
+        setError("Enter both username and password (or leave both blank to sign in later).");
+        return;
+      }
+      setBusy(true);
+      setError("");
+      try {
+        const res = await serverCall<{ token: string }>(checked.origin, "POST", "/api/v1/auth/login", {
+          body: { username: user, password: pw },
+        });
+        if (res.token) saveServerToken(checked.origin, res.token);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
+    const label =
+      checked.origin === TRACKR_CLOUD_ORIGIN ? "Trackr Cloud" : checked.origin.replace(/^https?:\/\//, "");
+    props.onAdd(label, checked.origin);
     setUrl("");
+    setUsername("");
+    setPassword("");
     setError("");
     props.onDone?.();
   }
 
   return (
     <>
-      <form class="vault-inline-form vault-add-server-form" onSubmit={submit}>
+      <form class="vault-inline-form vault-add-server-form" onSubmit={(e) => void submit(e)}>
         <input
           class="input compact vault-add-server-url"
-          placeholder="https://trackr.example.com"
+          placeholder="Server URL (e.g. https://cloud.trackr.app or Tailscale URL)"
           value={url()}
           onInput={(e) => setUrl(e.currentTarget.value)}
           autofocus
         />
-        <button type="submit" class="btn compact primary">
-          Add
-        </button>
+        <div class="row" style="gap: 6px; justify-content: space-between; align-items: center; flex-wrap: wrap">
+          <div class="row" style="gap: 4px">
+            <button
+              type="button"
+              class="vault-chip"
+              title="Fill Trackr Cloud address"
+              onClick={() => {
+                setUrl(TRACKR_CLOUD_ORIGIN);
+                setShowSignIn(true);
+                setError("");
+              }}
+            >
+              ☁ Trackr Cloud
+            </button>
+            <button
+              type="button"
+              class="vault-chip"
+              onClick={() => setShowSignIn((v) => !v)}
+            >
+              {showSignIn() ? "▾ Hide login" : "▸ Sign in now"}
+            </button>
+          </div>
+          <button type="submit" class="btn compact primary" disabled={busy()}>
+            {busy() ? "Signing in…" : showSignIn() && username().trim() ? "Sign in" : "Add"}
+          </button>
+        </div>
+        <Show when={showSignIn()}>
+          <input
+            class="input compact"
+            placeholder="Username or email"
+            autocomplete="username"
+            value={username()}
+            onInput={(e) => setUsername(e.currentTarget.value)}
+          />
+          <input
+            class="input compact"
+            type="password"
+            placeholder="Password"
+            autocomplete="current-password"
+            value={password()}
+            onInput={(e) => setPassword(e.currentTarget.value)}
+          />
+        </Show>
       </form>
       <Show when={error()}>
         <div class="vault-server-note login-error">{error()}</div>

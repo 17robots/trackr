@@ -34,6 +34,7 @@ import type { HistoryEntry } from "./modalState";
 import { listsInUntaggedCollection } from "../pageView";
 import { isPageTile, pageTileTarget } from "../pageTile";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
+import { isNetworkLikeError, queueOfflineDelete } from "./offlineEdits";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -198,6 +199,11 @@ export function createDeletionActions(deps: DeletionDeps) {
       void refreshTrashedBlocks();
       return step;
     } catch (e) {
+      if (isNetworkLikeError(e) && req.nodeIds && req.nodeIds.length > 0 && !req.blockIds?.length) {
+        for (const id of req.nodeIds) queueOfflineDelete(client().baseUrl, wsId, id);
+        showToast("Moved to trash offline — will sync when reconnected");
+        return null;
+      }
       rollback();
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;

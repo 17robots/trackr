@@ -32,8 +32,239 @@ import {
   reloadFreshApp,
   type GithubReleaseCheck,
 } from "../app/versionWatcher";
+import { isLocalVaultUrl } from "../app/localVaults";
+import { qrSvgDataUri } from "../qr";
 import { AddServerForm } from "./AddServerForm";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
+
+interface DesktopSharingStatus {
+  enabled: boolean;
+  exposed: boolean;
+  desktop: boolean;
+  host: string;
+  port: number;
+  public_url: string;
+  lan_ip: string;
+  tailscale_url: string;
+  pairing_url: string;
+  accounts_active: boolean;
+  needs_restart: boolean;
+  vaults_dir: string;
+  token?: string;
+}
+
+function DesktopSharingPanel() {
+  const [status, setStatus] = createSignal<DesktopSharingStatus | null>(null);
+  const [port, setPort] = createSignal("8080");
+  const [publicUrl, setPublicUrl] = createSignal("");
+  const [adminUser, setAdminUser] = createSignal("");
+  const [adminPassword, setAdminPassword] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [copied, setCopied] = createSignal(false);
+
+  async function refresh() {
+    try {
+      const res = await fetch("/api/v1/desktop/sharing");
+      if (!res.ok) return;
+      const data = (await res.json()) as DesktopSharingStatus;
+      setStatus(data);
+      setPort(String(data.port || 8080));
+      setPublicUrl(data.public_url || "");
+    } catch {
+      // Not available on non-desktop / non-admin sessions.
+    }
+  }
+
+  onSettled(() => {
+    void refresh();
+  });
+
+  async function saveSharing(nextEnabled: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      const portNum = Number(port()) || 8080;
+      const body: Record<string, unknown> = {
+        enabled: nextEnabled,
+        port: portNum,
+        public_url: publicUrl().trim(),
+      };
+      if (nextEnabled && status() && !status()!.accounts_active) {
+        body.admin_username = adminUser().trim();
+        body.admin_password = adminPassword();
+      }
+      const res = await fetch("/api/v1/desktop/sharing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as DesktopSharingStatus & { error?: string };
+      if (!res.ok) {
+        setError(data.error || `Failed (HTTP ${res.status})`);
+      } else {
+        setStatus(data);
+        setAdminPassword("");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const qrUri = () => {
+    const u = status()?.pairing_url;
+    return u ? qrSvgDataUri(u) : null;
+  };
+
+  return (
+    <Show when={status()}>
+      {(st) => (
+        <div
+          class="field desktop-sharing-panel"
+          style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+        >
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+            <div>
+              <strong style="font-size: 13px">Sync &amp; Sharing on This Computer</strong>
+              <div class="muted" style="font-size: 11.5px; margin-top: 2px">
+                Turn this local Trackr instance into a hub so your phone, laptop, and invited friends can sync &amp; collaborate.
+              </div>
+            </div>
+            <span
+              class={st().enabled ? "status-dot online" : "status-dot"}
+              title={st().enabled ? "Sharing enabled" : "Local only"}
+            />
+          </div>
+
+          <Show when={!st().enabled}>
+            <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
+              <Show when={!st().accounts_active}>
+                <div class="muted" style="font-size: 11.5px">
+                  Create your owner login to protect vaults once exposed on your network:
+                </div>
+                <div class="row" style="gap: 6px">
+                  <input
+                    class="input compact desktop-sharing-admin-user"
+                    placeholder="Owner username (e.g. matt)"
+                    value={adminUser()}
+                    onInput={(e) => setAdminUser(e.currentTarget.value)}
+                    style="flex: 1"
+                  />
+                  <input
+                    class="input compact desktop-sharing-admin-password"
+                    type="password"
+                    placeholder="Password (8+ chars)"
+                    value={adminPassword()}
+                    onInput={(e) => setAdminPassword(e.currentTarget.value)}
+                    style="flex: 1"
+                  />
+                </div>
+              </Show>
+              <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
+                <input
+                  class="input compact"
+                  type="number"
+                  min="1024"
+                  max="65535"
+                  value={port()}
+                  onInput={(e) => setPort(e.currentTarget.value)}
+                  style="width: 86px"
+                  title="Network port"
+                />
+                <input
+                  class="input compact"
+                  placeholder={st().tailscale_url || "Optional public / Tailscale URL"}
+                  value={publicUrl()}
+                  onInput={(e) => setPublicUrl(e.currentTarget.value)}
+                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                />
+                <button
+                  type="button"
+                  class="btn compact primary desktop-sharing-enable-btn"
+                  disabled={busy() || (!st().accounts_active && (!adminUser().trim() || adminPassword().length < 8))}
+                  onClick={() => void saveSharing(true)}
+                >
+                  {busy() ? "Enabling…" : "Enable Sync & Sharing"}
+                </button>
+              </div>
+            </div>
+          </Show>
+
+          <Show when={st().enabled}>
+            <div style="display: flex; gap: 12px; align-items: flex-start; margin-top: 10px; flex-wrap: wrap">
+              <Show when={qrUri()}>
+                {(uri) => (
+                  <img
+                    src={uri()}
+                    alt="Pairing QR code"
+                    width="112"
+                    height="112"
+                    style="border-radius: 6px; border: 1px solid var(--border); background: #fff; flex-shrink: 0"
+                  />
+                )}
+              </Show>
+              <div style="flex: 1; min-width: 190px; display: flex; flex-direction: column; gap: 6px">
+                <div style="font-size: 12px">
+                  <strong>Pair your phone or laptop:</strong>
+                </div>
+                <div class="row" style="gap: 6px; align-items: center">
+                  <code style="font-size: 11.5px; padding: 3px 6px; border-radius: 5px; background: var(--bg); border: 1px solid var(--border); flex: 1; overflow-x: auto">
+                    {st().pairing_url}
+                  </code>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(st().pairing_url).catch(() => undefined);
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1800);
+                    }}
+                  >
+                    {copied() ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                <div class="muted" style="font-size: 11px; line-height: 1.4">
+                  Scan this QR code on your phone or click <strong>+ Add account</strong> on another computer to keep local offline copies synced with this hub.
+                </div>
+                <Show when={st().needs_restart}>
+                  <div style="font-size: 11.5px; color: var(--accent)">
+                    Restart Trackr Desktop (or run <code>trackr serve --vaults "{st().vaults_dir}" --host {st().host} --port {st().port}</code>) to apply the network listener change.
+                  </div>
+                </Show>
+                <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
+                  <input
+                    class="input compact"
+                    placeholder={st().tailscale_url || "Public / Tailscale URL (optional)"}
+                    value={publicUrl()}
+                    onInput={(e) => setPublicUrl(e.currentTarget.value)}
+                    style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                  />
+                  <button type="button" class="btn compact" disabled={busy()} onClick={() => void saveSharing(true)}>
+                    Save URL
+                  </button>
+                  <button
+                    type="button"
+                    class="btn compact danger-hover desktop-sharing-disable-btn"
+                    disabled={busy()}
+                    onClick={() => void saveSharing(false)}
+                  >
+                    Disable
+                  </button>
+                </div>
+              </div>
+            </div>
+          </Show>
+
+          <Show when={error()}>
+            <div class="login-error" style="font-size: 11.5px; margin-top: 6px">{error()}</div>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
 
 type SettingsServerState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 
@@ -231,6 +462,7 @@ function SettingsServerRow(props: SettingsServerRowProps) {
         prefix="settings"
         mode={activeAuthMode()}
         registrationMode={registrationMode()}
+        authProviders={meta()?.auth_providers}
         onAuthenticated={onAuthenticated}
         onError={setError}
       />
@@ -854,16 +1086,108 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
+        <Show when={isLocalVaultUrl(props.activeUrl)}>
+          {(() => {
+            const [targetOrigin, setTargetOrigin] = createSignal(otherServers(props.vaults, "")[0]?.origin ?? "");
+            const [promoting, setPromoting] = createSignal(false);
+            const [promoteMsg, setPromoteMsg] = createSignal("");
+            const [promoteErr, setPromoteErr] = createSignal("");
+            const accountOrigins = () => {
+              const tokens = loadServerTokens();
+              const out: Array<{ label: string; origin: string; token: string }> = [];
+              const seen = new Set<string>();
+              const curHost = typeof window !== "undefined" ? serverOrigin(window.location.origin) : "";
+              if (curHost) {
+                seen.add(curHost);
+                out.push({ label: serverLabel(curHost), origin: curHost, token: tokens[curHost] ?? "" });
+              }
+              for (const s of otherServers(props.vaults, curHost)) {
+                if (seen.has(s.origin)) continue;
+                seen.add(s.origin);
+                out.push({ label: s.label, origin: s.origin, token: tokens[s.origin] ?? "" });
+              }
+              return out;
+            };
+            return (
+              <div
+                class="field"
+                style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+              >
+                <strong style="font-size: 13px">Stored Locally on This Device</strong>
+                <div class="muted" style="font-size: 11.5px; margin-top: 2px; line-height: 1.45">
+                  This vault lives only in this browser's IndexedDB storage (no account required). Export a Markdown backup periodically, or upload it to a signed-in Account to sync across devices.
+                </div>
+                <Show when={accountOrigins().length > 0}>
+                  <div class="row" style="gap: 6px; margin-top: 8px; flex-wrap: wrap">
+                    <select
+                      class="input compact"
+                      style="flex: 1"
+                      value={targetOrigin() || accountOrigins()[0]?.origin || ""}
+                      onChange={(e) => setTargetOrigin(e.currentTarget.value)}
+                    >
+                      <For each={accountOrigins()}>
+                        {(a) => <option value={a.origin}>{a.label}</option>}
+                      </For>
+                    </select>
+                    <button
+                      type="button"
+                      class="btn compact primary"
+                      disabled={promoting()}
+                      onClick={() => {
+                        const chosenOrigin = targetOrigin() || accountOrigins()[0]?.origin;
+                        const acc = accountOrigins().find((a) => a.origin === chosenOrigin);
+                        if (!acc) return;
+                        setPromoting(true);
+                        setPromoteErr("");
+                        setPromoteMsg("");
+                        void (async () => {
+                          try {
+                            const { promoteLocalVaultToAccount } = await import("../app/localVaultClient");
+                            const res = await promoteLocalVaultToAccount(
+                              props.activeUrl,
+                              acc.origin,
+                              props.workspace?.name || "Personal",
+                              acc.token,
+                            );
+                            setPromoteMsg(`Uploaded ${res.migratedPages} pages to "${res.title}" on ${acc.label}.`);
+                          } catch (err) {
+                            setPromoteErr(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setPromoting(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {promoting() ? "Uploading…" : "Upload to Account"}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={promoteMsg()}>
+                  <div style="font-size: 11.5px; color: var(--accent); margin-top: 6px">{promoteMsg()}</div>
+                </Show>
+                <Show when={promoteErr()}>
+                  <div class="login-error" style="font-size: 11.5px; margin-top: 6px">{promoteErr()}</div>
+                </Show>
+              </div>
+            );
+          })()}
+        </Show>
+
+        <DesktopSharingPanel />
+
         <Show when={(props.connected && props.onConnectRelay) || props.onOpenDirectRelay}>
-          <div class="field" style="margin-top: 10px">
-            <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-              <span>Encrypted Cloud Sync (E2EE Relay)</span>
+          <details class="field" style="margin-top: 10px" open={Boolean(relayStatus()?.enabled)}>
+            <summary
+              style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; list-style: none"
+            >
+              <span>Advanced: Zero-Knowledge E2EE Relay</span>
               <span class="muted" style="font-size: 11px; font-weight: 400">
                 {relayStatus()?.enabled
                   ? `${props.activeUrl.startsWith("relay://") ? "Direct Offline-First" : "Active"} · Device #${relayStatus()!.device_id}`
-                  : "Off"}
+                  : "Optional"}
               </span>
-            </label>
+            </summary>
+            <div style="margin-top: 8px">
             <Show
               when={relayStatus()?.enabled}
               fallback={
@@ -1238,7 +1562,8 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 </Show>
               </div>
             </Show>
-          </div>
+            </div>
+          </details>
         </Show>
 
         <Show when={props.connected && props.workspace && props.onSetMirrorDir}>

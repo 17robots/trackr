@@ -87,6 +87,7 @@ import {
   serverLabel,
   serverOrigin,
   SERVER_TOKENS_KEY,
+  takeAuthFeedbackFromHash,
   type ServerMeta,
 } from "./servers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
@@ -211,6 +212,11 @@ export function App() {
   });
   onCleanup(() => setUndoHost(null));
   const syncStatus = createSyncStatus(activeUrl);
+  onSettled(() => {
+    const fb = takeAuthFeedbackFromHash();
+    if (fb.linked) showToast(`Linked ${fb.linked} sign-in`);
+    else if (fb.error) setGlobalError(fb.error);
+  });
   // The accounts window of the server this page came from (users, members).
   const [accountsModal, setAccountsModal] = createSignal<{
     origin: string;
@@ -339,9 +345,28 @@ export function App() {
       }
       if (pending.length > 0) replaceOfflineQueue(remaining);
       if (pendingEdits > 0) {
-        syncedEdits = await flushOfflineEditsFor(activeUrl(), ws.id, client(), (updated) => {
-          setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-        });
+        syncedEdits = await flushOfflineEditsFor(
+          activeUrl(),
+          ws.id,
+          client(),
+          (updated) => {
+            setNodes((prev) =>
+              prev.some((n) => n.id === updated.id)
+                ? prev.map((n) => (n.id === updated.id ? updated : n))
+                : [...prev, updated],
+            );
+          },
+          (tempId, created) => {
+            setNodes((prev) => prev.map((n) => (n.id === tempId ? created : n)));
+            setTabs((prev) =>
+              prev.map((t) => ({
+                ...t,
+                containerId: t.containerId === tempId ? created.id : t.containerId,
+                openNodeId: t.openNodeId === tempId ? created.id : t.openNodeId,
+              })),
+            );
+          },
+        );
       }
       const totalSynced = syncedCaptures + syncedEdits;
       if (totalSynced > 0) {

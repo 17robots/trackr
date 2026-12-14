@@ -15,6 +15,7 @@
 
 use "core/bytes"
 use "core/io"
+use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
 use "std/console"
@@ -153,9 +154,34 @@ struct Opening {
   page: str,
 }
 
+struct SharingLaunch {
+  enabled: bool,
+  host: str,
+  port: u16,
+}
+
+fn read_sharing_launch(arena: *mem.Arena, folder: str) SharingLaunch {
+  out := SharingLaunch{ enabled: false, host: "0.0.0.0", port: 8080 }
+  raw := fs.read_all(arena, strings.format(arena, "{}/.trackr-sharing.json", folder), 65536) catch { return out }
+  doc := json.parse(arena, raw) catch &json.Nil
+  if !json.is_object(doc) { return out }
+  out.enabled = json.get<bool>(doc, "enabled") catch false
+  h := bytes.trim(json.get<str>(doc, "host") catch "")
+  if h.len > 0 { out.host = h }
+  p := json.get<i64>(doc, "port") catch 8080
+  if p >= 1024 && p <= 65535 { out.port = #cast(u16, p) }
+  return out
+}
+
 fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io.IoErr {
   opening := try resolve_opening(arena, target)
   try fs.make_directory_all(opening.folder)
+
+  sharing := read_sharing_launch(arena, opening.folder)
+  if sharing.enabled && accepts_connections(sharing.port) {
+    console.println("trackr-desktop: connecting to running Trackr server on port {}", sharing.port)
+    return LocalServer{ running: false, url: strings.format(arena, "http://127.0.0.1:{}/{}", sharing.port, opening.page) }
+  }
 
   self_exe := platform_self_exe(arena, argv0)
   if self_exe.len == 0 {
@@ -164,9 +190,14 @@ fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io
   }
   exe_dir := directory_of(self_exe)
   ui := optional_ui_directory(arena, exe_dir)
-  port := try free_port(opening.folder)
+  port: u16 = 0
+  if sharing.enabled {
+    port = sharing.port
+  } else {
+    port = try free_port(opening.folder)
+  }
 
-  argv: [12][]const u8
+  argv: [14][]const u8
   argc: usize = 0
   argv[argc] = self_exe
   argc += 1
@@ -176,6 +207,12 @@ fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io
   argc += 1
   argv[argc] = opening.folder
   argc += 1
+  if sharing.enabled {
+    argv[argc] = "--host"
+    argc += 1
+    argv[argc] = sharing.host
+    argc += 1
+  }
   argv[argc] = "--port"
   argc += 1
   argv[argc] = strings.format(arena, "{}", port)
@@ -194,7 +231,11 @@ fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io
   }
 
   env := forwarded_environment(arena)
-  console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
+  if sharing.enabled {
+    console.println("trackr-desktop: opening {} (Sync & Sharing server on {}:{})", opening.folder, sharing.host, port)
+  } else {
+    console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
+  }
   child := try process.spawn(arena, self_exe, argv[..argc], process.Options{ environment: env, group: true })
   try wait_until_listening(arena, child, port)
   return LocalServer{ running: true, child: child, url: strings.format(arena, "http://127.0.0.1:{}/{}", port, opening.page) }

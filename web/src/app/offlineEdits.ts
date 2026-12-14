@@ -1,19 +1,56 @@
-// Offline Edit Queue: persists pending body & property mutations in localStorage
-// while the browser/PWA is offline or the server is unreachable, and flushes them
-// cleanly on reconnect.
+// Offline Edit & Sync Queue: persists pending page creates, title/body/property
+// mutations, and deletes in localStorage while the browser/PWA is offline or
+// the server is unreachable, overlays them onto IndexedDB snapshots on cold open,
+// and flushes them cleanly on reconnect.
 
-import type { PropValue, TrackrClient, TrackrNode } from "../api";
+import {
+  TrackrClient,
+  type ModelForm,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
+import { getMobileOfflineMeta, isMobileOfflineEnabled, setMobileOfflineMeta } from "./localVaults";
+import { writeVaultSnapshot } from "./vaultSnapshotCache";
 
 const STORAGE_KEY = "trackr.offlineEdits.v1";
+const OPS_STORAGE_KEY = "trackr.offlineOps.v1";
 
 export interface OfflineNodeEdit {
   url: string;
   wsId: number;
   nodeId: number;
+  title?: string;
+  icon?: string;
   body_md?: string;
   props?: Record<string, PropValue>;
   updatedAt: number;
 }
+
+export interface OfflineCreateOp {
+  kind: "create";
+  opId: string;
+  url: string;
+  wsId: number;
+  tempId: number;
+  parent_id: number | null;
+  title: string;
+  view_mode?: string;
+  body_md?: string;
+  props?: Record<string, PropValue>;
+  models?: string[];
+  createdAt: number;
+}
+
+export interface OfflineDeleteOp {
+  kind: "delete";
+  opId: string;
+  url: string;
+  wsId: number;
+  nodeId: number;
+  createdAt: number;
+}
+
+export type OfflineStructuralOp = OfflineCreateOp | OfflineDeleteOp;
 
 const listeners = new Set<() => void>();
 function notifyListeners() {
@@ -72,6 +109,34 @@ function saveOfflineEdits(list: OfflineNodeEdit[]) {
   notifyListeners();
 }
 
+export function loadOfflineOps(): OfflineStructuralOp[] {
+  try {
+    const raw = localStorage.getItem(OPS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is OfflineStructuralOp =>
+        Boolean(item) &&
+        (item.kind === "create" || item.kind === "delete") &&
+        typeof item.url === "string" &&
+        typeof item.wsId === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineOps(list: OfflineStructuralOp[]) {
+  try {
+    if (list.length === 0) localStorage.removeItem(OPS_STORAGE_KEY);
+    else localStorage.setItem(OPS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+  notifyListeners();
+}
+
 export function queueOfflineBodyEdit(url: string, wsId: number, nodeId: number, body_md: string): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
@@ -85,6 +150,25 @@ export function queueOfflineBodyEdit(url: string, wsId: number, nodeId: number, 
   saveOfflineEdits(list);
 }
 
+export function queueOfflineTitleEdit(
+  url: string,
+  wsId: number,
+  nodeId: number,
+  patch: { title?: string; icon?: string },
+): void {
+  const u = normUrl(url);
+  const list = loadOfflineEdits();
+  const existing = list.find((e) => e.url === u && e.wsId === wsId && e.nodeId === nodeId);
+  if (existing) {
+    if (patch.title !== undefined) existing.title = patch.title;
+    if (patch.icon !== undefined) existing.icon = patch.icon;
+    existing.updatedAt = Date.now();
+  } else {
+    list.push({ url: u, wsId, nodeId, ...patch, updatedAt: Date.now() });
+  }
+  saveOfflineEdits(list);
+}
+
 export function clearOfflineBodyEdit(url: string, wsId: number, nodeId: number): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
@@ -94,8 +178,11 @@ export function clearOfflineBodyEdit(url: string, wsId: number, nodeId: number):
     if (item.url === u && item.wsId === wsId && item.nodeId === nodeId) {
       if (item.body_md !== undefined) {
         changed = true;
-        const restProps = item.props && Object.keys(item.props).length > 0 ? item.props : undefined;
-        if (restProps) next.push({ ...item, body_md: undefined, props: restProps });
+        const hasOther =
+          item.title !== undefined ||
+          item.icon !== undefined ||
+          (item.props && Object.keys(item.props).length > 0);
+        if (hasOther) next.push({ ...item, body_md: undefined });
         continue;
       }
     }
@@ -123,10 +210,126 @@ export function queueOfflinePropEdit(
   saveOfflineEdits(list);
 }
 
-export function countOfflineEditsFor(url: string, wsId: number | null | undefined): number {
-  if (!wsId) return 0;
+export function queueOfflineCreate(
+  url: string,
+  wsId: number,
+  tempId: number,
+  input: {
+    parent_id: number | null;
+    title: string;
+    view_mode?: string;
+    body_md?: string;
+    props?: Record<string, PropValue>;
+    models?: string[];
+  },
+): TrackrNode {
   const u = normUrl(url);
-  return loadOfflineEdits().filter((e) => e.url === u && e.wsId === wsId).length;
+  const now = new Date().toISOString();
+  const op: OfflineCreateOp = {
+    kind: "create",
+    opId: `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    url: u,
+    wsId,
+    tempId,
+    parent_id: input.parent_id,
+    title: input.title,
+    view_mode: input.view_mode ?? "text",
+    body_md: input.body_md ?? "",
+    props: input.props,
+    models: input.models,
+    createdAt: Date.now(),
+  };
+  saveOfflineOps([...loadOfflineOps(), op]);
+  return {
+    id: tempId,
+    workspace_id: wsId,
+    parent_id: input.parent_id,
+    kind: "page",
+    title: input.title,
+    view_mode: input.view_mode ?? "text",
+    body_md: input.body_md ?? "",
+    models: input.models ?? [],
+    props: input.props ?? {},
+    updated_at: now,
+  };
+}
+
+export function queueOfflineDelete(url: string, wsId: number, nodeId: number): void {
+  const u = normUrl(url);
+  const ops = loadOfflineOps();
+  // If deleting a page created offline that never reached the server, just cancel its create + edits!
+  if (nodeId < 0) {
+    saveOfflineOps(ops.filter((o) => !(o.url === u && o.wsId === wsId && o.kind === "create" && o.tempId === nodeId)));
+    saveOfflineEdits(loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === nodeId)));
+    return;
+  }
+  const already = ops.some((o) => o.kind === "delete" && o.url === u && o.wsId === wsId && o.nodeId === nodeId);
+  if (!already) {
+    saveOfflineOps([
+      ...ops,
+      {
+        kind: "delete",
+        opId: `d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        url: u,
+        wsId,
+        nodeId,
+        createdAt: Date.now(),
+      },
+    ]);
+  }
+}
+
+export function countOfflineEditsFor(url: string, wsId?: number | null): number {
+  const u = normUrl(url);
+  if (!u) return 0;
+  const edits = loadOfflineEdits().filter((e) => e.url === u && (wsId == null || e.wsId === wsId)).length;
+  const ops = loadOfflineOps().filter((o) => o.url === u && (wsId == null || o.wsId === wsId)).length;
+  return edits + ops;
+}
+
+/** Overlays queued offline creates, edits, and deletes onto a cached node list. */
+export function applyOfflineOpsToNodes(url: string, wsId: number, nodes: TrackrNode[]): TrackrNode[] {
+  const u = normUrl(url);
+  const ops = loadOfflineOps().filter((o) => o.url === u && o.wsId === wsId);
+  const edits = loadOfflineEdits().filter((e) => e.url === u && e.wsId === wsId);
+  if (ops.length === 0 && edits.length === 0) return nodes;
+
+  const deletedIds = new Set<number>();
+  const out = [...nodes];
+  for (const op of ops) {
+    if (op.kind === "delete") {
+      deletedIds.add(op.nodeId);
+    } else if (op.kind === "create" && !out.some((n) => n.id === op.tempId)) {
+      const iso = new Date(op.createdAt).toISOString();
+      out.push({
+        id: op.tempId,
+        workspace_id: wsId,
+        parent_id: op.parent_id,
+        kind: "page",
+        title: op.title,
+        view_mode: op.view_mode ?? "text",
+        body_md: op.body_md ?? "",
+        models: op.models ?? [],
+        props: op.props ?? {},
+        updated_at: iso,
+      });
+    }
+  }
+  const editById = new Map<number, OfflineNodeEdit>();
+  for (const e of edits) editById.set(e.nodeId, e);
+  return out
+    .filter((n) => !deletedIds.has(n.id))
+    .map((n) => {
+      const e = editById.get(n.id);
+      if (!e) return n;
+      return {
+        ...n,
+        title: e.title !== undefined ? e.title : n.title,
+        body_md: e.body_md !== undefined ? e.body_md : n.body_md,
+        body_omitted: e.body_md !== undefined ? false : n.body_omitted,
+        props: e.props ? { ...n.props, ...e.props } : n.props,
+      };
+    });
 }
 
 export async function flushOfflineEditsFor(
@@ -134,37 +337,143 @@ export async function flushOfflineEditsFor(
   wsId: number,
   client: TrackrClient,
   onNodeSynced: (node: TrackrNode) => void,
+  onTempIdReplaced?: (tempId: number, created: TrackrNode) => void,
 ): Promise<number> {
   const u = normUrl(url);
-  const all = loadOfflineEdits();
-  const matching = all.filter((e) => e.url === u && e.wsId === wsId);
-  if (matching.length === 0) return 0;
+  let flushed = 0;
+  const tempIdMap = new Map<number, number>();
 
-  const succeededIds = new Set<number>();
-  for (const item of matching) {
-    const patch: { body_md?: string; props?: Record<string, PropValue> } = {};
+  // 1. Flush queued offline creates first (remapping negative temp IDs to real IDs)
+  const ops = loadOfflineOps();
+  const myCreates = ops.filter((o): o is OfflineCreateOp => o.kind === "create" && o.url === u && o.wsId === wsId);
+  const doneOpIds = new Set<string>();
+  for (const op of myCreates) {
+    const mappedParent =
+      op.parent_id !== null && op.parent_id < 0 ? (tempIdMap.get(op.parent_id) ?? null) : op.parent_id;
+    // Merge any queued edits targeting this tempId directly into the create call
+    const tempEdit = loadOfflineEdits().find((e) => e.url === u && e.wsId === wsId && e.nodeId === op.tempId);
+    try {
+      const created = await client.createNode(wsId, {
+        title: tempEdit?.title ?? op.title,
+        parent_id: mappedParent,
+        view_mode: op.view_mode,
+        body_md: tempEdit?.body_md ?? op.body_md,
+        props: tempEdit?.props ? { ...(op.props ?? {}), ...tempEdit.props } : op.props,
+        models: op.models,
+      });
+      tempIdMap.set(op.tempId, created.id);
+      doneOpIds.add(op.opId);
+      onTempIdReplaced?.(op.tempId, created);
+      onNodeSynced(created);
+      flushed += 1;
+      if (tempEdit) {
+        saveOfflineEdits(loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === op.tempId)));
+      }
+    } catch (err) {
+      if (isNetworkLikeError(err)) break;
+      doneOpIds.add(op.opId);
+    }
+  }
+
+  // 2. Flush queued node edits (title, icon, body_md, props)
+  const allEdits = loadOfflineEdits();
+  const matchingEdits = allEdits.filter((e) => e.url === u && e.wsId === wsId);
+  const succeededEditIds = new Set<number>();
+  for (const item of matchingEdits) {
+    const targetId = item.nodeId < 0 ? (tempIdMap.get(item.nodeId) ?? 0) : item.nodeId;
+    if (targetId <= 0) continue;
+    const patch: { title?: string; icon?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+    if (item.title !== undefined) patch.title = item.title;
+    if (item.icon !== undefined) patch.icon = item.icon;
     if (item.body_md !== undefined) patch.body_md = item.body_md;
     if (item.props && Object.keys(item.props).length > 0) patch.props = item.props;
-    if (patch.body_md === undefined && !patch.props) {
-      succeededIds.add(item.nodeId);
+    if (Object.keys(patch).length === 0) {
+      succeededEditIds.add(item.nodeId);
       continue;
     }
     try {
-      const updated = await client.updateNode(wsId, item.nodeId, patch);
+      const updated = await client.updateNode(wsId, targetId, patch);
       onNodeSynced(updated);
-      succeededIds.add(item.nodeId);
+      succeededEditIds.add(item.nodeId);
+      flushed += 1;
     } catch (err) {
       if (isNetworkLikeError(err)) break;
-      // Drop permanently rejected item (e.g. deleted node 404) so it doesn't wedge the queue
-      succeededIds.add(item.nodeId);
+      succeededEditIds.add(item.nodeId);
     }
   }
-
-  if (succeededIds.size > 0) {
-    const remaining = loadOfflineEdits().filter(
-      (e) => !(e.url === u && e.wsId === wsId && succeededIds.has(e.nodeId)),
+  if (succeededEditIds.size > 0) {
+    saveOfflineEdits(
+      loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && succeededEditIds.has(e.nodeId))),
     );
-    saveOfflineEdits(remaining);
   }
-  return succeededIds.size;
+
+  // 3. Flush queued deletes
+  const myDeletes = ops.filter((o): o is OfflineDeleteOp => o.kind === "delete" && o.url === u && o.wsId === wsId);
+  for (const op of myDeletes) {
+    try {
+      await client.trashItems(wsId, { nodeIds: [op.nodeId] });
+      doneOpIds.add(op.opId);
+      flushed += 1;
+    } catch (err) {
+      if (isNetworkLikeError(err)) break;
+      doneOpIds.add(op.opId);
+    }
+  }
+  if (doneOpIds.size > 0) {
+    saveOfflineOps(loadOfflineOps().filter((o) => !doneOpIds.has(o.opId)));
+  }
+
+  if (flushed > 0 && isMobileOfflineEnabled(u)) {
+    const meta = getMobileOfflineMeta(u);
+    if (meta) {
+      setMobileOfflineMeta(u, { ...meta, lastSyncedAt: Date.now() });
+    }
+  }
+  return flushed;
+}
+
+/**
+ * Spotify-style "Available Offline" download for a `trackr serve` vault on
+ * mobile/web: fetches the entire vault (including ALL page bodies) in a single
+ * gzipped bootstrap call and stores it in IndexedDB for instant offline access.
+ */
+export async function downloadVaultForOffline(
+  vaultUrl: string,
+  title: string,
+  wsId?: number,
+): Promise<{ nodeCount: number }> {
+  const u = normUrl(vaultUrl);
+  const c = new TrackrClient(u);
+  const boot = await c.bootstrap(wsId, { includeBodies: "1" });
+  const ws =
+    (wsId !== undefined ? boot.workspaces?.find((w) => w.id === wsId) : undefined) ??
+    boot.workspaces?.find((w) => w.id === boot.workspace_id) ??
+    boot.workspaces?.[0];
+  if (!ws) throw new Error("Vault has no workspace to cache offline.");
+  const formsByModelId: Record<number, ModelForm> = {};
+  for (const [k, v] of Object.entries(boot.forms_by_model_id ?? {})) {
+    const id = Number(k);
+    if (Number.isFinite(id) && v) formsByModelId[id] = v;
+  }
+  await writeVaultSnapshot({
+    url: u,
+    workspaceId: ws.id,
+    version: boot.version ?? "",
+    workspace: ws,
+    serverWorkspaces: boot.workspaces ?? [ws],
+    models: boot.models ?? [],
+    nodes: boot.nodes ?? [],
+    blocks: boot.blocks ?? [],
+    formsByModelId,
+  });
+  const nodeCount = (boot.nodes ?? []).length;
+  const prev = getMobileOfflineMeta(u);
+  setMobileOfflineMeta(u, {
+    url: u,
+    title: title.trim() || ws.name || "Vault",
+    enabledAt: prev?.enabledAt ?? Date.now(),
+    lastSyncedAt: Date.now(),
+    nodeCount,
+  });
+  return { nodeCount };
 }

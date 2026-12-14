@@ -1,0 +1,651 @@
+// OAuth2 / OIDC linked sign-in providers (Trackr Account, Google, Custom OIDC).
+//
+// Lets any Trackr server (Cloud or Self-Hosted) optionally enable external
+// sign-in providers alongside local username/password auth:
+//   GET    /api/v1/auth/providers                 public list of enabled providers
+//   GET    /api/v1/auth/oauth/:provider/start     begin OAuth2+PKCE login/register/link
+//   GET    /api/v1/auth/oauth/:provider/callback  finish OAuth2+PKCE & set session
+//   GET    /api/v1/auth/identities                signed-in user's linked identities
+//   DELETE /api/v1/auth/identities/:provider      unlink an external identity
+//   GET    /api/v1/server/auth-providers          admin: list configured providers
+//   POST   /api/v1/server/auth-providers          admin: upsert provider config
+//   DELETE /api/v1/server/auth-providers/:id      admin: remove provider config
+
+use "core/bytes"
+use "core/crypto/sha256"
+use "core/io"
+use "heap/encoding/base64"
+use "heap/encoding/hex"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use random "std/crypto/random"
+use "std/net/http"
+use "std/sync"
+use "std/time"
+use core "../core"
+
+const MaxOAuthStates: usize = 64
+const OAuthStateTtlSec: i64 = 600
+
+struct PendingOAuthState {
+  used: bool,
+  state: str,
+  provider: str,
+  verifier: str,
+  mode: str,
+  invite: str,
+  return_to: str,
+  redirect_uri: str,
+  user_id: i64,
+  expires_at: i64,
+}
+
+oauth_lock: sync.Mutex
+oauth_arena: *mem.Arena
+oauth_states: [MaxOAuthStates]PendingOAuthState
+oauth_cursor: usize
+
+fn base64url_encode(arena: *mem.Arena, raw: []const u8) str {
+  std_b64 := base64.encode(arena, raw)
+  out := mem.push_bytes(arena, std_b64.len)
+  n: usize = 0
+  for c in std_b64 {
+    if c == '=' { continue }
+    if c == '+' {
+      out[n] = '-'
+    } else if c == '/' {
+      out[n] = '_'
+    } else {
+      out[n] = c
+    }
+    n += 1
+  }
+  return out[..n]
+}
+
+fn base64url_decode(arena: *mem.Arena, s: str) []const u8!io.IoErr {
+  pad := (4 - (s.len % 4)) % 4
+  buf := mem.push_bytes(arena, s.len + pad)
+  for i in 0..s.len {
+    c := s[i]
+    if c == '-' {
+      buf[i] = '+'
+    } else if c == '_' {
+      buf[i] = '/'
+    } else {
+      buf[i] = c
+    }
+  }
+  for i in 0..pad {
+    buf[s.len + i] = '='
+  }
+  return base64.decode(arena, buf) catch { fail .InvalidInput }
+}
+
+fn url_encode_component(arena: *mem.Arena, raw: str) str {
+  hex_chars := "0123456789ABCDEF"
+  b := strings.make_builder(arena, raw.len * 3 + 4)
+  for c in raw {
+    unreserved := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+    if unreserved {
+      strings.push_byte(&b, c)
+    } else {
+      strings.push_byte(&b, '%')
+      strings.push_byte(&b, hex_chars[(c >> 4) & 0xF])
+      strings.push_byte(&b, hex_chars[c & 0xF])
+    }
+  }
+  return strings.bytes(&b)
+}
+
+fn request_public_origin(arena: *mem.Arena, req: *const http.Request) str {
+  head := req.raw[..req.header_length]
+  proto := bytes.trim(http.header(head, "X-Forwarded-Proto") catch "")
+  if proto.len == 0 { proto = "http" }
+  host := bytes.trim(http.header(head, "X-Forwarded-Host") catch "")
+  if host.len == 0 {
+    host = bytes.trim(http.header(head, "Host") catch "127.0.0.1:8080")
+  }
+  // If behind Tailscale HTTPS or reverse proxy, preserve proto.
+  return strings.format(arena, "{}://{}", proto, host)
+}
+
+fn store_oauth_state(
+  state: str,
+  provider: str,
+  verifier: str,
+  mode: str,
+  invite: str,
+  return_to: str,
+  redirect_uri: str,
+  user_id: i64,
+) {
+  sync.lock(&oauth_lock)
+  defer sync.unlock(&oauth_lock)
+  if oauth_arena == nil {
+    oauth_arena = mem.arena_alloc(0)
+  }
+  now := time.realtime_now().seconds
+  slot_idx := oauth_cursor % MaxOAuthStates
+  // Prefer an unused or expired slot before evicting.
+  for i in 0..MaxOAuthStates {
+    if !oauth_states[i].used || oauth_states[i].expires_at < now {
+      slot_idx = i
+      break
+    }
+  }
+  oauth_cursor = (slot_idx + 1) % MaxOAuthStates
+  oauth_states[slot_idx] = PendingOAuthState{
+    used: true,
+    state: strings.format(oauth_arena, "{}", state),
+    provider: strings.format(oauth_arena, "{}", provider),
+    verifier: strings.format(oauth_arena, "{}", verifier),
+    mode: strings.format(oauth_arena, "{}", mode),
+    invite: strings.format(oauth_arena, "{}", invite),
+    return_to: strings.format(oauth_arena, "{}", return_to),
+    redirect_uri: strings.format(oauth_arena, "{}", redirect_uri),
+    user_id: user_id,
+    expires_at: now + OAuthStateTtlSec,
+  }
+}
+
+fn take_oauth_state(arena: *mem.Arena, state: str, provider: str) PendingOAuthState {
+  sync.lock(&oauth_lock)
+  defer sync.unlock(&oauth_lock)
+  now := time.realtime_now().seconds
+  for i in 0..MaxOAuthStates {
+    st := &oauth_states[i]
+    if !st.used { continue }
+    if st.expires_at < now {
+      st.used = false
+      continue
+    }
+    if bytes.equal(st.state, state) && bytes.equal(st.provider, provider) {
+      out := PendingOAuthState{
+        used: true,
+        state: strings.format(arena, "{}", st.state),
+        provider: strings.format(arena, "{}", st.provider),
+        verifier: strings.format(arena, "{}", st.verifier),
+        mode: strings.format(arena, "{}", st.mode),
+        invite: strings.format(arena, "{}", st.invite),
+        return_to: strings.format(arena, "{}", st.return_to),
+        redirect_uri: strings.format(arena, "{}", st.redirect_uri),
+        user_id: st.user_id,
+        expires_at: st.expires_at,
+      }
+      st.used = false
+      return out
+    }
+  }
+  return PendingOAuthState{}
+}
+
+fn write_public_auth_providers(arena: *mem.Arena, w: *json.Writer) {
+  providers: []core.AuthProvider
+  if accounts != nil {
+    sync.lock(&accounts_lock)
+    providers = core.list_enabled_auth_providers(arena, accounts) catch []
+    sync.unlock(&accounts_lock)
+  }
+  json.array_begin(w)
+  for p in providers {
+    json.object_begin(w)
+    json.field(w, "id", p.id)
+    json.field(w, "label", p.label)
+    json.field(w, "kind", p.kind)
+    json.field(w, "allow_linking", p.allow_linking != 0)
+    json.object_end(w)
+  }
+  json.array_end(w)
+}
+
+fn handle_public_auth_providers(res: *http.Response, arena: *mem.Arena) !io.IoErr {
+  w := json.writer(mem.push_bytes(arena, 8192))
+  json.object_begin(&w)
+  json.key(&w, "providers")
+  write_public_auth_providers(arena, &w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn send_oauth_redirect(res: *http.Response, location: str, cookie_opt: str) !io.IoErr {
+  headers: [4]http.Header
+  headers[0] = http.Header{ name: "Location", value: location }
+  headers[1] = http.Header{ name: "Cache-Control", value: "no-store" }
+  n: usize = 2
+  if cookie_opt.len > 0 {
+    headers[n] = http.Header{ name: "Set-Cookie", value: cookie_opt }
+    n += 1
+  }
+  try http.respond(res, "", http.ResponseOptions{
+    status: 302,
+    content_type: "text/plain",
+    headers: headers[..n],
+  })
+}
+
+fn redirect_auth_error(res: *http.Response, arena: *mem.Arena, return_to: str, msg: str) !io.IoErr {
+  base := return_to
+  if base.len == 0 { base = "/" }
+  loc := strings.format(arena, "{}#auth-error={}", base, url_encode_component(arena, msg))
+  try send_oauth_redirect(res, loc, "")
+}
+
+// Auto-discovers OIDC endpoints from {issuer}/.well-known/openid-configuration
+// if authorize_url / token_url / userinfo_url aren't filled explicitly.
+fn resolve_oidc_endpoints(arena: *mem.Arena, p: core.AuthProvider) core.AuthProvider {
+  out := p
+  if out.authorize_url.len > 0 && out.token_url.len > 0 { return out }
+  if out.issuer.len == 0 { return out }
+  iss := strip_trailing_slashes(out.issuer)
+  disc_url := strings.format(arena, "{}/.well-known/openid-configuration", iss)
+  reply := http.client_request(arena, disc_url, "GET", [], "") catch { return out }
+  if reply.status != 200 { return out }
+  doc := json.parse(arena, reply.body) catch &json.Nil
+  if out.authorize_url.len == 0 {
+    out.authorize_url = json.get<str>(doc, "authorization_endpoint") catch ""
+  }
+  if out.token_url.len == 0 {
+    out.token_url = json.get<str>(doc, "token_endpoint") catch ""
+  }
+  if out.userinfo_url.len == 0 {
+    out.userinfo_url = json.get<str>(doc, "userinfo_endpoint") catch ""
+  }
+  return out
+}
+
+fn safe_return_to(raw: str) str {
+  s := bytes.trim(raw)
+  if s.len == 0 { return "/" }
+  if s[0] == '/' && (s.len == 1 || s[1] != '/') { return s }
+  if bytes.starts_with(s, "http://") || bytes.starts_with(s, "https://") { return s }
+  return "/"
+}
+
+fn handle_oauth_start(res: *http.Response, req: *const http.Request, arena: *mem.Arena, provider_id: str) !io.IoErr {
+  mode_buf := mem.push_bytes(arena, 32)
+  inv_buf := mem.push_bytes(arena, 64)
+  ret_buf := mem.push_bytes(arena, 512)
+  mode := bytes.trim(http.query_or(req, "mode", mode_buf, "login") catch "login")
+  invite := bytes.trim(http.query_or(req, "invite", inv_buf, "") catch "")
+  return_to := safe_return_to(http.query_or(req, "return_to", ret_buf, "/") catch "/")
+  if !bytes.equal(mode, "login") && !bytes.equal(mode, "register") && !bytes.equal(mode, "link") {
+    mode = "login"
+  }
+
+  prov: core.AuthProvider
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    prov = core.get_auth_provider(arena, accounts, provider_id) catch { break core.AuthProvider{} }
+  }
+  if prov.id.len == 0 || prov.enabled == 0 || prov.client_id.len == 0 {
+    try redirect_auth_error(res, arena, return_to, "This sign-in provider is not enabled on this server.")
+    return
+  }
+  prov = resolve_oidc_endpoints(arena, prov)
+  if prov.authorize_url.len == 0 || prov.token_url.len == 0 {
+    try redirect_auth_error(res, arena, return_to, "This sign-in provider is missing its authorization endpoint.")
+    return
+  }
+
+  user_id: i64 = 0
+  if bytes.equal(mode, "link") {
+    if prov.allow_linking == 0 {
+      try redirect_auth_error(res, arena, return_to, "Linking this provider is disabled by the server admin.")
+      return
+    }
+    u := request_user(arena, req)
+    if u.id == 0 {
+      try redirect_auth_error(res, arena, return_to, "Sign in first to link an external account.")
+      return
+    }
+    user_id = u.id
+  }
+
+  state_raw: [16]u8
+  ver_raw: [32]u8
+  random.fill(state_raw[..]) catch {}
+  random.fill(ver_raw[..]) catch {}
+  state := hex.encode(arena, state_raw[..])
+  verifier := base64url_encode(arena, ver_raw[..])
+  digest: [32]u8
+  _ = sha256.sum(digest[..], verifier)
+  challenge := base64url_encode(arena, digest[..])
+
+  origin := request_public_origin(arena, req)
+  redirect_uri := strings.format(arena, "{}/api/v1/auth/oauth/{}/callback", origin, prov.id)
+  store_oauth_state(state, prov.id, verifier, mode, invite, return_to, redirect_uri, user_id)
+
+  sep := "?"
+  if bytes.contains(prov.authorize_url, "?") { sep = "&" }
+  auth_loc := strings.format(
+    arena,
+    "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
+    prov.authorize_url,
+    sep,
+    url_encode_component(arena, prov.client_id),
+    url_encode_component(arena, redirect_uri),
+    url_encode_component(arena, prov.scopes),
+    url_encode_component(arena, state),
+    url_encode_component(arena, challenge),
+  )
+  try send_oauth_redirect(res, auth_loc, "")
+}
+
+struct OAuthClaims {
+  subject: str,
+  email: str,
+  preferred_username: str,
+  display_name: str,
+}
+
+fn parse_jwt_payload_claims(arena: *mem.Arena, id_token: str) OAuthClaims {
+  dot1 := bytes.find_byte(id_token, '.') catch id_token.len
+  if dot1 >= id_token.len { return OAuthClaims{} }
+  rest := id_token[dot1 + 1..]
+  dot2 := bytes.find_byte(rest, '.') catch rest.len
+  if dot2 == 0 || dot2 >= rest.len { return OAuthClaims{} }
+  decoded := base64url_decode(arena, rest[..dot2]) catch []
+  if decoded.len == 0 { return OAuthClaims{} }
+  doc := json.parse(arena, decoded) catch &json.Nil
+  return OAuthClaims{
+    subject: bytes.trim(json.get<str>(doc, "sub") catch ""),
+    email: bytes.trim(json.get<str>(doc, "email") catch ""),
+    preferred_username: bytes.trim(json.get<str>(doc, "preferred_username") catch ""),
+    display_name: bytes.trim(json.get<str>(doc, "name") catch ""),
+  }
+}
+
+fn fetch_userinfo_body(arena: *mem.Arena, url: str, access_token: str) []const u8 {
+  ui_hdrs: [2]http.Header = [
+    http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", access_token) },
+    http.Header{ name: "Accept", value: "application/json" },
+  ]
+  ui_reply := http.client_request(arena, url, "GET", ui_hdrs[..], "") catch { return "" }
+  if ui_reply.status < 200 || ui_reply.status >= 300 { return "" }
+  return ui_reply.body
+}
+
+fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *mem.Arena, provider_id: str) !io.IoErr {
+  code_buf := mem.push_bytes(arena, 1024)
+  state_buf := mem.push_bytes(arena, 128)
+  err_buf := mem.push_bytes(arena, 256)
+  oauth_err := bytes.trim(http.query_or(req, "error", err_buf, "") catch "")
+  code := bytes.trim(http.query_or(req, "code", code_buf, "") catch "")
+  state := bytes.trim(http.query_or(req, "state", state_buf, "") catch "")
+
+  pending := take_oauth_state(arena, state, provider_id)
+  if !pending.used {
+    try redirect_auth_error(res, arena, "/", "Sign-in session expired or invalid. Please try again.")
+    return
+  }
+  if oauth_err.len > 0 || code.len == 0 {
+    try redirect_auth_error(res, arena, pending.return_to, "Sign-in was cancelled or denied by the provider.")
+    return
+  }
+
+  prov: core.AuthProvider
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    prov = core.get_auth_provider(arena, accounts, provider_id) catch { break core.AuthProvider{} }
+  }
+  if prov.id.len == 0 || prov.enabled == 0 {
+    try redirect_auth_error(res, arena, pending.return_to, "Sign-in provider is no longer enabled.")
+    return
+  }
+  prov = resolve_oidc_endpoints(arena, prov)
+
+  // Exchange authorization code for tokens.
+  form := strings.format(
+    arena,
+    "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+    url_encode_component(arena, code),
+    url_encode_component(arena, pending.redirect_uri),
+    url_encode_component(arena, prov.client_id),
+    url_encode_component(arena, pending.verifier),
+  )
+  if prov.client_secret.len > 0 {
+    form = strings.format(arena, "{}&client_secret={}", form, url_encode_component(arena, prov.client_secret))
+  }
+  tok_hdrs: [2]http.Header = [
+    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    http.Header{ name: "Accept", value: "application/json" },
+  ]
+  tok_reply := http.client_request(arena, prov.token_url, "POST", tok_hdrs[..], form) catch {
+    try redirect_auth_error(res, arena, pending.return_to, "Could not reach sign-in provider token endpoint.")
+    return
+  }
+  if tok_reply.status < 200 || tok_reply.status >= 300 {
+    try redirect_auth_error(res, arena, pending.return_to, "Sign-in provider rejected the authorization code.")
+    return
+  }
+  tok_doc := json.parse(arena, tok_reply.body) catch &json.Nil
+  access_token := bytes.trim(json.get<str>(tok_doc, "access_token") catch "")
+  id_token := bytes.trim(json.get<str>(tok_doc, "id_token") catch "")
+
+  claims := OAuthClaims{}
+  if prov.userinfo_url.len > 0 && access_token.len > 0 {
+    ui_body := fetch_userinfo_body(arena, prov.userinfo_url, access_token)
+    if ui_body.len > 0 {
+      ui_doc := json.parse(arena, ui_body) catch &json.Nil
+      claims.subject = bytes.trim(json.get<str>(ui_doc, "sub") catch "")
+      claims.email = bytes.trim(json.get<str>(ui_doc, "email") catch "")
+      claims.preferred_username = bytes.trim(json.get<str>(ui_doc, "preferred_username") catch "")
+      claims.display_name = bytes.trim(json.get<str>(ui_doc, "name") catch "")
+    }
+  }
+  if claims.subject.len == 0 && id_token.len > 0 {
+    jwt_claims := parse_jwt_payload_claims(arena, id_token)
+    if claims.subject.len == 0 { claims.subject = jwt_claims.subject }
+    if claims.email.len == 0 { claims.email = jwt_claims.email }
+    if claims.preferred_username.len == 0 { claims.preferred_username = jwt_claims.preferred_username }
+    if claims.display_name.len == 0 { claims.display_name = jwt_claims.display_name }
+  }
+  if claims.subject.len == 0 {
+    try redirect_auth_error(res, arena, pending.return_to, "Sign-in provider did not return a user identifier.")
+    return
+  }
+
+  // Mode 1: Link external identity to an already signed-in user.
+  if bytes.equal(pending.mode, "link") && pending.user_id > 0 {
+    link_ok := true
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      _ = core.link_user_identity(arena, accounts, pending.user_id, prov.id, claims.subject, claims.email, claims.display_name) catch {
+        link_ok = false
+        break core.UserIdentity{}
+      }
+    }
+    if !link_ok {
+      try redirect_auth_error(res, arena, pending.return_to, "That external account is already linked to another user.")
+      return
+    }
+    loc := strings.format(arena, "{}#linked={}", pending.return_to, url_encode_component(arena, prov.id))
+    try send_oauth_redirect(res, loc, "")
+    return
+  }
+
+  // Mode 2: Sign in existing linked user, OR register via invite / open signup.
+  user: core.User
+  token: str = ""
+  err_msg: str = ""
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    user = core.find_user_by_identity(arena, accounts, prov.id, claims.subject) catch { break core.User{} }
+    if user.id == 0 {
+      allow_open := allow_signup_flag || core.open_signup_enabled(arena, accounts)
+      has_inv := pending.invite.len > 0
+      inv := core.Invite{}
+      if has_inv {
+        inv = core.find_active_invite(arena, accounts, pending.invite) catch { break core.Invite{} }
+      }
+      if !allow_open && inv.code.len == 0 {
+        err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
+      } else {
+        can_create := inv.can_create_vaults != 0
+        pref := claims.preferred_username
+        if pref.len == 0 { pref = claims.display_name }
+        user = core.create_external_user(arena, accounts, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
+          err_msg = "Could not create account from external sign-in."
+          break core.User{}
+        }
+        if user.id > 0 && inv.code.len > 0 {
+          _ = core.consume_invite(arena, accounts, inv.code) catch { break core.Invite{} }
+          if inv.vault.len > 0 && inv.role.len > 0 {
+            core.set_member(arena, accounts, inv.vault, user.id, inv.role) catch {}
+          }
+        }
+      }
+    }
+    if user.id > 0 {
+      token = core.start_session(arena, accounts, user.id) catch ""
+    }
+  }
+
+  if err_msg.len > 0 || user.id == 0 || token.len == 0 {
+    if err_msg.len == 0 { err_msg = "Could not complete external sign-in." }
+    try redirect_auth_error(res, arena, pending.return_to, err_msg)
+    return
+  }
+
+  // Same-origin redirect sets the HttpOnly session cookie; cross-origin uses token fragment handoff.
+  if pending.return_to.len > 0 && pending.return_to[0] == '/' {
+    cbuf: [http.CookieLength]u8
+    cookie_val: str = http.set_cookie(cbuf[..], http.Cookie{
+      name: SessionCookie,
+      value: token,
+      path: "/",
+      max_age: 365 * 86400,
+      http_only: true,
+      same_site: .Lax,
+    }) catch { break cbuf[..0] }
+    try send_oauth_redirect(res, pending.return_to, cookie_val)
+    return
+  }
+  loc := strings.format(arena, "{}#trackr-token={}", pending.return_to, url_encode_component(arena, token))
+  try send_oauth_redirect(res, loc, "")
+}
+
+fn handle_user_identities(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, tail: str) !io.IoErr {
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  if tail.len > 1 && bytes.equal(req.method, "DELETE") {
+    prov := bytes.trim(tail[1..])
+    core.unlink_user_identity(arena, accounts, user.id, prov) catch {}
+  } else if tail.len != 0 || !bytes.equal(req.method, "GET") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  list := core.list_user_identities(arena, accounts, user.id) catch []
+  w := json.writer(mem.push_bytes(arena, 512 + list.len * 512))
+  json.object_begin(&w)
+  json.key(&w, "identities")
+  json.array_begin(&w)
+  for it in list {
+    json.object_begin(&w)
+    json.field(&w, "id", it.id)
+    json.field(&w, "provider", it.provider)
+    json.field(&w, "email", it.email)
+    json.field(&w, "display_name", it.display_name)
+    json.field(&w, "created_at", it.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, tail: str) !io.IoErr {
+  if user.is_admin == 0 {
+    try send_json(res, 403, "{\"error\":\"only server admins can configure sign-in providers\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  if tail.len == 0 && bytes.equal(req.method, "POST") {
+    body := body_json(arena, req)
+    id := bytes.trim(json.get<str>(body, "id") catch "")
+    label := bytes.trim(json.get<str>(body, "label") catch "")
+    kind := bytes.trim(json.get<str>(body, "kind") catch "")
+    issuer := bytes.trim(json.get<str>(body, "issuer") catch "")
+    client_id := bytes.trim(json.get<str>(body, "client_id") catch "")
+    client_secret := bytes.trim(json.get<str>(body, "client_secret") catch "")
+    authorize_url := bytes.trim(json.get<str>(body, "authorize_url") catch "")
+    token_url := bytes.trim(json.get<str>(body, "token_url") catch "")
+    userinfo_url := bytes.trim(json.get<str>(body, "userinfo_url") catch "")
+    scopes := bytes.trim(json.get<str>(body, "scopes") catch "")
+    enabled := json.get<bool>(body, "enabled") catch true
+    allow_linking := json.get<bool>(body, "allow_linking") catch true
+    saved := core.upsert_auth_provider(
+      arena,
+      accounts,
+      id,
+      label,
+      kind,
+      issuer,
+      client_id,
+      client_secret,
+      authorize_url,
+      token_url,
+      userinfo_url,
+      scopes,
+      enabled,
+      allow_linking,
+    ) catch {
+      try send_json(res, 400, "{\"error\":\"provider id must be 2-32 lowercase letters, digits, - or _\"}")
+      return
+    }
+    w := json.writer(mem.push_bytes(arena, 2048))
+    json.object_begin(&w)
+    json.field(&w, "id", saved.id)
+    json.field(&w, "label", saved.label)
+    json.field(&w, "kind", saved.kind)
+    json.field(&w, "issuer", saved.issuer)
+    json.field(&w, "client_id", saved.client_id)
+    json.field(&w, "has_secret", saved.client_secret.len > 0)
+    json.field(&w, "authorize_url", saved.authorize_url)
+    json.field(&w, "token_url", saved.token_url)
+    json.field(&w, "userinfo_url", saved.userinfo_url)
+    json.field(&w, "scopes", saved.scopes)
+    json.field(&w, "enabled", saved.enabled != 0)
+    json.field(&w, "allow_linking", saved.allow_linking != 0)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+    return
+  }
+  if tail.len > 1 && bytes.equal(req.method, "DELETE") {
+    core.delete_auth_provider(arena, accounts, tail[1..]) catch {}
+  } else if tail.len != 0 || !bytes.equal(req.method, "GET") {
+    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+    return
+  }
+  list := core.list_auth_providers(arena, accounts) catch []
+  w := json.writer(mem.push_bytes(arena, 512 + list.len * 1536))
+  json.object_begin(&w)
+  json.key(&w, "providers")
+  json.array_begin(&w)
+  for p in list {
+    json.object_begin(&w)
+    json.field(&w, "id", p.id)
+    json.field(&w, "label", p.label)
+    json.field(&w, "kind", p.kind)
+    json.field(&w, "issuer", p.issuer)
+    json.field(&w, "client_id", p.client_id)
+    json.field(&w, "has_secret", p.client_secret.len > 0)
+    json.field(&w, "authorize_url", p.authorize_url)
+    json.field(&w, "token_url", p.token_url)
+    json.field(&w, "userinfo_url", p.userinfo_url)
+    json.field(&w, "scopes", p.scopes)
+    json.field(&w, "enabled", p.enabled != 0)
+    json.field(&w, "allow_linking", p.allow_linking != 0)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}

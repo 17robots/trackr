@@ -165,6 +165,8 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
     json.field(&w, "accounts", active)
     json.field(&w, "setup_needed", !active && exposed)
     json.field(&w, "registration", reg_mode)
+    json.key(&w, "auth_providers")
+    write_public_auth_providers(arena, &w)
     json.key(&w, "user")
     if user.id == 0 {
       json.null(&w)

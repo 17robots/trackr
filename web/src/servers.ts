@@ -46,6 +46,13 @@ export interface ServerVault {
   file_path?: string;
 }
 
+export interface PublicAuthProvider {
+  id: string;
+  label: string;
+  kind: string;
+  allow_linking: boolean;
+}
+
 /** GET /api/v1/meta: a vault server (mode "vaults") or a single vault. */
 export interface ServerMeta {
   mode?: string;
@@ -54,6 +61,7 @@ export interface ServerMeta {
   accounts?: boolean;
   setup_needed?: boolean;
   registration?: "open" | "invite" | "closed";
+  auth_providers?: PublicAuthProvider[];
   user?: ServerUser | null;
   vaults?: ServerVault[];
   workspaces?: Workspace[];
@@ -90,6 +98,53 @@ export function takeInviteFromHash(loc: { hash: string; pathname: string; search
     window.history.replaceState(null, "", `${loc.pathname}${loc.search}${nextHash}`);
   }
   return code;
+}
+
+/** Extracts and strips `#auth-error=...` or `#linked=...` returned from an OAuth callback. */
+export function takeAuthFeedbackFromHash(
+  loc: { hash: string; pathname: string; search: string } = window.location,
+): { error: string; linked: string } {
+  const raw = loc.hash.replace(/^#/, "");
+  if (!raw) return { error: "", linked: "" };
+  const parts = raw.split("&");
+  let error = "";
+  let linked = "";
+  const kept: string[] = [];
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq > 0) {
+      const k = part.slice(0, eq);
+      const v = decodeURIComponent(part.slice(eq + 1)).trim();
+      if (k === "auth-error") {
+        error = v;
+        continue;
+      }
+      if (k === "linked") {
+        linked = v;
+        continue;
+      }
+    }
+    if (part) kept.push(part);
+  }
+  if ((error || linked) && typeof window !== "undefined" && loc === window.location) {
+    const nextHash = kept.length > 0 ? `#${kept.join("&")}` : "";
+    window.history.replaceState(null, "", `${loc.pathname}${loc.search}${nextHash}`);
+  }
+  return { error, linked };
+}
+
+/** Builds the OAuth2/OIDC start URL on a Trackr server. */
+export function oauthStartUrl(
+  origin: string,
+  providerId: string,
+  opts: { mode: "login" | "register" | "link"; invite?: string; returnTo?: string },
+): string {
+  const base = origin ? origin.replace(/\/+$/, "") : "";
+  const params = new URLSearchParams();
+  params.set("mode", opts.mode);
+  if (opts.invite?.trim()) params.set("invite", opts.invite.trim());
+  if (opts.returnTo) params.set("return_to", opts.returnTo);
+  return `${base}/api/v1/auth/oauth/${encodeURIComponent(providerId)}/start?${params.toString()}`;
 }
 
 /** Whether origin is this computer: 127.0.0.1, localhost or [::1]. */

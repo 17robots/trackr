@@ -55,7 +55,7 @@ import {
 
 export class RelayLocalClient extends TrackrClient {
   readonly vaultUid: string;
-  private statePromise: Promise<LocalRelayVaultState> | null = null;
+  protected statePromise: Promise<LocalRelayVaultState> | null = null;
   private syncInFlight: Promise<void> | null = null;
   private lastHeadPollMs = 0;
 
@@ -64,7 +64,7 @@ export class RelayLocalClient extends TrackrClient {
     this.vaultUid = vaultUidFromRelayUrl(relayVaultUrl);
   }
 
-  private async getState(): Promise<LocalRelayVaultState> {
+  protected async getState(): Promise<LocalRelayVaultState> {
     if (!this.statePromise) {
       this.statePromise = (async () => {
         const existing = await readLocalRelayState(this.vaultUid);
@@ -81,7 +81,7 @@ export class RelayLocalClient extends TrackrClient {
     return this.statePromise;
   }
 
-  private scheduleSync(state: LocalRelayVaultState): void {
+  protected scheduleSync(state: LocalRelayVaultState): void {
     if (this.syncInFlight) return;
     this.syncInFlight = syncLocalRelayState(state)
       .catch(() => undefined)

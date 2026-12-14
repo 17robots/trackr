@@ -3,9 +3,41 @@
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
 import { For, Show, createSignal, onSettled } from "solid-js";
-import { foreignBearerFor, isForeignUrl, saveServerToken, serverCall, type ServerUser, type ServerVault } from "../servers";
+import {
+  foreignBearerFor,
+  isForeignUrl,
+  oauthStartUrl,
+  saveServerToken,
+  serverCall,
+  type PublicAuthProvider,
+  type ServerUser,
+  type ServerVault,
+} from "../servers";
 
 export type AccountsTab = "vaults" | "users" | "members" | "invites" | "plans" | "account";
+
+interface AdminAuthProvider {
+  id: string;
+  label: string;
+  kind: string;
+  issuer: string;
+  client_id: string;
+  has_secret: boolean;
+  authorize_url: string;
+  token_url: string;
+  userinfo_url: string;
+  scopes: string;
+  enabled: boolean;
+  allow_linking: boolean;
+}
+
+interface LinkedIdentity {
+  id: number;
+  provider: string;
+  email: string;
+  display_name: string;
+  created_at: string;
+}
 
 interface PlanSpec {
   id: "free" | "pro" | "team" | "enterprise";
@@ -157,6 +189,18 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [memberName, setMemberName] = createSignal("");
   const [memberRole, setMemberRole] = createSignal<string>("editor");
   const [notice, setNotice] = createSignal("");
+  const [linkedIdentities, setLinkedIdentities] = createSignal<LinkedIdentity[]>([]);
+  const [publicProviders, setPublicProviders] = createSignal<PublicAuthProvider[]>([]);
+  const [adminProviders, setAdminProviders] = createSignal<AdminAuthProvider[]>([]);
+  const [provFormOpen, setProvFormOpen] = createSignal(false);
+  const [provId, setProvId] = createSignal("trackr");
+  const [provLabel, setProvLabel] = createSignal("Trackr Account");
+  const [provKind, setProvKind] = createSignal("trackr");
+  const [provIssuer, setProvIssuer] = createSignal("https://cloud.trackr.app");
+  const [provClientId, setProvClientId] = createSignal("");
+  const [provClientSecret, setProvClientSecret] = createSignal("");
+  const [provEnabled, setProvEnabled] = createSignal(true);
+  const [provAllowLinking, setProvAllowLinking] = createSignal(true);
 
   const call = <T,>(method: string, path: string, body?: unknown) =>
     serverCall<T>(props.origin, method, path, { token: foreignBearerFor(props.origin) || undefined, body });
@@ -177,12 +221,16 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
 
   const loadMe = () =>
     attempt(async () => {
-      const [res, sessRes] = await Promise.all([
+      const [res, sessRes, idRes, pubProvRes] = await Promise.all([
         call<{ user: ServerUser }>("GET", "/api/v1/auth/me"),
         call<{ sessions: ServerSession[] }>("GET", "/api/v1/auth/sessions").catch(() => ({ sessions: [] })),
+        call<{ identities: LinkedIdentity[] }>("GET", "/api/v1/auth/identities").catch(() => ({ identities: [] })),
+        call<{ providers: PublicAuthProvider[] }>("GET", "/api/v1/auth/providers").catch(() => ({ providers: [] })),
       ]);
       setMe(res.user);
       setSessions(sessRes.sessions ?? []);
+      setLinkedIdentities(idRes.identities ?? []);
+      setPublicProviders(pubProvRes.providers ?? []);
       if (res.user?.mcp_allowed) {
         const k = await call<{ keys: ServerApiKey[] }>("GET", "/api/v1/auth/keys").catch(() => ({ keys: [] }));
         setApiKeys(k.keys ?? []);
@@ -198,15 +246,61 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const loadInvites = () =>
     attempt(async () => {
       if (!props.isAdmin) return;
-      const [invRes, vRes] = await Promise.all([
+      const [invRes, vRes, apRes] = await Promise.all([
         call<{ allow_signup: boolean; allow_signup_forced?: boolean; invites: ServerInvite[] }>("GET", "/api/v1/invites"),
         call<{ vaults: ServerVault[] }>("GET", "/api/v1/vaults").catch(() => ({ vaults: [] })),
+        call<{ providers: AdminAuthProvider[] }>("GET", "/api/v1/server/auth-providers").catch(() => ({ providers: [] })),
       ]);
       setAllowSignup(!!invRes.allow_signup);
       setAllowSignupForced(!!invRes.allow_signup_forced);
       setInvites(invRes.invites ?? []);
       setServerVaults(vRes.vaults ?? []);
+      setAdminProviders(apRes.providers ?? []);
     });
+
+  async function saveAuthProvider(e: Event) {
+    e.preventDefault();
+    const ok = await attempt(async () => {
+      await call("POST", "/api/v1/server/auth-providers", {
+        id: provId().trim(),
+        label: provLabel().trim(),
+        kind: provKind().trim(),
+        issuer: provIssuer().trim(),
+        client_id: provClientId().trim(),
+        client_secret: provClientSecret().trim(),
+        enabled: provEnabled(),
+        allow_linking: provAllowLinking(),
+      });
+    });
+    if (ok) {
+      setProvClientSecret("");
+      setProvFormOpen(false);
+      await loadInvites();
+      await loadMe();
+      setNotice(`Saved sign-in provider "${provLabel().trim() || provId().trim()}".`);
+    }
+  }
+
+  async function removeAuthProvider(id: string) {
+    const ok = await attempt(async () => {
+      await call("DELETE", `/api/v1/server/auth-providers/${encodeURIComponent(id)}`);
+    });
+    if (ok) {
+      await loadInvites();
+      await loadMe();
+      setNotice(`Removed sign-in provider "${id}".`);
+    }
+  }
+
+  async function unlinkIdentity(provider: string) {
+    const ok = await attempt(async () => {
+      await call("DELETE", `/api/v1/auth/identities/${encodeURIComponent(provider)}`);
+    });
+    if (ok) {
+      await loadMe();
+      setNotice(`Unlinked "${provider}" sign-in.`);
+    }
+  }
   const loadMembers = () =>
     attempt(async () => {
       if (!canMembers()) return;
@@ -990,6 +1084,203 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               Create invite
             </button>
           </form>
+
+          <div class="accounts-section-title" style="margin-top: 16px">
+            External Sign-In Providers (Trackr Account / Google / OIDC)
+          </div>
+          <div class="muted" style="font-size: 11.5px; margin-bottom: 8px; line-height: 1.4">
+            Optionally let invited users sign up or link their login with their Trackr Account, Google, or a custom OIDC provider alongside passwords.
+          </div>
+          <div class="row" style="gap: 6px; margin-bottom: 8px; flex-wrap: wrap">
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => {
+                setProvId("trackr");
+                setProvLabel("Trackr Account");
+                setProvKind("trackr");
+                setProvIssuer("https://cloud.trackr.app");
+                setProvClientId("");
+                setProvClientSecret("");
+                setProvEnabled(true);
+                setProvAllowLinking(true);
+                setProvFormOpen(true);
+              }}
+            >
+              + Trackr Account
+            </button>
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => {
+                setProvId("google");
+                setProvLabel("Google");
+                setProvKind("google");
+                setProvIssuer("https://accounts.google.com");
+                setProvClientId("");
+                setProvClientSecret("");
+                setProvEnabled(true);
+                setProvAllowLinking(true);
+                setProvFormOpen(true);
+              }}
+            >
+              + Google
+            </button>
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => {
+                setProvId("oidc");
+                setProvLabel("Company SSO");
+                setProvKind("oidc");
+                setProvIssuer("");
+                setProvClientId("");
+                setProvClientSecret("");
+                setProvEnabled(true);
+                setProvAllowLinking(true);
+                setProvFormOpen(true);
+              }}
+            >
+              + Custom OIDC
+            </button>
+          </div>
+          <Show when={adminProviders().length > 0}>
+            <table class="data-table accounts-table" style="margin-bottom: 8px">
+              <thead>
+                <tr>
+                  <th>Provider</th>
+                  <th>Status</th>
+                  <th>Callback URL</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={adminProviders()}>
+                  {(p) => {
+                    const cbUrl = () =>
+                      `${(props.origin || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/+$/, "")}/api/v1/auth/oauth/${p.id}/callback`;
+                    return (
+                      <tr data-provider={p.id}>
+                        <td class="accounts-name">{p.label}</td>
+                        <td class="muted" style="font-size: 11.5px">
+                          {p.enabled ? "Enabled" : "Off"}
+                          {p.allow_linking ? " · Linking on" : ""}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            class="vault-link"
+                            title={cbUrl()}
+                            onClick={() => copyText(cbUrl(), "Callback URL")}
+                          >
+                            Copy callback URL
+                          </button>
+                        </td>
+                        <td class="accounts-actions">
+                          <button
+                            type="button"
+                            class="vault-link"
+                            onClick={() => {
+                              setProvId(p.id);
+                              setProvLabel(p.label);
+                              setProvKind(p.kind);
+                              setProvIssuer(p.issuer);
+                              setProvClientId(p.client_id);
+                              setProvClientSecret("");
+                              setProvEnabled(p.enabled);
+                              setProvAllowLinking(p.allow_linking);
+                              setProvFormOpen(true);
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="vault-link accounts-remove"
+                            onClick={() => void removeAuthProvider(p.id)}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </For>
+              </tbody>
+            </table>
+          </Show>
+          <Show when={provFormOpen()}>
+            <form
+              class="accounts-form accounts-provider-form"
+              style="flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+              onSubmit={(e) => void saveAuthProvider(e)}
+            >
+              <div class="row" style="gap: 6px">
+                <input
+                  class="input compact"
+                  placeholder="ID (e.g. trackr, google, okta)"
+                  value={provId()}
+                  onInput={(e) => setProvId(e.currentTarget.value)}
+                  style="width: 130px"
+                />
+                <input
+                  class="input compact"
+                  placeholder="Display label"
+                  value={provLabel()}
+                  onInput={(e) => setProvLabel(e.currentTarget.value)}
+                  style="flex: 1"
+                />
+              </div>
+              <input
+                class="input compact"
+                placeholder="Issuer URL (e.g. https://cloud.trackr.app or https://accounts.google.com)"
+                value={provIssuer()}
+                onInput={(e) => setProvIssuer(e.currentTarget.value)}
+                style="font-family: var(--mono); font-size: 11.5px"
+              />
+              <div class="row" style="gap: 6px">
+                <input
+                  class="input compact"
+                  placeholder="OAuth Client ID"
+                  value={provClientId()}
+                  onInput={(e) => setProvClientId(e.currentTarget.value)}
+                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                />
+                <input
+                  class="input compact"
+                  type="password"
+                  placeholder="Client Secret (leave blank to keep)"
+                  value={provClientSecret()}
+                  onInput={(e) => setProvClientSecret(e.currentTarget.value)}
+                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                />
+              </div>
+              <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
+                <div class="row" style="gap: 10px">
+                  <label class="accounts-check">
+                    <input type="checkbox" checked={provEnabled()} onChange={(e) => setProvEnabled(e.currentTarget.checked)} />
+                    Enabled
+                  </label>
+                  <label class="accounts-check">
+                    <input
+                      type="checkbox"
+                      checked={provAllowLinking()}
+                      onChange={(e) => setProvAllowLinking(e.currentTarget.checked)}
+                    />
+                    Allow account linking
+                  </label>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <button type="button" class="btn compact" onClick={() => setProvFormOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" class="btn compact primary" disabled={!provId().trim() || !provClientId().trim()}>
+                    Save provider
+                  </button>
+                </div>
+              </div>
+            </form>
+          </Show>
         </Show>
 
         <Show when={tab() === "members" && canMembers()}>
@@ -1124,6 +1415,58 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           <div class="muted" style="font-size: 11.5px; margin-bottom: 14px">
             Changing your password signs out all active sessions on this server.
           </div>
+
+          <Show when={linkedIdentities().length > 0 || publicProviders().some((p) => p.allow_linking)}>
+            <div class="accounts-section-title">Linked Sign-In Methods</div>
+            <Show when={linkedIdentities().length > 0}>
+              <table class="data-table accounts-table" style="margin-bottom: 8px">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Account</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={linkedIdentities()}>
+                    {(ident) => (
+                      <tr data-linked-provider={ident.provider}>
+                        <td class="accounts-name">{ident.provider}</td>
+                        <td class="muted" style="font-size: 12px">
+                          {ident.email || ident.display_name || "Linked"}
+                        </td>
+                        <td class="accounts-actions">
+                          <button
+                            type="button"
+                            class="vault-link accounts-remove"
+                            onClick={() => void unlinkIdentity(ident.provider)}
+                          >
+                            Unlink
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </Show>
+            <div class="row" style="gap: 6px; margin-bottom: 14px; flex-wrap: wrap">
+              <For each={publicProviders().filter((p) => p.allow_linking && !linkedIdentities().some((i) => i.provider === p.id))}>
+                {(prov) => (
+                  <a
+                    class="btn compact"
+                    style="text-decoration: none"
+                    href={oauthStartUrl(props.origin, prov.id, {
+                      mode: "link",
+                      returnTo: typeof window !== "undefined" ? window.location.pathname : "/",
+                    })}
+                  >
+                    Link {prov.label}
+                  </a>
+                )}
+              </For>
+            </div>
+          </Show>
 
           <div class="accounts-section-title">MCP &amp; API keys</div>
           <Show

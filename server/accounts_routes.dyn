@@ -1084,6 +1084,26 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
     try handle_adopt_session(res, req, arena)
     return true
   }
+  if bytes.equal(path, "/api/v1/auth/providers") && bytes.equal(req.method, "GET") {
+    try handle_public_auth_providers(res, arena)
+    return true
+  }
+  if bytes.starts_with(path, "/api/v1/auth/oauth/") && bytes.equal(req.method, "GET") {
+    oauth_rest := path[19..]
+    slash := bytes.find_byte(oauth_rest, '/') catch oauth_rest.len
+    if slash > 0 && slash < oauth_rest.len {
+      prov_id := oauth_rest[..slash]
+      action := oauth_rest[slash..]
+      if bytes.equal(action, "/start") {
+        try handle_oauth_start(res, req, arena, prov_id)
+        return true
+      }
+      if bytes.equal(action, "/callback") {
+        try handle_oauth_callback(res, req, arena, prov_id)
+        return true
+      }
+    }
+  }
   if bytes.equal(path, "/api/v1/webhooks/stripe") && bytes.equal(req.method, "POST") {
     try handle_cloud_stripe_webhook(res, req, arena)
     return true
@@ -1091,6 +1111,7 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   signed_in := bytes.starts_with(path, "/api/v1/auth/") || bytes.starts_with(path, "/api/v1/users") ||
     bytes.equal(path, "/api/v1/invites") || bytes.starts_with(path, "/api/v1/invites/") ||
     bytes.equal(path, "/api/v1/server/settings") || bytes.equal(path, "/api/v1/server/backup-offbox") ||
+    bytes.equal(path, "/api/v1/server/auth-providers") || bytes.starts_with(path, "/api/v1/server/auth-providers/") ||
     bytes.equal(path, "/api/v1/plans") ||
     (bytes.starts_with(path, "/api/v1/vaults/") && bytes.contains(path, "/members"))
   if !signed_in { return false }
@@ -1113,6 +1134,14 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/auth/sessions") || bytes.starts_with(path, "/api/v1/auth/sessions/") {
     try handle_sessions(res, req, arena, user, path[21..])
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/identities") || bytes.starts_with(path, "/api/v1/auth/identities/") {
+    try handle_user_identities(res, req, arena, user, path[23..])
+    return true
+  }
+  if bytes.equal(path, "/api/v1/server/auth-providers") || bytes.starts_with(path, "/api/v1/server/auth-providers/") {
+    try handle_admin_auth_providers(res, req, arena, user, path[29..])
     return true
   }
   if bytes.equal(path, "/api/v1/users") || bytes.starts_with(path, "/api/v1/users/") {

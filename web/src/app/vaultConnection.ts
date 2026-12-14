@@ -27,6 +27,8 @@ import {
 } from "../workspacePrefs";
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
+import { isLocalVaultUrl, isMobileOfflineEnabled } from "./localVaults";
+import { applyOfflineOpsToNodes } from "./offlineEdits";
 import { readVaultSnapshot, writeVaultSnapshot } from "./vaultSnapshotCache";
 
 function isRelayVaultUrl(url: string): boolean {
@@ -214,6 +216,9 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     if (isRelayVaultUrl(normUrl)) {
       const { RelayLocalClient } = await import("./relayLocalClient");
       setCachedClient(new RelayLocalClient(normUrl));
+    } else if (isLocalVaultUrl(normUrl)) {
+      const { LocalVaultClient } = await import("./localVaultClient");
+      setCachedClient(new LocalVaultClient(normUrl));
     } else {
       setCachedClient(new TrackrClient(normUrl));
     }
@@ -228,7 +233,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     const applySnapshot = (snap: Awaited<ReturnType<typeof readVaultSnapshot>>) => {
       if (!snap || networkDone || !snap.workspace || snap.nodes.length === 0) return;
       if (preferredWsId !== undefined && snap.workspace.id !== preferredWsId) return;
-      const liveIds = new Set(snap.nodes.map((n) => n.id));
+      const overlaidNodes = applyOfflineOpsToNodes(normUrl, snap.workspace.id, snap.nodes);
+      const liveIds = new Set(overlaidNodes.map((n) => n.id));
       // If the URL asks for a specific page that isn't in the cached snapshot yet, wait for live data.
       if (initialHashNodeId !== null && !liveIds.has(initialHashNodeId)) return;
       if (preferredPageId !== undefined && !liveIds.has(preferredPageId)) return;
@@ -242,7 +248,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         setStorageVault(normUrl, snap.workspace.id);
         loadRecent();
         setModels(snap.models ?? []);
-        setRawNodes(snap.nodes);
+        setRawNodes(overlaidNodes);
         setAllBlocks(snap.blocks ?? []);
         setFormsByModelId(snap.formsByModelId ?? {});
         setBlocksLoaded(true);
@@ -253,13 +259,13 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
         const rootPage =
           (initialHashNodeId !== null && liveIds.has(initialHashNodeId)
-            ? snap.nodes.find((n) => n.id === initialHashNodeId)
+            ? overlaidNodes.find((n) => n.id === initialHashNodeId)
             : undefined) ??
           (preferredPageId !== undefined && liveIds.has(preferredPageId)
-            ? snap.nodes.find((n) => n.id === preferredPageId)
+            ? overlaidNodes.find((n) => n.id === preferredPageId)
             : undefined) ??
-          snap.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
-          snap.nodes[0] ??
+          overlaidNodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
+          overlaidNodes[0] ??
           null;
         if (rootPage) {
           const savedTabs = loadSavedTabsState(normUrl, snap.workspace.id);
@@ -268,7 +274,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             reconcileSavedTabs(
               savedTabs,
               liveIds,
-              new Map(snap.nodes.map((n) => [n.id, n.parent_id])),
+              new Map(overlaidNodes.map((n) => [n.id, n.parent_id])),
               new Map((snap.blocks ?? []).map((b) => [b.id, b.container_id])),
               rootPage.id,
             );
@@ -304,11 +310,13 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
     try {
       // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
-      // into 1 gzipped round-trip. Falls back cleanly for RelayLocalClient or older servers.
+      // into 1 gzipped round-trip. Falls back cleanly for RelayLocalClient, LocalVaultClient or older servers.
       let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
-      if (!isRelayVaultUrl(normUrl)) {
+      if (!isRelayVaultUrl(normUrl) && !isLocalVaultUrl(normUrl)) {
         try {
-          boot = await c.bootstrap(preferredWsId, { includeBodies: "auto" });
+          boot = await c.bootstrap(preferredWsId, {
+            includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto",
+          });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!msg.includes("404")) throw err;
