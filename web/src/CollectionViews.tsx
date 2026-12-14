@@ -341,33 +341,6 @@ export function CollectionViews(rawProps: CollectionProps) {
             onOpenNodeWithEvent={openNodeWithEvent}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onOpenRowContextMenu={openRowContextMenu}
-            onSwipeRightComplete={
-              props.onQuickPropChange
-                ? (n) => {
-                    const boolCol = allColumns().find((col) => {
-                      const f = fieldByCol(col);
-                      return f?.widget === "checkbox";
-                    });
-                    if (boolCol) {
-                      props.onQuickPropChange?.(n, boolCol, !Boolean(n.props[boolCol]));
-                      return;
-                    }
-                    const sf = statusFieldObj();
-                    if (sf) {
-                      const opts: string[] = sf.choices ?? [];
-                      const doneOpt =
-                        opts.find((o) => /^(done|complete|completed|closed)$/i.test(o)) ?? "Done";
-                      const openOpt = opts.find((o) => o !== doneOpt) ?? "To Do";
-                      const cur = String(n.props[sf.name] ?? "");
-                      props.onQuickPropChange?.(
-                        n,
-                        sf.name,
-                        cur.toLowerCase() === doneOpt.toLowerCase() ? openOpt : doneOpt,
-                      );
-                    }
-                  }
-                : undefined
-            }
             onStartItemDrag={beginItemDrag}
             onEndItemDrag={clearNodeDrag}
             renderEditableTitle={renderEditableTitle}
