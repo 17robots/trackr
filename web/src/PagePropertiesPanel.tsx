@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { MobileSheetPortal } from "./MobileSheetPortal";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -180,7 +181,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     const onPointerDown = (e: PointerEvent) => {
       if (openPropPicker() === null) return;
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (!t?.closest(".prop-picker-anchor")) {
+      if (!t?.closest(".prop-picker-anchor, .collection-toolbar-portal")) {
         setOpenPropPicker(null);
         setRelPickerFilter("");
       }
@@ -478,11 +479,17 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             )}
           </Show>
           <Show when={pickerOpen()}>
-            <div
-              class="base-popover prop-picker-popover"
-              style="left: 0; top: calc(100% + 4px); min-width: 220px"
-              onClick={(e) => e.stopPropagation()}
+            <MobileSheetPortal
+              onClose={() => {
+                setOpenPropPicker(null);
+                setRelPickerFilter("");
+              }}
             >
+              <div
+                class="base-popover prop-picker-popover"
+                style="left: 0; top: calc(100% + 4px); min-width: 220px"
+                onClick={(e) => e.stopPropagation()}
+              >
               <Show when={candidates().length > 6}>
                 <input
                   class="input compact"
@@ -539,7 +546,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   </button>
                 </div>
               </Show>
-            </div>
+              </div>
+            </MobileSheetPortal>
           </Show>
         </div>
       );
@@ -600,11 +608,12 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             </Show>
           </button>
           <Show when={pickerOpen()}>
-            <div
-              class="base-popover prop-picker-popover"
-              style="left: 0; top: calc(100% + 4px); min-width: 176px"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <MobileSheetPortal onClose={() => setOpenPropPicker(null)}>
+              <div
+                class="base-popover prop-picker-popover"
+                style="left: 0; top: calc(100% + 4px); min-width: 176px"
+                onClick={(e) => e.stopPropagation()}
+              >
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
                 <For each={f.choices}>
                   {(c) => {
@@ -645,7 +654,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   </button>
                 </Show>
               </div>
-            </div>
+              </div>
+            </MobileSheetPortal>
           </Show>
         </div>
       );

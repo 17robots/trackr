@@ -44,11 +44,12 @@ export function parseShareSearch(search: string): CapturePrefill | null {
   return { title: title || effectiveUrl, body };
 }
 
-/** Parse PWA app shortcut hashes (`#daily`, `#search`). */
-export function parseShortcutHash(hash: string): "daily" | "search" | null {
+/** Parse PWA app shortcut hashes (`#daily`, `#search`, `#admin`). */
+export function parseShortcutHash(hash: string): "daily" | "search" | "admin" | null {
   const low = hash.trim().toLowerCase();
   if (low === "#daily") return "daily";
   if (low === "#search") return "search";
+  if (low === "#admin") return "admin";
   return null;
 }
 
@@ -63,6 +64,7 @@ export interface BrowserSyncDeps {
   onCaptureHash?: (prefill: CapturePrefill) => void;
   onDailyHash?: () => void;
   onSearchHash?: () => void;
+  onAdminHash?: () => void;
 }
 
 export function createBrowserSync(deps: BrowserSyncDeps) {
@@ -77,6 +79,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     onCaptureHash,
     onDailyHash,
     onSearchHash,
+    onAdminHash,
   } = deps;
 
   const [intakeFormId, setIntakeFormId] = createSignal<number | null>(parseFormHash());
@@ -85,7 +88,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       ? (parseCaptureHash(window.location.hash) ?? parseShareSearch(window.location.search))
       : null,
   );
-  const [pendingShortcut, setPendingShortcut] = createSignal<"daily" | "search" | null>(
+  const [pendingShortcut, setPendingShortcut] = createSignal<"daily" | "search" | "admin" | null>(
     typeof window !== "undefined" ? parseShortcutHash(window.location.hash) : null,
   );
   function consumeCaptureHash() {
@@ -132,6 +135,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       }
       if (sc === "daily") onDailyHash?.();
       else if (sc === "search") onSearchHash?.();
+      else if (sc === "admin") onAdminHash?.();
     },
   );
 

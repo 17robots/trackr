@@ -1833,11 +1833,140 @@
   font-size: 13px;
 }
 
-/* Accounts window: the admin's users table and a vault's members. */
+/* Accounts window / Admin Portal: users, vaults, members & invites. */
 .accounts-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+  margin-bottom: 12px;
+}
+
+.admin-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.admin-stat-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.admin-stat-card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.admin-stat-num {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.admin-stat-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.admin-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.admin-toolbar-row > .input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.admin-inline-create {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+}
+
+.admin-inline-create .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.admin-vault-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-vault-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-vault-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-vault-members-box {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-vault-member-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-vault-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
 }
 
 .accounts-signup-box {

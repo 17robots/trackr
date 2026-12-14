@@ -9131,6 +9131,21 @@ async function run() {
         await cdp.eval(`document.querySelector('.collection-toolbar-portal > .mobile-sheet-backdrop')?.click()`);
         await until("templates popover closes on backdrop tap", () => safeEval(`!document.querySelector('.tpl-menu-popover')`, false), (v) => v);
 
+        // Verify switching a Collection page with child rows to Text view shows the safety banner
+        // and clicking "Switch to Collection" restores the Collection view cleanly!
+        await cdp.eval(`document.querySelector('.page-view-btn')?.click()`);
+        await until("view picker opens", () => safeEval(`!!document.querySelector('.page-view-popover')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.page-view-popover .page-view-option[data-view="text"]')?.click()`);
+        await until("hidden child pages banner appears on Text view", () =>
+          safeEval(`(() => {
+            const b = document.querySelector('.hidden-children-banner');
+            return !!b && b.textContent?.includes('1 child page');
+          })()`, false),
+          (v) => v,
+        );
+        await cdp.eval(`document.querySelector('.hidden-children-banner .btn.primary')?.click()`);
+        await until("Switch to Collection restores table view", () => safeEval(`!!document.querySelector('table.data-table')`, false), (v) => v);
+
         // Verify Calendar view on a 390x844 phone keeps a compact month grid and shows selected-day events immediately below it.
         const todayIso = new Date().toISOString().slice(0, 10);
         const calPage = (await post(`${wsPath}/nodes`, { title: "Mobile Calendar", view_mode: "collection" })) as { id: number };

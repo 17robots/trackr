@@ -261,6 +261,7 @@ export interface AppSettingsModalProps {
   /** The same server list the vault switcher uses (servers.ts). */
   onAddServer: (label: string, url: string) => void;
   onRemoveServer: (origin: string) => void;
+  onOpenAdminPortal?: (origin: string, isAdmin: boolean) => void;
   onCreateWorkspace: (name: string) => Promise<void> | void;
   onRenameWorkspace: (ws: Workspace, name: string) => Promise<void> | void;
   onDeleteWorkspace: (ws: Workspace) => Promise<void> | void;
@@ -582,6 +583,18 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                     {currentUser() ? ` · signed in as ${currentUser()!.username}` : " · this page's server"}
                   </span>
                   <Show when={currentUser()}>
+                    <Show when={props.onOpenAdminPortal}>
+                      <button
+                        type="button"
+                        class="btn compact primary"
+                        onClick={() => {
+                          props.onClose();
+                          props.onOpenAdminPortal?.(origin(), !!currentUser()?.is_admin);
+                        }}
+                      >
+                        {currentUser()?.is_admin ? "Admin Portal" : "Account"}
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="btn compact settings-sign-out"

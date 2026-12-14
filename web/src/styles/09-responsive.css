@@ -1501,6 +1501,43 @@
     gap: 6px;
   }
 
+  .calendar-mobile-agenda-item-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .calendar-mobile-agenda-item-wrap > .calendar-mobile-agenda-item {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .calendar-agenda-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 16px;
+    cursor: pointer;
+  }
+
+  .calendar-agenda-check.done {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  }
+
+  .calendar-mobile-agenda-title.is-done {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+
   .calendar-mobile-agenda-item {
     display: flex;
     align-items: center;
@@ -1949,7 +1986,66 @@
     flex-shrink: 0;
   }
 
-  /* App Settings, Server Accounts, Trash & Import Modals mobile fit */
+  /* App Settings, Admin Portal, Server Accounts, Trash & Import Modals mobile fit */
+  .admin-stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .accounts-table,
+  .accounts-table tbody,
+  .accounts-table tr,
+  .accounts-table td {
+    display: block;
+    width: 100%;
+    max-width: none !important;
+    white-space: normal !important;
+  }
+
+  .accounts-table thead {
+    display: none;
+  }
+
+  .accounts-table tr {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  }
+
+  .accounts-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0 !important;
+    border: none !important;
+    text-align: right;
+  }
+
+  .accounts-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .accounts-table td.accounts-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    padding-bottom: 6px !important;
+    border-bottom: 1px solid var(--border) !important;
+    margin-bottom: 4px;
+  }
+
+  .accounts-table td.accounts-actions {
+    justify-content: flex-end;
+    padding-top: 6px !important;
+    border-top: 1px solid var(--border) !important;
+    margin-top: 4px;
+  }
+
   .modal-head {
     flex-wrap: wrap;
     gap: 8px;

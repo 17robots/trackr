@@ -630,6 +630,19 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           : `New ${props.addLabel || "page"}… (Enter add · Tab fields · Esc)`
                       }
                     />
+                    <button
+                      type="button"
+                      class="icon-btn table-quick-add-cancel"
+                      aria-label="Cancel quick add"
+                      title="Cancel (Esc)"
+                      onClick={() => {
+                        setQuickAddExpanded(false);
+                        setQuickAddText("");
+                        setQuickAddProps({});
+                      }}
+                    >
+                      ×
+                    </button>
                   </div>
                 </td>
                 <For each={visibleColumns()}>

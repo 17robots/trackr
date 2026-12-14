@@ -882,6 +882,47 @@
   padding: 2px 14px 11px;
 }
 
+.qc-multi-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+
+.qc-multi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.qc-multi-chip {
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+
+.qc-multi-chip.active {
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.qc-custom-prop-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+
+.qc-custom-prop-form .input {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
 .qc-prop-pill {
   display: inline-flex;
   align-items: center;

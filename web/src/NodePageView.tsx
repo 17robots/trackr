@@ -2,6 +2,8 @@ import { createEffect, createMemo, createSignal, lazy, Loading, merge, onCleanup
 import {
   isComputedField,
   isTemplateNode,
+  isTrashedNode,
+  parseFlatDcf,
   type Attachment,
   type BaseViewStyle,
   type BlockPlace,
@@ -806,6 +808,38 @@ export function NodePageView(props: NodePageViewProps) {
     );
   }
 
+  const [dismissedChildBannerFor, setDismissedChildBannerFor] = createSignal<number | null>(null);
+  const hiddenCollectionInfo = createMemo(() => {
+    if (currentView() !== "text" || isEditingTemplate() || dismissedChildBannerFor() === props.node.id) {
+      return null;
+    }
+    const bodyStr = displayBody();
+    const isPlaced = (id: number) =>
+      bodyStr.includes(`:::trackr-block ${id}:::`) ||
+      bodyStr.includes(`:::trackr-embed ${id}:::`) ||
+      new RegExp(`:::trackr-row\\b[^\\n]*:${id}\\b`).test(bodyStr);
+    const nodeBlocks = (props.allBlocks ?? []).filter((b) => b.container_id === props.node.id);
+    const placedBlocks = nodeBlocks.filter((b) => isPlaced(b.id));
+    if (placedBlocks.some((b) => b.kind === "collection")) return null;
+    const unplacedCol = nodeBlocks.find((b) => b.kind === "collection" && !isPlaced(b.id));
+    const directKids = props.allNodes.filter(
+      (n) => n.parent_id === props.node.id && !isTrashedNode(n) && !isTemplateNode(n),
+    );
+    if (directKids.length === 0) return null;
+    const placedPageIds = new Set(
+      placedBlocks
+        .filter((b) => b.kind === "page")
+        .map((b) => Number(parseFlatDcf(b.config_dcf).node_id ?? 0))
+        .filter((id) => id > 0),
+    );
+    const unplacedKids = directKids.filter((k) => !placedPageIds.has(k.id));
+    if (unplacedKids.length === 0 && !unplacedCol) return null;
+    return {
+      count: unplacedKids.length || directKids.length,
+      hasUnplacedCollection: Boolean(unplacedCol),
+    };
+  });
+
   function changeView(view: PageView) {
     flushDrafts();
     props.onChangeView?.(props.node, view);
@@ -1185,6 +1219,38 @@ export function NodePageView(props: NodePageViewProps) {
         >
           {renderHeader()}
           {renderProps()}
+          <Show when={hiddenCollectionInfo()}>
+            {(info) => (
+              <div class="hidden-children-banner" role="status">
+                <div class="hidden-children-banner-text">
+                  <span class="base-view-icon">⊞</span>
+                  <span>
+                    {info().count === 1 ? "1 child page is" : `${info().count} child pages are`} in Collection view
+                  </span>
+                </div>
+                <div class="hidden-children-banner-actions">
+                  <Show when={props.onChangeView}>
+                    <button
+                      type="button"
+                      class="btn compact primary"
+                      onClick={() => changeView("collection")}
+                    >
+                      Switch to Collection
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    aria-label="Dismiss notice"
+                    title="Dismiss"
+                    onClick={() => setDismissedChildBannerFor(props.node.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            )}
+          </Show>
           <Show when={outlineOpen()}>
             <PageOutline
               headings={outlineHeadings()}

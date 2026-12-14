@@ -1450,35 +1450,74 @@ export function CalendarView(props: CalendarViewProps) {
                   {(n) => {
                     const col = () => colorForNode(n);
                     const isRecOcc = () => nodesByDate().recurringKeys.has(`${n.id}:${selectedIso()}`);
+                    const doneKey = () => {
+                      for (const k of Object.keys(n.props)) {
+                        if (/^(done|completed|complete)$/i.test(k) && typeof n.props[k] === "boolean") {
+                          return k;
+                        }
+                      }
+                      return null;
+                    };
+                    const isDone = () => {
+                      const k = doneKey();
+                      return k ? Boolean(n.props[k]) : false;
+                    };
                     return (
-                      <button
-                        type="button"
-                        class="calendar-mobile-agenda-item"
-                        onClick={() => openCalendarNode(n)}
-                      >
-                        <span class={`status-mini-dot ndot-${col()}`} />
-                        <div class="calendar-mobile-agenda-body">
-                          <div class="calendar-mobile-agenda-title-row">
-                            <Show when={isRecOcc()}>
-                              <span class="calendar-rec-glyph" title="Recurring occurrence">↻</span>
-                            </Show>
-                            <span class="calendar-mobile-agenda-title">{n.title}</span>
-                          </div>
-                          <Show
-                            when={
-                              props.renderPropBadge &&
-                              (props.visibleCols?.length ?? 0) > 0
-                            }
-                          >
-                            <div class="calendar-mobile-agenda-props">
-                              <For each={props.visibleCols ?? []}>
-                                {(propCol) => props.renderPropBadge!(n, propCol)}
-                              </For>
-                            </div>
+                      <div class="calendar-mobile-agenda-item-wrap">
+                        <Show when={props.onQuickPropChange && doneKey()}>
+                          {(k) => (
+                            <button
+                              type="button"
+                              class={isDone() ? "calendar-agenda-check done" : "calendar-agenda-check"}
+                              aria-label={isDone() ? `Mark "${n.title}" not done` : `Mark "${n.title}" done`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onQuickPropChange?.(n, k(), !isDone());
+                              }}
+                            >
+                              {isDone() ? "☑" : "☐"}
+                            </button>
+                          )}
+                        </Show>
+                        <button
+                          type="button"
+                          class="calendar-mobile-agenda-item"
+                          onClick={() => openCalendarNode(n)}
+                        >
+                          <Show when={!doneKey() || !props.onQuickPropChange}>
+                            <span class={`status-mini-dot ndot-${col()}`} />
                           </Show>
-                        </div>
-                        <span class="muted" style="font-size: 15px">›</span>
-                      </button>
+                          <div class="calendar-mobile-agenda-body">
+                            <div class="calendar-mobile-agenda-title-row">
+                              <Show when={isRecOcc()}>
+                                <span class="calendar-rec-glyph" title="Recurring occurrence">↻</span>
+                              </Show>
+                              <span
+                                class={
+                                  isDone()
+                                    ? "calendar-mobile-agenda-title is-done"
+                                    : "calendar-mobile-agenda-title"
+                                }
+                              >
+                                {n.title}
+                              </span>
+                            </div>
+                            <Show
+                              when={
+                                props.renderPropBadge &&
+                                (props.visibleCols?.length ?? 0) > 0
+                              }
+                            >
+                              <div class="calendar-mobile-agenda-props">
+                                <For each={props.visibleCols ?? []}>
+                                  {(propCol) => props.renderPropBadge!(n, propCol)}
+                                </For>
+                              </div>
+                            </Show>
+                          </div>
+                          <span class="muted" style="font-size: 15px">›</span>
+                        </button>
+                      </div>
                     );
                   }}
                 </For>

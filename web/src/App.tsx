@@ -419,6 +419,12 @@ export function App() {
     },
     onDailyHash: () => void openDailyNote(),
     onSearchHash: () => setGlobalSearchOpen(true),
+    onAdminHash: () => {
+      const origin = serverOrigin(activeUrl());
+      const m = activeUrl().match(/\/v\/([^/?#]+)/);
+      const vName = m ? decodeURIComponent(m[1]) : "";
+      void openAccounts("vaults", { name: vName, title: workspace()?.name ?? vName }, origin);
+    },
   });
 
   // The page the active tab shows.
@@ -1023,7 +1029,13 @@ export function App() {
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, connectTo,
-    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer,
+    openAdminPortal: (origin: string, isAdmin: boolean) => {
+      const m = activeUrl().match(/\/v\/([^/?#]+)/);
+      const vName = m ? decodeURIComponent(m[1]) : "";
+      void openAccounts(isAdmin ? "vaults" : "account", { name: vName, title: workspace()?.name ?? vName }, origin);
+    },
+    handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
     restoreTrashedBlock, purgeTrashedBlock,
@@ -1327,6 +1339,7 @@ export function App() {
               isAdmin={m().isAdmin}
               initialTab={m().tab}
               onClose={() => setAccountsModal(null)}
+              onOpenVault={(vaultUrl) => void connectTo(vaultUrl)}
               onSignedOut={() => {
                 const host = typeof window !== "undefined" ? serverOrigin(window.location.origin) : "";
                 if (host && serverOrigin(activeUrl()) === m().origin && m().origin !== host) {

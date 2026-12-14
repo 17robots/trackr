@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isTemplateNode, type PageBlock, type TrackrNode } from "./api";
+import { MobileSheetPortal } from "./MobileSheetPortal";
 import type { ObsidianMode } from "./ObsidianEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
@@ -162,7 +163,7 @@ export function PageMenu(props: PageMenuProps) {
     const onPointerDown = (e: PointerEvent) => {
       if (!open()) return;
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (!t?.closest(".page-menu-anchor")) setOpen(false);
+      if (!t?.closest(".page-menu-anchor, .collection-toolbar-portal")) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || !open()) return;
@@ -213,19 +214,12 @@ export function PageMenu(props: PageMenuProps) {
         ⋯
       </button>
       <Show when={open()}>
-        <div
-          class="mobile-sheet-backdrop"
-          aria-hidden="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            close();
-          }}
-        />
-        <div
-          class="base-popover page-menu-popover"
-          style="right: 0; top: calc(100% + 4px); min-width: 235px; max-height: 76vh; overflow-y: auto"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <MobileSheetPortal onClose={close}>
+          <div
+            class="base-popover page-menu-popover"
+            style="right: 0; top: calc(100% + 4px); min-width: 235px; max-height: 76vh; overflow-y: auto"
+            onClick={(e) => e.stopPropagation()}
+          >
           <Show when={exportOpen()}>
             <PageExportMenu
               page={props.page}
@@ -475,7 +469,8 @@ export function PageMenu(props: PageMenuProps) {
               </div>
             </Show>
           </Show>
-        </div>
+          </div>
+        </MobileSheetPortal>
       </Show>
     </div>
   );

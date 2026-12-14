@@ -1,8 +1,15 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
+  choiceColorsOf,
+  formatMultiValue,
   isComputedField,
+  isMultiSelectField,
   isTemplateNode,
   isTrashedNode,
+  multiSelectChoicesOf,
+  notionColorForValue,
+  parseMultiValue,
+  relationTargetOf,
   templatesInContext,
   type Attachment,
   type FormField,
@@ -155,6 +162,11 @@ export function QuickCaptureModal(props: {
 
   // Inline property overrides for targeted Collection's real fields
   const [fieldOverrides, setFieldOverrides] = createSignal<Record<string, PropValue>>({});
+  const [showAllFields, setShowAllFields] = createSignal(false);
+  const [addingCustomProp, setAddingCustomProp] = createSignal(false);
+  const [customPropKey, setCustomPropKey] = createSignal("");
+  const [customPropVal, setCustomPropVal] = createSignal("");
+  const [customProps, setCustomProps] = createSignal<Record<string, string>>({});
 
   const [saving, setSaving] = createSignal(false);
   const [createdBurst, setCreatedBurst] = createSignal<TrackrNode[]>([]);
@@ -237,10 +249,26 @@ export function QuickCaptureModal(props: {
     },
   );
 
-  const editableCollectionFields = (): FormField[] => {
+  const allEditableCollectionFields = (): FormField[] => {
     const col = activeCollection();
     if (!col?.fields || col.fields.length === 0) return [];
-    return col.fields.filter((f) => !isComputedField(f)).slice(0, 6);
+    return col.fields.filter((f) => !isComputedField(f));
+  };
+  const editableCollectionFields = (): FormField[] => {
+    const all = allEditableCollectionFields();
+    return showAllFields() ? all : all.slice(0, 4);
+  };
+  const hiddenFieldCount = (): number => {
+    const all = allEditableCollectionFields();
+    return showAllFields() ? 0 : Math.max(0, all.length - 4);
+  };
+  const relationCandidatesFor = (targetModel: string): TrackrNode[] => {
+    const src = (props.nodes && props.nodes.length > 0 ? props.nodes : props.containers).filter(
+      (n) => !isTrashedNode(n) && !isTemplateNode(n),
+    );
+    const t = targetModel.trim().toLowerCase();
+    if (!t || t === "any" || t === "*") return src.slice(0, 60);
+    return src.filter((n) => n.models.some((m) => m.toLowerCase() === t)).slice(0, 60);
   };
 
   // Detect active trailing `@query` token for live autocomplete
@@ -407,6 +435,10 @@ export function QuickCaptureModal(props: {
       const tagKey = findFieldName(["tags", "tag", "labels"]) ?? "tags";
       nextProps[tagKey] = p.tags.join(", ");
     }
+    for (const [k, v] of Object.entries(customProps())) {
+      const ck = k.trim();
+      if (ck && v !== "") nextProps[ck] = v;
+    }
     for (const [k, v] of Object.entries(fieldOverrides())) {
       nextProps[k] = v;
     }
@@ -490,6 +522,8 @@ export function QuickCaptureModal(props: {
         setNotes("");
         setTemplateBodyLoaded(false);
         setFieldOverrides({});
+        setCustomProps({});
+        setAddingCustomProp(false);
         if (bodyInputEl) bodyInputEl.style.height = "auto";
         queueMicrotask(() => titleInputEl?.focus());
       }
@@ -901,108 +935,241 @@ export function QuickCaptureModal(props: {
           />
         </Show>
 
-        {/* Row 4: Collection Property Pills & Live Parsed Token Chips */}
-        <Show
-          when={
-            editableCollectionFields().length > 0 ||
-            parsed().due ||
-            parsed().time ||
-            parsed().recurrence ||
-            parsed().priority ||
-            parsed().tags.length > 0
-          }
-        >
-          <div class="qc-props-strip">
-            <For each={editableCollectionFields()}>
-              {(f) => {
-                const curVal = () => fieldOverrides()[f.name];
-                if (f.widget === "checkbox") {
-                  const checked = () => curVal() === true;
-                  return (
-                    <button
-                      type="button"
-                      class={checked() ? "qc-prop-pill filled" : "qc-prop-pill"}
-                      onClick={() => setFieldVal(f.name, !checked())}
-                    >
-                      <span>{checked() ? "☑" : "☐"}</span>
-                      <span>{f.name}</span>
-                    </button>
-                  );
-                }
-                if (f.widget === "select" && f.choices.length > 0) {
-                  return (
-                    <label class={curVal() ? "qc-prop-pill filled" : "qc-prop-pill"}>
-                      <span class="qc-prop-k">{f.name}</span>
-                      <select
-                        class="qc-prop-select"
-                        value={String(curVal() ?? "")}
-                        onChange={(e) => setFieldVal(f.name, e.currentTarget.value)}
-                      >
-                        <option value="">—</option>
-                        <For each={f.choices}>
-                          {(ch) => <option value={ch}>{ch}</option>}
-                        </For>
-                      </select>
-                    </label>
-                  );
-                }
-                if (f.widget === "date") {
-                  return (
-                    <label class={curVal() ? "qc-prop-pill filled" : "qc-prop-pill"}>
-                      <span class="qc-prop-k">{f.name}</span>
-                      <input
-                        type="date"
-                        class="qc-prop-input"
-                        value={String(curVal() ?? "")}
-                        onInput={(e) => setFieldVal(f.name, e.currentTarget.value)}
-                      />
-                    </label>
-                  );
-                }
+        {/* Row 4: Collection Property Pills (all types: multi-select, relation, select, date, checkbox, text/num), Custom + Property & Live Parsed Token Chips */}
+        <div class="qc-props-strip">
+          <For each={editableCollectionFields()}>
+            {(f) => {
+              const curVal = () => fieldOverrides()[f.name];
+              if (f.widget === "checkbox") {
+                const checked = () => curVal() === true;
                 return (
-                  <label class={curVal() !== undefined ? "qc-prop-pill filled" : "qc-prop-pill"}>
+                  <button
+                    type="button"
+                    class={checked() ? "qc-prop-pill filled" : "qc-prop-pill"}
+                    onClick={() => setFieldVal(f.name, !checked())}
+                  >
+                    <span>{checked() ? "☑" : "☐"}</span>
+                    <span>{f.name}</span>
+                  </button>
+                );
+              }
+              if (isMultiSelectField(f)) {
+                const opts = multiSelectChoicesOf(f);
+                const colMap = choiceColorsOf(f);
+                const selected = () => parseMultiValue(curVal());
+                return (
+                  <div class="qc-multi-group" data-qc-multi={f.name}>
+                    <span class="qc-prop-k">{f.name}</span>
+                    <div class="qc-multi-chips">
+                      <For each={opts}>
+                        {(opt) => {
+                          const on = () => selected().includes(opt);
+                          const color = notionColorForValue(opt, colMap);
+                          return (
+                            <button
+                              type="button"
+                              class={
+                                on()
+                                  ? `npill npill-${color} clickable qc-multi-chip active`
+                                  : `npill npill-${color} clickable qc-multi-chip`
+                              }
+                              onClick={() => {
+                                const prev = selected();
+                                const next = prev.includes(opt)
+                                  ? prev.filter((x) => x !== opt)
+                                  : [...prev, opt];
+                                setFieldVal(f.name, formatMultiValue(next));
+                              }}
+                            >
+                              {on() ? `✓ ${opt}` : `+ ${opt}`}
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                );
+              }
+              const relTarget = relationTargetOf(f);
+              if (relTarget) {
+                const cands = () => relationCandidatesFor(relTarget);
+                return (
+                  <label class={curVal() ? "qc-prop-pill filled" : "qc-prop-pill"}>
+                    <span class="qc-prop-k">⇄ {f.name}</span>
+                    <select
+                      class="qc-prop-select"
+                      value={String(curVal() ?? "")}
+                      onChange={(e) => {
+                        const raw = e.currentTarget.value;
+                        setFieldVal(f.name, raw ? Number(raw) : "");
+                      }}
+                    >
+                      <option value="">—</option>
+                      <For each={cands()}>
+                        {(cand) => <option value={String(cand.id)}>{cand.title}</option>}
+                      </For>
+                    </select>
+                  </label>
+                );
+              }
+              if (f.widget === "select" && f.choices.length > 0) {
+                return (
+                  <label class={curVal() ? "qc-prop-pill filled" : "qc-prop-pill"}>
+                    <span class="qc-prop-k">{f.name}</span>
+                    <select
+                      class="qc-prop-select"
+                      value={String(curVal() ?? "")}
+                      onChange={(e) => setFieldVal(f.name, e.currentTarget.value)}
+                    >
+                      <option value="">—</option>
+                      <For each={f.choices}>
+                        {(ch) => <option value={ch}>{ch}</option>}
+                      </For>
+                    </select>
+                  </label>
+                );
+              }
+              if (f.widget === "date") {
+                return (
+                  <label class={curVal() ? "qc-prop-pill filled" : "qc-prop-pill"}>
                     <span class="qc-prop-k">{f.name}</span>
                     <input
-                      type={f.widget === "number" ? "number" : "text"}
+                      type="date"
                       class="qc-prop-input"
-                      style={f.widget === "number" ? "width: 64px" : "width: 96px"}
-                      placeholder="—"
                       value={String(curVal() ?? "")}
-                      onInput={(e) => {
-                        const raw = e.currentTarget.value;
-                        setFieldVal(
-                          f.name,
-                          f.widget === "number" && raw !== "" ? Number(raw) : raw,
-                        );
-                      }}
+                      onInput={(e) => setFieldVal(f.name, e.currentTarget.value)}
                     />
                   </label>
                 );
-              }}
-            </For>
+              }
+              return (
+                <label class={curVal() !== undefined ? "qc-prop-pill filled" : "qc-prop-pill"}>
+                  <span class="qc-prop-k">{f.name}</span>
+                  <input
+                    type={f.widget === "number" ? "number" : "text"}
+                    class="qc-prop-input"
+                    style={f.widget === "number" ? "width: 64px" : "width: 96px"}
+                    placeholder="—"
+                    value={String(curVal() ?? "")}
+                    onInput={(e) => {
+                      const raw = e.currentTarget.value;
+                      setFieldVal(
+                        f.name,
+                        f.widget === "number" && raw !== "" ? Number(raw) : raw,
+                      );
+                    }}
+                  />
+                </label>
+              );
+            }}
+          </For>
 
-            <Show when={parsed().due}>
-              {(d) => <span class="npill npill-blue">◷ {d()}</span>}
-            </Show>
-            <Show when={parsed().time}>
-              {(tm) => <span class="npill npill-blue">⏰ {tm()}</span>}
-            </Show>
-            <Show when={parsed().recurrence}>
-              {(rc) => <span class="npill npill-green">↻ {rc()}</span>}
-            </Show>
-            <Show when={parsed().priority}>
-              {(pr) => (
-                <span
-                  class={`npill npill-${pr() === "high" ? "red" : pr() === "medium" ? "yellow" : "green"}`}
+          <Show when={hiddenFieldCount() > 0}>
+            <button
+              type="button"
+              class="qc-prop-pill qc-more-fields-btn"
+              onClick={() => setShowAllFields(true)}
+            >
+              + {hiddenFieldCount()} more fields
+            </button>
+          </Show>
+          <Show when={showAllFields() && allEditableCollectionFields().length > 4}>
+            <button
+              type="button"
+              class="qc-prop-pill"
+              onClick={() => setShowAllFields(false)}
+            >
+              Show fewer
+            </button>
+          </Show>
+
+          <For each={Object.entries(customProps())}>
+            {([ck, cv]) => (
+              <span class="qc-prop-pill filled">
+                <span class="qc-prop-k">{ck}:</span>
+                <span>{cv}</span>
+                <button
+                  type="button"
+                  class="qc-tpl-mini-btn"
+                  aria-label={`Remove ${ck}`}
+                  onClick={() =>
+                    setCustomProps((prev) => {
+                      const next = { ...prev };
+                      delete next[ck];
+                      return next;
+                    })
+                  }
                 >
-                  ! {pr()}
-                </span>
-              )}
-            </Show>
-            <For each={parsed().tags}>
-              {(tag) => <span class="npill npill-purple">#{tag}</span>}
-            </For>
-          </div>
+                  ×
+                </button>
+              </span>
+            )}
+          </For>
+
+          <button
+            type="button"
+            class={addingCustomProp() ? "qc-prop-pill filled qc-add-prop-btn" : "qc-prop-pill qc-add-prop-btn"}
+            onClick={() => setAddingCustomProp(!addingCustomProp())}
+          >
+            + Property
+          </button>
+
+          <Show when={parsed().due}>
+            {(d) => <span class="npill npill-blue">◷ {d()}</span>}
+          </Show>
+          <Show when={parsed().time}>
+            {(tm) => <span class="npill npill-blue">⏰ {tm()}</span>}
+          </Show>
+          <Show when={parsed().recurrence}>
+            {(rc) => <span class="npill npill-green">↻ {rc()}</span>}
+          </Show>
+          <Show when={parsed().priority}>
+            {(pr) => (
+              <span
+                class={`npill npill-${pr() === "high" ? "red" : pr() === "medium" ? "yellow" : "green"}`}
+              >
+                ! {pr()}
+              </span>
+            )}
+          </Show>
+          <For each={parsed().tags}>
+            {(tag) => <span class="npill npill-purple">#{tag}</span>}
+          </For>
+        </div>
+        <Show when={addingCustomProp()}>
+          <form
+            class="qc-custom-prop-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const k = customPropKey().trim();
+              const v = customPropVal().trim();
+              if (!k || !v) return;
+              setCustomProps((prev) => ({ ...prev, [k]: v }));
+              setCustomPropKey("");
+              setCustomPropVal("");
+              setAddingCustomProp(false);
+            }}
+          >
+            <input
+              class="input compact"
+              placeholder="Property name…"
+              value={customPropKey()}
+              onInput={(e) => setCustomPropKey(e.currentTarget.value)}
+            />
+            <input
+              class="input compact"
+              placeholder="Value…"
+              value={customPropVal()}
+              onInput={(e) => setCustomPropVal(e.currentTarget.value)}
+            />
+            <button
+              type="submit"
+              class="btn compact primary"
+              disabled={!customPropKey().trim() || !customPropVal().trim()}
+            >
+              Add
+            </button>
+          </form>
         </Show>
 
         {/* Row 5: Rapid-Fire Session Strip (only shown after adding 1+ pages) */}

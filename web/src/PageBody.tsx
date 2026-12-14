@@ -8,6 +8,7 @@
 import { createEffect, createMemo, createSignal, flush as flushSignals, For, lazy, Loading, merge, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
+import { MobileSheetPortal } from "./MobileSheetPortal";
 import {
   computeBacklinks,
   formatFileSize,
@@ -884,7 +885,7 @@ export function createPageBody(props: PageBodyProps) {
       if (noteModeMenuOpen() && (!t || !t.closest(".note-mode-anchor, .note-mode-popover"))) {
         setNoteModeMenuOpen(false);
       }
-      if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots"))) setTextMenu(null);
+      if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots, .collection-toolbar-portal"))) setTextMenu(null);
     };
     window.addEventListener("pointerdown", onOutsidePointer);
     window.addEventListener(BLOCK_PLACE_REQUEST, onPlaceRequest);
@@ -990,28 +991,30 @@ export function createPageBody(props: PageBodyProps) {
     return (
       <Show when={textMenu()}>
         {(m) => (
-          <div
-            class="base-popover text-cell-menu"
-            style={{ position: "fixed", left: `${m().left}px`, top: `${m().top}px`, "min-width": "210px", "z-index": "95" }}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {item("↑", "Move up", "Alt+↑", (id) => moveSelectedBlock(id, "v", -1))}
-            {item("↓", "Move down", "Alt+↓", (id) => moveSelectedBlock(id, "v", 1))}
-            {item("←", "Move left", "Alt+←", (id) => moveSelectedBlock(id, "h", -1))}
-            {item("→", "Move right", "Alt+→", (id) => moveSelectedBlock(id, "h", 1))}
-            {item("⤓", "Out of the row", "", (id) => save(makeBlockFullWidth(editorText(), id)))}
-            <div class="popover-divider" />
-            <button
-              type="button"
-              class="popover-item danger-text"
-              onClick={act(deleteItem)}
+          <MobileSheetPortal onClose={() => setTextMenu(null)}>
+            <div
+              class="base-popover text-cell-menu"
+              style={{ position: "fixed", left: `${m().left}px`, top: `${m().top}px`, "min-width": "210px", "z-index": "95" }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              <span>×</span>
-              <span>Delete text</span>
-              <span class="muted" style="margin-left: auto; font-size: 11px">Del</span>
-            </button>
-          </div>
+              {item("↑", "Move up", "Alt+↑", (id) => moveSelectedBlock(id, "v", -1))}
+              {item("↓", "Move down", "Alt+↓", (id) => moveSelectedBlock(id, "v", 1))}
+              {item("←", "Move left", "Alt+←", (id) => moveSelectedBlock(id, "h", -1))}
+              {item("→", "Move right", "Alt+→", (id) => moveSelectedBlock(id, "h", 1))}
+              {item("⤓", "Out of the row", "", (id) => save(makeBlockFullWidth(editorText(), id)))}
+              <div class="popover-divider" />
+              <button
+                type="button"
+                class="popover-item danger-text"
+                onClick={act(deleteItem)}
+              >
+                <span>×</span>
+                <span>Delete text</span>
+                <span class="muted" style="margin-left: auto; font-size: 11px">Del</span>
+              </button>
+            </div>
+          </MobileSheetPortal>
         )}
       </Show>
     );

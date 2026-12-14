@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
+import { MobileSheetPortal } from "./MobileSheetPortal";
 import type { Attachment, Model, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
@@ -122,12 +123,12 @@ export function PageHeader(props: PageHeaderProps) {
   onSettled(() => {
     const onPointerDown = (e: PointerEvent) => {
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (iconPickerOpen() && !t?.closest(".page-icon-anchor")) setIconPickerOpen(false);
-      if (modelPickerOpen() && !t?.closest(".model-picker-anchor")) setModelPickerOpen(false);
+      if (iconPickerOpen() && !t?.closest(".page-icon-anchor, .collection-toolbar-portal")) setIconPickerOpen(false);
+      if (modelPickerOpen() && !t?.closest(".model-picker-anchor, .collection-toolbar-portal")) setModelPickerOpen(false);
       if (viewPickerOpen() && !t?.closest(".page-view-anchor, .page-view-popover")) {
         setViewPickerOpen(false);
       }
-      if (coverPickerOpen() && !t?.closest(".page-cover-anchor")) setCoverPickerOpen(false);
+      if (coverPickerOpen() && !t?.closest(".page-cover-anchor, .collection-toolbar-portal")) setCoverPickerOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -244,36 +245,38 @@ export function PageHeader(props: PageHeaderProps) {
                 + Model
               </button>
               <Show when={modelPickerOpen()}>
-                <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
-                  <div class="popover-label">Attach Model</div>
-                  <div class="popover-list">
-                    <For each={props.availableModels ?? []}>
-                      {(m) => {
-                        const attached = () => props.node.models.includes(m.name);
-                        return (
-                          <button
-                            type="button"
-                            class={attached() ? "popover-item active" : "popover-item"}
-                            onClick={() => {
-                              const next = attached()
-                                ? props.node.models.filter((x) => x !== m.name)
-                                : [...props.node.models, m.name];
-                              props.onUpdateModels?.(props.node, next);
-                              props.onModelAttached?.();
-                              setModelPickerOpen(false);
-                            }}
-                          >
-                            <span class="base-view-icon">❖</span>
-                            <span class="popover-item-label">{m.name}</span>
-                            <Show when={attached()}>
-                              <span class="popover-check">✓</span>
-                            </Show>
-                          </button>
-                        );
-                      }}
-                    </For>
+                <MobileSheetPortal onClose={() => setModelPickerOpen(false)}>
+                  <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
+                    <div class="popover-label">Attach Model</div>
+                    <div class="popover-list">
+                      <For each={props.availableModels ?? []}>
+                        {(m) => {
+                          const attached = () => props.node.models.includes(m.name);
+                          return (
+                            <button
+                              type="button"
+                              class={attached() ? "popover-item active" : "popover-item"}
+                              onClick={() => {
+                                const next = attached()
+                                  ? props.node.models.filter((x) => x !== m.name)
+                                  : [...props.node.models, m.name];
+                                props.onUpdateModels?.(props.node, next);
+                                props.onModelAttached?.();
+                                setModelPickerOpen(false);
+                              }}
+                            >
+                              <span class="base-view-icon">❖</span>
+                              <span class="popover-item-label">{m.name}</span>
+                              <Show when={attached()}>
+                                <span class="popover-check">✓</span>
+                              </Show>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
                   </div>
-                </div>
+                </MobileSheetPortal>
               </Show>
             </div>
           </Show>
@@ -411,7 +414,8 @@ export function PageHeader(props: PageHeaderProps) {
           </Show>
 
           <Show when={coverPickerOpen() && canEdit()}>
-            <div class="base-popover cover-picker-popover" onClick={(e) => e.stopPropagation()}>
+            <MobileSheetPortal onClose={() => setCoverPickerOpen(false)}>
+              <div class="base-popover cover-picker-popover" onClick={(e) => e.stopPropagation()}>
               <div class="popover-label">Cover gradient</div>
               <div class="cover-gradient-grid">
                 <For each={COVER_GRADIENTS}>
@@ -475,7 +479,8 @@ export function PageHeader(props: PageHeaderProps) {
                   Apply
                 </button>
               </form>
-            </div>
+              </div>
+            </MobileSheetPortal>
           </Show>
         </div>
       </Show>
@@ -498,26 +503,28 @@ export function PageHeader(props: PageHeaderProps) {
             {icon() || viewIcon(props.view)}
           </button>
           <Show when={iconPickerOpen()}>
-            <div class="base-popover icon-picker-popover">
-              <div class="popover-label">Choose Icon</div>
-              <div class="icon-picker-grid">
-                <For each={CURATED_ICONS}>
-                  {(ic) => (
-                    <button
-                      type="button"
-                      class="icon-pick-cell"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onUpdateProp(props.node, "icon", ic);
-                        setIconPickerOpen(false);
-                      }}
-                    >
-                      {ic}
-                    </button>
-                  )}
-                </For>
+            <MobileSheetPortal onClose={() => setIconPickerOpen(false)}>
+              <div class="base-popover icon-picker-popover">
+                <div class="popover-label">Choose Icon</div>
+                <div class="icon-picker-grid">
+                  <For each={CURATED_ICONS}>
+                    {(ic) => (
+                      <button
+                        type="button"
+                        class="icon-pick-cell"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onUpdateProp(props.node, "icon", ic);
+                          setIconPickerOpen(false);
+                        }}
+                      >
+                        {ic}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </div>
-            </div>
+            </MobileSheetPortal>
           </Show>
         </div>
 

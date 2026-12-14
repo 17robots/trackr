@@ -99,6 +99,7 @@ describe("v0.7.0 PWA shortcuts & Web Share Target", () => {
   test("parses #daily and #search shortcut hashes", () => {
     expect(parseShortcutHash("#daily")).toBe("daily");
     expect(parseShortcutHash("#search")).toBe("search");
+    expect(parseShortcutHash("#admin")).toBe("admin");
     expect(parseShortcutHash("#node/42")).toBeNull();
   });
 

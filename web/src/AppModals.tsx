@@ -281,6 +281,7 @@ export interface AppModalsCtx {
   connectTo: (url: string, preferredWsId?: number, preferredPageId?: number) => Promise<void>;
   addServer: (label: string, url: string) => void;
   removeServer: (origin: string) => void;
+  openAdminPortal: (origin: string, isAdmin: boolean) => void;
   handleCreateWorkspace: (rawName: string) => Promise<void>;
   handleRenameWorkspace: (ws: Workspace, rawName: string) => Promise<void>;
   handleDeleteWorkspace: (ws: Workspace) => Promise<void>;
@@ -344,7 +345,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, connectTo,
-    addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
+    addServer, removeServer, openAdminPortal, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
     restoreTrashedBlock, purgeTrashedBlock,
@@ -995,6 +996,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onConnectTo={(url, wsId) => void connectTo(url, wsId)}
           onAddServer={(label, url) => addServer(label, url)}
           onRemoveServer={(origin) => removeServer(origin)}
+          onOpenAdminPortal={(origin, isAdmin) => openAdminPortal(origin, isAdmin)}
           onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
           onRenameWorkspace={(ws, name) => void handleRenameWorkspace(ws, name)}
           onDeleteWorkspace={(ws) => void handleDeleteWorkspace(ws)}

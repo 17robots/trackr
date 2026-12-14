@@ -5,7 +5,7 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { foreignBearerFor, isForeignUrl, saveServerToken, serverCall, type ServerUser, type ServerVault } from "../servers";
 
-export type AccountsTab = "users" | "members" | "invites" | "account";
+export type AccountsTab = "vaults" | "users" | "members" | "invites" | "account";
 
 interface ServerApiKey {
   name: string;
@@ -43,6 +43,7 @@ export interface ServerAccountsModalProps {
   initialTab: AccountsTab;
   onClose: () => void;
   onSignedOut?: () => void;
+  onOpenVault?: (vaultUrl: string) => void;
 }
 
 interface Member {
@@ -63,12 +64,21 @@ const FLAGS: { key: UserFlag; label: string; title: string }[] = [
 export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const canMembers = () => props.vault.name.length > 0;
   const [tab, setTab] = createSignal<AccountsTab>(
-    (props.initialTab === "users" || props.initialTab === "invites") && !props.isAdmin
+    (props.initialTab === "users" || props.initialTab === "invites" || props.initialTab === "vaults") && !props.isAdmin
       ? canMembers()
         ? "members"
         : "account"
       : props.initialTab,
   );
+  const [userSearch, setUserSearch] = createSignal("");
+  const [vaultSearch, setVaultSearch] = createSignal("");
+  const [newVaultTitle, setNewVaultTitle] = createSignal("");
+  const [expandedVaultName, setExpandedVaultName] = createSignal<string | null>(null);
+  const [vaultMembersMap, setVaultMembersMap] = createSignal<Record<string, Member[]>>({});
+  const [vaultMemberDraft, setVaultMemberDraft] = createSignal<Record<string, { username: string; role: string }>>({});
+  const [renamingVaultName, setRenamingVaultName] = createSignal<string | null>(null);
+  const [renameVaultTitle, setRenameVaultTitle] = createSignal("");
+  const [confirmArchiveVault, setConfirmArchiveVault] = createSignal<string | null>(null);
   const [me, setMe] = createSignal<ServerUser | null>(null);
   const [sessions, setSessions] = createSignal<ServerSession[]>([]);
   const [devices, setDevices] = createSignal<SyncedDevice[]>([]);
@@ -159,10 +169,87 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       setDevices(sRes.devices ?? []);
     });
 
+  const loadVaults = () =>
+    attempt(async () => {
+      const vRes = await call<{ vaults: ServerVault[] }>("GET", "/api/v1/vaults").catch(() => ({ vaults: [] }));
+      setServerVaults(vRes.vaults ?? []);
+    });
+  const loadVaultMembers = (vaultName: string) =>
+    attempt(async () => {
+      const res = await call<{ members: Member[] }>(
+        "GET",
+        `/api/v1/vaults/${encodeURIComponent(vaultName)}/members`,
+      );
+      setVaultMembersMap((prev) => ({ ...prev, [vaultName]: res.members ?? [] }));
+    });
+  const createServerVault = (e: Event) => {
+    e.preventDefault();
+    const title = newVaultTitle().trim();
+    if (!title) return;
+    void attempt(async () => {
+      await call("POST", "/api/v1/vaults", { name: title });
+      setNewVaultTitle("");
+      setNotice(`Created vault "${title}".`);
+      await loadVaults();
+    });
+  };
+  const submitRenameVault = (vaultName: string) => {
+    const title = renameVaultTitle().trim();
+    if (!title) return;
+    void attempt(async () => {
+      await call("PATCH", `/api/v1/vaults/${encodeURIComponent(vaultName)}`, { title });
+      setRenamingVaultName(null);
+      setRenameVaultTitle("");
+      setNotice(`Renamed vault to "${title}".`);
+      await loadVaults();
+    });
+  };
+  const archiveServerVault = (vaultName: string) =>
+    attempt(async () => {
+      await call("DELETE", `/api/v1/vaults/${encodeURIComponent(vaultName)}`);
+      setConfirmArchiveVault(null);
+      if (expandedVaultName() === vaultName) setExpandedVaultName(null);
+      setNotice(`Archived vault "${vaultName}".`);
+      await loadVaults();
+    });
+  const putVaultMember = (vaultName: string, username: string, role: string) =>
+    attempt(async () => {
+      const res = await call<{ members: Member[] }>(
+        "PUT",
+        `/api/v1/vaults/${encodeURIComponent(vaultName)}/members`,
+        { username, role },
+      );
+      setVaultMembersMap((prev) => ({ ...prev, [vaultName]: res.members ?? [] }));
+      if (vaultName === props.vault.name) setMembers(res.members ?? []);
+    });
+  const removeVaultMember = (vaultName: string, userId: number) =>
+    attempt(async () => {
+      const res = await call<{ members: Member[] }>(
+        "DELETE",
+        `/api/v1/vaults/${encodeURIComponent(vaultName)}/members/${userId}`,
+      );
+      setVaultMembersMap((prev) => ({ ...prev, [vaultName]: res.members ?? [] }));
+      if (vaultName === props.vault.name) setMembers(res.members ?? []);
+    });
+
+  const filteredUsers = () => {
+    const q = userSearch().trim().toLowerCase();
+    if (!q) return users();
+    return users().filter((u) => u.username.toLowerCase().includes(q));
+  };
+  const filteredVaults = () => {
+    const q = vaultSearch().trim().toLowerCase();
+    if (!q) return serverVaults();
+    return serverVaults().filter(
+      (v) => v.title.toLowerCase().includes(q) || v.name.toLowerCase().includes(q),
+    );
+  };
+
   onSettled(() => {
     void loadMe();
     void loadUsers();
     void loadInvites();
+    void loadVaults();
     void loadMembers();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -351,10 +438,10 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
 
   return (
     <div class="modal-backdrop" onClick={() => props.onClose()}>
-      <div class="modal accounts-modal" style="max-width: 680px" onClick={(e) => e.stopPropagation()}>
+      <div class="modal accounts-modal admin-portal-modal" style="max-width: 860px; width: min(860px, 95vw)" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <div>
-            <h3>Accounts</h3>
+            <h3>{props.isAdmin ? "Admin Portal" : "Accounts"}</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
               {props.origin.replace(/^https?:\/\//, "")}
             </div>
@@ -364,10 +451,34 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           </button>
         </div>
 
+        <Show when={props.isAdmin}>
+          <div class="admin-stats-strip">
+            <button type="button" class="admin-stat-card" onClick={() => setTab("vaults")}>
+              <span class="admin-stat-num">{serverVaults().length}</span>
+              <span class="admin-stat-label">Vaults</span>
+            </button>
+            <button type="button" class="admin-stat-card" onClick={() => setTab("users")}>
+              <span class="admin-stat-num">{users().length}</span>
+              <span class="admin-stat-label">Users</span>
+            </button>
+            <button type="button" class="admin-stat-card" onClick={() => setTab("invites")}>
+              <span class="admin-stat-num">{invites().length}</span>
+              <span class="admin-stat-label">Active Invites</span>
+            </button>
+            <button type="button" class="admin-stat-card" onClick={() => setTab("invites")}>
+              <span class="admin-stat-num">{allowSignup() ? "Open" : invites().length > 0 ? "Invite" : "Closed"}</span>
+              <span class="admin-stat-label">Registration</span>
+            </button>
+          </div>
+        </Show>
+
         <div class="accounts-tabs">
           <Show when={props.isAdmin}>
+            <button type="button" class={tab() === "vaults" ? "btn compact primary" : "btn compact"} data-tab="vaults" onClick={() => setTab("vaults")}>
+              Vaults ({serverVaults().length})
+            </button>
             <button type="button" class={tab() === "users" ? "btn compact primary" : "btn compact"} data-tab="users" onClick={() => setTab("users")}>
-              Users
+              Users ({users().length})
             </button>
             <button type="button" class={tab() === "invites" ? "btn compact primary" : "btn compact"} data-tab="invites" onClick={() => setTab("invites")}>
               Signup &amp; Invites
@@ -383,7 +494,232 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           </button>
         </div>
 
+        <Show when={tab() === "vaults" && props.isAdmin}>
+          <div class="admin-toolbar-row">
+            <input
+              class="input compact"
+              placeholder="Filter vaults…"
+              value={vaultSearch()}
+              onInput={(e) => setVaultSearch(e.currentTarget.value)}
+            />
+            <form class="admin-inline-create" onSubmit={createServerVault}>
+              <input
+                class="input compact admin-new-vault-input"
+                placeholder="New vault name…"
+                value={newVaultTitle()}
+                onInput={(e) => setNewVaultTitle(e.currentTarget.value)}
+              />
+              <button type="submit" class="btn compact primary" disabled={!newVaultTitle().trim()}>
+                + New vault
+              </button>
+            </form>
+          </div>
+          <div class="admin-vault-list">
+            <Show
+              when={filteredVaults().length > 0}
+              fallback={<div class="muted" style="font-size: 12.5px; padding: 12px 4px">No vaults found.</div>}
+            >
+              <For each={filteredVaults()}>
+                {(v) => {
+                  const isExpanded = () => expandedVaultName() === v.name;
+                  const isRenaming = () => renamingVaultName() === v.name;
+                  const isConfirmingArchive = () => confirmArchiveVault() === v.name;
+                  const vMembers = () => vaultMembersMap()[v.name] ?? [];
+                  const draft = () => vaultMemberDraft()[v.name] ?? { username: "", role: "editor" };
+                  const setDraft = (patch: Partial<{ username: string; role: string }>) =>
+                    setVaultMemberDraft((prev) => ({
+                      ...prev,
+                      [v.name]: { ...(prev[v.name] ?? { username: "", role: "editor" }), ...patch },
+                    }));
+                  return (
+                    <div class="admin-vault-card" data-admin-vault={v.name}>
+                      <div class="admin-vault-card-head">
+                        <div class="admin-vault-meta">
+                          <Show
+                            when={!isRenaming()}
+                            fallback={
+                              <form
+                                class="row"
+                                style="gap: 6px; align-items: center"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  submitRenameVault(v.name);
+                                }}
+                              >
+                                <input
+                                  class="input compact"
+                                  value={renameVaultTitle()}
+                                  onInput={(e) => setRenameVaultTitle(e.currentTarget.value)}
+                                  autofocus
+                                />
+                                <button type="submit" class="btn compact primary">Save</button>
+                                <button type="button" class="btn compact" onClick={() => setRenamingVaultName(null)}>Cancel</button>
+                              </form>
+                            }
+                          >
+                            <div class="admin-vault-title-row">
+                              <strong>{v.title}</strong>
+                              <code class="accounts-invite-code">/v/{v.name}</code>
+                              <Show when={v.name === props.vault.name}>
+                                <span class="subtle-tag">Active</span>
+                              </Show>
+                              <Show when={v.role}>
+                                <span class="subtle-tag">{v.role}</span>
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
+                        <div class="admin-vault-actions">
+                          <Show when={props.onOpenVault && v.name !== props.vault.name}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => {
+                                props.onClose();
+                                props.onOpenVault?.(`${props.origin}/v/${encodeURIComponent(v.name)}`);
+                              }}
+                            >
+                              Open
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class={isExpanded() ? "btn compact primary" : "btn compact"}
+                            onClick={() => {
+                              if (isExpanded()) {
+                                setExpandedVaultName(null);
+                              } else {
+                                setExpandedVaultName(v.name);
+                                void loadVaultMembers(v.name);
+                              }
+                            }}
+                          >
+                            Members{vaultMembersMap()[v.name] ? ` (${vMembers().length})` : ""}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn compact"
+                            onClick={() => {
+                              setRenamingVaultName(v.name);
+                              setRenameVaultTitle(v.title);
+                            }}
+                          >
+                            Rename
+                          </button>
+                          <Show
+                            when={isConfirmingArchive()}
+                            fallback={
+                              <button
+                                type="button"
+                                class="btn compact danger-hover"
+                                onClick={() => setConfirmArchiveVault(v.name)}
+                              >
+                                Archive
+                              </button>
+                            }
+                          >
+                            <button
+                              type="button"
+                              class="btn compact danger"
+                              onClick={() => void archiveServerVault(v.name)}
+                            >
+                              Confirm archive
+                            </button>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => setConfirmArchiveVault(null)}
+                            >
+                              Cancel
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                      <Show when={isExpanded()}>
+                        <div class="admin-vault-members-box">
+                          <Show
+                            when={vMembers().length > 0}
+                            fallback={<div class="muted" style="font-size: 12px; padding: 4px 0">No explicit members yet (admins always have access).</div>}
+                          >
+                            <div class="admin-vault-member-rows">
+                              <For each={vMembers()}>
+                                {(m) => (
+                                  <div class="admin-vault-member-row">
+                                    <span class="accounts-name">{m.username}</span>
+                                    <div class="row" style="gap: 6px; align-items: center">
+                                      <select
+                                        class="input compact"
+                                        value={m.role}
+                                        onChange={(e) => void putVaultMember(v.name, m.username, e.currentTarget.value)}
+                                      >
+                                        <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+                                      </select>
+                                      <button
+                                        type="button"
+                                        class="vault-link"
+                                        onClick={() => void removeVaultMember(v.name, m.user_id)}
+                                      >
+                                        Remove
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                          <form
+                            class="accounts-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const uname = draft().username.trim();
+                              if (!uname) return;
+                              void putVaultMember(v.name, uname, draft().role).then((ok) => {
+                                if (ok) setDraft({ username: "" });
+                              });
+                            }}
+                          >
+                            <input
+                              class="input compact"
+                              list={`admin-users-dl-${v.name}`}
+                              placeholder="Add username…"
+                              value={draft().username}
+                              onInput={(e) => setDraft({ username: e.currentTarget.value })}
+                            />
+                            <datalist id={`admin-users-dl-${v.name}`}>
+                              <For each={users()}>{(u) => <option value={u.username} />}</For>
+                            </datalist>
+                            <select
+                              class="input compact"
+                              value={draft().role}
+                              onChange={(e) => setDraft({ role: e.currentTarget.value })}
+                            >
+                              <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+                            </select>
+                            <button type="submit" class="btn compact primary" disabled={!draft().username.trim()}>
+                              Grant access
+                            </button>
+                          </form>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
+        </Show>
+
         <Show when={tab() === "users" && props.isAdmin}>
+          <Show when={users().length > 4}>
+            <div class="admin-toolbar-row">
+              <input
+                class="input compact"
+                placeholder="Filter users…"
+                value={userSearch()}
+                onInput={(e) => setUserSearch(e.currentTarget.value)}
+              />
+            </div>
+          </Show>
           <table class="data-table accounts-table">
             <thead>
               <tr>
@@ -393,13 +729,13 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               </tr>
             </thead>
             <tbody>
-              <For each={users()}>
+              <For each={filteredUsers()}>
                 {(u) => (
                   <tr data-user={u.username}>
-                    <td class="accounts-name">{u.username}</td>
+                    <td class="accounts-name" data-label="User">{u.username}</td>
                     <For each={FLAGS}>
                       {(f) => (
-                        <td>
+                        <td data-label={f.label}>
                           <input
                             type="checkbox"
                             class={`accounts-flag flag-${f.key}`}
@@ -410,7 +746,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                         </td>
                       )}
                     </For>
-                    <td class="accounts-actions">
+                    <td class="accounts-actions" data-label="Actions">
                       <button type="button" class="vault-link accounts-reset" onClick={() => setResetId(resetId() === u.id ? null : u.id)}>
                         Reset password
                       </button>

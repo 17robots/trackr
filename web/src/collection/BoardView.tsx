@@ -1,4 +1,5 @@
 import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
   isMultiSelectField,
   notionColorForValue,
@@ -222,42 +223,44 @@ export function BoardView(props: BoardViewProps) {
                               ⇄
                             </button>
                             <Show when={moveMenuNodeId() === n.id}>
-                              <div
-                                class="base-popover board-card-move-popover"
-                                style="right: 0; top: calc(100% + 4px); min-width: 170px; z-index: 40"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div class="popover-label">Move to column</div>
-                                <div class="popover-list">
-                                  <For each={props.colNames}>
-                                    {(targetCol) => {
-                                      const isCurrent = () => targetCol === colName;
-                                      const tColor = () => notionColorForValue(targetCol, props.groupColors);
-                                      return (
-                                        <button
-                                          type="button"
-                                          class={isCurrent() ? "popover-item active" : "popover-item"}
-                                          onClick={() => {
-                                            setMoveMenuNodeId(null);
-                                            if (isCurrent()) return;
-                                            props.onQuickPropChange?.(
-                                              n,
-                                              props.groupKey,
-                                              groupValueForColumn(targetCol),
-                                            );
-                                          }}
-                                        >
-                                          <span class={`status-mini-dot ndot-${tColor()}`} />
-                                          <span class="popover-item-label">{targetCol}</span>
-                                          <Show when={isCurrent()}>
-                                            <span class="popover-check">✓</span>
-                                          </Show>
-                                        </button>
-                                      );
-                                    }}
-                                  </For>
+                              <MobileSheetPortal onClose={() => setMoveMenuNodeId(null)}>
+                                <div
+                                  class="base-popover board-card-move-popover"
+                                  style="right: 0; top: calc(100% + 4px); min-width: 170px; z-index: 40"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div class="popover-label">Move to column</div>
+                                  <div class="popover-list">
+                                    <For each={props.colNames}>
+                                      {(targetCol) => {
+                                        const isCurrent = () => targetCol === colName;
+                                        const tColor = () => notionColorForValue(targetCol, props.groupColors);
+                                        return (
+                                          <button
+                                            type="button"
+                                            class={isCurrent() ? "popover-item active" : "popover-item"}
+                                            onClick={() => {
+                                              setMoveMenuNodeId(null);
+                                              if (isCurrent()) return;
+                                              props.onQuickPropChange?.(
+                                                n,
+                                                props.groupKey,
+                                                groupValueForColumn(targetCol),
+                                              );
+                                            }}
+                                          >
+                                            <span class={`status-mini-dot ndot-${tColor()}`} />
+                                            <span class="popover-item-label">{targetCol}</span>
+                                            <Show when={isCurrent()}>
+                                              <span class="popover-check">✓</span>
+                                            </Show>
+                                          </button>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
                                 </div>
-                              </div>
+                              </MobileSheetPortal>
                             </Show>
                           </div>
                         </Show>
