@@ -377,10 +377,36 @@ export function App() {
     }
   }
 
+  const totalPendingOffline = () => offlineQueue().length + pendingOfflineEditCount();
+  const [syncingPending, setSyncingPending] = createSignal(false);
+
+  async function retryPendingOfflineSync() {
+    if (syncingPending()) return;
+    setSyncingPending(true);
+    try {
+      await flushOfflineCaptures();
+      if (totalPendingOffline() > 0 && !connected()) {
+        await connectTo(activeUrl(), workspace()?.id);
+        await flushOfflineCaptures();
+      }
+    } finally {
+      setSyncingPending(false);
+    }
+  }
+
   createEffect(
-    () => [isOnline(), connected(), offlineQueue().length + pendingOfflineEditCount()] as const,
+    () => [isOnline(), connected(), totalPendingOffline()] as const,
     ([online, conn, count]) => {
       if (online && conn && count > 0) void flushOfflineCaptures();
+      // Retry periodically while offline changes are queued so reconnecting Tailscale/VPN
+      // auto-syncs even when navigator.onLine never flipped false->true.
+      if (count > 0) {
+        const timer = window.setInterval(() => {
+          if (document.visibilityState === "hidden") return;
+          void flushOfflineCaptures();
+        }, 15_000);
+        return () => window.clearInterval(timer);
+      }
     },
   );
 
@@ -1573,6 +1599,30 @@ export function App() {
             onPointerDown={() => setActivePane("primary")}
             onFocusIn={() => setActivePane("primary")}
           >
+          <Show when={totalPendingOffline() > 0}>
+            <div
+              class="offline-pending-banner"
+              style="margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--subtle-bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px"
+              role="status"
+            >
+              <span style="display: inline-flex; align-items: center; gap: 7px">
+                <span class={isOnline() && connected() ? "status-dot online" : "status-dot"} />
+                <span>
+                  {!isOnline() || !connected() ? "Offline · " : ""}
+                  <strong>{totalPendingOffline()}</strong> pending change
+                  {totalPendingOffline() === 1 ? "" : "s"} waiting to sync
+                </span>
+              </span>
+              <button
+                type="button"
+                class="btn compact primary"
+                disabled={syncingPending()}
+                onClick={() => void retryPendingOfflineSync()}
+              >
+                {syncingPending() ? "Syncing…" : "Sync now"}
+              </button>
+            </div>
+          </Show>
           <Show when={globalError()}>
             {(err) => (
               <div

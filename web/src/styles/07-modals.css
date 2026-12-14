@@ -2078,7 +2078,8 @@
   overflow-x: auto;
 }
 
-.cmd-filter-pill {
+.cmd-filter-pill,
+.cmd-quick-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2094,12 +2095,14 @@
   white-space: nowrap;
 }
 
-.cmd-filter-pill:hover {
+.cmd-filter-pill:hover,
+.cmd-quick-chip:hover {
   color: var(--text);
   background: var(--surface-hover);
 }
 
-.cmd-filter-pill.active {
+.cmd-filter-pill.active,
+.cmd-quick-chip.active {
   color: var(--text);
   background: var(--surface);
   border-color: var(--border-strong);

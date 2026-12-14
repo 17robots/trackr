@@ -1,7 +1,7 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
-import { lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
+import { createSignal, lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   isCanvasBlock,
@@ -358,6 +358,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   } = props.ctx;
 
+  const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = createSignal("");
+
   // How the peeked page would show in full, which its preview follows.
   // A collection's title, for labelling its row templates in a template picker.
   const collectionTitle = (id: number): string => {
@@ -636,13 +638,17 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <GlobalSearchModal
             nodes={nonTemplateNodes()}
             models={models()}
+            initialQuery={globalSearchInitialQuery()}
             onServerSearch={async (q) => {
               const ws = workspace();
               if (!ws || !connected()) return [];
               const res = await client().searchNodes(ws.id, q, 60);
               return res.nodes;
             }}
-            onClose={() => setGlobalSearchOpen(false)}
+            onClose={() => {
+              setGlobalSearchInitialQuery("");
+              setGlobalSearchOpen(false);
+            }}
             onOpenNode={(n, headingCtx) => {
               if (headingCtx) {
                 setPendingHeadingTarget({ nodeId: n.id, heading: headingCtx });
@@ -664,7 +670,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           initialQuery={paletteInitialQuery()}
           vimMode={vimMode()}
           onToggleVimMode={toggleVimMode}
-          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+          onOpenGlobalSearch={(q) => {
+            setGlobalSearchInitialQuery(q ?? "");
+            setGlobalSearchOpen(true);
+          }}
           onOpenGraph={() => {
             const ft = focusedTab();
             const cur = ft ? ft.containerId : currentPageId();

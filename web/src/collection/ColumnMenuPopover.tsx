@@ -10,6 +10,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { inferFieldType } from "../collectionEngine";
+import { isNarrowViewport } from "../app/mobile";
 import {
   CORE_PROPERTY_TYPES as PROPERTY_TYPES,
   DefaultValueEditor,
@@ -87,6 +88,14 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
+      <Show when={isNarrowViewport()}>
+        <div class="opt-picker-hint" style="padding: 2px 4px 6px">
+          <span>{props.col}</span>
+          <button type="button" class="popover-ghost accent" onClick={props.onClose}>
+            Done
+          </button>
+        </div>
+      </Show>
       <Show when={canEditLocal() && (props.onSaveFieldSpec || props.onRenameProperty)}>
         <div class="popover-label" style="padding: 2px 4px">
           Edit Property
@@ -128,6 +137,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
           <input
             class="input compact"
             ref={(el) => {
+              if (isNarrowViewport()) return;
               queueMicrotask(() => {
                 el.focus();
                 el.select();
@@ -139,7 +149,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
             }}
             type="search"
             name="search"
-            autofocus
+            autofocus={!isNarrowViewport()}
             autocomplete="off"
             data-bwignore="true"
             data-1p-ignore="true"

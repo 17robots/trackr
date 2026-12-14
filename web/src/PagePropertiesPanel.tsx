@@ -1015,18 +1015,20 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           <Show
             when={newPropMode() === "typed" && props.onAddCollectionProperty}
             fallback={
-              <form class="page-prop-add-form" onSubmit={handleAddCustomProp}>
+              <form class="page-prop-add-form" onSubmit={handleAddCustomProp} style="flex-wrap: wrap">
                 <input
                   class="input compact"
-                  style="width: 150px"
-                  ref={(el) => queueMicrotask(() => el.focus())}
+                  style="flex: 1; min-width: 110px"
+                  ref={(el) => {
+                    if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+                  }}
                   value={newPropKey()}
                   onInput={(e) => setNewPropKey(e.currentTarget.value)}
                   placeholder="property_name"
                 />
                 <input
                   class="input compact"
-                  style="flex: 1"
+                  style="flex: 1; min-width: 110px"
                   value={newPropVal()}
                   onInput={(e) => setNewPropVal(e.currentTarget.value)}
                   placeholder="value..."
@@ -1072,7 +1074,9 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             >
               <input
                 class="input compact"
-                ref={(el) => queueMicrotask(() => el.focus())}
+                ref={(el) => {
+                  if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+                }}
                 value={newPropKey()}
                 onInput={(e) => setNewPropKey(e.currentTarget.value)}
                 onKeyDown={(e) => {

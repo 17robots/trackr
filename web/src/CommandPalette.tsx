@@ -164,7 +164,7 @@ export function CommandPaletteModal(props: {
   onMoveActiveNode?: () => void;
   vimMode?: boolean;
   onToggleVimMode?: () => void;
-  onOpenGlobalSearch?: () => void;
+  onOpenGlobalSearch?: (initialQuery?: string) => void;
   onOpenGraph?: () => void;
   onOpenVaultHealth?: () => void;
   onOpenActivityFeed?: () => void;
@@ -1184,6 +1184,30 @@ export function CommandPaletteModal(props: {
     }
   }
 
+  const quickTags = createMemo(() => getSearchIndex(visibleNodes()).topTags.slice(0, 6));
+  const quickModels = createMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of props.models) {
+      if (m.name && !seen.has(m.name)) {
+        seen.add(m.name);
+        out.push(m.name);
+      }
+      if (out.length >= 5) break;
+    }
+    return out;
+  });
+
+  function toggleQueryToken(token: string) {
+    const cur = query().trim();
+    const parts = cur ? cur.split(/\s+/) : [];
+    const low = token.toLowerCase();
+    const has = parts.some((p) => p.toLowerCase() === low);
+    const next = has ? parts.filter((p) => p.toLowerCase() !== low) : [...parts, token];
+    setQuery(next.join(" "));
+    setActiveIdx(0);
+  }
+
   return (
     <div class="modal-backdrop cmd-backdrop" onClick={props.onClose}>
       <div
@@ -1257,7 +1281,70 @@ export function CommandPaletteModal(props: {
                 );
               }}
             </For>
+            <Show when={props.onOpenGlobalSearch}>
+              <button
+                type="button"
+                class="cmd-quick-chip"
+                style="margin-left: auto"
+                title="Search inside all page bodies & jump to headings (Ctrl+Shift+F)"
+                onClick={() => {
+                  const q = query().trim();
+                  props.onClose();
+                  props.onOpenGlobalSearch?.(q);
+                }}
+              >
+                <span>Full text ↗</span>
+              </button>
+            </Show>
           </div>
+          <Show when={quickTags().length > 0 || quickModels().length > 0}>
+            <div
+              class="cmd-filter-bar cmd-quick-chips"
+              style="padding-top: 0; gap: 5px; overflow-x: auto; flex-wrap: nowrap"
+              aria-label="Quick tag and model filters"
+            >
+              <For each={quickModels()}>
+                {(mName) => {
+                  const tok = `model:${mName}`;
+                  const active = () =>
+                    query()
+                      .toLowerCase()
+                      .split(/\s+/)
+                      .includes(tok.toLowerCase());
+                  return (
+                    <button
+                      type="button"
+                      class={active() ? "cmd-quick-chip active" : "cmd-quick-chip"}
+                      style="flex-shrink: 0"
+                      onClick={() => toggleQueryToken(tok)}
+                    >
+                      <span>❖ {mName}</span>
+                    </button>
+                  );
+                }}
+              </For>
+              <For each={quickTags()}>
+                {(tag) => {
+                  const tok = `#${tag}`;
+                  const active = () =>
+                    query()
+                      .toLowerCase()
+                      .split(/\s+/)
+                      .includes(tok.toLowerCase());
+                  return (
+                    <button
+                      type="button"
+                      class={active() ? "cmd-quick-chip active" : "cmd-quick-chip"}
+                      style="flex-shrink: 0"
+                      onClick={() => toggleQueryToken(tok)}
+                    >
+                      <span>{tok}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
         </Show>
 
         <div class="cmd-results">

@@ -1,8 +1,9 @@
 // Trackr PWA Service Worker: instant app-shell loading + offline read fallback.
 // Never caches auth endpoints or non-GET mutations.
 
-const SHELL_CACHE = "trackr-shell-v21";
-const DATA_CACHE = "trackr-data-v21";
+const SHELL_CACHE = "trackr-shell-v22";
+const DATA_CACHE = "trackr-data-v22";
+const APP_SHELL_KEY = "/__trackr_app_shell__";
 const PRECACHE = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {
@@ -30,6 +31,7 @@ function isCacheableReadApi(pathname) {
   if (pathname.includes("/api/v1/auth/")) return false;
   if (pathname.includes("/api/v1/sync/")) return false;
   return (
+    pathname.endsWith("/api/v1/bootstrap") ||
     pathname.endsWith("/api/v1/meta") ||
     pathname.endsWith("/api/v1/workspaces") ||
     /\/api\/v1\/workspaces\/\d+\/(nodes|blocks|models)$/.test(pathname)
@@ -77,7 +79,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: network-first with cached app shell fallback for offline open.
+  // Navigation requests: network-first with resilient cached app-shell fallback for offline open.
   if (req.mode === "navigate") {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
@@ -85,10 +87,16 @@ self.addEventListener("fetch", (event) => {
           const res = await fetch(req);
           if (res.ok && res.headers.get("content-type")?.includes("text/html")) {
             cache.put(req, res.clone());
+            cache.put(APP_SHELL_KEY, res.clone());
           }
           return res;
         } catch {
-          return (await cache.match(req)) || (await cache.match("/")) || Response.error();
+          return (
+            (await cache.match(req)) ||
+            (await cache.match(APP_SHELL_KEY)) ||
+            (await cache.match("/")) ||
+            Response.error()
+          );
         }
       }),
     );
