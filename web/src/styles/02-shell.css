@@ -86,6 +86,8 @@
 .tree-item.active {
   background: var(--accent-soft);
   color: var(--text);
+  font-weight: 500;
+  box-shadow: inset 2.5px 0 0 var(--accent);
 }
 
 .tree-chevron {
@@ -946,6 +948,7 @@
   border-color: var(--border);
   font-weight: 500;
   position: relative;
+  box-shadow: inset 0 1.5px 0 var(--accent);
 }
 
 .ws-tab.active::after {

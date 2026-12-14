@@ -867,14 +867,14 @@
 .page-add-prop-quiet {
   background: transparent;
   border: none;
-  padding: 3px 6px;
-  margin-left: -6px;
-  border-radius: 5px;
-  color: var(--muted);
+  padding: 4px 7px;
+  margin-left: -7px;
+  border-radius: 6px;
+  color: var(--text-soft);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
-  opacity: 0.85;
+  opacity: 0.72;
   transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
 }
 

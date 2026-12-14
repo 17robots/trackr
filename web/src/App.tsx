@@ -1729,11 +1729,7 @@ export function App() {
             onFocusIn={() => setActivePane("primary")}
           >
           <Show when={offlineConflicts().length > 0}>
-            <div
-              class="offline-pending-banner"
-              style="margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--warn, #d97706); background: color-mix(in srgb, var(--warn, #d97706) 12%, var(--surface)); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px"
-              role="alert"
-            >
+            <div class="offline-pending-banner is-conflict" role="alert">
               <span>
                 ⚠ <strong>{offlineConflicts().length}</strong> offline edit conflict
                 {offlineConflicts().length === 1 ? "" : "s"} (server changed while offline)
@@ -1748,11 +1744,7 @@ export function App() {
             </div>
           </Show>
           <Show when={totalPendingOffline() > 0 && offlineConflicts().length === 0}>
-            <div
-              class="offline-pending-banner"
-              style="margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--subtle-bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px"
-              role="status"
-            >
+            <div class="offline-pending-banner" role="status">
               <span style="display: inline-flex; align-items: center; gap: 7px">
                 <span class={isOnline() && connected() ? "status-dot online" : "status-dot"} />
                 <span>

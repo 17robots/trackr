@@ -90,7 +90,7 @@ export function EnterpriseAuditPanel(props: EnterpriseAuditPanelProps) {
 
   return (
     <div style="display: flex; flex-direction: column; gap: 12px">
-      <div style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)">
+      <div class="surface-card">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
           <div>
             <div style="font-weight: 600; font-size: 13px">
@@ -122,7 +122,7 @@ export function EnterpriseAuditPanel(props: EnterpriseAuditPanelProps) {
         </div>
       </div>
 
-      <div style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)">
+      <div class="surface-card">
         <div class="accounts-section-title" style="margin-top: 0">
           Security Policies
         </div>
@@ -183,7 +183,7 @@ export function EnterpriseAuditPanel(props: EnterpriseAuditPanelProps) {
             </div>
           }
         >
-          <div style="max-height: 280px; overflow-y: auto; border: 1px solid var(--border); border-radius: 7px">
+          <div class="audit-table-wrap">
             <table class="data-table accounts-table">
               <thead>
                 <tr>

@@ -1750,9 +1750,10 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                         {formatBytesGiB(myPlan().quota_bytes)}
                       </div>
                       <Show when={myPlan().quota_bytes > 0}>
-                        <div style="margin-top: 5px; height: 5px; border-radius: 99px; background: var(--border); overflow: hidden; max-width: 280px">
+                        <div class="storage-bar">
                           <div
-                            style={`height: 100%; background: var(--accent); width: ${Math.min(100, Math.round(((pd().storage_used_bytes ?? 0) / myPlan().quota_bytes) * 100))}%`}
+                            class="storage-bar-fill"
+                            style={`width: ${Math.min(100, Math.round(((pd().storage_used_bytes ?? 0) / myPlan().quota_bytes) * 100))}%`}
                           />
                         </div>
                       </Show>

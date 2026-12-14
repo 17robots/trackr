@@ -259,7 +259,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
 
         <Show when={selectedOrg()}>
           {(org) => (
-            <div style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 10px">
+            <div class="surface-card">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
                 <div>
                   <div style="font-weight: 600; font-size: 13.5px">{org().name}</div>

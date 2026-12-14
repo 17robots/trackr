@@ -165,9 +165,7 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
                   return countOfflineEditsFor(s.url) + countOfflineAttachmentsFor(s.url);
                 };
                 return (
-                  <div
-                    style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg); font-size: 12px"
-                  >
+                  <div class="surface-row">
                     <div style="min-width: 0; flex: 1">
                       <div style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
                         {s.title}
@@ -233,7 +231,7 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
             </div>
             <For each={localVaults()}>
               {(lv) => (
-                <div style="padding: 7px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg); font-size: 12px">
+                <div class="surface-card" style="padding: 8px 10px; gap: 6px; font-size: 12px">
                   <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
                     <span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
                       📱 {lv.title}
