@@ -28,7 +28,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.18.5"
+pub const Version: str = "0.18.6"
 
 const MaxPresence: usize = 64
 
@@ -243,7 +243,7 @@ fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
   if req_accepts_gzip && body.len >= 1024 {
     gz_arena := mem.arena_alloc(0)
     defer mem.arena_release(gz_arena)
-    gz := gzip.compress(gz_arena, body, 4)
+    gz := gzip.compress(gz_arena, body, 1)
     if gz.len > 0 && gz.len < body.len {
       headers[1] = http.Header{ name: "Vary", value: "Origin, Accept-Encoding" }
       headers[n] = http.Header{ name: "Content-Encoding", value: "gzip" }
@@ -793,58 +793,66 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   body_mode := query_include_bodies_mode(arena, req)
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  workspaces := core.list_workspaces(arena, app.engine) catch {
-    try send_json(res, 500, encode_error(arena, "failed to list workspaces"))
-    return
-  }
+  workspaces: []const core.Workspace
   ws_id: i64 = 0
-  if preferred_ws_id > 0 {
-    for ws in workspaces {
-      if ws.id == preferred_ws_id {
-        ws_id = ws.id
-        break
-      }
-    }
-  }
-  if ws_id == 0 && workspaces.len > 0 {
-    ws_id = workspaces[0].id
-  }
   models: []const core.Model
   nodes: []const core.Node
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
   blocks: []const core.ContainerBlock
   event_seq: i64 = 0
   form_ids: []i64
   forms: []core.ModelForm
   form_count: usize = 0
-  if ws_id > 0 {
-    models = core.list_models(arena, app.engine, ws_id) catch []
-    if models.len > 0 {
-      form_ids = mem.push_array<i64>(arena, models.len)
-      forms = mem.push_array<core.ModelForm>(arena, models.len)
-      for m in models {
-        f := core.describe_model_form_scoped(arena, app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
-        form_ids[form_count] = m.id
-        forms[form_count] = f
-        form_count += 1
-      }
-    }
-    nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
-      workspace_id: ws_id,
-      scope: .Global,
-      limit: core.NoLimit,
-    }) catch {
-      try send_json(res, 500, encode_error(arena, "failed to query nodes"))
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    workspaces = core.list_workspaces(arena, app.engine) catch {
+      try send_json(res, 500, encode_error(arena, "failed to list workspaces"))
       return
     }
-    blocks = core.list_all_blocks(arena, app.engine, ws_id) catch []
-    event_seq = core.latest_event_seq(arena, app.engine, ws_id) catch 0
+    if preferred_ws_id > 0 {
+      for ws in workspaces {
+        if ws.id == preferred_ws_id {
+          ws_id = ws.id
+          break
+        }
+      }
+    }
+    if ws_id == 0 && workspaces.len > 0 {
+      ws_id = workspaces[0].id
+    }
+    if ws_id > 0 {
+      models = core.list_models(arena, app.engine, ws_id) catch []
+      if models.len > 0 {
+        form_ids = mem.push_array<i64>(arena, models.len)
+        forms = mem.push_array<core.ModelForm>(arena, models.len)
+        for m in models {
+          f := core.describe_model_form_scoped(arena, app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
+          form_ids[form_count] = m.id
+          forms[form_count] = f
+          form_count += 1
+        }
+      }
+      nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
+        workspace_id: ws_id,
+        scope: .Global,
+        limit: core.NoLimit,
+      }) catch {
+        try send_json(res, 500, encode_error(arena, "failed to query nodes"))
+        return
+      }
+      if nodes.len > 0 {
+        all_models = core.list_workspace_node_models(arena, app.engine, ws_id) catch []
+        all_props = core.list_workspace_props(arena, app.engine, ws_id) catch []
+      }
+      blocks = core.list_all_blocks(arena, app.engine, ws_id) catch []
+      event_seq = core.latest_event_seq(arena, app.engine, ws_id) catch 0
+    }
   }
   max_body_bytes := resolve_max_body_bytes(body_mode, nodes)
-  try send_json(res, 200, encode_bootstrap(
+  try send_json(res, 200, encode_bootstrap_preloaded(
     arena,
-    app.engine,
     Version,
     workspaces,
     ws_id,
@@ -852,6 +860,8 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     form_ids[..form_count],
     forms[..form_count],
     nodes,
+    all_models,
+    all_props,
     blocks,
     event_seq,
     max_body_bytes,
@@ -885,17 +895,26 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     return
   }
   body_mode := query_include_bodies_mode(arena, req)
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  nodes := core.query_collection(arena, app.engine, core.CollectionQuery{
-    workspace_id: ws_id,
-    scope: .Global,
-    limit: core.NoLimit,
-  }) catch {
-    try send_json(res, 500, encode_error(arena, "failed to query nodes"))
-    return
+  nodes: []const core.Node
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
+      workspace_id: ws_id,
+      scope: .Global,
+      limit: core.NoLimit,
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to query nodes"))
+      return
+    }
+    if nodes.len > 0 {
+      all_models = core.list_node_models_for_nodes(arena, app.engine, ws_id, nodes) catch []
+      all_props = core.list_props_for_nodes(arena, app.engine, ws_id, nodes) catch []
+    }
   }
-  try send_json(res, 200, encode_nodes_opts(arena, app.engine, nodes, resolve_max_body_bytes(body_mode, nodes)))
+  try send_json(res, 200, encode_nodes_preloaded_opts(arena, nodes, all_models, all_props, resolve_max_body_bytes(body_mode, nodes)))
 }
 
 fn handle_create_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -1109,13 +1128,22 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     q.prop_eq = orm.some<str>(pe_v.text)
   }
 
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  nodes := core.query_collection(arena, app.engine, q) catch {
-    try send_json(res, 500, encode_error(arena, "query failed"))
-    return
+  nodes: []const core.Node
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    nodes = core.query_collection(arena, app.engine, q) catch {
+      try send_json(res, 500, encode_error(arena, "query failed"))
+      return
+    }
+    if nodes.len > 0 {
+      all_models = core.list_node_models_for_nodes(arena, app.engine, ws_id, nodes) catch []
+      all_props = core.list_props_for_nodes(arena, app.engine, ws_id, nodes) catch []
+    }
   }
-  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+  try send_json(res, 200, encode_nodes_preloaded_opts(arena, nodes, all_models, all_props, -1))
 }
 
 fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -1125,11 +1153,14 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  blocks := core.list_all_blocks(arena, app.engine, ws_id) catch {
-    try send_json(res, 500, encode_error(arena, "failed to list blocks"))
-    return
+  blocks: []const core.ContainerBlock
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    blocks = core.list_all_blocks(arena, app.engine, ws_id) catch {
+      try send_json(res, 500, encode_error(arena, "failed to list blocks"))
+      return
+    }
   }
   try send_json(res, 200, encode_blocks(arena, blocks))
 }
@@ -1312,13 +1343,22 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
   lbuf := mem.push_bytes(arena, 64)
   lstr := http.query_or(req, "limit", lbuf, "50") catch "50"
   limit := parse.value<i64>(lstr) catch 50
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  nodes := core.search_nodes(arena, app.engine, ws_id, q, limit) catch {
-    try send_json(res, 500, encode_error(arena, "search failed"))
-    return
+  nodes: []const core.Node
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    nodes = core.search_nodes(arena, app.engine, ws_id, q, limit) catch {
+      try send_json(res, 500, encode_error(arena, "search failed"))
+      return
+    }
+    if nodes.len > 0 {
+      all_models = core.list_node_models_for_nodes(arena, app.engine, ws_id, nodes) catch []
+      all_props = core.list_props_for_nodes(arena, app.engine, ws_id, nodes) catch []
+    }
   }
-  try send_json(res, 200, encode_nodes(arena, app.engine, nodes))
+  try send_json(res, 200, encode_nodes_preloaded_opts(arena, nodes, all_models, all_props, -1))
 }
 
 fn handle_list_events(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

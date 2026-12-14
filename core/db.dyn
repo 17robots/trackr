@@ -12,7 +12,7 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     _ = try orm.exec_sql(arena, db, "PRAGMA busy_timeout = 5000")
     _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -8000")
     _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
-    _ = orm.exec_sql(arena, db, "PRAGMA mmap_size = 0") catch 0
+    _ = orm.exec_sql(arena, db, "PRAGMA mmap_size = 67108864") catch 0
   }
   migrations: [12]orm.Migration = [
     orm.Migration{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
@@ -93,6 +93,15 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
   // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
   if db.dialect == .Sqlite {
+    fts_had_triggers := true
+    _ = orm.one_sql<IdRow>(
+      arena,
+      db,
+      "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au' LIMIT 1",
+    ) catch {
+      fts_had_triggers = false
+      break IdRow{}
+    }
     fts_ok := true
     _ = orm.exec_sql(
       arena,
@@ -118,8 +127,13 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
       ) catch 0
-      _ = orm.exec_sql(arena, db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
+      if !fts_had_triggers {
+        _ = orm.exec_sql(arena, db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
+      }
     }
+    // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
+    _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
+    _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch 0
   }
 
   // Change-log triggers read the current columns, so they go in last. Before
@@ -130,6 +144,7 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     try add_column_if_missing(arena, db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
     try add_column_if_missing(arena, db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
     try add_column_if_missing(arena, db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
+    _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
     try ensure_sync_tables(arena, db)
     try ensure_prop_time_triggers(arena, db)
   }

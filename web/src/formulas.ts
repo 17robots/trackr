@@ -559,7 +559,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
   }
   if (fn === "children_rollup") {
     if (!env.node || !env.allNodes) return 0;
-    const children = env.allNodes.filter((n) => n.parent_id === env.node!.id);
+    const children = getNodeTreeIndex(env.allNodes).byParent.get(env.node.id) ?? [];
     const hasSecond = args.length >= 2 && !isBlank(args[1]);
     const propKey = hasSecond ? String(args[0] ?? "").trim() : "";
     const agg = (hasSecond ? String(args[1] ?? "") : String(args[0] ?? "count")).trim().toLowerCase();
@@ -718,7 +718,7 @@ export function readNodeField(
   if (low === "models") return node.models.join(", ");
   if (low === "page") {
     if (node.parent_id === null || !ctx?.allNodes) return "Root";
-    return ctx.allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
+    return getNodeTreeIndex(ctx.allNodes).byId.get(node.parent_id)?.title ?? "Workspace";
   }
   if (ctx?.formsByModel) {
     const computed = computedFieldValue(node, name, ctx.allNodes ?? [], ctx.formsByModel);
@@ -816,11 +816,62 @@ function parseIdListProp(raw: unknown): number[] {
 }
 
 /** Finds both reverse-linked pages (whose prop[relKey] points here) and forward-linked pages (referenced by node.props[relKey]). */
+interface NodeTreeIndex {
+  byId: Map<number, TrackrNode>;
+  byParent: Map<number, TrackrNode[]>;
+  reverseRelByKey: Map<string, Map<number, TrackrNode[]>>;
+}
+
+const nodeTreeIndexCache = new WeakMap<TrackrNode[], NodeTreeIndex>();
+
+/** Cached O(1) lookup tables (by id, by parent_id, and lazy reverse relation maps) per allNodes snapshot. */
+export function getNodeTreeIndex(allNodes: TrackrNode[]): NodeTreeIndex {
+  const hit = nodeTreeIndexCache.get(allNodes);
+  if (hit) return hit;
+  const byId = new Map<number, TrackrNode>();
+  const byParent = new Map<number, TrackrNode[]>();
+  for (const n of allNodes) {
+    byId.set(n.id, n);
+    if (n.parent_id !== null) {
+      let kids = byParent.get(n.parent_id);
+      if (!kids) {
+        kids = [];
+        byParent.set(n.parent_id, kids);
+      }
+      kids.push(n);
+    }
+  }
+  const idx: NodeTreeIndex = { byId, byParent, reverseRelByKey: new Map() };
+  nodeTreeIndexCache.set(allNodes, idx);
+  return idx;
+}
+
+function getReverseRelationMap(allNodes: TrackrNode[], relKey: string): Map<number, TrackrNode[]> {
+  const idx = getNodeTreeIndex(allNodes);
+  let rev = idx.reverseRelByKey.get(relKey);
+  if (rev) return rev;
+  rev = new Map<number, TrackrNode[]>();
+  for (const n of allNodes) {
+    const raw = n.props[relKey];
+    if (raw === undefined || raw === null || raw === "") continue;
+    for (const targetId of parseIdListProp(raw)) {
+      if (targetId === n.id) continue;
+      let list = rev.get(targetId);
+      if (!list) {
+        list = [];
+        rev.set(targetId, list);
+      }
+      list.push(n);
+    }
+  }
+  idx.reverseRelByKey.set(relKey, rev);
+  return rev;
+}
+
 function findRelatedNodes(node: TrackrNode, relKey: string, allNodes: TrackrNode[]): TrackrNode[] {
   const seen = new Set<number>();
   const out: TrackrNode[] = [];
-  const byId = new Map<number, TrackrNode>();
-  for (const n of allNodes) byId.set(n.id, n);
+  const { byId } = getNodeTreeIndex(allNodes);
 
   // Forward links stored on this node (single id or comma-separated ids)
   for (const targetId of parseIdListProp(node.props[relKey])) {
@@ -832,11 +883,11 @@ function findRelatedNodes(node: TrackrNode, relKey: string, allNodes: TrackrNode
     }
   }
 
-  // Reverse links: other nodes whose props[relKey] references this node
-  for (const n of allNodes) {
-    if (n.id === node.id || seen.has(n.id)) continue;
-    const ids = parseIdListProp(n.props[relKey]);
-    if (ids.includes(node.id)) {
+  // Reverse links: cached O(1) lookup of other nodes whose props[relKey] references this node
+  const rev = getReverseRelationMap(allNodes, relKey).get(node.id);
+  if (rev) {
+    for (const n of rev) {
+      if (n.id === node.id || seen.has(n.id)) continue;
       seen.add(n.id);
       out.push(n);
     }

@@ -5,10 +5,19 @@
 use "core/bytes"
 use json "heap/encoding/json"
 
-// Worst-case encoded size of a JSON string: every byte escaped as \u00XX,
-// plus quotes and a separator.
+// Exact encoded size of a JSON string (plus quotes and separator headroom).
+// Avoids 6x worst-case over-allocation on large markdown/property payloads.
 pub fn json_text_size(s: str) usize {
-  return s.len * 6 + 4
+  extra: usize = 0
+  for i in 0..s.len {
+    c := s[i]
+    if c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t' || c == 0x08 || c == 0x0c {
+      extra += 1
+    } else if c < 0x20 {
+      extra += 5
+    }
+  }
+  return s.len + extra + 4
 }
 
 // Room for one member's key, separators and a number or literal value.

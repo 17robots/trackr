@@ -39,12 +39,19 @@ test-all: test
 # Build optimized release binary
 release: ensure-ui-bundle
     mkdir -p build
-    {{dyn}} build . --release --output build/trackr
+    {{dyn}} build . --release --output build/trackr.new
+    mv -f build/trackr.new build/trackr
 
 # Build the desktop app (Linux: GTK 3 + WebKitGTK 4.1) next to build/trackr
 build-desktop: ensure-ui-bundle
     mkdir -p build
     {{dyn}} build desktop --output build/trackr-desktop.new
+    mv -f build/trackr-desktop.new build/trackr-desktop
+
+# Build optimized release desktop app next to build/trackr
+build-desktop-release: ensure-ui-bundle
+    mkdir -p build
+    {{dyn}} build desktop --release --output build/trackr-desktop.new
     mv -f build/trackr-desktop.new build/trackr-desktop
 
 # (vault=FOLDER serves that folder; vault=FOLDER/NAME.trackr also opens that vault)
@@ -57,8 +64,8 @@ desktop vault="": build-all build-desktop
 test-desktop: build-all build-desktop
     ./desktop/smoke.sh
 
-# Install the desktop app for this user (single-file binaries, icon, .trackr MIME, app menu entry)
-install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
+# Install the desktop app for this user (optimized single-file binaries, icon, .trackr MIME, app menu entry)
+install-desktop prefix=(env('HOME') / ".local"): build-web release build-desktop-release
     mkdir -p "{{prefix}}/bin" "{{prefix}}/share/applications" "{{prefix}}/share/mime/packages" \
       "{{prefix}}/share/icons/hicolor/scalable/apps" "{{prefix}}/share/icons/hicolor/256x256/apps"
     install -m 755 build/trackr build/trackr-desktop packaging/trackr-quick-capture "{{prefix}}/bin/"
@@ -73,7 +80,7 @@ install-desktop prefix=(env('HOME') / ".local"): build-all build-desktop
     @echo "Installed. Launch Trackr from your app menu, double-click any .trackr file, or run trackr-desktop."
 
 # Build downloadable Linux packages (tar.gz + AppImage when appimagetool is available) into build/dist/
-package-linux: build-all build-desktop
+package-linux: build-web release build-desktop-release
     ./packaging/linux/build-package.sh
 
 # Build the web UI and sync it into the native iOS/Android Capacitor wrapper (mobile/)

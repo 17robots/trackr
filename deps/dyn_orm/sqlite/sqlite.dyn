@@ -12,7 +12,7 @@ struct Conn {
   db: sq.Database,
 }
 
-fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
+pub fn bind_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
   for i in 0..params.len {
     idx := i + 1
     case params[i] {
@@ -30,6 +30,11 @@ fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
   }
 }
 
+pub fn raw_database(db: *const orm.Db) sq.Database {
+  conn := #cast(*Conn, db.ctx)
+  return conn.db
+}
+
 fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const orm.Value) i64!io.IoErr {
   conn := #cast(*Conn, ctx)
   // Support multi-statement DDL scripts when there are no bound parameters.
@@ -41,7 +46,7 @@ fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const or
   prep := try sq.prepare(conn.db, sql_text)
   if prep.empty { return 0 }
   defer sq.finalize(&prep.statement)
-  try bind_orm_params(&prep.statement, params)
+  try bind_params(&prep.statement, params)
   for {
     st := try sq.step(&prep.statement)
     if st == .Done { break }
@@ -54,7 +59,7 @@ fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const o
   prep := try sq.prepare(conn.db, sql_text)
   if prep.empty { return orm.ResultSet{} }
   defer sq.finalize(&prep.statement)
-  try bind_orm_params(&prep.statement, params)
+  try bind_params(&prep.statement, params)
 
   ncols := sq.column_count(&prep.statement)
   rows := array.make_borrowing<orm.Row>(arena)
@@ -69,8 +74,20 @@ fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const o
         .Null => { cells[c] = .Null }
         .Integer => { cells[c] = .Int(col.integer) }
         .Float => { cells[c] = .Float(col.real) }
-        .Text => { cells[c] = .Text(strings.clone(arena, col.bytes)) }
-        .Blob => { cells[c] = .Blob(strings.clone(arena, col.bytes)) }
+        .Text => {
+          if col.bytes.len == 0 {
+            cells[c] = .Text("")
+          } else {
+            cells[c] = .Text(strings.clone(arena, col.bytes))
+          }
+        }
+        .Blob => {
+          if col.bytes.len == 0 {
+            cells[c] = .Blob("")
+          } else {
+            cells[c] = .Blob(strings.clone(arena, col.bytes))
+          }
+        }
       }
     }
     array.push(&rows, orm.Row{ cells: cells })

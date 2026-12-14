@@ -8,6 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
+import { getNodeTreeIndex } from "../formulas";
 import type { ObsidianMode } from "../ObsidianEditor";
 import type { BlockSurfaceProps } from "./blockSurface";
 import type { CollectionBlockActions } from "./collectionBlocks";
@@ -198,7 +199,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     };
     const childCount = () => {
       const t = target();
-      return t ? props.allNodes.filter((n) => n.parent_id === t.id).length : 0;
+      return t ? (getNodeTreeIndex(props.allNodes).byParent.get(t.id)?.length ?? 0) : 0;
     };
     const icon = () => (isDiagram() ? "❖" : pageIcon(target()));
     const title = () => target()?.title || cfg().title || "Page";

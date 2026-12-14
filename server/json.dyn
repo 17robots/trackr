@@ -15,7 +15,7 @@ pub const EncodeFailed: str = "{\"error\":\"response could not be encoded\"}"
 // Worst-case encoded size of a JSON string: every byte escaped as \u00XX,
 // plus quotes and a separator.
 fn jsize(s: str) usize {
-  return s.len * 6 + 4
+  return core.json_text_size(s)
 }
 
 // Room for one member's key, separators and a number or literal value.
@@ -149,14 +149,16 @@ pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []c
   return finish_or_fail(&w)
 }
 
-pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) []const u8 {
+pub fn encode_nodes_preloaded_opts(
+  arena: *mem.Arena,
+  nodes: []const core.Node,
+  all_models: []const core.NodeModelRow,
+  all_props: []const core.NodeProp,
+  max_body_bytes: i64,
+) []const u8 {
   if nodes.len == 0 {
     return "{\"nodes\":[]}"
   }
-  ws_id := nodes[0].workspace_id
-  all_models := core.list_workspace_node_models(arena, eng, ws_id) catch []
-  all_props := core.list_workspace_props(arena, eng, ws_id) catch []
-
   size: usize = 2 * MemberSize
   for n in nodes {
     inc := max_body_bytes < 0 || (max_body_bytes > 0 && n.body_md.len <= #cast(usize, max_body_bytes))
@@ -181,13 +183,22 @@ pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []co
   return finish_or_fail(&w)
 }
 
+pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) []const u8 {
+  if nodes.len == 0 {
+    return "{\"nodes\":[]}"
+  }
+  ws_id := nodes[0].workspace_id
+  all_models := core.list_node_models_for_nodes(arena, eng, ws_id, nodes) catch []
+  all_props := core.list_props_for_nodes(arena, eng, ws_id, nodes) catch []
+  return encode_nodes_preloaded_opts(arena, nodes, all_models, all_props, max_body_bytes)
+}
+
 pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) []const u8 {
   return encode_nodes_opts(arena, eng, nodes, -1)
 }
 
-pub fn encode_bootstrap(
+pub fn encode_bootstrap_preloaded(
   arena: *mem.Arena,
-  eng: *const core.Engine,
   version: str,
   workspaces: []const core.Workspace,
   ws_id: i64,
@@ -195,17 +206,12 @@ pub fn encode_bootstrap(
   form_model_ids: []const i64,
   forms: []const core.ModelForm,
   nodes: []const core.Node,
+  all_models: []const core.NodeModelRow,
+  all_props: []const core.NodeProp,
   blocks: []const core.ContainerBlock,
   event_seq: i64,
   max_body_bytes: i64,
 ) []const u8 {
-  all_models: []const core.NodeModelRow
-  all_props: []const core.NodeProp
-  if ws_id > 0 && nodes.len > 0 {
-    all_models = core.list_workspace_node_models(arena, eng, ws_id) catch []
-    all_props = core.list_workspace_props(arena, eng, ws_id) catch []
-  }
-
   all_included := true
   size: usize = 16 * MemberSize + jsize(version)
   for ws in workspaces {
@@ -282,6 +288,43 @@ pub fn encode_bootstrap(
 
   json.object_end(&w)
   return finish_or_fail(&w)
+}
+
+pub fn encode_bootstrap(
+  arena: *mem.Arena,
+  eng: *const core.Engine,
+  version: str,
+  workspaces: []const core.Workspace,
+  ws_id: i64,
+  models: []const core.Model,
+  form_model_ids: []const i64,
+  forms: []const core.ModelForm,
+  nodes: []const core.Node,
+  blocks: []const core.ContainerBlock,
+  event_seq: i64,
+  max_body_bytes: i64,
+) []const u8 {
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  if ws_id > 0 && nodes.len > 0 {
+    all_models = core.list_workspace_node_models(arena, eng, ws_id) catch []
+    all_props = core.list_workspace_props(arena, eng, ws_id) catch []
+  }
+  return encode_bootstrap_preloaded(
+    arena,
+    version,
+    workspaces,
+    ws_id,
+    models,
+    form_model_ids,
+    forms,
+    nodes,
+    all_models,
+    all_props,
+    blocks,
+    event_seq,
+    max_body_bytes,
+  )
 }
 
 pub fn encode_block(arena: *mem.Arena, b: core.ContainerBlock) []const u8 {

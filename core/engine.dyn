@@ -12,6 +12,7 @@ use "std/time"
 use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
+use sq "vendor/sqlite"
 
 pub struct Engine {
   db: orm.Db,
@@ -875,13 +876,202 @@ pub fn list_props(arena: *mem.Arena, eng: *const Engine, node_id: i64) []NodePro
   )
 }
 
+// --- Direct zero-reflection SQLite scanners for hot bulk read paths ---
+
+fn sq_col_str(arena: *mem.Arena, stmt: *sq.Statement, idx: usize) str!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Text => {
+      if col.bytes.len == 0 { return "" }
+      return strings.clone(arena, col.bytes)
+    }
+    .Blob => {
+      if col.bytes.len == 0 { return "" }
+      return strings.clone(arena, col.bytes)
+    }
+    .Integer => { return strings.format(arena, "{}", col.integer) }
+    .Float => { return strings.format(arena, "{}", col.real) }
+    .Null => { return "" }
+  }
+}
+
+fn sq_col_i64(stmt: *sq.Statement, idx: usize) i64!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Integer => { return col.integer }
+    .Float => { return #cast(i64, col.real) }
+    _ => { return 0 }
+  }
+}
+
+fn sq_col_null_i64(stmt: *sq.Statement, idx: usize) orm.Null<i64>!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Null => { return orm.none<i64>() }
+    .Integer => { return orm.some<i64>(col.integer) }
+    .Float => { return orm.some<i64>(#cast(i64, col.real)) }
+    _ => { return orm.none<i64>() }
+  }
+}
+
+fn sq_col_null_f64(stmt: *sq.Statement, idx: usize) orm.Null<f64>!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Null => { return orm.none<f64>() }
+    .Float => { return orm.some<f64>(col.real) }
+    .Integer => { return orm.some<f64>(#cast(f64, col.integer)) }
+    _ => { return orm.none<f64>() }
+  }
+}
+
+fn sqlite_scan_nodes(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []Node!io.IoErr {
+  raw := sqlitedb.raw_database(&eng.db)
+  prep := try sq.prepare(raw, sql_text)
+  if prep.empty { return [] }
+  defer sq.finalize(&prep.statement)
+  try sqlitedb.bind_params(&prep.statement, params)
+  out := array.make_borrowing<Node>(arena)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    array.push(&out, Node{
+      id: try sq_col_i64(&prep.statement, 0),
+      workspace_id: try sq_col_i64(&prep.statement, 1),
+      parent_id: try sq_col_null_i64(&prep.statement, 2),
+      kind: try sq_col_str(arena, &prep.statement, 3),
+      title: try sq_col_str(arena, &prep.statement, 4),
+      body_md: try sq_col_str(arena, &prep.statement, 5),
+      view_mode: try sq_col_str(arena, &prep.statement, 6),
+      updated_at: try sq_col_str(arena, &prep.statement, 7),
+    })
+  }
+  return out.items
+}
+
+fn sqlite_scan_props(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr {
+  raw := sqlitedb.raw_database(&eng.db)
+  prep := try sq.prepare(raw, sql_text)
+  if prep.empty { return [] }
+  defer sq.finalize(&prep.statement)
+  try sqlitedb.bind_params(&prep.statement, params)
+  out := array.make_borrowing<NodeProp>(arena)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    array.push(&out, NodeProp{
+      node_id: try sq_col_i64(&prep.statement, 0),
+      workspace_id: try sq_col_i64(&prep.statement, 1),
+      key: try sq_col_str(arena, &prep.statement, 2),
+      val_type: try sq_col_str(arena, &prep.statement, 3),
+      val_text: try sq_col_str(arena, &prep.statement, 4),
+      val_num: try sq_col_null_f64(&prep.statement, 5),
+      val_bool: try sq_col_null_i64(&prep.statement, 6),
+      val_dcf: try sq_col_str(arena, &prep.statement, 7),
+    })
+  }
+  return out.items
+}
+
+fn sqlite_scan_node_models(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeModelRow!io.IoErr {
+  raw := sqlitedb.raw_database(&eng.db)
+  prep := try sq.prepare(raw, sql_text)
+  if prep.empty { return [] }
+  defer sq.finalize(&prep.statement)
+  try sqlitedb.bind_params(&prep.statement, params)
+  out := array.make_borrowing<NodeModelRow>(arena)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    array.push(&out, NodeModelRow{
+      node_id: try sq_col_i64(&prep.statement, 0),
+      name: try sq_col_str(arena, &prep.statement, 1),
+    })
+  }
+  return out.items
+}
+
+fn sqlite_scan_blocks(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []ContainerBlock!io.IoErr {
+  raw := sqlitedb.raw_database(&eng.db)
+  prep := try sq.prepare(raw, sql_text)
+  if prep.empty { return [] }
+  defer sq.finalize(&prep.statement)
+  try sqlitedb.bind_params(&prep.statement, params)
+  out := array.make_borrowing<ContainerBlock>(arena)
+  for {
+    st := try sq.step(&prep.statement)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    array.push(&out, ContainerBlock{
+      id: try sq_col_i64(&prep.statement, 0),
+      workspace_id: try sq_col_i64(&prep.statement, 1),
+      container_id: try sq_col_i64(&prep.statement, 2),
+      kind: try sq_col_str(arena, &prep.statement, 3),
+      config_dcf: try sq_col_str(arena, &prep.statement, 4),
+    })
+  }
+  return out.items
+}
+
+fn append_node_id_list(b: *strings.Builder, nodes: []const Node) {
+  for i in 0..nodes.len {
+    if i > 0 { strings.push_byte(b, ',') }
+    v := nodes[i].id
+    if v < 0 {
+      strings.push_byte(b, '-')
+      v = -v
+    }
+    buf: [24]u8
+    n: usize = 0
+    if v == 0 {
+      buf[0] = '0'
+      n = 1
+    } else {
+      for v > 0 {
+        buf[n] = #cast(u8, '0' + (v % 10))
+        v = v / 10
+        n += 1
+      }
+    }
+    for n > 0 {
+      n -= 1
+      strings.push_byte(b, buf[n])
+    }
+  }
+}
+
 pub fn list_workspace_props(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [orm.val(workspace_id)]
+    return try sqlite_scan_props(
+      arena,
+      eng,
+      "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE workspace_id = ? ORDER BY node_id ASC, key ASC",
+      params[..],
+    )
+  }
   return try orm.query_sql<NodeProp>(
     arena,
     &eng.db,
     "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE workspace_id = {} ORDER BY node_id ASC, key ASC",
     workspace_id,
   )
+}
+
+pub fn list_props_for_nodes(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeProp!io.IoErr {
+  if nodes.len == 0 { return [] }
+  if nodes.len > 250 { return try list_workspace_props(arena, eng, workspace_id) }
+  b := strings.make_builder(arena, 128 + nodes.len * 8)
+  strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
+  append_node_id_list(&b, nodes)
+  strings.push(&b, ") ORDER BY node_id ASC, key ASC")
+  if eng.db.dialect == .Sqlite {
+    empty_params: [0]orm.Value
+    return try sqlite_scan_props(arena, eng, strings.bytes(&b), empty_params[..])
+  }
+  return try orm.query_expr<NodeProp>(arena, &eng.db, orm.Expr{ sql: strings.bytes(&b) })
 }
 
 pub fn list_node_models(arena: *mem.Arena, eng: *const Engine, node_id: i64) []str!io.IoErr {
@@ -899,12 +1089,35 @@ pub fn list_node_models(arena: *mem.Arena, eng: *const Engine, node_id: i64) []s
 }
 
 pub fn list_workspace_node_models(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []NodeModelRow!io.IoErr {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [orm.val(workspace_id)]
+    return try sqlite_scan_node_models(
+      arena,
+      eng,
+      "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id INNER JOIN nodes n ON n.id = nm.node_id WHERE n.workspace_id = ? ORDER BY nm.node_id ASC, m.name ASC",
+      params[..],
+    )
+  }
   return try orm.query_sql<NodeModelRow>(
     arena,
     &eng.db,
     "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id INNER JOIN nodes n ON n.id = nm.node_id WHERE n.workspace_id = {} ORDER BY nm.node_id ASC, m.name ASC",
     workspace_id,
   )
+}
+
+pub fn list_node_models_for_nodes(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeModelRow!io.IoErr {
+  if nodes.len == 0 { return [] }
+  if nodes.len > 250 { return try list_workspace_node_models(arena, eng, workspace_id) }
+  b := strings.make_builder(arena, 160 + nodes.len * 8)
+  strings.push(&b, "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id IN (")
+  append_node_id_list(&b, nodes)
+  strings.push(&b, ") ORDER BY nm.node_id ASC, m.name ASC")
+  if eng.db.dialect == .Sqlite {
+    empty_params: [0]orm.Value
+    return try sqlite_scan_node_models(arena, eng, strings.bytes(&b), empty_params[..])
+  }
+  return try orm.query_expr<NodeModelRow>(arena, &eng.db, orm.Expr{ sql: strings.bytes(&b) })
 }
 
 // Deletes pages for good (only Trash does: trash.dyn purge_trash and
@@ -998,23 +1211,57 @@ pub fn search_nodes(
   pattern := like_contains_pattern(arena, trimmed)
   fts_q := make_fts_query(arena, trimmed)
   if fts_q.len > 0 {
-    fts_rows := orm.query_sql<Node>(
+    if eng.db.dialect == .Sqlite {
+      fts_params: [6]orm.Value = [
+        orm.val(fts_q),
+        orm.val(workspace_id),
+        orm.val(pattern),
+        orm.val(workspace_id),
+        orm.val(pattern),
+        orm.val(limit),
+      ]
+      fts_rows := sqlite_scan_nodes(
+        arena,
+        eng,
+        "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH ?), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT np.node_id AS id, 0.0 AS rank FROM node_props np WHERE np.workspace_id = ? AND np.val_text LIKE ? ESCAPE '\\' AND np.node_id NOT IN (SELECT id FROM fts_hits)) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
+        fts_params[..],
+      ) catch []
+      if fts_rows.len > 0 { return fts_rows }
+    } else {
+      fts_rows := orm.query_sql<Node>(
+        arena,
+        &eng.db,
+        "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH {}), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT np.node_id AS id, 0.0 AS rank FROM node_props np WHERE np.workspace_id = {} AND np.val_text LIKE {} ESCAPE '\\' AND np.node_id NOT IN (SELECT id FROM fts_hits)) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
+        fts_q,
+        workspace_id,
+        pattern,
+        workspace_id,
+        pattern,
+        limit,
+      ) catch []
+      if fts_rows.len > 0 { return fts_rows }
+    }
+  }
+  if eng.db.dialect == .Sqlite {
+    fb_params: [6]orm.Value = [
+      orm.val(workspace_id),
+      orm.val(pattern),
+      orm.val(pattern),
+      orm.val(pattern),
+      orm.val(pattern),
+      orm.val(limit),
+    ]
+    return try sqlite_scan_nodes(
       arena,
-      &eng.db,
-      "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.id IN (SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH {}) OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, COALESCE((SELECT bm25(nodes_fts) FROM nodes_fts WHERE rowid = n.id AND nodes_fts MATCH {}), 0.0) ASC, n.id ASC LIMIT {}",
-      workspace_id,
-      fts_q,
-      pattern,
-      pattern,
-      fts_q,
-      limit,
-    ) catch []
-    if fts_rows.len > 0 { return fts_rows }
+      eng,
+      "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE ? ESCAPE '\\' OR n.body_md LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE ? ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT ?",
+      fb_params[..],
+    )
   }
   return try orm.query_sql<Node>(
     arena,
     &eng.db,
-    "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_props np ON np.node_id = n.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR np.val_text LIKE {} ESCAPE '\\') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE {} ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
     workspace_id,
     pattern,
     pattern,
@@ -1056,7 +1303,11 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
   b := strings.make_builder(arena, 256)
   params := array.make_borrowing<orm.Value>(arena)
 
-  strings.push(&b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
+  if q.model.valid || q.prop_key.valid {
+    strings.push(&b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
+  } else {
+    strings.push(&b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
+  }
 
   if q.model.valid {
     strings.push(&b, " INNER JOIN node_models nm ON nm.node_id = n.id INNER JOIN models m ON m.id = nm.model_id")
@@ -1115,6 +1366,22 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
   array.push(&params, orm.val(limit))
   array.push(&params, orm.val(q.offset))
 
+  if eng.db.dialect == .Sqlite {
+    // Convert `{}` placeholders to SQLite `?` in one pass for direct zero-reflection scanning.
+    raw_sql := strings.bytes(&b)
+    qbuf := strings.make_builder(arena, raw_sql.len)
+    i: usize = 0
+    for i < raw_sql.len {
+      if i + 1 < raw_sql.len && raw_sql[i] == '{' && raw_sql[i + 1] == '}' {
+        strings.push_byte(&qbuf, '?')
+        i += 2
+      } else {
+        strings.push_byte(&qbuf, raw_sql[i])
+        i += 1
+      }
+    }
+    return try sqlite_scan_nodes(arena, eng, strings.bytes(&qbuf), params.items)
+  }
   return try orm.query_expr<Node>(arena, &eng.db, orm.Expr{
     sql: strings.bytes(&b),
     params: params.items,
@@ -1215,6 +1482,15 @@ pub fn list_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, con
 }
 
 pub fn list_all_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [orm.val(workspace_id)]
+    return try sqlite_scan_blocks(
+      arena,
+      eng,
+      "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND trashed = '' ORDER BY container_id ASC, id ASC",
+      params[..],
+    )
+  }
   return try orm.query_sql<ContainerBlock>(
     arena,
     &eng.db,
